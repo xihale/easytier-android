@@ -20,6 +20,9 @@ jobs:
       - name: Validate annotated release tag
         run: |
           TAG="${GITHUB_REF_NAME}"
+          # actions/checkout@v4 在 tag 触发时可能把 refs/tags/${TAG} 覆盖为 commit SHA，
+          # 强制重新拉取远端 tag ref 以还原真正的 annotated tag 对象与发布说明。
+          git fetch --force --no-tags origin "refs/tags/${TAG}:refs/tags/${TAG}"
           OBJ_TYPE="$(git cat-file -t "refs/tags/${TAG}")"
           if [ "$OBJ_TYPE" != "tag" ]; then
             echo "::error::发布标签 ${TAG} 必须是 annotated tag（当前对象类型为 ${OBJ_TYPE}），请使用 git tag -a ${TAG} -m \"...\" 重新打标"
