@@ -195,7 +195,7 @@
     <string name="flag_magic_dns">Magic DNS</string>
     <string name="flag_magic_dns_subtitle">Reach devices by hostname.suffix</string>
     <string name="editor_dns_zone">DNS suffix</string>
-    <string name="editor_dns_zone_support">Devices are reachable as hostname.%1$s. Leave empty to use the network name.</string>
+    <string name="editor_dns_zone_support">Devices are reachable as hostname.%1$s. Leave empty for &lt;network&gt;.et.net.</string>
     <string name="flag_private_mode">Private mode</string>
     <string name="flag_private_mode_subtitle">Refuse relaying traffic for unknown networks</string>
     <string name="flag_multi_thread">Multi-threading</string>
@@ -356,7 +356,7 @@
     <string name="dns_edit_title">Edit DNS upstream</string>
     <string name="dns_dup_snack">Already added</string>
     <string name="dns_invalid_snack">Invalid format. Supported: udp://, tcp://, tls:// (DoT), https:// (DoH)</string>
-    <string name="dns_hint">Fails over in order; takes effect after restarting networks. An empty list falls back to core built-in defaults (plain UDP).</string>
+    <string name="dns_hint">Used only when Magic DNS is enabled. Fails over in order and reloads automatically; an empty list falls back to core built-in defaults.</string>
     <string name="dns_preset_added_cd">%1$s added</string>
     <string name="dns_preset_ali_doh">AliDNS DoH</string>
     <string name="dns_preset_ali_dot">AliDNS DoT</string>

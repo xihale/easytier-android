@@ -202,10 +202,9 @@ class EasyTierVpnService : VpnService() {
                 runCatching { builder.addSearchDomain(zone) }
                     .onFailure { Log.w(TAG, "添加 DNS 搜索域失败: ${it.message}") }
             }
-        } else {
-            builder.addDnsServer("223.5.5.5")
-            builder.addDnsServer("114.114.114.114")
         }
+        // 关闭 Magic DNS 时不调用 addDnsServer：Android 分流模式下会自动沿用底层物理网络
+        // 原生 DNS（及系统私人 DNS），避免劫持局域网/公司内网域名、Wi-Fi 认证页或跨区 CDN。
 
         // 与官方 TauriVpnService 对齐：给 TUN 一个 ULA IPv6 地址，避免核心 IPv6 路径无接口。
         runCatching { builder.addAddress("fd00::1", 128) }

@@ -36,7 +36,7 @@ class TunRoutePlannerTest {
 
     @Test
     fun `normalizes host bits and extracts mapped cidr for remote subnet proxies`() {
-        val cfg = NetworkConfig(networkName = "home", mtu = 1420)
+        val cfg = NetworkConfig(networkName = "home", mtu = 1420, enableMagicDns = true)
         val info = NetworkInstanceRunningInfo(
             myNodeInfo = MyNodeInfo(virtualIpv4 = inet("10.144.144.2", 24)),
             routes = listOf(
@@ -63,7 +63,7 @@ class TunRoutePlannerTest {
         )
         assertEquals(1420, spec.mtu)
         assertEquals(true, spec.magicDns)
-        assertEquals("home", spec.dnsZone)
+        assertEquals("home.et.net", spec.dnsZone)
     }
 
     @Test

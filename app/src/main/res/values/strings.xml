@@ -196,7 +196,7 @@
     <string name="flag_magic_dns">Magic DNS</string>
     <string name="flag_magic_dns_subtitle">用「主机名.后缀」访问组网设备</string>
     <string name="editor_dns_zone">域名后缀</string>
-    <string name="editor_dns_zone_support">设备可通过 主机名.%1$s 访问，留空使用网络名</string>
+    <string name="editor_dns_zone_support">设备可通过 主机名.%1$s 访问，留空默认使用 &lt;网络名&gt;.et.net</string>
     <string name="flag_private_mode">私有模式</string>
     <string name="flag_private_mode_subtitle">拒绝替其他陌生网络中继转发数据</string>
     <string name="flag_multi_thread">多线程</string>
@@ -357,7 +357,7 @@
     <string name="dns_edit_title">编辑 DNS 上游</string>
     <string name="dns_dup_snack">已存在，无需重复添加</string>
     <string name="dns_invalid_snack">格式无效，支持 udp:// tcp:// tls://（DoT） https://（DoH）</string>
-    <string name="dns_hint">按顺序故障转移，重启网络后生效；清空列表回退核心内置默认（纯 UDP）。</string>
+    <string name="dns_hint">仅在开启 Magic DNS 时生效；按顺序故障转移，修改后自动热重载；清空列表回退核心内置默认。</string>
     <string name="dns_preset_added_cd">已添加 %1$s</string>
     <string name="dns_preset_ali_doh">阿里 DoH</string>
     <string name="dns_preset_ali_dot">阿里 DoT</string>

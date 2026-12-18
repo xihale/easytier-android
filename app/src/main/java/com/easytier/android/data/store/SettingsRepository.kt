@@ -33,8 +33,8 @@ data class AppSettings(
     val enableSocks5: Boolean = false,
     val socks5Port: Int = 1080,
     // Magic DNS 转发普通域名查询的上游服务器，支持 udp:// tcp:// tls://(DoT) https://(DoH)。
-    // 默认阿里 DoT；显式清空 = 核心内置默认（223.5.5.5 等纯 UDP）
-    val dnsServers: List<String> = listOf(DnsServers.DEFAULT_SERVER),
+    // 默认阿里 DoT + 腾讯 DoT 双上游互备；显式清空 = 核心内置默认
+    val dnsServers: List<String> = DnsServers.DEFAULT_SERVERS,
     // 检测更新（默认关闭）。off | startup | daily | weekly
     val updateCheckInterval: String = "off",
     val lastUpdateCheckAt: Long = 0L,
@@ -86,10 +86,10 @@ class SettingsRepository(
                 serviceDesiredRunning = p[Keys.SERVICE_DESIRED_RUNNING] ?: false,
                 enableSocks5 = p[Keys.SOCKS5_ENABLED] ?: false,
                 socks5Port = p[Keys.SOCKS5_PORT] ?: 1080,
-                // 键缺失 = 用默认（阿里 DoT）；键存在但为空串 = 用户显式清空，用核心内置回退
+                // 键缺失 = 用默认双 DoT 上游；键存在但为空串 = 用户显式清空，用核心内置回退
                 dnsServers = p[Keys.DNS_SERVERS].let { raw ->
                     when (raw) {
-                        null -> listOf(DnsServers.DEFAULT_SERVER)
+                        null -> DnsServers.DEFAULT_SERVERS
                         else -> raw.split('\n').filter { it.isNotBlank() }
                     }
                 },

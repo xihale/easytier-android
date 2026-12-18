@@ -92,14 +92,15 @@ class ClashRouteGeneratorTest {
     fun `collectDnsZones takes magic dns configs and respects explicit zone`() {
         val zones = ClashRouteGenerator.collectDnsZones(
             listOf(
-                NetworkConfig(networkName = "mesh"),                    // 默认后缀 = 网络名
-                NetworkConfig(networkName = "home", tldDnsZone = "xlan"),
+                NetworkConfig(networkName = "mesh", enableMagicDns = true), // 默认后缀 = <网络名>.et.net
+                NetworkConfig(networkName = "home", enableMagicDns = true, tldDnsZone = "xlan"),
                 NetworkConfig(networkName = "off", enableMagicDns = false),
-                NetworkConfig(networkName = "dup", tldDnsZone = "xlan"), // 去重
-                NetworkConfig(networkName = "bad name", tldDnsZone = ".."), // 空白后缀回退网络名，空格转连字符
+                NetworkConfig(networkName = "default_off"), // 未显式开启时默认关闭
+                NetworkConfig(networkName = "dup", enableMagicDns = true, tldDnsZone = "xlan"), // 去重
+                NetworkConfig(networkName = "bad name", enableMagicDns = true, tldDnsZone = ".."), // 空白后缀回退 <网络名>.et.net
             ),
         )
-        assertEquals(listOf("bad-name", "mesh", "xlan"), zones)
+        assertEquals(listOf("bad-name.et.net", "mesh.et.net", "xlan"), zones)
     }
 
     @Test

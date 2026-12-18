@@ -13,8 +13,14 @@ object DnsServers {
 
     val SCHEMES = setOf("udp", "tcp", "tls", "https")
 
-    /** 默认上游：阿里公共 DoT。清空列表即回退核心内置默认（纯 UDP 223.5.5.5 等）。 */
+    /** 单个默认上游示例（输入框占位用）。 */
     const val DEFAULT_SERVER = "tls://dns.alidns.com"
+
+    /** 默认上游列表：阿里 DoT + 腾讯 DoT 双上游互备，降低单点/切网超时风险。清空列表即回退核心内置默认。 */
+    val DEFAULT_SERVERS = listOf(
+        "tls://dns.alidns.com",
+        "tls://dot.pub",
+    )
 
     /** 与核心 parse_dns_forward_server 同口径的格式校验。 */
     fun isValid(raw: String): Boolean {

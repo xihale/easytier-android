@@ -201,16 +201,27 @@ object TomlGenerator {
     }
 
     /**
-     * Magic DNS 生效后缀：显式配置优先，否则用网络名。
-     * 清洗为合法 DNS 字符（字母/数字/点/连字符），清空后回退核心默认 zone（et.net）。
-     * 服务端（搜索域）与编辑器（预览提示）也复用此规则，保证三处口径一致。
+     * Magic DNS 生效后缀：显式配置优先；留空时挂载在保留后缀 `et.net` 下（`<网络名>.et.net`），
+     * 避免 `dev`/`app`/`io`/`cn` 等常见网络名作为单标签 TLD 劫持公网域名解析。
+     * 清洗后若为空则回退核心默认 zone（`et.net`）。服务端（搜索域）与编辑器预览复用此规则。
      */
     fun effectiveDnsZone(config: NetworkConfig): String {
-        val raw = config.tldDnsZone?.trim()?.trimEnd('.')
+        val explicit = config.tldDnsZone?.trim()?.trimEnd('.')
+            ?.replace(INVALID_DNS_CHARS, "-")
+            ?.trim('-', '.')
             ?.takeIf { it.isNotBlank() }
-            ?: config.networkName.trim()
-        return raw.replace(INVALID_DNS_CHARS, "-").trim('-', '.')
-            .ifBlank { DEFAULT_DNS_ZONE }
+        if (explicit != null) return explicit
+
+        val netLabel = config.networkName.trim()
+            .replace(INVALID_DNS_CHARS, "-")
+            .trim('-', '.')
+        if (netLabel.isBlank() || netLabel.equals(DEFAULT_DNS_ZONE, ignoreCase = true)) {
+            return DEFAULT_DNS_ZONE
+        }
+        if (netLabel.endsWith(".$DEFAULT_DNS_ZONE", ignoreCase = true)) {
+            return netLabel
+        }
+        return "$netLabel.$DEFAULT_DNS_ZONE"
     }
 
     private val INVALID_DNS_CHARS = Regex("[^A-Za-z0-9.-]")

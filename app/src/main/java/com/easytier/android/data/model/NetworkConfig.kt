@@ -53,10 +53,10 @@ data class NetworkConfig(
     @SerialName("disable_udp_hole_punching") val disableUdpHolePunching: Boolean? = null,
     @SerialName("mtu") val mtu: Int? = null,
     @SerialName("mapped_listeners") val mappedListeners: List<String>? = null,
-    // Magic DNS：核心 flag 是 accept_dns（enable_magic_dns 是 GUI 层名字）；开启后
-    // 系统可经 VPN 用「主机名.后缀」访问组网设备。null 表示使用核心默认值。
-    @SerialName("enable_magic_dns") val enableMagicDns: Boolean = true,
-    // DNS 后缀，null/空 = 用网络名（多网络时各网络天然落在各自后缀下）
+    // Magic DNS：核心 flag 是 accept_dns（enable_magic_dns 是 GUI 层名字）；默认关闭，
+    // 避免 Android VPN 接管全机 DNS 导致内网/Wi-Fi 认证页失灵；按需开启后可用「主机名.后缀」访问设备。
+    @SerialName("enable_magic_dns") val enableMagicDns: Boolean = false,
+    // DNS 后缀，null/空 = 使用 <网络名>.et.net（避免单标签网络名与公网 TLD 冲突）
     @SerialName("tld_dns_zone") val tldDnsZone: String? = null,
     // Magic DNS 转发普通域名查询的上游，udp:// tcp:// tls://(DoT) https://(DoH)。
     // null/空 = 核心回退系统配置或内置默认。需核心带 dns-forward-servers patch

@@ -10,6 +10,8 @@ class DnsServersTest {
     @Test
     fun `accepts supported schemes with host and optional port`() {
         assertTrue(DnsServers.isValid(DnsServers.DEFAULT_SERVER))
+        assertTrue(DnsServers.DEFAULT_SERVERS.size >= 2)
+        DnsServers.DEFAULT_SERVERS.forEach { assertTrue(DnsServers.isValid(it)) }
         assertTrue(DnsServers.isValid("tls://dns.alidns.com"))
         assertTrue(DnsServers.isValid("tls://dns.alidns.com:853"))
         assertTrue(DnsServers.isValid("https://doh.pub/dns-query"))

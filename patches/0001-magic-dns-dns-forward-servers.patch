@@ -67,7 +67,7 @@
  #[derive(Serialize, Deserialize, Debug, Clone, derive_builder::Builder)]
 --- a/easytier/src/instance/dns_server/server.rs
 +++ b/easytier/src/instance/dns_server/server.rs
-@@ -83,13 +83,30 @@
+@@ -83,13 +83,31 @@
              catalog.upsert(zone.clone().into(), vec![Arc::new(authroty)]);
          }
  
@@ -88,9 +88,10 @@
 +        } else {
 +            let mut opts = ResolverOpts::default();
 +            opts.cache_size = 512;
-+            opts.timeout = std::time::Duration::from_secs(3);
++            opts.timeout = std::time::Duration::from_secs(2);
 +            opts.attempts = 2;
 +            opts.try_tcp_on_error = true;
++            opts.num_concurrent_reqs = 2;
 +            (
 +                config.forward_nameservers().clone(),
 +                opts,
@@ -135,7 +136,7 @@
              .excluded_forward_nameservers(vec![fake_ip.into()])
              .build()?;
          let mut dns_server = Server::new(dns_config);
-@@ -455,3 +459,124 @@
+@@ -455,3 +459,116 @@
          println!("MagicDnsServerInstance dropped");
      }
  }
@@ -166,28 +167,17 @@
 +}
 +
 +fn bootstrap_dns_ips(host: &str) -> &'static [&'static str] {
++    // Prefer IPv4 bootstrap addresses: on IPv4-only mobile Wi-Fi/cellular networks,
++    // hardcoded IPv6 upstream endpoints trigger needless handshake timeouts.
 +    match host.to_ascii_lowercase().as_str() {
-+        "dns.alidns.com" => &[
-+            "223.5.5.5",
-+            "223.6.6.6",
-+            "2400:3200::1",
-+            "2400:3200:baba::1",
-+        ],
++        "dns.alidns.com" => &["223.5.5.5", "223.6.6.6"],
 +        "doh.pub" | "dot.pub" => &["1.12.12.12", "120.53.53.53"],
 +        "doh.360.cn" | "dot.360.cn" => &["101.226.4.6", "218.30.118.6"],
-+        "dns.google" => &[
-+            "8.8.8.8",
-+            "8.8.4.4",
-+            "2001:4860:4860::8888",
-+            "2001:4860:4860::8844",
-+        ],
-+        "cloudflare-dns.com" | "one.one.one.one" | "1dot1dot1dot1.cloudflare-dns.com" => &[
-+            "1.1.1.1",
-+            "1.0.0.1",
-+            "2606:4700:4700::1111",
-+            "2606:4700:4700::1001",
-+        ],
-+        "dns.quad9.net" => &["9.9.9.9", "149.112.112.112", "2620:fe::fe"],
++        "dns.google" => &["8.8.8.8", "8.8.4.4"],
++        "cloudflare-dns.com" | "one.one.one.one" | "1dot1dot1dot1.cloudflare-dns.com" => {
++            &["1.1.1.1", "1.0.0.1"]
++        }
++        "dns.quad9.net" => &["9.9.9.9", "149.112.112.112"],
 +        _ => &[],
 +    }
 +}
@@ -237,6 +227,9 @@
 +            .collect()
 +        }
 +    };
++    if addrs.iter().any(|a| a.is_ipv4()) {
++        addrs.retain(|a| a.is_ipv4());
++    }
 +    addrs.sort_by_key(|a| if a.is_ipv4() { 0u8 } else { 1u8 });
 +    addrs.dedup();
 +    anyhow::ensure!(

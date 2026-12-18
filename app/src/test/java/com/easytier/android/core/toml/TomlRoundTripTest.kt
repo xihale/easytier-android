@@ -56,19 +56,16 @@ class TomlRoundTripTest {
     }
 
     @Test
-    fun `magic dns on by default with network-name zone`() {
-        val toml = TomlGenerator.generate(NetworkConfig(networkName = "xlan"))
-        assertTrue(toml.contains("accept_dns = true"))
-        assertTrue(toml.contains("tld_dns_zone = \"xlan\""))
-        // 核心 flag 键是 accept_dns，写 enable_magic_dns 会被核心忽略
-        assertFalse(toml.contains("enable_magic_dns"))
-    }
+    fun `magic dns off by default and emits accept_dns with safe zone when enabled`() {
+        val defaultToml = TomlGenerator.generate(NetworkConfig(networkName = "xlan"))
+        assertFalse(defaultToml.contains("accept_dns"))
+        assertFalse(defaultToml.contains("tld_dns_zone"))
 
-    @Test
-    fun `magic dns off emits no accept_dns`() {
-        val toml = TomlGenerator.generate(NetworkConfig(networkName = "n", enableMagicDns = false))
-        assertFalse(toml.contains("accept_dns"))
-        assertFalse(toml.contains("tld_dns_zone"))
+        val enabledToml = TomlGenerator.generate(NetworkConfig(networkName = "xlan", enableMagicDns = true))
+        assertTrue(enabledToml.contains("accept_dns = true"))
+        assertTrue(enabledToml.contains("tld_dns_zone = \"xlan.et.net\""))
+        // 核心 flag 键是 accept_dns，写 enable_magic_dns 会被核心忽略
+        assertFalse(enabledToml.contains("enable_magic_dns"))
     }
 
     @Test
@@ -106,14 +103,17 @@ class TomlRoundTripTest {
     }
 
     @Test
-    fun `effective dns zone prefers explicit value and sanitizes network name`() {
-        assertEquals("xlan", TomlGenerator.effectiveDnsZone(NetworkConfig(networkName = "xlan")))
+    fun `effective dns zone prefers explicit value and scopes network name under et_net`() {
+        assertEquals("xlan.et.net", TomlGenerator.effectiveDnsZone(NetworkConfig(networkName = "xlan")))
+        assertEquals("dev.et.net", TomlGenerator.effectiveDnsZone(NetworkConfig(networkName = "dev")))
+        assertEquals("et.net", TomlGenerator.effectiveDnsZone(NetworkConfig(networkName = "et.net")))
+        assertEquals("home.et.net", TomlGenerator.effectiveDnsZone(NetworkConfig(networkName = "home.et.net")))
         assertEquals(
             "home",
             TomlGenerator.effectiveDnsZone(NetworkConfig(networkName = "xlan", tldDnsZone = "home.")),
         )
         assertEquals(
-            "My-Net",
+            "My-Net.et.net",
             TomlGenerator.effectiveDnsZone(NetworkConfig(networkName = "My Net!")),
         )
         // 网络名无合法 DNS 字符时回退核心默认 zone，保证 Magic DNS 仍可用
@@ -147,7 +147,7 @@ class TomlRoundTripTest {
             """,
         ).enableMagicDns)
 
-        // 兼容 GUI 层键名 enable_magic_dns；缺省时按应用默认开启
+        // 兼容 GUI 层键名 enable_magic_dns；缺省与核心一致保持关闭
         assertEquals(true, parse(
             """
             [network_identity]
@@ -156,7 +156,7 @@ class TomlRoundTripTest {
             enable_magic_dns = true
             """,
         ).enableMagicDns)
-        assertEquals(true, parse(
+        assertEquals(false, parse(
             """
             [network_identity]
             network_name = "n"
