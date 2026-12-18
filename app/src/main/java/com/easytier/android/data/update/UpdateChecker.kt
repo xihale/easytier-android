@@ -68,8 +68,15 @@ class UpdateChecker(
                 ?.let { release ->
                     val latest = release.tagName.removePrefix("v").removePrefix("V")
                     if (isNewerVersion(latest, currentVersion())) {
+                        val apkAsset = selectApkAsset(release.assets)
                         UpdateCheckResult.Newer(
-                            ReleaseInfo(version = latest, url = release.htmlUrl, notes = release.body)
+                            ReleaseInfo(
+                                version = latest,
+                                url = release.htmlUrl,
+                                notes = release.body,
+                                apkUrl = apkAsset?.browserDownloadUrl,
+                                apkSize = apkAsset?.size ?: 0L,
+                            ),
                         )
                     } else {
                         UpdateCheckResult.UpToDate
@@ -141,19 +148,40 @@ internal fun isNewerVersion(latest: String, current: String): Boolean {
     return false
 }
 
+/** 从 GitHub Release 资产中挑选最匹配的 APK（优先 arm64-v8a，否则回退首个 .apk）。 */
+internal fun selectApkAsset(assets: List<GithubAsset>): GithubAsset? {
+    val apks = assets.filter {
+        it.name.endsWith(".apk", ignoreCase = true) && it.browserDownloadUrl.isNotBlank()
+    }
+    if (apks.isEmpty()) return null
+    return apks.firstOrNull { it.name.contains("arm64-v8a", ignoreCase = true) }
+        ?: apks.first()
+}
+
+/** GitHub Release 中的单个附件。 */
+@Serializable
+internal data class GithubAsset(
+    val name: String,
+    @SerialName("browser_download_url") val browserDownloadUrl: String,
+    val size: Long = 0L,
+)
+
 /** 本仓库发布的某个 GitHub Release 条目（仅需的字段）。 */
 @Serializable
 private data class GithubRelease(
     @SerialName("tag_name") val tagName: String,
     @SerialName("html_url") val htmlUrl: String,
     val body: String? = null,
+    val assets: List<GithubAsset> = emptyList(),
 )
 
 /** 一次版本检查的结果。 */
 data class ReleaseInfo(
-    val version: String,   // 去掉 v 前缀，如 "0.1.1"
-    val url: String,       // 发布页
-    val notes: String?,    // 发布说明
+    val version: String,          // 去掉 v 前缀，如 "0.2.6"
+    val url: String,              // GitHub 发布页（兜底回退用）
+    val notes: String?,           // 发布说明
+    val apkUrl: String? = null,   // 直链 APK 资产 URL（应用内下载用）
+    val apkSize: Long = 0L,       // APK 字节数（可选，用于展示与缓存校验）
 )
 
 sealed interface UpdateCheckResult {

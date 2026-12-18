@@ -41,6 +41,8 @@ data class AppSettings(
     val pendingUpdateVersion: String = "", // 非空 = 有待查看的新版本
     val pendingUpdateUrl: String = "",
     val pendingUpdateNotes: String = "",
+    val pendingUpdateApkUrl: String = "",
+    val pendingUpdateApkSize: Long = 0L,
 )
 
 /**
@@ -72,6 +74,8 @@ class SettingsRepository(
         val PENDING_VERSION = stringPreferencesKey("pending_update_version")
         val PENDING_URL = stringPreferencesKey("pending_update_url")
         val PENDING_NOTES = stringPreferencesKey("pending_update_notes")
+        val PENDING_APK_URL = stringPreferencesKey("pending_update_apk_url")
+        val PENDING_APK_SIZE = longPreferencesKey("pending_update_apk_size")
     }
 
     val settings: Flow<AppSettings> = context.settingsDataStore.data
@@ -98,6 +102,8 @@ class SettingsRepository(
                 pendingUpdateVersion = p[Keys.PENDING_VERSION] ?: "",
                 pendingUpdateUrl = p[Keys.PENDING_URL] ?: "",
                 pendingUpdateNotes = p[Keys.PENDING_NOTES] ?: "",
+                pendingUpdateApkUrl = p[Keys.PENDING_APK_URL] ?: "",
+                pendingUpdateApkSize = p[Keys.PENDING_APK_SIZE] ?: 0L,
             )
         }
         .distinctUntilChanged()
@@ -155,11 +161,15 @@ class SettingsRepository(
             it[Keys.PENDING_VERSION] = info.version
             it[Keys.PENDING_URL] = info.url
             it[Keys.PENDING_NOTES] = info.notes ?: ""
+            it[Keys.PENDING_APK_URL] = info.apkUrl ?: ""
+            it[Keys.PENDING_APK_SIZE] = info.apkSize
         }
 
     suspend fun clearPendingUpdate() = context.settingsDataStore.edit {
         it.remove(Keys.PENDING_VERSION)
         it.remove(Keys.PENDING_URL)
         it.remove(Keys.PENDING_NOTES)
+        it.remove(Keys.PENDING_APK_URL)
+        it.remove(Keys.PENDING_APK_SIZE)
     }
 }

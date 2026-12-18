@@ -1,6 +1,8 @@
 package com.easytier.android.data.update
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -31,5 +33,26 @@ class VersionCompareTest {
     @Test
     fun `非数字版本段视为不大于`() {
         assertFalse(isNewerVersion("abc", "0.1.5"))
+    }
+
+    @Test
+    fun `selectApkAsset prefers arm64-v8a apk and ignores non-apk assets`() {
+        val assets = listOf(
+            GithubAsset("checksums.sha256", "https://example.com/checksums.sha256", 128),
+            GithubAsset("EasyTierAndroid-0.2.6-universal.apk", "https://example.com/universal.apk", 30_000_000),
+            GithubAsset("EasyTierAndroid-0.2.6-arm64-v8a.apk", "https://example.com/arm64.apk", 22_000_000),
+        )
+        val picked = selectApkAsset(assets)
+        assertEquals("https://example.com/arm64.apk", picked?.browserDownloadUrl)
+        assertEquals(22_000_000L, picked?.size)
+
+        val fallback = selectApkAsset(
+            listOf(
+                GithubAsset("notes.txt", "https://example.com/notes.txt", 10),
+                GithubAsset("app-release.apk", "https://example.com/app.apk", 18_000_000),
+            ),
+        )
+        assertEquals("https://example.com/app.apk", fallback?.browserDownloadUrl)
+        assertNull(selectApkAsset(listOf(GithubAsset("lib.so", "https://example.com/lib.so", 100))))
     }
 }

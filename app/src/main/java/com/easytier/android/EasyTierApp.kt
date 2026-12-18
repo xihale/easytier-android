@@ -9,6 +9,7 @@ import com.easytier.android.core.engine.EasyTierEngine
 import com.easytier.android.core.vpn.VpnController
 import com.easytier.android.data.store.NetworksRepository
 import com.easytier.android.data.store.SettingsRepository
+import com.easytier.android.data.update.ApkUpdater
 import com.easytier.android.data.update.UpdateChecker
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -30,6 +31,7 @@ class AppContainer(app: Application) {
     val engine = EasyTierEngine(appContext)
     val vpnController = VpnController(appContext, engine, settingsRepository, networksRepository)
     val updateChecker = UpdateChecker(settingsRepository)
+    val apkUpdater = ApkUpdater(appContext, containerScope)
 }
 
 class EasyTierApp : Application() {

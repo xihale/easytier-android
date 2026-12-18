@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -39,6 +40,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
@@ -51,6 +53,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -74,6 +77,8 @@ import com.easytier.android.R
 import com.easytier.android.core.vpn.BootCompletedReceiver
 import com.easytier.android.data.store.AppSettings
 import com.easytier.android.data.store.SettingsRepository
+import com.easytier.android.data.update.ApkDownloadState
+import com.easytier.android.data.update.ApkUpdater
 import com.easytier.android.data.update.ReleaseInfo
 import com.easytier.android.data.update.UpdateCheckResult
 import com.easytier.android.ui.components.AppCard
@@ -90,6 +95,8 @@ import com.easytier.android.ui.components.SwitchRow
 import com.easytier.android.ui.components.TextInputDialog
 import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.util.BackgroundPermission
+import com.easytier.android.util.Format
+import java.io.File
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -128,6 +135,18 @@ class SettingsViewModel : ViewModel() {
     fun setVpnEnabled(enabled: Boolean) = launchIO { repo.setVpnEnabled(enabled) }
 
     fun setUpdateInterval(mode: String) = launchIO { repo.setUpdateInterval(mode) }
+
+    private val apkUpdater: ApkUpdater =
+        EasyTierApp.get().container.apkUpdater
+
+    val apkDownloadState: StateFlow<ApkDownloadState> = apkUpdater.state
+
+    fun startApkDownload(info: ReleaseInfo) = apkUpdater.startDownload(info)
+
+    fun cancelApkDownload() = apkUpdater.cancel()
+
+    fun cachedApk(version: String, expectedSize: Long): File? =
+        apkUpdater.cachedApk(version, expectedSize)
 
     private val _updateCheckResult = MutableStateFlow<UpdateCheckResult>(UpdateCheckResult.Idle)
     val updateCheckResult: StateFlow<UpdateCheckResult> = _updateCheckResult.asStateFlow()
@@ -295,8 +314,66 @@ fun SettingsScreen(onOpenDns: () -> Unit = {}, onOpenClashHelp: () -> Unit = {})
     var showSocks5Dialog by remember { mutableStateOf(false) }
     var showLicenseDialog by remember { mutableStateOf(false) }
     var showUpdateIntervalDialog by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     var updateDialogInfo by remember { mutableStateOf<ReleaseInfo?>(null) }
     val checkState by vm.updateCheckResult.collectAsStateWithLifecycle()
+    val downloadState by vm.apkDownloadState.collectAsStateWithLifecycle()
+    var pendingInstallFile by remember { mutableStateOf<File?>(null) }
+    var autoInstalledVersion by remember { mutableStateOf<String?>(null) }
+
+    fun openInstallOrRequestPermission(file: File) {
+        if (!ApkUpdater.canInstallPackages(context)) {
+            pendingInstallFile = file
+            scope.launch {
+                snackbar.showSnackbar(context.getString(R.string.update_install_permission_hint))
+            }
+            return
+        }
+        ApkUpdater.installApk(context, file).onFailure { err ->
+            scope.launch {
+                snackbar.showSnackbar(
+                    context.getString(R.string.update_install_failed, err.message ?: err.javaClass.simpleName),
+                )
+            }
+        }
+    }
+
+    val installPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) {
+        val file = pendingInstallFile
+        pendingInstallFile = null
+        if (file != null && ApkUpdater.canInstallPackages(context)) {
+            ApkUpdater.installApk(context, file).onFailure { err ->
+                scope.launch {
+                    snackbar.showSnackbar(
+                        context.getString(R.string.update_install_failed, err.message ?: err.javaClass.simpleName),
+                    )
+                }
+            }
+        }
+    }
+
+    fun launchInstall(file: File) {
+        if (!ApkUpdater.canInstallPackages(context)) {
+            pendingInstallFile = file
+            scope.launch {
+                snackbar.showSnackbar(context.getString(R.string.update_install_permission_hint))
+            }
+            runCatching {
+                installPermLauncher.launch(ApkUpdater.manageInstallPermissionIntent(context))
+            }.onFailure { err ->
+                pendingInstallFile = null
+                scope.launch {
+                    snackbar.showSnackbar(
+                        context.getString(R.string.update_install_failed, err.message ?: err.javaClass.simpleName),
+                    )
+                }
+            }
+            return
+        }
+        openInstallOrRequestPermission(file)
+    }
 
     var showBatteryDialog by remember { mutableStateOf(false) }
     val batteryLauncher = rememberLauncherForActivityResult(
@@ -609,17 +686,34 @@ fun SettingsScreen(onOpenDns: () -> Unit = {}, onOpenClashHelp: () -> Unit = {})
                                     exit = shrinkVertically(tween(180, easing = FastOutSlowInEasing)) + fadeOut(tween(120)),
                                 ) {
                                     Column {
+                                        val pendingBadgeText = when (val ds = downloadState) {
+                                            is ApkDownloadState.Downloading if ds.version == s.pendingUpdateVersion -> {
+                                                val pct = ds.progress?.let { (it * 100).toInt() }
+                                                if (pct != null) {
+                                                    stringResource(R.string.update_badge_downloading, pct)
+                                                } else {
+                                                    Format.bytes(ds.downloadedBytes)
+                                                }
+                                            }
+                                            is ApkDownloadState.Ready if ds.version == s.pendingUpdateVersion ->
+                                                stringResource(R.string.update_badge_ready)
+                                            else -> stringResource(R.string.settings_new_badge)
+                                        }
                                         SettingRow(
                                             title = stringResource(R.string.update_new_version_title, s.pendingUpdateVersion),
                                             icon = AppIcons.Download,
                                             onClick = {
-                                                context.startActivity(
-                                                    Intent(Intent.ACTION_VIEW, Uri.parse(s.pendingUpdateUrl)),
+                                                updateDialogInfo = ReleaseInfo(
+                                                    version = s.pendingUpdateVersion,
+                                                    url = s.pendingUpdateUrl,
+                                                    notes = s.pendingUpdateNotes.ifBlank { null },
+                                                    apkUrl = s.pendingUpdateApkUrl.ifBlank { null },
+                                                    apkSize = s.pendingUpdateApkSize,
                                                 )
                                             },
                                             trailing = {
                                                 PillBadge(
-                                                    text = stringResource(R.string.settings_new_badge),
+                                                    text = pendingBadgeText,
                                                     containerColor = MaterialTheme.colorScheme.errorContainer,
                                                     labelColor = MaterialTheme.colorScheme.onErrorContainer,
                                                 )
@@ -725,22 +819,173 @@ fun SettingsScreen(onOpenDns: () -> Unit = {}, onOpenClashHelp: () -> Unit = {})
             onDismiss = { showUpdateIntervalDialog = false },
         )
     }
+    LaunchedEffect(downloadState) {
+        val ready = downloadState as? ApkDownloadState.Ready ?: return@LaunchedEffect
+        if (autoInstalledVersion != ready.version) {
+            autoInstalledVersion = ready.version
+            launchInstall(ready.file)
+        }
+    }
     updateDialogInfo?.let { info ->
-        AlertDialog(
-            onDismissRequest = { updateDialogInfo = null },
-            title = { Text(stringResource(R.string.update_new_version_title, info.version)) },
-            text = { Text(info.notes?.ifEmpty { null } ?: stringResource(R.string.update_new_version_body)) },
-            confirmButton = {
-                TextButton(onClick = {
+        val cachedFile = remember(info.version, info.apkSize, downloadState) {
+            vm.cachedApk(info.version, info.apkSize)
+        }
+        InAppUpdateDialog(
+            info = info,
+            downloadState = downloadState,
+            cachedApk = cachedFile,
+            onStartDownload = {
+                autoInstalledVersion = null
+                vm.startApkDownload(info)
+            },
+            onCancelDownload = { vm.cancelApkDownload() },
+            onInstall = { file -> launchInstall(file) },
+            onOpenBrowser = {
+                runCatching {
                     context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(info.url)))
-                    updateDialogInfo = null
-                }) { Text(stringResource(R.string.update_go)) }
+                }
+                updateDialogInfo = null
             },
-            dismissButton = {
-                TextButton(onClick = { updateDialogInfo = null }) { Text(stringResource(R.string.update_later)) }
-            },
+            onDismiss = { updateDialogInfo = null },
         )
     }
+}
+
+@Composable
+private fun InAppUpdateDialog(
+    info: ReleaseInfo,
+    downloadState: ApkDownloadState,
+    cachedApk: File?,
+    onStartDownload: () -> Unit,
+    onCancelDownload: () -> Unit,
+    onInstall: (File) -> Unit,
+    onOpenBrowser: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val activeDownload = (downloadState as? ApkDownloadState.Downloading)
+        ?.takeIf { it.version == info.version }
+    val readyFile = (downloadState as? ApkDownloadState.Ready)
+        ?.takeIf { it.version == info.version }
+        ?.file
+        ?: cachedApk
+    val failedState = (downloadState as? ApkDownloadState.Failed)
+        ?.takeIf { it.version == info.version }
+    val hasDirectApk = !info.apkUrl.isNullOrBlank()
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.update_new_version_title, info.version)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 240.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    Text(
+                        text = info.notes?.ifBlank { null }
+                            ?: stringResource(R.string.update_new_version_body),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+
+                when {
+                    activeDownload != null -> {
+                        val progress = activeDownload.progress
+                        if (progress != null) {
+                            LinearProgressIndicator(
+                                progress = { progress },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Text(
+                                text = stringResource(
+                                    R.string.update_downloading_percent,
+                                    Format.bytes(activeDownload.downloadedBytes),
+                                    Format.bytes(activeDownload.totalBytes),
+                                    (progress * 100).toInt(),
+                                ),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        } else {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            Text(
+                                text = stringResource(
+                                    R.string.update_downloading_bytes,
+                                    Format.bytes(activeDownload.downloadedBytes),
+                                ),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    readyFile != null -> {
+                        Text(
+                            text = stringResource(R.string.update_ready_hint),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    failedState != null -> {
+                        Text(
+                            text = stringResource(R.string.update_failed_hint, failedState.message),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            when {
+                activeDownload != null -> {
+                    TextButton(onClick = onDismiss) {
+                        Text(stringResource(R.string.update_download_background))
+                    }
+                }
+                readyFile != null -> {
+                    TextButton(onClick = { onInstall(readyFile) }) {
+                        Text(stringResource(R.string.update_install_now))
+                    }
+                }
+                failedState != null && hasDirectApk -> {
+                    TextButton(onClick = onStartDownload) {
+                        Text(stringResource(R.string.update_retry))
+                    }
+                }
+                hasDirectApk -> {
+                    TextButton(onClick = onStartDownload) {
+                        Text(stringResource(R.string.update_go))
+                    }
+                }
+                else -> {
+                    TextButton(onClick = onOpenBrowser) {
+                        Text(stringResource(R.string.update_open_release))
+                    }
+                }
+            }
+        },
+        dismissButton = {
+            when {
+                activeDownload != null -> {
+                    TextButton(onClick = onCancelDownload) {
+                        Text(stringResource(R.string.common_cancel))
+                    }
+                }
+                failedState != null -> {
+                    TextButton(onClick = onOpenBrowser) {
+                        Text(stringResource(R.string.update_open_browser))
+                    }
+                }
+                else -> {
+                    TextButton(onClick = onDismiss) {
+                        Text(stringResource(R.string.update_later))
+                    }
+                }
+            }
+        },
+    )
 }
 
 @Composable
