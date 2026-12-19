@@ -292,6 +292,26 @@
     <string name="settings_battery_body">关闭系统 VPN 后，SOCKS5 代理依赖应用在后台常驻。\n\n请允许「忽略电池优化」以免连接中断；部分系统（小米、OPPO、vivo 等）还需在应用信息中开启自启动。</string>
     <string name="settings_start_on_boot">开机自启</string>
     <string name="settings_start_on_boot_subtitle">设备重启后自动恢复运行</string>
+    <string name="settings_sleep_entry">休眠设置</string>
+    <string name="settings_sleep_summary_off">关闭</string>
+    <string name="settings_sleep_summary_always">已开启</string>
+    <string name="settings_sleep_summary_window">%1$s – %2$s</string>
+    <string name="sleep_section_rules">休眠规则</string>
+    <string name="sleep_section_window">生效时段</string>
+    <string name="sleep_delay_5m">5 分钟</string>
+    <string name="sleep_delay_10m">10 分钟</string>
+    <string name="sleep_delay_15m">15 分钟</string>
+    <string name="sleep_delay_generic">%1$d 分钟</string>
+    <string name="settings_idle_sleep">息屏无流量休眠</string>
+    <string name="idle_sleep_off">关闭</string>
+    <string name="idle_sleep_30m">30 分钟</string>
+    <string name="idle_sleep_60m">60 分钟</string>
+    <string name="settings_sleep_schedule">仅在时段内生效</string>
+    <string name="settings_sleep_schedule_on_subtitle">%1$s – %2$s</string>
+    <string name="settings_sleep_schedule_off_subtitle">全天生效</string>
+    <string name="settings_sleep_schedule_start">开始</string>
+    <string name="settings_sleep_schedule_end">结束</string>
+    <string name="settings_keep_awake_charging">充电时不休眠</string>
     <string name="settings_dns_upstream">DNS 上游</string>
     <string name="settings_dns_default_subtitle">核心内置默认（纯 UDP）</string>
     <string name="settings_dns_count_subtitle">已配置 %1$d 个上游服务器</string>
@@ -425,6 +445,7 @@
     <string name="fg_channel_name">EasyTier 后台服务</string>
     <string name="fg_channel_desc">EasyTier 网络核心与 SOCKS5 代理常驻状态</string>
     <string name="fg_state_running_default">网络核心运行中</string>
+    <string name="fg_state_sleeping">休眠中 · 亮屏后自动恢复</string>
     <string name="fg_state_no_tun">运行中 (无 TUN 模式)</string>
     <string name="fg_state_no_tun_networks">运行中 (无 TUN) · %1$s</string>
 </resources>

@@ -50,6 +50,7 @@ import com.easytier.android.ui.screens.editor.NetworkEditorScreen
 import com.easytier.android.ui.screens.networks.NetworksScreen
 import com.easytier.android.ui.screens.settings.ClashHelpScreen
 import com.easytier.android.ui.screens.settings.DnsSettingsScreen
+import com.easytier.android.ui.screens.settings.SleepSettingsScreen
 import com.easytier.android.ui.screens.settings.SettingsScreen
 import com.easytier.android.ui.screens.status.StatusScreen
 import com.easytier.android.ui.theme.EasyTierTheme
@@ -242,6 +243,7 @@ private fun EasyTierAppNavHost(container: AppContainer) {
                 SettingsScreen(
                     onOpenDns = { navController.navigate("settings/dns") },
                     onOpenClashHelp = { navController.navigate("settings/clash") },
+                    onOpenSleep = { navController.navigate("settings/sleep") },
                 )
             }
             composable("settings/dns") {
@@ -249,6 +251,9 @@ private fun EasyTierAppNavHost(container: AppContainer) {
             }
             composable("settings/clash") {
                 ClashHelpScreen(onBack = { navController.popBackStack() })
+            }
+            composable("settings/sleep") {
+                SleepSettingsScreen(onBack = { navController.popBackStack() })
             }
             composable("editor/{networkId}") { entry ->
                 // "new" 是新建哨兵值，转成 null；否则 get("new") 查不到导致空渲染（黑屏）

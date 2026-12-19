@@ -138,7 +138,7 @@ fun DnsSettingsScreen(onBack: () -> Unit) {
                 .padding(horizontal = 16.dp),
         ) {
             AppCard(Modifier.animateContentSize(animationSpec = tween(durationMillis = 200))) {
-                Column(Modifier.padding(vertical = 4.dp)) {
+                Column {
                     // 已添加上游：协议徽标 + 等宽地址 + 删除；空列表回退核心内置默认
                     if (s.dnsServers.isEmpty()) {
                         Text(

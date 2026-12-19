@@ -68,7 +68,12 @@ class EasyTierForegroundService : Service() {
                 return START_NOT_STICKY
             }
             if (controller != null && controller.serviceRunning.value) {
-                safeStartForeground(buildNotification(getString(R.string.fg_state_running_default)))
+                val textRes = if (controller.isSleeping.value) {
+                    controller.currentSleepNotificationTextRes()
+                } else {
+                    R.string.fg_state_running_default
+                }
+                safeStartForeground(buildNotification(getString(textRes)))
                 return START_STICKY
             }
             safeStartForeground(buildNotification(getString(R.string.vpn_state_starting)))

@@ -302,7 +302,7 @@ fun ClashHelpScreen(onBack: () -> Unit) {
             // --- 3. 后台常驻 ---
             SectionHeader(stringResource(R.string.clash_help_section_background))
             AppCard {
-                Column(Modifier.padding(vertical = 4.dp)) {
+                Column {
                     val requestWhitelist: () -> Unit = {
                         val intent = BackgroundPermission.requestIgnoreIntent(context)
                             ?: BackgroundPermission.appDetailsIntent(context)
@@ -362,7 +362,7 @@ fun ClashHelpScreen(onBack: () -> Unit) {
             // --- 4. 排障速查 ---
             SectionHeader(stringResource(R.string.clash_help_section_faq))
             AppCard {
-                Column(Modifier.padding(vertical = 4.dp)) {
+                Column {
                     TroubleshootItem(
                         title = stringResource(R.string.clash_help_faq_deadline_title),
                         body = stringResource(R.string.clash_help_faq_deadline_body),

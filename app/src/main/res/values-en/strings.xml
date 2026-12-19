@@ -291,6 +291,26 @@
     <string name="settings_battery_body">With the system VPN off, the SOCKS5 proxy depends on the app staying in the background.\n\nAllow "ignore battery optimizations" so the proxy is not cut off. Some ROMs (Xiaomi, OPPO, vivo, etc.) also need autostart enabled in App info.</string>
     <string name="settings_start_on_boot">Start on boot</string>
     <string name="settings_start_on_boot_subtitle">Resume automatically after device reboot</string>
+    <string name="settings_sleep_entry">Sleep</string>
+    <string name="settings_sleep_summary_off">Off</string>
+    <string name="settings_sleep_summary_always">On</string>
+    <string name="settings_sleep_summary_window">%1$s – %2$s</string>
+    <string name="sleep_section_rules">Rules</string>
+    <string name="sleep_section_window">Active window</string>
+    <string name="sleep_delay_5m">5 min</string>
+    <string name="sleep_delay_10m">10 min</string>
+    <string name="sleep_delay_15m">15 min</string>
+    <string name="sleep_delay_generic">%1$d min</string>
+    <string name="settings_idle_sleep">Screen-off idle sleep</string>
+    <string name="idle_sleep_off">Off</string>
+    <string name="idle_sleep_30m">30 min</string>
+    <string name="idle_sleep_60m">60 min</string>
+    <string name="settings_sleep_schedule">Limit to window</string>
+    <string name="settings_sleep_schedule_on_subtitle">%1$s – %2$s</string>
+    <string name="settings_sleep_schedule_off_subtitle">All day</string>
+    <string name="settings_sleep_schedule_start">Start</string>
+    <string name="settings_sleep_schedule_end">End</string>
+    <string name="settings_keep_awake_charging">Keep awake while charging</string>
     <string name="settings_dns_upstream">DNS upstream</string>
     <string name="settings_dns_default_subtitle">Core built-in defaults (plain UDP)</string>
     <string name="settings_dns_count_subtitle">%1$d upstream servers configured</string>
@@ -424,6 +444,7 @@
     <string name="fg_channel_name">EasyTier Background Service</string>
     <string name="fg_channel_desc">EasyTier core engine and SOCKS5 proxy keep-alive status</string>
     <string name="fg_state_running_default">Core engine running</string>
+    <string name="fg_state_sleeping">Sleeping · resumes on screen on</string>
     <string name="fg_state_no_tun">Running (no-TUN mode)</string>
     <string name="fg_state_no_tun_networks">Running (no-TUN) · %1$s</string>
 </resources>

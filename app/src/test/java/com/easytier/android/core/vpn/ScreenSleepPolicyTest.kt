@@ -1,0 +1,188 @@
+package com.easytier.android.core.vpn
+
+import com.easytier.android.core.engine.EasyTierEngine
+import com.easytier.android.data.model.NetworkInstanceRunningInfo
+import com.easytier.android.data.model.PeerConnInfo
+import com.easytier.android.data.model.PeerConnStats
+import com.easytier.android.data.model.PeerInfo
+import java.util.Calendar
+import java.util.TimeZone
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ScreenSleepPolicyTest {
+
+    @Test
+    fun scheduleMatchesOvernightAndDaytimeWindows() {
+        // 23:00 -> 07:00
+        assertTrue(isInSleepSchedule(23 * 60, 23 * 60, 7 * 60))
+        assertTrue(isInSleepSchedule(2 * 60 + 30, 23 * 60, 7 * 60))
+        assertFalse(isInSleepSchedule(7 * 60, 23 * 60, 7 * 60))
+        assertFalse(isInSleepSchedule(12 * 60, 23 * 60, 7 * 60))
+
+        // 12:30 -> 14:00
+        assertTrue(isInSleepSchedule(12 * 60 + 30, 12 * 60 + 30, 14 * 60))
+        assertTrue(isInSleepSchedule(13 * 60 + 59, 12 * 60 + 30, 14 * 60))
+        assertFalse(isInSleepSchedule(14 * 60, 12 * 60 + 30, 14 * 60))
+        assertFalse(isInSleepSchedule(12 * 60, 12 * 60 + 30, 14 * 60))
+
+        // Empty window
+        assertFalse(isInSleepSchedule(0, 8 * 60, 8 * 60))
+    }
+
+    @Test
+    fun formatsMinutesOfDay() {
+        assertEquals("00:00", formatMinutesOfDay(0))
+        assertEquals("07:05", formatMinutesOfDay(7 * 60 + 5))
+        assertEquals("23:30", formatMinutesOfDay(23 * 60 + 30))
+    }
+
+    @Test
+    fun calculatesNextScheduleBoundary() {
+        val utc = TimeZone.getTimeZone("UTC")
+        assertNull(millisUntilNextScheduleBoundary(0L, 60, 60, utc))
+
+        val cal = Calendar.getInstance(utc).apply {
+            set(2026, Calendar.DECEMBER, 19, 22, 30, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val delta = millisUntilNextScheduleBoundary(
+            nowMillis = cal.timeInMillis,
+            startMinutes = 23 * 60,
+            endMinutes = 7 * 60,
+            zone = utc,
+        )
+        assertEquals(30 * 60_000L, delta)
+    }
+
+    @Test
+    fun computeSleepDecisionAppliesIdleRuleOnlyWhenScreenOffAndInsideWindow() {
+        // Screen on inside active window -> stays Awake
+        assertEquals(
+            SleepDecision.Awake,
+            computeSleepDecision(
+                serviceRunning = true,
+                screenInteractive = true,
+                keepAwakeWhileCharging = true,
+                isCharging = false,
+                idleSleepMinutes = 10,
+                lastActiveTrafficAtMs = 1_000L,
+                nowElapsedMs = 999_999L,
+                sleepScheduleEnabled = true,
+                sleepScheduleStartMinutes = 23 * 60,
+                sleepScheduleEndMinutes = 7 * 60,
+                minuteOfDay = 23 * 60 + 15,
+            ),
+        )
+
+        // Screen off inside active window (23:15 in 23:00-07:00), recently active -> waits remaining duration
+        assertEquals(
+            SleepDecision.SleepAfter(10 * 60_000L - 1_000L),
+            computeSleepDecision(
+                serviceRunning = true,
+                screenInteractive = false,
+                keepAwakeWhileCharging = true,
+                isCharging = false,
+                idleSleepMinutes = 10,
+                lastActiveTrafficAtMs = 1_000L,
+                nowElapsedMs = 2_000L,
+                sleepScheduleEnabled = true,
+                sleepScheduleStartMinutes = 23 * 60,
+                sleepScheduleEndMinutes = 7 * 60,
+                minuteOfDay = 23 * 60 + 15,
+            ),
+        )
+
+        // Screen off inside active window, idle elapsed -> SleepNow
+        assertEquals(
+            SleepDecision.SleepNow,
+            computeSleepDecision(
+                serviceRunning = true,
+                screenInteractive = false,
+                keepAwakeWhileCharging = true,
+                isCharging = false,
+                idleSleepMinutes = 10,
+                lastActiveTrafficAtMs = 1_000L,
+                nowElapsedMs = 1_000L + 10 * 60_000L,
+                sleepScheduleEnabled = true,
+                sleepScheduleStartMinutes = 23 * 60,
+                sleepScheduleEndMinutes = 7 * 60,
+                minuteOfDay = 23 * 60 + 15,
+            ),
+        )
+
+        // Outside active window (12:00) -> Awake
+        assertEquals(
+            SleepDecision.Awake,
+            computeSleepDecision(
+                serviceRunning = true,
+                screenInteractive = false,
+                keepAwakeWhileCharging = true,
+                isCharging = false,
+                idleSleepMinutes = 1,
+                lastActiveTrafficAtMs = 1_000L,
+                nowElapsedMs = 999_999L,
+                sleepScheduleEnabled = true,
+                sleepScheduleStartMinutes = 23 * 60,
+                sleepScheduleEndMinutes = 7 * 60,
+                minuteOfDay = 12 * 60,
+            ),
+        )
+
+        // Charging overrides when keepAwakeWhileCharging is true
+        assertEquals(
+            SleepDecision.Awake,
+            computeSleepDecision(
+                serviceRunning = true,
+                screenInteractive = false,
+                keepAwakeWhileCharging = true,
+                isCharging = true,
+                idleSleepMinutes = 1,
+                lastActiveTrafficAtMs = 1_000L,
+                nowElapsedMs = 999_999L,
+                sleepScheduleEnabled = false,
+                sleepScheduleStartMinutes = 23 * 60,
+                sleepScheduleEndMinutes = 7 * 60,
+                minuteOfDay = 12 * 60,
+            ),
+        )
+
+        // Disabled (0 min) -> Awake
+        assertEquals(
+            SleepDecision.Awake,
+            computeSleepDecision(
+                serviceRunning = true,
+                screenInteractive = false,
+                keepAwakeWhileCharging = false,
+                isCharging = false,
+                idleSleepMinutes = 0,
+                lastActiveTrafficAtMs = 1_000L,
+                nowElapsedMs = 999_999L,
+                sleepScheduleEnabled = false,
+                sleepScheduleStartMinutes = 23 * 60,
+                sleepScheduleEndMinutes = 7 * 60,
+                minuteOfDay = 12 * 60,
+            ),
+        )
+    }
+
+    @Test
+    fun sumTrafficBytesAggregatesAcrossPeersAndConns() {
+        val info = NetworkInstanceRunningInfo(
+            running = true,
+            peers = listOf(
+                PeerInfo(
+                    peerId = 1,
+                    conns = listOf(
+                        PeerConnInfo(stats = PeerConnStats(rxBytes = "1200", txBytes = "800")),
+                        PeerConnInfo(stats = PeerConnStats(rxBytes = "500", txBytes = "500")),
+                    ),
+                ),
+            ),
+        )
+        assertEquals(3_000L, EasyTierEngine.sumTrafficBytes(listOf(info)))
+    }
+}

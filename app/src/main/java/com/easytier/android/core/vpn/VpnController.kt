@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.VpnService
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.widget.Toast
 import com.easytier.android.R
@@ -68,6 +69,13 @@ class VpnController(
     /** 服务（引擎 + TUN）开关状态，首页 Hero 卡绑定。 */
     val serviceRunning: StateFlow<Boolean> = _serviceRunning.asStateFlow()
 
+    private val _sleeping = MutableStateFlow(false)
+
+    /** 是否处于无流量空闲休眠状态（核心已暂停，亮屏或走出时段后自动恢复）。 */
+    val isSleeping: StateFlow<Boolean> = _sleeping.asStateFlow()
+
+    private var sleepScheduleJob: Job? = null
+
     private val _serviceErrors = MutableSharedFlow<String>(extraBufferCapacity = 8)
 
     /** 服务或实例启动/运行异常事件流，供 UI 提示而非静默吞错。 */
@@ -99,6 +107,32 @@ class VpnController(
     @Volatile
     private var autoRecoverMode = false
 
+    /** 息屏延迟休眠定时任务与休眠前网络快照。 */
+    private var sleepJob: Job? = null
+    private val sleepingNetworks = ConcurrentHashMap<String, SavedNetwork>()
+
+    private data class ScreenSleepOptions(
+        val idleSleepMinutes: Int = 0,
+        val scheduleEnabled: Boolean = false,
+        val scheduleStartMinutes: Int = 23 * 60,
+        val scheduleEndMinutes: Int = 7 * 60,
+        val keepAwakeWhileCharging: Boolean = true,
+    )
+
+    @Volatile
+    private var sleepOptions = ScreenSleepOptions()
+
+    /** 亮屏、充电与时间状态监听（用于按设置自动暂停/恢复核心以降低待机耗电）。 */
+    private val screenSleepMonitor = ScreenSleepMonitor(context) { interactive, _ ->
+        if (interactive && _sleeping.value) {
+            sleepJob?.cancel()
+            sleepJob = null
+            scope.launch { exitSleep() }
+        } else {
+            evaluateScreenSleepState()
+        }
+    }
+
     /** 串行化启动与 TUN 建立：避免并发读到彼此注册前的旧快照。 */
     private val startMutex = Mutex()
 
@@ -127,9 +161,14 @@ class VpnController(
     /** 是否需要用户授权 VPN（返回非 null 的 Intent 需交给 Activity 发起）。 */
     fun needsPermission(): Intent? = VpnService.prepare(context)
 
-    /** 应用回到前台时：若服务在跑，触发一次轻量 Wi-Fi 局域网组播发现脉冲。 */
+    /** 应用回到前台时：若处于自动休眠则立即恢复；若服务在跑则触发一次轻量 Wi-Fi 局域网组播发现脉冲。 */
     fun onAppForeground() {
-        if (_serviceRunning.value) {
+        if (!_serviceRunning.value) return
+        if (_sleeping.value) {
+            sleepJob?.cancel()
+            sleepJob = null
+            scope.launch { exitSleep() }
+        } else {
             connectivityMonitor.triggerDiscoveryBurst()
         }
     }
@@ -143,6 +182,7 @@ class VpnController(
                 .collect { enabled ->
                     vpnEnabled = enabled
                     startMutex.withLock {
+                        if (_sleeping.value) return@withLock
                         if (!enabled) {
                             establishedTunSpecs.clear()
                             EasyTierVpnService.stopTun(context)
@@ -166,6 +206,32 @@ class VpnController(
                 }
         }
         scope.launch {
+            // 休眠选项变更时立即重新评估（关闭开关、走出定时窗口或插电时若正在休眠则立刻唤醒）
+            settingsRepository.settings
+                .map {
+                    ScreenSleepOptions(
+                        idleSleepMinutes = it.idleSleepMinutes,
+                        scheduleEnabled = it.sleepScheduleEnabled,
+                        scheduleStartMinutes = it.sleepScheduleStartMinutes,
+                        scheduleEndMinutes = it.sleepScheduleEndMinutes,
+                        keepAwakeWhileCharging = it.keepAwakeWhileCharging,
+                    )
+                }
+                .distinctUntilChanged()
+                .collect { opts ->
+                    sleepOptions = opts
+                    evaluateScreenSleepState()
+                }
+        }
+        scope.launch {
+            // 有效业务流量活动变化时，若启用了空闲休眠则重置/重算倒计时
+            engine.lastActiveTrafficAtMs.collect {
+                if (_serviceRunning.value && !_sleeping.value && sleepOptions.idleSleepMinutes > 0) {
+                    evaluateScreenSleepState()
+                }
+            }
+        }
+        scope.launch {
             // 全局 SOCKS5 / DNS 上游在服务运行中修改时防抖同步到运行实例，避免手工重启
             settingsRepository.settings
                 .map { GlobalNetOptions(it.enableSocks5, it.socks5Port, it.dnsServers) }
@@ -173,9 +239,9 @@ class VpnController(
                 .drop(1)
                 .debounce(600L)
                 .collect {
-                    if (!_serviceRunning.value) return@collect
+                    if (!_serviceRunning.value || _sleeping.value) return@collect
                     startMutex.withLock {
-                        if (!_serviceRunning.value || runningNetworks.isEmpty()) return@withLock
+                        if (!_serviceRunning.value || _sleeping.value || runningNetworks.isEmpty()) return@withLock
                         val snapshot = runningNetworks.values.toList()
                         snapshot.forEach { startNetworkLocked(it) }
                     }
@@ -503,8 +569,17 @@ class VpnController(
         if (enabledNetworks.isEmpty()) return null
         notifyBackgroundErrors = notifyBackgroundError
         autoRecoverMode = persistentMode
+        sleepJob?.cancel()
+        sleepJob = null
+        sleepScheduleJob?.cancel()
+        sleepScheduleJob = null
+        _sleeping.value = false
+        sleepingNetworks.clear()
         _serviceRunning.value = true
+        engine.markTrafficActiveNow()
+        screenSleepMonitor.start()
         connectivityMonitor.start()
+        evaluateScreenSleepState()
         return scope.launch {
             runCatching { settingsRepository.setServiceDesiredRunning(true) }
             startMutex.withLock {
@@ -659,6 +734,8 @@ class VpnController(
     fun isTunEstablished(): Boolean =
         _serviceRunning.value && vpnEnabled && establishedTunSpecs.isNotEmpty()
 
+    internal fun currentSleepNotificationTextRes(): Int = R.string.fg_state_sleeping
+
     /** 停止服务（引擎 + TUN 全停）。 */
     fun stopService() {
         stopServiceResourcesLocked(clearDesiredRunning = true)
@@ -713,7 +790,14 @@ class VpnController(
 
     private fun stopServiceResourcesLocked(clearDesiredRunning: Boolean = false) {
         _serviceRunning.value = false
+        _sleeping.value = false
         autoRecoverMode = false
+        sleepJob?.cancel()
+        sleepJob = null
+        sleepScheduleJob?.cancel()
+        sleepScheduleJob = null
+        sleepingNetworks.clear()
+        screenSleepMonitor.stop()
         offlineAlertJob?.cancel()
         offlineAlertJob = null
         offlineWaitJob?.cancel()
@@ -727,6 +811,142 @@ class VpnController(
         connectivityMonitor.stop()
         EasyTierVpnService.stopTun(context)
         EasyTierForegroundService.stop(context)
+    }
+
+    private fun evaluateScreenSleepState() {
+        val opts = sleepOptions
+        val (interactive, charging) = screenSleepMonitor.refresh()
+        val nowElapsed = runCatching { SystemClock.elapsedRealtime() }.getOrDefault(0L)
+        val nowMillis = System.currentTimeMillis()
+
+        scheduleNextBoundaryCheck(opts, nowMillis)
+
+        val decision = computeSleepDecision(
+            serviceRunning = _serviceRunning.value,
+            screenInteractive = interactive,
+            keepAwakeWhileCharging = opts.keepAwakeWhileCharging,
+            isCharging = charging,
+            idleSleepMinutes = opts.idleSleepMinutes,
+            lastActiveTrafficAtMs = engine.lastActiveTrafficAtMs.value,
+            nowElapsedMs = nowElapsed,
+            sleepScheduleEnabled = opts.scheduleEnabled,
+            sleepScheduleStartMinutes = opts.scheduleStartMinutes,
+            sleepScheduleEndMinutes = opts.scheduleEndMinutes,
+            minuteOfDay = currentMinuteOfDay(nowMillis),
+        )
+
+        when (decision) {
+            SleepDecision.SleepNow -> {
+                sleepJob?.cancel()
+                sleepJob = null
+                if (!_sleeping.value) {
+                    scope.launch { enterSleep() }
+                }
+            }
+            is SleepDecision.SleepAfter -> {
+                if (_sleeping.value) return
+                sleepJob?.cancel()
+                Log.d(TAG, "将在 ${decision.delayMs / 1000}s 后进入无流量休眠")
+                sleepJob = scope.launch {
+                    delay(decision.delayMs)
+                    evaluateScreenSleepState()
+                }
+            }
+            SleepDecision.Awake -> {
+                sleepJob?.cancel()
+                sleepJob = null
+                if (_sleeping.value) {
+                    scope.launch { exitSleep() }
+                }
+            }
+        }
+    }
+
+    private fun scheduleNextBoundaryCheck(opts: ScreenSleepOptions, nowMillis: Long) {
+        sleepScheduleJob?.cancel()
+        sleepScheduleJob = null
+        if (!_serviceRunning.value || !opts.scheduleEnabled || opts.idleSleepMinutes <= 0) return
+        val delayMs = millisUntilNextScheduleBoundary(
+            nowMillis = nowMillis,
+            startMinutes = opts.scheduleStartMinutes,
+            endMinutes = opts.scheduleEndMinutes,
+        ) ?: return
+        sleepScheduleJob = scope.launch {
+            delay(delayMs)
+            evaluateScreenSleepState()
+        }
+    }
+
+    private suspend fun enterSleep() {
+        startMutex.withLock {
+            if (!_serviceRunning.value || _sleeping.value) return@withLock
+            val opts = sleepOptions
+            val (interactive, charging) = screenSleepMonitor.refresh()
+            if (opts.idleSleepMinutes <= 0 || interactive) return@withLock
+            if (opts.keepAwakeWhileCharging && charging) return@withLock
+            if (opts.scheduleEnabled &&
+                !isInSleepSchedule(
+                    currentMinuteOfDay(System.currentTimeMillis()),
+                    opts.scheduleStartMinutes,
+                    opts.scheduleEndMinutes,
+                )
+            ) {
+                return@withLock
+            }
+            Log.i(TAG, "进入无流量休眠：暂停核心实例与网络监听，保留轻量前台通知等待唤醒")
+            sleepingNetworks.clear()
+            sleepingNetworks.putAll(runningNetworks)
+            _sleeping.value = true
+            sleepJob = null
+            offlineAlertJob?.cancel()
+            offlineAlertJob = null
+            offlineWaitJob?.cancel()
+            offlineWaitJob = null
+            clearAllInstancesLocked()
+            connectivityMonitor.stop()
+            EasyTierVpnService.stopTun(context)
+            EasyTierForegroundService.start(
+                context,
+                context.getString(currentSleepNotificationTextRes()),
+            )
+            engine.stopAll()
+        }
+    }
+
+    private suspend fun exitSleep() {
+        startMutex.withLock {
+            if (!_serviceRunning.value || !_sleeping.value) return@withLock
+            Log.i(TAG, "退出无流量休眠：恢复网络监听与核心实例")
+            _sleeping.value = false
+            sleepJob?.cancel()
+            sleepJob = null
+            engine.markTrafficActiveNow()
+            val fallback = sleepingNetworks.values.toList()
+            sleepingNetworks.clear()
+            connectivityMonitor.start()
+            val latestEnabled = runCatching {
+                networksRepository.networks.first().filter { it.enabled }
+            }.getOrDefault(fallback).ifEmpty { fallback }
+            if (latestEnabled.isEmpty()) {
+                stopServiceResourcesLocked(clearDesiredRunning = true)
+                return@withLock
+            }
+            if (requiresPhysicalNetwork(latestEnabled) &&
+                !connectivityMonitor.querySnapshot().hasPhysicalNetwork
+            ) {
+                EasyTierForegroundService.start(
+                    context,
+                    if (vpnEnabled) {
+                        context.getString(R.string.vpn_state_starting)
+                    } else {
+                        noTunText(latestEnabled.map { it.config.networkName })
+                    },
+                )
+                scheduleOfflineStartLocked(latestEnabled)
+                return@withLock
+            }
+            startEnabledNetworksLocked(latestEnabled, persistentMode = autoRecoverMode)
+        }
     }
 
     private fun clearAllInstancesLocked() {
@@ -751,6 +971,13 @@ class VpnController(
 
     fun shutdown() {
         _serviceRunning.value = false
+        _sleeping.value = false
+        sleepJob?.cancel()
+        sleepJob = null
+        sleepScheduleJob?.cancel()
+        sleepScheduleJob = null
+        sleepingNetworks.clear()
+        screenSleepMonitor.stop()
         offlineAlertJob?.cancel()
         offlineAlertJob = null
         connectivityMonitor.stop()

@@ -7,6 +7,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.wifi.WifiManager
+import android.os.PowerManager
 import android.util.Log
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
@@ -39,6 +40,8 @@ internal class NetworkConnectivityMonitor(
         appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
     private val wifiManager =
         appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+    private val powerManager =
+        appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
 
     internal data class ConnectivitySnapshot(
         val hasPhysicalNetwork: Boolean,
@@ -176,6 +179,10 @@ internal class NetworkConnectivityMonitor(
     fun triggerDiscoveryBurst() {
         synchronized(lockGuard) {
             if (!monitoring) return
+            if (!isScreenInteractive()) {
+                Log.d(TAG, "屏幕已关闭，跳过 Wi-Fi 组播发现脉冲窗口")
+                return
+            }
             if (!hasActiveWifi() && !isSystemWifiConnected()) return
             acquireMulticastLockLocked()
             multicastBurstJob?.cancel()
@@ -253,6 +260,9 @@ internal class NetworkConnectivityMonitor(
     }
 
     private fun hasActiveWifi(): Boolean = activeNetworks.values.any { it.isWifi }
+
+    private fun isScreenInteractive(): Boolean =
+        runCatching { powerManager?.isInteractive ?: true }.getOrDefault(true)
 
     private fun isSystemWifiConnected(): Boolean = runCatching {
         val cm = connectivityManager ?: return false

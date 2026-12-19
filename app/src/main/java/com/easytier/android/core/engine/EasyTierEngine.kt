@@ -79,6 +79,14 @@ class EasyTierEngine(private val appContext: Context? = null) {
     @Volatile
     private var idleBackoffSteps: Int = 0
 
+    @Volatile
+    private var lastTotalTrafficBytes: Long = -1L
+
+    private val _lastActiveTrafficAtMs = MutableStateFlow(0L)
+
+    /** 最近一次检测到有效业务流量（超过心跳阈值）的 elapsedRealtime 毫秒时间戳。 */
+    val lastActiveTrafficAtMs: StateFlow<Long> = _lastActiveTrafficAtMs.asStateFlow()
+
     /**
      * 更新应用前后台可见性（由 Application ActivityLifecycleCallbacks 驱动）。
      * 切回前台且存在运行实例时，立即唤醒一次无延迟采样。
@@ -88,6 +96,7 @@ class EasyTierEngine(private val appContext: Context? = null) {
         isForeground = foreground
         if (foreground && !prev) {
             idleBackoffSteps = 0
+            markTrafficActiveNow()
             if (runningInstances.isNotEmpty()) {
                 pollWakeSignal.trySend(Unit)
             }
@@ -101,6 +110,14 @@ class EasyTierEngine(private val appContext: Context? = null) {
         markFastBootstrap(NETWORK_HANDOFF_WINDOW_MS)
         pollWakeSignal.trySend(Unit)
     }
+
+    /** 重置空闲流量计时基准（服务启动/唤醒/回到前台时调用）。 */
+    fun markTrafficActiveNow(nowElapsedMs: Long = currentElapsedMs()) {
+        _lastActiveTrafficAtMs.value = nowElapsedMs
+    }
+
+    private fun currentElapsedMs(): Long =
+        runCatching { SystemClock.elapsedRealtime() }.getOrDefault(0L)
 
     /** 启动网络实例。 */
     suspend fun start(network: SavedNetwork, toml: String): Result<Unit> = mutex.withLock {
@@ -123,6 +140,8 @@ class EasyTierEngine(private val appContext: Context? = null) {
                 _states.value = _states.value + (name to InstanceState.Running(NetworkInstanceRunningInfo()))
                 emitEvent("实例 $name 已启动")
                 idleBackoffSteps = 0
+                lastTotalTrafficBytes = -1L
+                markTrafficActiveNow()
                 markFastBootstrap(FAST_BOOTSTRAP_WINDOW_MS)
                 startPolling()
                 pollWakeSignal.trySend(Unit)
@@ -261,6 +280,20 @@ class EasyTierEngine(private val appContext: Context? = null) {
         }
         if (runningInstances.isEmpty()) {
             stopPolling()
+        } else {
+            val totalBytes = sumTrafficBytes(
+                parsed.map.entries
+                    .filter { it.key in runningInstances && it.value.running }
+                    .map { it.value },
+            )
+            val prev = lastTotalTrafficBytes
+            when {
+                prev < 0L || totalBytes < prev -> lastTotalTrafficBytes = totalBytes
+                totalBytes - prev >= IDLE_TRAFFIC_THRESHOLD_BYTES -> {
+                    lastTotalTrafficBytes = totalBytes
+                    markTrafficActiveNow()
+                }
+            }
         }
 
         if (isForeground) {
@@ -305,6 +338,21 @@ class EasyTierEngine(private val appContext: Context? = null) {
         private const val MAX_IDLE_BACKOFF_STEPS = MAX_BG_CONVERGING_STEPS + 2
         private const val MAX_INSTANCES = 16
         private const val MAX_EVENTS = 200
+        internal const val IDLE_TRAFFIC_THRESHOLD_BYTES = 4_096L
+
+        /** 汇总运行实例全部对等连接累计收发字节数（用于空闲休眠判定）。 */
+        internal fun sumTrafficBytes(infos: Collection<NetworkInstanceRunningInfo>): Long {
+            var total = 0L
+            for (info in infos) {
+                for (peer in info.peers) {
+                    for (conn in peer.conns) {
+                        val stats = conn.stats ?: continue
+                        total += stats.rxBytesLong + stats.txBytesLong
+                    }
+                }
+            }
+            return total
+        }
 
         /** 纯函数：计算下一拍轮询间隔（ms）。 */
         internal fun computePollIntervalMs(

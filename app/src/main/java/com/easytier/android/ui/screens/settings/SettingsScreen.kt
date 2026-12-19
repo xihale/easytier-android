@@ -75,6 +75,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.easytier.android.EasyTierApp
 import com.easytier.android.R
 import com.easytier.android.core.vpn.BootCompletedReceiver
+import com.easytier.android.core.vpn.formatMinutesOfDay
 import com.easytier.android.data.store.AppSettings
 import com.easytier.android.data.store.SettingsRepository
 import com.easytier.android.data.update.ApkDownloadState
@@ -127,6 +128,18 @@ class SettingsViewModel : ViewModel() {
             // 同步启用/禁用开机广播接收器组件，否则开关只是存了个数字
             BootCompletedReceiver.setEnabled(context, enabled)
         }
+
+    fun setIdleSleepMinutes(minutes: Int) =
+        launchIO { repo.setIdleSleepMinutes(minutes) }
+
+    fun setSleepScheduleEnabled(enabled: Boolean) =
+        launchIO { repo.setSleepScheduleEnabled(enabled) }
+
+    fun setSleepScheduleWindow(startMinutes: Int, endMinutes: Int) =
+        launchIO { repo.setSleepScheduleWindow(startMinutes, endMinutes) }
+
+    fun setKeepAwakeWhileCharging(enabled: Boolean) =
+        launchIO { repo.setKeepAwakeWhileCharging(enabled) }
 
     fun setSocks5(enabled: Boolean, port: Int) = launchIO { repo.setSocks5(enabled, port) }
 
@@ -218,6 +231,7 @@ private enum class AppSettingId {
     DnsUpstream,
     ClashHelp,
     AutoStart,
+    Sleep,
     Theme,
     CheckUpdate,
     AutoCheckInterval,
@@ -270,6 +284,12 @@ private val APP_SETTINGS_META = listOf(
         listOf("boot", "autostart", "开机", "自启"),
     ),
     AppSettingMeta(
+        AppSettingId.Sleep,
+        AppSettingSection.General,
+        R.string.settings_sleep_entry,
+        listOf("sleep", "idle", "screen", "schedule", "night", "bedtime", "battery", "power", "休眠", "省电", "息屏", "空闲", "定时", "睡觉", "夜间"),
+    ),
+    AppSettingMeta(
         AppSettingId.Theme,
         AppSettingSection.General,
         R.string.settings_theme,
@@ -302,7 +322,11 @@ private val APP_SETTINGS_META = listOf(
 )
 
 @Composable
-fun SettingsScreen(onOpenDns: () -> Unit = {}, onOpenClashHelp: () -> Unit = {}) {
+fun SettingsScreen(
+    onOpenDns: () -> Unit = {},
+    onOpenClashHelp: () -> Unit = {},
+    onOpenSleep: () -> Unit = {},
+) {
     val vm: SettingsViewModel = viewModel()
     val settings by vm.settings.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -412,9 +436,20 @@ fun SettingsScreen(onOpenDns: () -> Unit = {}, onOpenClashHelp: () -> Unit = {})
     }
     val clashSubtitle = stringResource(R.string.settings_clash_help_subtitle)
     val bootSubtitle = stringResource(R.string.settings_start_on_boot_subtitle)
+    val sleepEntrySubtitle = when {
+        s.idleSleepMinutes <= 0 ->
+            stringResource(R.string.settings_sleep_summary_off)
+        s.sleepScheduleEnabled ->
+            stringResource(
+                R.string.settings_sleep_summary_window,
+                formatMinutesOfDay(s.sleepScheduleStartMinutes),
+                formatMinutesOfDay(s.sleepScheduleEndMinutes),
+            )
+        else -> stringResource(R.string.settings_sleep_summary_always)
+    }
 
     val isSearching = searchActive && searchQuery.isNotBlank()
-    val filteredMetas = remember(searchQuery, s, dnsSummary, themeLabel, updateIntervalLabel) {
+    val filteredMetas = remember(searchQuery, s, dnsSummary, themeLabel, updateIntervalLabel, sleepEntrySubtitle) {
         if (!isSearching) {
             APP_SETTINGS_META
         } else {
@@ -428,6 +463,7 @@ fun SettingsScreen(onOpenDns: () -> Unit = {}, onOpenClashHelp: () -> Unit = {})
                     AppSettingId.DnsUpstream -> "$dnsSummary ${s.dnsServers.joinToString(" ")}"
                     AppSettingId.ClashHelp -> clashSubtitle
                     AppSettingId.AutoStart -> bootSubtitle
+                    AppSettingId.Sleep -> sleepEntrySubtitle
                     AppSettingId.Theme -> themeLabel
                     AppSettingId.AutoCheckInterval -> updateIntervalLabel
                     else -> ""
@@ -539,6 +575,13 @@ fun SettingsScreen(onOpenDns: () -> Unit = {}, onOpenClashHelp: () -> Unit = {})
                     checked = s.autoStartOnBoot,
                     onCheckedChange = { vm.setAutoStart(context, it) },
                 )
+                AppSettingId.Sleep -> SettingRow(
+                    title = stringResource(R.string.settings_sleep_entry),
+                    subtitle = sleepEntrySubtitle,
+                    icon = AppIcons.DarkMode,
+                    onClick = onOpenSleep,
+                    trailing = { Chevron() },
+                )
                 AppSettingId.Theme -> ChoiceRow(
                     title = stringResource(R.string.settings_theme),
                     value = themeLabel,
@@ -624,7 +667,7 @@ fun SettingsScreen(onOpenDns: () -> Unit = {}, onOpenClashHelp: () -> Unit = {})
                             modifier = Modifier.padding(horizontal = 4.dp),
                         )
                         AppCard {
-                            Column(Modifier.padding(vertical = 4.dp)) {
+                            Column {
                                 items.forEachIndexed { index, meta ->
                                     if (index > 0) CardDivider()
                                     RenderSettingRow(meta.id)
@@ -638,7 +681,7 @@ fun SettingsScreen(onOpenDns: () -> Unit = {}, onOpenClashHelp: () -> Unit = {})
                         modifier = Modifier.padding(horizontal = 4.dp),
                     )
                     AppCard {
-                        Column(Modifier.padding(vertical = 4.dp)) {
+                        Column {
                             RenderSettingRow(AppSettingId.VpnMode)
                             CardDivider()
                             RenderSettingRow(AppSettingId.Socks5Toggle)
@@ -664,8 +707,10 @@ fun SettingsScreen(onOpenDns: () -> Unit = {}, onOpenClashHelp: () -> Unit = {})
                         modifier = Modifier.padding(horizontal = 4.dp),
                     )
                     AppCard {
-                        Column(Modifier.padding(vertical = 4.dp)) {
+                        Column {
                             RenderSettingRow(AppSettingId.AutoStart)
+                            CardDivider()
+                            RenderSettingRow(AppSettingId.Sleep)
                             CardDivider()
                             RenderSettingRow(AppSettingId.Theme)
                         }
@@ -679,7 +724,7 @@ fun SettingsScreen(onOpenDns: () -> Unit = {}, onOpenClashHelp: () -> Unit = {})
                         Column {
                             AboutHeader(s.themeMode)
                             CardDivider()
-                            Column(Modifier.padding(vertical = 4.dp)) {
+                            Column {
                                 AnimatedVisibility(
                                     visible = s.pendingUpdateVersion.isNotEmpty(),
                                     enter = expandVertically(tween(220, easing = FastOutSlowInEasing)) + fadeIn(tween(180)),

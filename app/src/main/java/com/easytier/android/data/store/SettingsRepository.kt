@@ -30,6 +30,12 @@ data class AppSettings(
     val enableVpn: Boolean = true,
     val autoStartOnBoot: Boolean = false,
     val serviceDesiredRunning: Boolean = false,
+    // 空闲休眠：0 = 关闭；>0 表示无有效流量超过 N 分钟后自动暂停核心（可限定生效时段）
+    val idleSleepMinutes: Int = 0,
+    val sleepScheduleEnabled: Boolean = false,
+    val sleepScheduleStartMinutes: Int = 23 * 60, // 23:00
+    val sleepScheduleEndMinutes: Int = 7 * 60, // 07:00
+    val keepAwakeWhileCharging: Boolean = true,
     val enableSocks5: Boolean = false,
     val socks5Port: Int = 1080,
     // Magic DNS 转发普通域名查询的上游服务器，支持 udp:// tcp:// tls://(DoT) https://(DoH)。
@@ -64,6 +70,11 @@ class SettingsRepository(
         val ENABLE_VPN = booleanPreferencesKey("enable_vpn")
         val AUTO_START = booleanPreferencesKey("auto_start_on_boot")
         val SERVICE_DESIRED_RUNNING = booleanPreferencesKey("service_desired_running")
+        val IDLE_SLEEP_MIN = intPreferencesKey("idle_sleep_minutes")
+        val SLEEP_SCHEDULE_ENABLED = booleanPreferencesKey("sleep_schedule_enabled")
+        val SLEEP_SCHEDULE_START_MIN = intPreferencesKey("sleep_schedule_start_minutes")
+        val SLEEP_SCHEDULE_END_MIN = intPreferencesKey("sleep_schedule_end_minutes")
+        val KEEP_AWAKE_CHARGING = booleanPreferencesKey("keep_awake_while_charging")
         val SOCKS5_ENABLED = booleanPreferencesKey("enable_socks5")
         val SOCKS5_PORT = intPreferencesKey("socks5_port")
         // 换行分隔保序（DNS 按顺序做故障转移）
@@ -88,6 +99,11 @@ class SettingsRepository(
                 enableVpn = p[Keys.ENABLE_VPN] ?: true,
                 autoStartOnBoot = p[Keys.AUTO_START] ?: false,
                 serviceDesiredRunning = p[Keys.SERVICE_DESIRED_RUNNING] ?: false,
+                idleSleepMinutes = (p[Keys.IDLE_SLEEP_MIN] ?: 0).coerceIn(0..240),
+                sleepScheduleEnabled = p[Keys.SLEEP_SCHEDULE_ENABLED] ?: false,
+                sleepScheduleStartMinutes = (p[Keys.SLEEP_SCHEDULE_START_MIN] ?: (23 * 60)).coerceIn(0 until 1440),
+                sleepScheduleEndMinutes = (p[Keys.SLEEP_SCHEDULE_END_MIN] ?: (7 * 60)).coerceIn(0 until 1440),
+                keepAwakeWhileCharging = p[Keys.KEEP_AWAKE_CHARGING] ?: true,
                 enableSocks5 = p[Keys.SOCKS5_ENABLED] ?: false,
                 socks5Port = p[Keys.SOCKS5_PORT] ?: 1080,
                 // 键缺失 = 用默认双 DoT 上游；键存在但为空串 = 用户显式清空，用核心内置回退
@@ -137,6 +153,21 @@ class SettingsRepository(
 
     suspend fun setServiceDesiredRunning(running: Boolean) =
         context.settingsDataStore.edit { it[Keys.SERVICE_DESIRED_RUNNING] = running }
+
+    suspend fun setIdleSleepMinutes(minutes: Int) =
+        context.settingsDataStore.edit { it[Keys.IDLE_SLEEP_MIN] = minutes.coerceIn(0..240) }
+
+    suspend fun setSleepScheduleEnabled(enabled: Boolean) =
+        context.settingsDataStore.edit { it[Keys.SLEEP_SCHEDULE_ENABLED] = enabled }
+
+    suspend fun setSleepScheduleWindow(startMinutes: Int, endMinutes: Int) =
+        context.settingsDataStore.edit {
+            it[Keys.SLEEP_SCHEDULE_START_MIN] = startMinutes.coerceIn(0 until 1440)
+            it[Keys.SLEEP_SCHEDULE_END_MIN] = endMinutes.coerceIn(0 until 1440)
+        }
+
+    suspend fun setKeepAwakeWhileCharging(enabled: Boolean) =
+        context.settingsDataStore.edit { it[Keys.KEEP_AWAKE_CHARGING] = enabled }
 
     suspend fun setSocks5(enabled: Boolean, port: Int) =
         context.settingsDataStore.edit {
