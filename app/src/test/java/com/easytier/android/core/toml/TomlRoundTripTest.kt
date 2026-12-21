@@ -165,11 +165,16 @@ class TomlRoundTripTest {
     }
 
     @Test
-    fun `null flags stay absent (core defaults apply)`() {
+    fun `null flags stay absent except android default lazy_p2p`() {
         val toml = TomlGenerator.generate(NetworkConfig(networkName = "n", enableMagicDns = false))
         assertFalse(toml.contains("latency_first"))
         assertFalse(toml.contains("no_tun"))
-        assertFalse(toml.contains("[flags]"))
+        assertTrue(toml.contains("lazy_p2p = true"))
+
+        val disabled = TomlGenerator.generate(
+            NetworkConfig(networkName = "n", enableMagicDns = false, lazyP2p = false),
+        )
+        assertTrue(disabled.contains("lazy_p2p = false"))
     }
 
     @Test

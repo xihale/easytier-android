@@ -82,6 +82,9 @@ class EasyTierEngine(private val appContext: Context? = null) {
     @Volatile
     private var lastTotalTrafficBytes: Long = -1L
 
+    @Volatile
+    private var lastTrafficSampleAtMs: Long = 0L
+
     private val _lastActiveTrafficAtMs = MutableStateFlow(0L)
 
     /** 最近一次检测到有效业务流量（超过心跳阈值）的 elapsedRealtime 毫秒时间戳。 */
@@ -141,6 +144,7 @@ class EasyTierEngine(private val appContext: Context? = null) {
                 emitEvent("实例 $name 已启动")
                 idleBackoffSteps = 0
                 lastTotalTrafficBytes = -1L
+                lastTrafficSampleAtMs = 0L
                 markTrafficActiveNow()
                 markFastBootstrap(FAST_BOOTSTRAP_WINDOW_MS)
                 startPolling()
@@ -281,17 +285,28 @@ class EasyTierEngine(private val appContext: Context? = null) {
         if (runningInstances.isEmpty()) {
             stopPolling()
         } else {
-            val totalBytes = sumTrafficBytes(
-                parsed.map.entries
-                    .filter { it.key in runningInstances && it.value.running }
-                    .map { it.value },
-            )
+            val runningInfos = parsed.map.entries
+                .filter { it.key in runningInstances && it.value.running }
+                .map { it.value }
+            val totalBytes = sumTrafficBytes(runningInfos)
+            val peerCount = countActivePeers(runningInfos)
+            val nowElapsed = currentElapsedMs()
             val prev = lastTotalTrafficBytes
+            val prevAt = lastTrafficSampleAtMs
             when {
-                prev < 0L || totalBytes < prev -> lastTotalTrafficBytes = totalBytes
-                totalBytes - prev >= IDLE_TRAFFIC_THRESHOLD_BYTES -> {
+                prev < 0L || prevAt <= 0L || totalBytes < prev || nowElapsed < prevAt -> {
                     lastTotalTrafficBytes = totalBytes
-                    markTrafficActiveNow()
+                    lastTrafficSampleAtMs = nowElapsed
+                }
+                nowElapsed - prevAt >= MIN_TRAFFIC_SAMPLE_WINDOW_MS -> {
+                    val deltaBytes = totalBytes - prev
+                    val deltaMs = nowElapsed - prevAt
+                    // 每次采样都滚动基线，避免极小保活包跨多个周期累加后误触发唤醒。
+                    lastTotalTrafficBytes = totalBytes
+                    lastTrafficSampleAtMs = nowElapsed
+                    if (isActiveTrafficBurst(deltaBytes, deltaMs, peerCount)) {
+                        markTrafficActiveNow(nowElapsed)
+                    }
                 }
             }
         }
@@ -338,7 +353,10 @@ class EasyTierEngine(private val appContext: Context? = null) {
         private const val MAX_IDLE_BACKOFF_STEPS = MAX_BG_CONVERGING_STEPS + 2
         private const val MAX_INSTANCES = 16
         private const val MAX_EVENTS = 200
-        internal const val IDLE_TRAFFIC_THRESHOLD_BYTES = 4_096L
+        internal const val MIN_TRAFFIC_SAMPLE_WINDOW_MS = 1_000L
+        internal const val MIN_ACTIVE_BURST_BYTES = 2_048L
+        internal const val IDLE_BASE_NOISE_BYTES_PER_SEC = 1_024L
+        internal const val IDLE_NOISE_BYTES_PER_PEER_SEC = 256L
 
         /** 汇总运行实例全部对等连接累计收发字节数（用于空闲休眠判定）。 */
         internal fun sumTrafficBytes(infos: Collection<NetworkInstanceRunningInfo>): Long {
@@ -352,6 +370,33 @@ class EasyTierEngine(private val appContext: Context? = null) {
                 }
             }
             return total
+        }
+
+        /** 统计运行实例当前存在连接的对等节点数量（用于按规模放宽协议保活底噪预算）。 */
+        internal fun countActivePeers(infos: Collection<NetworkInstanceRunningInfo>): Int {
+            var count = 0
+            for (info in infos) {
+                count += info.peers.count { it.conns.isNotEmpty() }
+            }
+            return count
+        }
+
+        /**
+         * 判断一个采样窗口内的总流量增量是否属于有效业务流量。
+         *
+         * 相比固定 4KB 绝对值阈值，按采样时长与节点数线性放宽底噪预算，
+         * 避免多节点 mesh 的 ping / OSPF 路由同步 / 重连握手底噪永久阻止息屏休眠。
+         */
+        internal fun isActiveTrafficBurst(
+            deltaBytes: Long,
+            deltaMs: Long,
+            peerCount: Int,
+        ): Boolean {
+            if (deltaBytes < MIN_ACTIVE_BURST_BYTES || deltaMs <= 0L) return false
+            val budgetBytesPerSec = IDLE_BASE_NOISE_BYTES_PER_SEC +
+                peerCount.coerceAtLeast(0) * IDLE_NOISE_BYTES_PER_PEER_SEC
+            val thresholdBytes = (budgetBytesPerSec * deltaMs) / 1_000L
+            return deltaBytes >= maxOf(MIN_ACTIVE_BURST_BYTES, thresholdBytes)
         }
 
         /** 纯函数：计算下一拍轮询间隔（ms）。 */

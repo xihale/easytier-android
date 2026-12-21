@@ -184,5 +184,45 @@ class ScreenSleepPolicyTest {
             ),
         )
         assertEquals(3_000L, EasyTierEngine.sumTrafficBytes(listOf(info)))
+        assertEquals(1, EasyTierEngine.countActivePeers(listOf(info)))
+    }
+
+    @Test
+    fun isActiveTrafficBurstFiltersControlPlaneNoiseAndDetectsRealTraffic() {
+        // 12-peer mesh producing ~2.8 KB/s control-plane noise over a 60s background poll -> ignored
+        assertFalse(
+            EasyTierEngine.isActiveTrafficBurst(
+                deltaBytes = 2_800L * 60L,
+                deltaMs = 60_000L,
+                peerCount = 12,
+            ),
+        )
+
+        // 12-peer mesh with real data burst (~6 KB/s over 60s) -> active
+        assertTrue(
+            EasyTierEngine.isActiveTrafficBurst(
+                deltaBytes = 6_000L * 60L,
+                deltaMs = 60_000L,
+                peerCount = 12,
+            ),
+        )
+
+        // 1-peer mesh with tiny keepalive (< 2 KB minimum) -> ignored
+        assertFalse(
+            EasyTierEngine.isActiveTrafficBurst(
+                deltaBytes = 1_500L,
+                deltaMs = 2_000L,
+                peerCount = 1,
+            ),
+        )
+
+        // 1-peer mesh with real burst (10 KB over 2s) -> active
+        assertTrue(
+            EasyTierEngine.isActiveTrafficBurst(
+                deltaBytes = 10_000L,
+                deltaMs = 2_000L,
+                peerCount = 1,
+            ),
+        )
     }
 }

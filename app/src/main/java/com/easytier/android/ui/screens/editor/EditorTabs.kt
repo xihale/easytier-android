@@ -749,7 +749,7 @@ private fun LazyP2pSwitch(config: NetworkConfig, update: ((NetworkConfig) -> Net
     SwitchRow(
         title = stringResource(R.string.flag_lazy_p2p),
         subtitle = stringResource(R.string.flag_lazy_p2p_subtitle),
-        checked = config.lazyP2p ?: false,
+        checked = config.lazyP2p ?: true,
     ) { v -> update { it.copy(lazyP2p = v) } }
 
 @Composable

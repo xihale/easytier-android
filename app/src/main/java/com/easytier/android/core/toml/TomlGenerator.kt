@@ -166,7 +166,9 @@ object TomlGenerator {
         config.disableSymHolePunching?.let { flags["disable_sym_hole_punching"] = it }
         config.mtu?.let { flags["mtu"] = it }
         config.p2pOnly?.let { flags["p2p_only"] = it }
-        config.lazyP2p?.let { flags["lazy_p2p"] = it }
+        // Android 端默认开启 lazy_p2p（核心默认为 false）：仅在有业务流量时才触发 P2P 打洞，
+        // 避免多节点或内网不可达节点在蜂窝网络下持续高频探测耗电；显式设为 false 时仍尊重用户配置。
+        flags["lazy_p2p"] = config.lazyP2p ?: true
         config.needP2p?.let { flags["need_p2p"] = it }
         config.disableUpnp?.let { flags["disable_upnp"] = it }
         config.disableRelayData?.let { flags["disable_relay_data"] = it }
@@ -246,7 +248,10 @@ object TomlGenerator {
         config.disableSymHolePunching?.let { put("disable_sym_hole_punching", DEFAULT_FLAGS["disable_sym_hole_punching"]!! to it) }
         config.mtu?.let { put("mtu", DEFAULT_FLAGS["mtu"]!! to it) }
         config.p2pOnly?.let { put("p2p_only", DEFAULT_FLAGS["p2p_only"]!! to it) }
-        config.lazyP2p?.let { put("lazy_p2p", DEFAULT_FLAGS["lazy_p2p"]!! to it) }
+        val effectiveLazyP2p = config.lazyP2p ?: true
+        if (effectiveLazyP2p != DEFAULT_FLAGS["lazy_p2p"]) {
+            put("lazy_p2p", DEFAULT_FLAGS["lazy_p2p"]!! to effectiveLazyP2p)
+        }
         config.needP2p?.let { put("need_p2p", DEFAULT_FLAGS["need_p2p"]!! to it) }
         config.disableUpnp?.let { put("disable_upnp", DEFAULT_FLAGS["disable_upnp"]!! to it) }
         config.disableRelayData?.let { put("disable_relay_data", DEFAULT_FLAGS["disable_relay_data"]!! to it) }

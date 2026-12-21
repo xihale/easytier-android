@@ -445,7 +445,7 @@ private fun currentValueSearchText(id: EditorSettingId, config: NetworkConfig): 
 fun countModifiedP2pFlags(config: NetworkConfig): Int = listOf(
     config.disableP2p == true,
     config.p2pOnly == true,
-    config.lazyP2p == true,
+    config.lazyP2p == false,
     config.needP2p == true,
     config.disableUdpHolePunching == true,
     config.disableTcpHolePunching == true,
