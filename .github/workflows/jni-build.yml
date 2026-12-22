@@ -112,16 +112,62 @@ jobs:
         id: upstream
         run: echo "sha=$(cd easytier-upstream && git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
 
+      - name: Generate jni-lock.json snippet and release notes
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          UPSTREAM_SHA: ${{ steps.upstream.outputs.sha }}
+          VERSION_LABEL: ${{ inputs.version || '自动生成' }}
+        run: |
+          set -euo pipefail
+          ARM64_SHA256="$(awk '{print $1}' "$RUNNER_TEMP/jni/libeasytier_android_jni-arm64-v8a.so.sha256")"
+          jq -n \
+            --arg repo "$GITHUB_REPOSITORY" \
+            --arg tag "$TAG" \
+            --arg sha256 "$ARM64_SHA256" \
+            '{
+              repo: $repo,
+              tag: $tag,
+              assets: {
+                "arm64-v8a": {
+                  name: "libeasytier_android_jni-arm64-v8a.so",
+                  sha256: $sha256
+                }
+              }
+            }' > "$RUNNER_TEMP/jni/jni-lock.json"
+
+          echo "=== Updated .github/actions/fetch-jni/jni-lock.json ==="
+          cat "$RUNNER_TEMP/jni/jni-lock.json"
+          echo "======================================================="
+
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            {
+              echo "### Updated \`.github/actions/fetch-jni/jni-lock.json\`"
+              echo ""
+              echo '```json'
+              cat "$RUNNER_TEMP/jni/jni-lock.json"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+          {
+            echo "EasyTier 核心 JNI 预编译产物（arm64-v8a）。"
+            echo "版本标注：${VERSION_LABEL}"
+            echo "上游 commit：${UPSTREAM_SHA}"
+            echo "本仓库 patches/*.patch 已在构建时应用（LGPL 修改源码见对应文件）"
+            echo ""
+            echo "### \`.github/actions/fetch-jni/jni-lock.json\`"
+            echo ""
+            echo '```json'
+            cat "$RUNNER_TEMP/jni/jni-lock.json"
+            echo '```'
+          } > "$RUNNER_TEMP/jni/release-notes.md"
+
       - name: Upload to jni-* Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.tag.outputs.tag }}
           name: JNI ${{ steps.tag.outputs.tag }}
-          body: |
-            EasyTier 核心 JNI 预编译产物（arm64-v8a）。
-            版本标注：${{ inputs.version || '自动生成' }}
-            上游 commit：${{ steps.upstream.outputs.sha }}
-            本仓库 patches/*.patch 已在构建时应用（LGPL 修改源码见对应文件）
+          body_path: ${{ runner.temp }}/jni/release-notes.md
           files: |
             ${{ runner.temp }}/jni/libeasytier_android_jni-arm64-v8a.so
             ${{ runner.temp }}/jni/libeasytier_android_jni-arm64-v8a.so.sha256
