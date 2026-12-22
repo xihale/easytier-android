@@ -304,6 +304,58 @@ class ClashRouteGeneratorTest {
         assertEquals("", ClashRouteGenerator.buildDirectRules(listOf(spoofCfg)))
     }
 
+    @Test
+    fun `single-pass collectCidrs preserves exact deduplication host-bit masking and unsigned sort order`() {
+        val running = listOf(
+            NetworkInstanceRunningInfo(
+                myNodeInfo = MyNodeInfo(virtualIpv4 = inet(ip("192.168.10.42"), 24)),
+                routes = listOf(
+                    Route(
+                        ipv4Addr = inet(ip("192.168.10.99"), 24),
+                        proxyCidrs = listOf(
+                            "224.0.0.5/24",
+                            "10.0.0.1/32",
+                            "10.0.0.254/24",
+                            "10.0.0.12/16 -> 172.16.0.0/16",
+                            "invalid/cidr",
+                        ),
+                    ),
+                    Route(
+                        ipv4Addr = inet(ip("10.0.0.77"), 24),
+                        proxyCidrs = listOf("1.2.3.4/0"),
+                    ),
+                ),
+            ),
+        )
+        val saved = listOf(
+            NetworkConfig(
+                networkName = "net1",
+                dhcp = false,
+                virtualIpv4 = "192.168.10.1",
+                networkLength = 24,
+                proxyCidrs = listOf(
+                    "224.0.0.1/24",
+                    "10.0.0.1/32",
+                    "172.16.0.9/16",
+                    "255.255.255.255/32",
+                    "10.0.0.5/8",
+                ),
+            ),
+        )
+        assertEquals(
+            listOf(
+                "10.0.0.0/8",
+                "10.0.0.0/24",
+                "10.0.0.1/32",
+                "172.16.0.0/16",
+                "192.168.10.0/24",
+                "224.0.0.0/24",
+                "255.255.255.255/32",
+            ),
+            ClashRouteGenerator.collectCidrs(running, saved),
+        )
+    }
+
     private fun ip(dotted: String): Long {
         val parts = dotted.split('.').map { it.toLong() }
         return (parts[0] shl 24) or (parts[1] shl 16) or (parts[2] shl 8) or parts[3]

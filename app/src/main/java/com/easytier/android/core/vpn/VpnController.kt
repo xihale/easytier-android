@@ -298,8 +298,8 @@ class VpnController(
         }
         scope.launch {
             // 同步实例运行错误/退出状态 + 已连上节点时提前撤除超时看门狗 + 建立/热更新 TUN。
-            // 先走无锁快路径，避免每 2s 流量计数刷新时无意义争抢 startMutex。
-            engine.states.collect { states ->
+            // 仅订阅拓扑/生命周期流，并先走无锁快路径，避免流量计数刷新无意义唤醒或争抢 startMutex。
+            engine.topologyStates.collect { states ->
                 if (!_serviceRunning.value) return@collect
 
                 var hasFailedRunning = false
@@ -358,24 +358,51 @@ class VpnController(
         }
     }
 
-    private class TunPlanInputSnapshot(
+    internal class TunPlanInputSnapshot(
         val config: NetworkConfig,
         val virtualIpv4: Ipv4Inet?,
         val routes: List<Route>,
         val planned: TunSpec?,
     ) {
+        private data class RoutePlanKey(
+            val ipv4Addr: Ipv4Inet?,
+            val proxyCidrs: List<String>,
+            val hostname: String,
+        )
+
         fun matches(config: NetworkConfig, info: NetworkInstanceRunningInfo): Boolean {
             if (this.config != config) return false
             if (this.virtualIpv4 != info.myNodeInfo?.virtualIpv4) return false
             if (config.enableManualRoutes == true && !config.routes.isNullOrEmpty()) return true
             val nextRoutes = info.routes
             if (this.routes.size != nextRoutes.size) return false
+            var mismatchIndex = -1
             for (i in nextRoutes.indices) {
                 val a = this.routes[i]
                 val b = nextRoutes[i]
-                if (a.ipv4Addr != b.ipv4Addr || a.proxyCidrs != b.proxyCidrs || a.hostname != b.hostname) return false
+                if (a.ipv4Addr != b.ipv4Addr || a.proxyCidrs != b.proxyCidrs || a.hostname != b.hostname) {
+                    mismatchIndex = i
+                    break
+                }
             }
-            return true
+            if (mismatchIndex == -1) return true
+            if (this.routes.size <= 1) return false
+
+            // 与 EasyTierEngine.hasSameRouteTopology 对齐：多路由顺序漂移时回退无序多重集比对，常规有序零分配。
+            val remaining = this.routes.size - mismatchIndex
+            val counts = HashMap<RoutePlanKey, Int>(remaining * 2)
+            for (i in mismatchIndex until this.routes.size) {
+                val r = this.routes[i]
+                val key = RoutePlanKey(r.ipv4Addr, r.proxyCidrs, r.hostname)
+                counts[key] = (counts[key] ?: 0) + 1
+            }
+            for (i in mismatchIndex until nextRoutes.size) {
+                val r = nextRoutes[i]
+                val key = RoutePlanKey(r.ipv4Addr, r.proxyCidrs, r.hostname)
+                val count = counts[key] ?: return false
+                if (count == 1) counts.remove(key) else counts[key] = count - 1
+            }
+            return counts.isEmpty()
         }
     }
 

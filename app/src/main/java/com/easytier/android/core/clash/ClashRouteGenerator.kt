@@ -2,6 +2,7 @@ package com.easytier.android.core.clash
 
 import com.easytier.android.core.toml.TomlGenerator
 import com.easytier.android.core.vpn.TunRoutePlanner
+import com.easytier.android.data.model.Ipv4Inet
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.NetworkInstanceRunningInfo
 import com.easytier.android.data.model.NetworkingMethod
@@ -17,6 +18,18 @@ object ClashRouteGenerator {
     /** 片段中 SOCKS5 代理的名称。 */
     const val PROXY_NAME = "EasyTier"
 
+    private data class ParsedCidr(
+        val networkAddr: Long,
+        val prefixLen: Int,
+    ) : Comparable<ParsedCidr> {
+        override fun compareTo(other: ParsedCidr): Int {
+            val addrCmp = networkAddr.compareTo(other.networkAddr)
+            return if (addrCmp != 0) addrCmp else prefixLen.compareTo(other.prefixLen)
+        }
+
+        fun format(): String = "${toDotted(networkAddr)}/$prefixLen"
+    }
+
     /**
      * 从运行实例与已保存配置收集虚拟网段：
      * - 运行实例：本机与全部路由的虚拟 IP，以及路由携带的代理网段
@@ -27,23 +40,21 @@ object ClashRouteGenerator {
         running: Collection<NetworkInstanceRunningInfo>,
         saved: List<NetworkConfig>,
     ): List<String> {
-        val raw = mutableListOf<String>()
+        val unique = HashSet<ParsedCidr>()
         running.forEach { info ->
-            info.myNodeInfo?.virtualIpv4?.toCidrString()?.let { raw.add(it) }
+            normalizeInet(info.myNodeInfo?.virtualIpv4)?.let(unique::add)
             info.routes.forEach { route ->
-                route.ipv4Addr?.toCidrString()?.let { peerCidr ->
-                    val normalizedPeer = normalizeCidr(peerCidr)
-                    if (normalizedPeer != null &&
-                        TunRoutePlanner.isSafePeerProxyCidr(normalizedPeer, allowDefaultRoute = false)
-                    ) {
-                        raw.add(normalizedPeer)
+                normalizeInet(route.ipv4Addr)?.let { peer ->
+                    if (TunRoutePlanner.isSafePeerProxyCidr(peer.format(), allowDefaultRoute = false)) {
+                        unique.add(peer)
                     }
                 }
                 route.proxyCidrs.forEach { proxy ->
                     val target = TunRoutePlanner.extractTargetCidr(proxy)
-                    val normalized = normalizeCidr(target) ?: return@forEach
-                    if (TunRoutePlanner.isSafePeerProxyCidr(normalized, allowDefaultRoute = false)) {
-                        raw.add(normalized)
+                    parseNormalizedCidr(target)?.let { cidr ->
+                        if (TunRoutePlanner.isSafePeerProxyCidr(cidr.format(), allowDefaultRoute = false)) {
+                            unique.add(cidr)
+                        }
                     }
                 }
             }
@@ -51,21 +62,11 @@ object ClashRouteGenerator {
         saved.forEach { config ->
             if (!config.dhcp) {
                 config.virtualIpv4?.takeIf { it.isNotBlank() }
-                    ?.let { raw.add("$it/${config.networkLength}") }
+                    ?.let { parseNormalizedCidr("$it/${config.networkLength}")?.let(unique::add) }
             }
-            raw.addAll(config.proxyCidrs)
+            config.proxyCidrs.forEach { parseNormalizedCidr(it)?.let(unique::add) }
         }
-        return raw.mapNotNull(::normalizeCidr)
-            .distinct()
-            .map { cidr ->
-                Triple(
-                    cidr,
-                    parseIpv4(cidr.substringBefore('/')) ?: Long.MAX_VALUE,
-                    cidr.substringAfter('/').toIntOrNull() ?: 0,
-                )
-            }
-            .sortedWith(compareBy({ it.second }, { it.third }))
-            .map { it.first }
+        return unique.sorted().map { it.format() }
     }
 
     /**
@@ -83,14 +84,24 @@ object ClashRouteGenerator {
      * 归一化 CIDR：主机位归零（"10.147.0.3/24" → "10.147.0.0/24"），
      * 容忍 "cidr->mapped" 映射写法（取箭头前网段）；非法输入返回 null。
      */
-    fun normalizeCidr(raw: String): String? {
+    fun normalizeCidr(raw: String): String? = parseNormalizedCidr(raw)?.format()
+
+    private fun parseNormalizedCidr(raw: String): ParsedCidr? {
         val cidr = raw.trim().substringBefore("->").trim()
         val slash = cidr.indexOf('/')
         if (slash <= 0) return null
         val addr = parseIpv4(cidr.take(slash)) ?: return null
         val len = cidr.substring(slash + 1).trim().toIntOrNull()?.takeIf { it in 0..32 } ?: return null
         val mask = (0xFFFFFFFFL shl (32 - len)) and 0xFFFFFFFFL
-        return "${toDotted(addr and mask)}/$len"
+        return ParsedCidr(addr and mask, len)
+    }
+
+    private fun normalizeInet(inet: Ipv4Inet?): ParsedCidr? {
+        val rawAddr = inet?.address?.addr ?: return null
+        val len = inet.networkLength.toInt().takeIf { inet.networkLength in 0L..32L } ?: return null
+        val addr = rawAddr and 0xFFFFFFFFL
+        val mask = (0xFFFFFFFFL shl (32 - len)) and 0xFFFFFFFFL
+        return ParsedCidr(addr and mask, len)
     }
 
     /**

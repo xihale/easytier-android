@@ -145,8 +145,10 @@ class ApkUpdater internal constructor(
             var jobRef: Job? = null
             newJob = scope.launch(ioDispatcher, start = CoroutineStart.LAZY) {
                 try {
-                    cachedApkOnDisk(version, expectedSize, expectedSha256)?.let { file ->
-                        cachedApkRef = CachedApk(version, file.length(), expectedSha256, file)
+                    val file = cachedApkOnDisk(version, expectedSize, expectedSha256)
+                    ensureActive()
+                    file?.let {
+                        cachedApkRef = CachedApk(version, it.length(), expectedSha256, it)
                     }
                 } finally {
                     synchronized(probeLock) {
