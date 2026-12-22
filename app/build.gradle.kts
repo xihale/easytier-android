@@ -21,7 +21,7 @@ fun runGit(vararg args: String): String? = runCatching {
 
 val appVersion: Pair<String, Int> = run {
     val describe = runGit("describe", "--tags", "--long", "--dirty", "--always")
-    val match = Regex("""^v?(\d+)\.(\d+)\.(\d+)(?:-(\d+)-g[0-9a-f]+)?(-dirty)?$""")
+    val match = Regex("""^v?(\d+)\.(\d+)\.(\d+)(?:-(?:alpha|beta|rc)(?:\.\d+)?)?(?:-(\d+)-g[0-9a-f]+)?(-dirty)?$""")
         .find(describe.orEmpty())
     if (match == null) {
         logger.warn("无法从 git describe 解析版本号（describe=$describe），回退 0.0.0")
