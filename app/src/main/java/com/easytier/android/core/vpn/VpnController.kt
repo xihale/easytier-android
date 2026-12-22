@@ -12,9 +12,11 @@ import com.easytier.android.R
 import com.easytier.android.core.engine.EasyTierEngine
 import com.easytier.android.core.engine.InstanceState
 import com.easytier.android.core.toml.TomlGenerator
+import com.easytier.android.data.model.Ipv4Inet
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.NetworkInstanceRunningInfo
 import com.easytier.android.data.model.NetworkingMethod
+import com.easytier.android.data.model.Route
 import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.data.model.isLocalAddress
 import com.easytier.android.data.store.NetworksRepository
@@ -75,6 +77,8 @@ class VpnController(
     val isSleeping: StateFlow<Boolean> = _sleeping.asStateFlow()
 
     private var sleepScheduleJob: Job? = null
+    private var sleepScheduleKey: Pair<Int, Int>? = null
+    private var sleepScheduleDeadlineMs: Long = 0L
 
     private val _serviceErrors = MutableSharedFlow<String>(extraBufferCapacity = 8)
 
@@ -94,6 +98,9 @@ class VpnController(
 
     /** 已下发给系统 VPN 的 TUN 规格快照：用于无锁幂等比对，仅在 IP/路由/MTU 变化时热更新。 */
     private val establishedTunSpecs = ConcurrentHashMap<String, TunSpec>()
+
+    /** 上次规划 TUN 的拓扑输入快照：避免 2s 流量计数刷新时反复执行 [TunRoutePlanner.plan]。 */
+    private val lastTunPlanInputs = ConcurrentHashMap<String, TunPlanInputSnapshot>()
 
     /** 首轮连接超时看门狗：避免断网或服务器不可达时长期假阳性停留在「运行中」。 */
     private val connectWatchdogJobs = ConcurrentHashMap<String, Job>()
@@ -230,9 +237,13 @@ class VpnController(
                 }
         }
         scope.launch {
-            // 有效业务流量活动变化时，若启用了空闲休眠则重置/重算倒计时
+            // 有效业务流量活动变化时，若启用了空闲休眠且当前息屏则重置/重算倒计时；亮屏时跳过避免无效 IPC
             engine.lastActiveTrafficAtMs.collect {
-                if (_serviceRunning.value && !_sleeping.value && sleepOptions.idleSleepMinutes > 0) {
+                if (_serviceRunning.value &&
+                    !_sleeping.value &&
+                    sleepOptions.idleSleepMinutes > 0 &&
+                    !screenSleepMonitor.screenInteractive
+                ) {
                     evaluateScreenSleepState()
                 }
             }
@@ -343,6 +354,27 @@ class VpnController(
         }
     }
 
+    private class TunPlanInputSnapshot(
+        val config: NetworkConfig,
+        val virtualIpv4: Ipv4Inet?,
+        val routes: List<Route>,
+        val planned: TunSpec?,
+    ) {
+        fun matches(config: NetworkConfig, info: NetworkInstanceRunningInfo): Boolean {
+            if (this.config != config) return false
+            if (this.virtualIpv4 != info.myNodeInfo?.virtualIpv4) return false
+            if (config.enableManualRoutes == true && !config.routes.isNullOrEmpty()) return true
+            val nextRoutes = info.routes
+            if (this.routes.size != nextRoutes.size) return false
+            for (i in nextRoutes.indices) {
+                val a = this.routes[i]
+                val b = nextRoutes[i]
+                if (a.ipv4Addr != b.ipv4Addr || a.proxyCidrs != b.proxyCidrs) return false
+            }
+            return true
+        }
+    }
+
     private class PendingTunUpdate(
         val name: String,
         val config: NetworkConfig,
@@ -350,7 +382,7 @@ class VpnController(
         val spec: TunSpec,
     )
 
-    /** 无锁快路径：收集需要新建或更新的 [TunSpec]；无变更时返回 null，避免额外集合分配。 */
+    /** 无锁快路径：收集需要新建或更新的 [TunSpec]；拓扑输入未变或无变更时返回 null，避免额外分配与重算。 */
     private fun collectPendingTunUpdates(
         states: Map<String, InstanceState>,
     ): List<PendingTunUpdate>? {
@@ -358,8 +390,20 @@ class VpnController(
         for ((name, state) in states) {
             val info = (state as? InstanceState.Running)?.info ?: continue
             val config = runningConfigs[name] ?: continue
-            val planned = TunRoutePlanner.plan(name, config, info) ?: continue
-            if (establishedTunSpecs[name] != planned) {
+            val cached = lastTunPlanInputs[name]
+            val planned = if (cached != null && cached.matches(config, info)) {
+                cached.planned
+            } else {
+                TunRoutePlanner.plan(name, config, info).also {
+                    lastTunPlanInputs[name] = TunPlanInputSnapshot(
+                        config = config,
+                        virtualIpv4 = info.myNodeInfo?.virtualIpv4,
+                        routes = info.routes,
+                        planned = it,
+                    )
+                }
+            }
+            if (planned != null && establishedTunSpecs[name] != planned) {
                 if (pending == null) pending = ArrayList(states.size)
                 pending.add(PendingTunUpdate(name, config, info, planned))
             }
@@ -535,6 +579,7 @@ class VpnController(
         runningNetworks.remove(name)
         runningConfigs.remove(name)
         establishedTunSpecs.remove(name)
+        lastTunPlanInputs.remove(name)
     }
 
     /**
@@ -887,16 +932,40 @@ class VpnController(
     }
 
     private fun scheduleNextBoundaryCheck(opts: ScreenSleepOptions, nowMillis: Long) {
-        sleepScheduleJob?.cancel()
-        sleepScheduleJob = null
-        if (!_serviceRunning.value || !opts.scheduleEnabled || opts.idleSleepMinutes <= 0) return
+        if (!_serviceRunning.value || !opts.scheduleEnabled || opts.idleSleepMinutes <= 0) {
+            sleepScheduleJob?.cancel()
+            sleepScheduleJob = null
+            sleepScheduleDeadlineMs = 0L
+            sleepScheduleKey = null
+            return
+        }
         val delayMs = millisUntilNextScheduleBoundary(
             nowMillis = nowMillis,
             startMinutes = opts.scheduleStartMinutes,
             endMinutes = opts.scheduleEndMinutes,
-        ) ?: return
+        ) ?: run {
+            sleepScheduleJob?.cancel()
+            sleepScheduleJob = null
+            sleepScheduleDeadlineMs = 0L
+            sleepScheduleKey = null
+            return
+        }
+        val targetDeadlineMs = nowMillis + delayMs
+        val key = opts.scheduleStartMinutes to opts.scheduleEndMinutes
+        val existing = sleepScheduleJob
+        if (existing?.isActive == true &&
+            sleepScheduleKey == key &&
+            kotlin.math.abs(sleepScheduleDeadlineMs - targetDeadlineMs) < 1_000L
+        ) {
+            return
+        }
+        existing?.cancel()
+        sleepScheduleKey = key
+        sleepScheduleDeadlineMs = targetDeadlineMs
         sleepScheduleJob = scope.launch {
             delay(delayMs)
+            sleepScheduleDeadlineMs = 0L
+            sleepScheduleKey = null
             evaluateScreenSleepState()
         }
     }
@@ -1009,6 +1078,7 @@ class VpnController(
         runningNetworks.clear()
         runningConfigs.clear()
         establishedTunSpecs.clear()
+        lastTunPlanInputs.clear()
     }
 
     private fun emitServiceError(message: String) {

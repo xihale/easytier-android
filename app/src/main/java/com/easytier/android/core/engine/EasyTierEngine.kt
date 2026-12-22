@@ -265,12 +265,23 @@ class EasyTierEngine(private val appContext: Context? = null) {
         }.getOrNull() ?: return
 
         val oldStates = _states.value
-        val newStates = oldStates.toMutableMap()
+        var newStates: MutableMap<String, InstanceState>? = null
         var topologyChanged = false
+        var totalBytes = 0L
+        var peerCount = 0
 
         for ((name, info) in parsed.map) {
             if (name !in runningInstances) continue
             val nextState = if (info.running) {
+                for (peer in info.peers) {
+                    if (peer.conns.isNotEmpty()) {
+                        peerCount++
+                        for (conn in peer.conns) {
+                            val stats = conn.stats ?: continue
+                            totalBytes += stats.rxBytesLong + stats.txBytesLong
+                        }
+                    }
+                }
                 InstanceState.Running(info)
             } else {
                 runningInstances.remove(name)
@@ -280,16 +291,14 @@ class EasyTierEngine(private val appContext: Context? = null) {
             if (!isSameTopologyState(prevState, nextState)) {
                 topologyChanged = true
             }
-            newStates[name] = nextState
+            if (isForeground && prevState != nextState) {
+                if (newStates == null) newStates = oldStates.toMutableMap()
+                newStates[name] = nextState
+            }
         }
         if (runningInstances.isEmpty()) {
             stopPolling()
         } else {
-            val runningInfos = parsed.map.entries
-                .filter { it.key in runningInstances && it.value.running }
-                .map { it.value }
-            val totalBytes = sumTrafficBytes(runningInfos)
-            val peerCount = countActivePeers(runningInfos)
             val nowElapsed = currentElapsedMs()
             val prev = lastTotalTrafficBytes
             val prevAt = lastTrafficSampleAtMs
@@ -313,7 +322,7 @@ class EasyTierEngine(private val appContext: Context? = null) {
 
         if (isForeground) {
             idleBackoffSteps = 0
-            if (newStates != oldStates) {
+            if (newStates != null) {
                 _states.value = newStates
             }
         } else {
@@ -321,7 +330,17 @@ class EasyTierEngine(private val appContext: Context? = null) {
             // 屏蔽纯 rxBytes/txBytes/latency 计数器跳动引起的无效锁竞争与重组唤醒。
             if (topologyChanged) {
                 idleBackoffSteps = 0
-                _states.value = newStates
+                val bgStates = oldStates.toMutableMap()
+                for ((name, info) in parsed.map) {
+                    if (info.running) {
+                        if (name in runningInstances) {
+                            bgStates[name] = InstanceState.Running(info)
+                        }
+                    } else if (name in oldStates && oldStates[name] !is InstanceState.Error) {
+                        bgStates[name] = InstanceState.Error(info.errorMsg ?: notRunningMessage)
+                    }
+                }
+                _states.value = bgStates
             } else {
                 idleBackoffSteps = (idleBackoffSteps + 1).coerceAtMost(MAX_IDLE_BACKOFF_STEPS)
             }

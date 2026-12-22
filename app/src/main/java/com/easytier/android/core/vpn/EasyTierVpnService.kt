@@ -131,9 +131,7 @@ class EasyTierVpnService : VpnService() {
 
         recoveryJob?.cancel()
         recoveryJob = null
-        safeStartForeground(buildNotification(getString(R.string.vpn_state_running, name)))
 
-        stopped = false
         val targetSpec = TunSpec(
             instanceName = name,
             ipv4Cidr = ipv4,
@@ -142,6 +140,16 @@ class EasyTierVpnService : VpnService() {
             dnsZone = dnsZone,
             mtu = mtu.coerceIn(TunRoutePlanner.MIN_MTU, TunRoutePlanner.MAX_MTU),
         )
+        // 服务已建立相同规格 TUN 且处于前台运行时，跳过重复重建与通知 IPC；冷启动仍立即调用 startForeground
+        val alreadyApplied = synchronized(fdLock) {
+            !stopped && vpnInterface != null && appliedSpec == targetSpec
+        }
+        if (alreadyApplied) {
+            return START_STICKY
+        }
+
+        stopped = false
+        safeStartForeground(buildNotification(getString(R.string.vpn_state_running, name)))
 
         applyJob?.cancel()
         applyJob = scope.launch {
@@ -438,7 +446,7 @@ class EasyTierVpnService : VpnService() {
             context: Context,
             intent: Intent,
             requestCode: Int,
-            delayMs: Long = 1_500L,
+            delayMs: Long = 5_000L,
         ) {
             runCatching {
                 val alarm = context.getSystemService(AlarmManager::class.java) ?: return
@@ -449,7 +457,7 @@ class EasyTierVpnService : VpnService() {
                     PendingIntent.getService(context, requestCode, intent, flags)
                 }
                 alarm.set(
-                    AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                    AlarmManager.ELAPSED_REALTIME,
                     SystemClock.elapsedRealtime() + delayMs,
                     pending,
                 )

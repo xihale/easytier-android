@@ -94,7 +94,15 @@ internal class NetworkConnectivityMonitor(
         }
 
         override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
-            val addrHash = linkProperties.linkAddresses.map { it.address }.hashCode()
+            val addresses = linkProperties.linkAddresses
+            var addrSum = 0
+            var addrXor = 0
+            for (i in 0 until addresses.size) {
+                val h = addresses[i].address.hashCode()
+                addrSum += h
+                addrXor = addrXor xor h
+            }
+            val addrHash = addrSum * 31 + addrXor
             val prev = activeNetworks[network]
             if (prev == null || prev.linkHash != addrHash) {
                 val isWifi = prev?.isWifi ?: false

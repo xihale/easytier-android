@@ -30,6 +30,7 @@ class QuickSettingsTileService : TileService() {
     override fun onStartListening() {
         super.onStartListening()
         val app = applicationContext as? EasyTierApp ?: return
+        observeJob?.cancel()
         update(app.container.vpnController.serviceRunning.value)
         // 面板展开期间实时跟随状态变化
         observeJob = app.applicationScope.launch {
