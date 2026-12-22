@@ -1008,12 +1008,13 @@ private fun PeerDetailDialog(
             )
         },
     ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 24.dp),
-        ) {
+        SharedPulseProvider(enabled = route.isDirect) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 24.dp),
+            ) {
             Column(
                 Modifier
                     .fillMaxWidth()
@@ -1218,6 +1219,7 @@ private fun PeerDetailDialog(
                     )
                 }
             }
+        }
         }
     }
 }

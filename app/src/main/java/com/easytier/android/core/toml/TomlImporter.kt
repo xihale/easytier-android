@@ -21,39 +21,54 @@ object TomlImporter {
             )
         }
         val identity = toml.getTable("network_identity")
-        val peers = toml.getArray("peer")?.toList().orEmpty()
-            .mapNotNull { (it as? org.tomlj.TomlTable)?.getString("uri") }
-            .filter { it.isNotBlank() }
+        val peers = toml.getArray("peer")?.let { arr ->
+            buildList(arr.size()) {
+                for (i in 0 until arr.size()) {
+                    val uri = (arr.get(i) as? org.tomlj.TomlTable)?.getString("uri")
+                    if (!uri.isNullOrBlank()) add(uri)
+                }
+            }
+        }.orEmpty()
 
         val ipv4 = toml.getString("ipv4")
         val (virtualIp, networkLen) = parseCidr(ipv4)
 
         val flags = toml.getTable("flags")
-        val proxyNetworks = toml.getArray("proxy_network")?.toList().orEmpty()
-            .mapNotNull { it as? org.tomlj.TomlTable }
-            .mapNotNull { t ->
-                val cidr = t.getString("cidr") ?: return@mapNotNull null
-                val mapped = t.getString("mapped_cidr")
-                if (mapped != null) "$cidr->$mapped" else cidr
+        val proxyNetworks = toml.getArray("proxy_network")?.let { arr ->
+            buildList(arr.size()) {
+                for (i in 0 until arr.size()) {
+                    val t = arr.get(i) as? org.tomlj.TomlTable ?: continue
+                    val cidr = t.getString("cidr") ?: continue
+                    val mapped = t.getString("mapped_cidr")
+                    add(if (mapped != null) "$cidr->$mapped" else cidr)
+                }
             }
+        }.orEmpty()
 
-        val portForwards = toml.getArray("port_forward")?.toList().orEmpty()
-            .mapNotNull { it as? org.tomlj.TomlTable }
-            .mapNotNull { t ->
-                val bind = t.getString("bind_addr") ?: return@mapNotNull null
-                val dst = t.getString("dst_addr") ?: return@mapNotNull null
-                val (bindIp, bindPort) = parseAddr(bind)
-                val (dstIp, dstPort) = parseAddr(dst)
-                PortForwardEntry(
-                    bindIp = bindIp,
-                    bindPort = bindPort,
-                    dstIp = dstIp,
-                    dstPort = dstPort,
-                    proto = t.getString("proto") ?: "tcp",
-                )
+        val portForwards = toml.getArray("port_forward")?.let { arr ->
+            buildList(arr.size()) {
+                for (i in 0 until arr.size()) {
+                    val t = arr.get(i) as? org.tomlj.TomlTable ?: continue
+                    val bind = t.getString("bind_addr") ?: continue
+                    val dst = t.getString("dst_addr") ?: continue
+                    val (bindIp, bindPort) = parseAddr(bind)
+                    val (dstIp, dstPort) = parseAddr(dst)
+                    add(
+                        PortForwardEntry(
+                            bindIp = bindIp,
+                            bindPort = bindPort,
+                            dstIp = dstIp,
+                            dstPort = dstPort,
+                            proto = t.getString("proto") ?: "tcp",
+                        ),
+                    )
+                }
             }
+        }.orEmpty()
 
         val vpnPortal = toml.getTable("vpn_portal_config")
+        val socks5Proxy = toml.getString("socks5_proxy")
+        val clientCidr = vpnPortal?.getString("client_cidr")
 
         // 推断 networking method
         val networkingMethod = when {
@@ -74,8 +89,16 @@ object TomlImporter {
             publicServerUrl = if (networkingMethod == NetworkingMethod.PublicServer) peers.firstOrNull() else null,
             peerUrls = if (networkingMethod == NetworkingMethod.Manual) peers else emptyList(),
             proxyCidrs = proxyNetworks,
-            listenerUrls = toml.getArray("listeners")?.toList().orEmpty().mapNotNull { it as? String },
-            exitNodes = toml.getArray("exit_nodes")?.toList().orEmpty().mapNotNull { it as? String },
+            listenerUrls = toml.getArray("listeners")?.let { arr ->
+                buildList(arr.size()) {
+                    for (i in 0 until arr.size()) (arr.get(i) as? String)?.let(::add)
+                }
+            }.orEmpty(),
+            exitNodes = toml.getArray("exit_nodes")?.let { arr ->
+                buildList(arr.size()) {
+                    for (i in 0 until arr.size()) (arr.get(i) as? String)?.let(::add)
+                }
+            }.orEmpty(),
             advancedSettings = flags != null,
             latencyFirst = flags?.getBoolean("latency_first"),
             useSmoltcp = flags?.getBoolean("use_smoltcp"),
@@ -100,8 +123,8 @@ object TomlImporter {
             disableRelayData = flags?.getBoolean("disable_relay_data"),
             enableUdpBroadcastRelay = flags?.getBoolean("enable_udp_broadcast_relay"),
             disableIpv6 = flags?.getBoolean("enable_ipv6")?.let { !it },
-            enableSocks5 = toml.getString("socks5_proxy")?.let { true },
-            socks5Port = toml.getString("socks5_proxy")?.substringAfterLast(':')?.toIntOrNull(),
+            enableSocks5 = socks5Proxy?.let { true },
+            socks5Port = socks5Proxy?.substringAfterLast(':')?.toIntOrNull(),
             dataCompressAlgo = flags?.getString("data_compress_algo"),
             encryptionAlgorithm = flags?.getString("encryption_algorithm"),
             devName = flags?.getString("dev_name"),
@@ -110,16 +133,19 @@ object TomlImporter {
             enableMagicDns = flags?.getBoolean("accept_dns")
                 ?: flags?.getBoolean("enable_magic_dns") ?: false,
             tldDnsZone = flags?.getString("tld_dns_zone"),
-            dnsForwardServers = flags?.getArray("dns_forward_servers")
-                ?.toList()?.mapNotNull { it as? String }
-                ?.filter { it.isNotBlank() }?.takeIf { it.isNotEmpty() },
+            dnsForwardServers = flags?.getArray("dns_forward_servers")?.let { arr ->
+                buildList(arr.size()) {
+                    for (i in 0 until arr.size()) {
+                        val s = arr.get(i) as? String
+                        if (!s.isNullOrBlank()) add(s)
+                    }
+                }.takeIf { it.isNotEmpty() }
+            },
             enableVpnPortal = vpnPortal != null,
             vpnPortalListenPort = vpnPortal?.getString("wireguard_listen")
                 ?.substringAfterLast(':')?.toIntOrNull() ?: 11010,
-            vpnPortalClientNetworkAddr = vpnPortal?.getString("client_cidr")
-                ?.substringBefore('/') ?: "10.126.126.0",
-            vpnPortalClientNetworkLen = vpnPortal?.getString("client_cidr")
-                ?.substringAfterLast('/')?.toIntOrNull() ?: 24,
+            vpnPortalClientNetworkAddr = clientCidr?.substringBefore('/') ?: "10.126.126.0",
+            vpnPortalClientNetworkLen = clientCidr?.substringAfterLast('/')?.toIntOrNull() ?: 24,
             portForwards = portForwards,
             acl = extractAclToml(tomlString), // 原样保留 [acl] 段，生成器会原样回写
         )

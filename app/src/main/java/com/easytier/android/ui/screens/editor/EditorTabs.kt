@@ -300,11 +300,16 @@ internal fun EditorSearchResults(
     update: ((NetworkConfig) -> NetworkConfig) -> Unit,
 ) {
     val context = LocalContext.current
-    val matches = remember(query, config) {
-        filterEditorSettings(query, config) { meta ->
+    val staticHaystacks = remember(context) {
+        ALL_EDITOR_SETTINGS.associate { meta ->
             val title = context.getString(meta.titleRes)
             val subtitle = meta.subtitleRes?.let { context.getString(it) }.orEmpty()
-            "$title $subtitle"
+            meta.id to "$title $subtitle".lowercase()
+        }
+    }
+    val matches = remember(query, config, staticHaystacks) {
+        filterEditorSettings(query, config) { meta ->
+            staticHaystacks[meta.id].orEmpty()
         }
     }
 

@@ -189,18 +189,20 @@ class SettingsViewModel : ViewModel() {
         _updateCheckResult.value = result
         val now = System.currentTimeMillis()
         val settingsRepo = EasyTierApp.get().container.settingsRepository
-        settingsRepo.setLastUpdateCheckAt(now)
         when (result) {
             is UpdateCheckResult.Newer -> {
-                settingsRepo.setPendingUpdate(result.info)
+                settingsRepo.recordUpdateCheck(checkedAt = now, pendingUpdate = result.info)
                 _updateEvents.trySend(UpdateUiEvent.Newer(result.info))
             }
             is UpdateCheckResult.UpToDate -> {
-                settingsRepo.clearPendingUpdate()
+                settingsRepo.recordUpdateCheck(checkedAt = now, clearPending = true)
                 _updateEvents.trySend(UpdateUiEvent.UpToDate)
             }
-            UpdateCheckResult.Error -> _updateEvents.trySend(UpdateUiEvent.Failed)
-            UpdateCheckResult.Checking, UpdateCheckResult.Idle -> Unit
+            UpdateCheckResult.Error -> {
+                settingsRepo.recordUpdateCheck(checkedAt = now)
+                _updateEvents.trySend(UpdateUiEvent.Failed)
+            }
+            UpdateCheckResult.Checking, UpdateCheckResult.Idle -> settingsRepo.recordUpdateCheck(checkedAt = now)
         }
     }
 
@@ -460,8 +462,28 @@ fun SettingsScreen(
         else -> stringResource(R.string.settings_sleep_summary_always)
     }
 
+    val staticHaystacks = remember(context) {
+        APP_SETTINGS_META.associate { meta ->
+            meta.id to "${context.getString(meta.titleRes)} ${meta.keywords.joinToString(" ")}".lowercase()
+        }
+    }
     val isSearching = searchActive && searchQuery.isNotBlank()
-    val filteredMetas = remember(searchQuery, s, dnsSummary, themeLabel, updateIntervalLabel, sleepEntrySubtitle) {
+    val filteredMetas = remember(
+        searchQuery,
+        isSearching,
+        staticHaystacks,
+        s.enableSocks5,
+        s.socks5Port,
+        s.dnsServers,
+        vpnSubtitle,
+        socksSubtitle,
+        dnsSummary,
+        clashSubtitle,
+        bootSubtitle,
+        sleepEntrySubtitle,
+        themeLabel,
+        updateIntervalLabel,
+    ) {
         if (!isSearching) {
             APP_SETTINGS_META
         } else {
@@ -481,7 +503,8 @@ fun SettingsScreen(
                     AppSettingId.AutoCheckInterval -> updateIntervalLabel
                     else -> ""
                 }
-                val haystack = "${context.getString(meta.titleRes)} ${meta.keywords.joinToString(" ")} $extra".lowercase()
+                val base = staticHaystacks[meta.id].orEmpty()
+                val haystack = if (extra.isEmpty()) base else "$base ${extra.lowercase()}"
                 tokens.all { it in haystack }
             }
         }

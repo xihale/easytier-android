@@ -440,9 +440,16 @@ private fun NetworkRow(
         animationSpec = tween(durationMillis = 250),
         label = "networkRowSubtitleColor",
     )
-    val subtitleAnnotated = when {
-        isConnecting -> buildAnnotatedString { append(stringResource(R.string.state_connecting)) }
-        state is InstanceState.Running && runningIp != null && runningIpText != null -> {
+    val subtitleFallback = when {
+        isConnecting -> stringResource(R.string.state_connecting)
+        state is InstanceState.Running -> stringResource(R.string.networks_state_running)
+        state is InstanceState.Starting -> stringResource(R.string.state_starting)
+        state is InstanceState.Error -> state.message
+        else -> stringResource(network.config.networkingMethod.labelRes)
+    }
+    val isRunning = state is InstanceState.Running
+    val subtitleAnnotated = remember(isConnecting, isRunning, runningIp, runningIpText, subtitleFallback) {
+        if (!isConnecting && isRunning && runningIp != null && runningIpText != null) {
             buildAnnotatedString {
                 val ipStart = runningIpText.indexOf(runningIp)
                 if (ipStart >= 0) {
@@ -460,11 +467,9 @@ private fun NetworkRow(
                     append(runningIpText)
                 }
             }
+        } else {
+            buildAnnotatedString { append(subtitleFallback) }
         }
-        state is InstanceState.Running -> buildAnnotatedString { append(stringResource(R.string.networks_state_running)) }
-        state is InstanceState.Starting -> buildAnnotatedString { append(stringResource(R.string.state_starting)) }
-        state is InstanceState.Error -> buildAnnotatedString { append(state.message) }
-        else -> buildAnnotatedString { append(stringResource(network.config.networkingMethod.labelRes)) }
     }
 
     val currentOnEdit by rememberUpdatedState(onEdit)
@@ -499,15 +504,21 @@ private fun NetworkRow(
             state = dismissState,
             backgroundContent = {
                 val direction = dismissState.dismissDirection
+                val isSwiping = direction != SwipeToDismissBoxValue.Settled ||
+                    dismissState.targetValue != SwipeToDismissBoxValue.Settled
                 val armed = dismissState.targetValue != SwipeToDismissBoxValue.Settled
-                val iconScale by animateFloatAsState(
-                    targetValue = if (armed) 1.15f else 0.88f,
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioMediumBouncy,
-                        stiffness = Spring.StiffnessMedium,
-                    ),
-                    label = "swipeIconScale",
-                )
+                val iconScale = if (isSwiping) {
+                    animateFloatAsState(
+                        targetValue = if (armed) 1.15f else 0.88f,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioMediumBouncy,
+                            stiffness = Spring.StiffnessMedium,
+                        ),
+                        label = "swipeIconScale",
+                    ).value
+                } else {
+                    0.88f
+                }
                 val bgColor = when (direction) {
                     SwipeToDismissBoxValue.StartToEnd -> MaterialTheme.colorScheme.primaryContainer
                     SwipeToDismissBoxValue.EndToStart -> MaterialTheme.colorScheme.errorContainer
