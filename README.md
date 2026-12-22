@@ -19,7 +19,7 @@ EasyTier 核心引擎（`libeasytier_android_jni.so`），不依赖 Tauri / WebV
 
 要求 JDK 17+ 与 Android SDK（API 36）。仓库不含 `libeasytier_android_jni.so`：
 
-- **CI / Release workflow**：自动从本仓库最新的 `jni-*` Release 下载预编译 `.so`，无需本地准备
+- **CI / Release workflow**：按 `.github/actions/fetch-jni/jni-lock.json` 固定的 `jni-*` Release tag 与 SHA-256 摘要下载并校验预编译 `.so`，无需本地准备
 - **本地构建**：先按下面「JNI 库版本管理」上传一次，或手动把 `.so` 放到
   `app/src/main/jniLibs/arm64-v8a/`（该目录不入库）
 
@@ -33,14 +33,14 @@ EasyTier 核心引擎（`libeasytier_android_jni.so`），不依赖 Tauri / WebV
 
 ## JNI 库版本管理
 
-`.so` 构建后上传到本仓库的 Release（tag 以 `jni-` 开头，不会触发 APK 发布），CI 取其中最新的一份。
+`.so` 构建后上传到本仓库的 Release（tag 以 `jni-` 开头，不会触发 APK 发布），CI 按 `.github/actions/fetch-jni/jni-lock.json` 中固定的 tag 和 SHA-256 校验后使用。
 构建时 `patches/*.patch` 会自动应用到上游源码（如 `0001-magic-dns-dns-forward-servers.patch`：
 Magic DNS 可配置上游转发服务器，支持 DoT/DoH）；上游改动后 patch 失效需同步更新。
 
 **更新方式（二选一）：**
 
 - **推荐**：GitHub Actions 页面手动运行 **JNI Build** 工作流，可在 `version` 输入框填上游核心版本或
-  commit 作为标注；它会自动构建并上传为新的 `jni-*` Release
+  commit 作为标注；它会自动构建并上传为新的 `jni-*` Release，并在日志与 Release 说明中输出新的 `.github/actions/fetch-jni/jni-lock.json` 内容供提交更新
 - **本地手动**：在本机能直连 `uploads.github.com` 时（必要时挂代理）：
 
 ```bash
