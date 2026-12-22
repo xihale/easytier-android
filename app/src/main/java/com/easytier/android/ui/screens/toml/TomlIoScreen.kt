@@ -1,0 +1,1179 @@
+package com.easytier.android.ui.screens.toml
+
+import android.content.Intent
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.OffsetMapping
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.easytier.android.R
+import com.easytier.android.core.toml.TomlGenerator
+import com.easytier.android.core.toml.TomlImporter
+import com.easytier.android.data.model.NetworkConfig
+import com.easytier.android.data.model.SavedNetwork
+import com.easytier.android.ui.components.rememberHaptics
+import com.easytier.android.ui.icons.AppIcons
+import kotlinx.coroutines.delay
+import java.util.Locale
+
+/** TOML 导入/导出子页面模式。 */
+enum class TomlIoMode {
+    Import,
+    Export,
+}
+
+@Immutable
+private data class TomlPalette(
+    val codeBg: Color,
+    val codeFg: Color,
+    val codeMuted: Color,
+    val lineNumberFg: Color,
+    val sectionFg: Color,
+    val stringFg: Color,
+    val numberFg: Color,
+    val boolFg: Color,
+    val trackBg: Color,
+    val activePillBg: Color,
+    val secondaryButtonBg: Color,
+    val validBg: Color,
+    val validFg: Color,
+    val errorBg: Color,
+    val errorFg: Color,
+)
+
+private val LightTomlPalette = TomlPalette(
+    codeBg = Color(0xFFF8F9FB),
+    codeFg = Color(0xFF181A1F),
+    codeMuted = Color(0xFF8A919E),
+    lineNumberFg = Color(0xFF9CA3AF),
+    sectionFg = Color(0xFF2E7CF6),
+    stringFg = Color(0xFF0D9488),
+    numberFg = Color(0xFFD97706),
+    boolFg = Color(0xFF4F46E5),
+    trackBg = Color(0xFFEAEDF2),
+    activePillBg = Color(0xFFFFFFFF),
+    secondaryButtonBg = Color(0xFFEAEDF2),
+    validBg = Color(0xFFDCFCE7),
+    validFg = Color(0xFF16A34A),
+    errorBg = Color(0xFFFEE2E2),
+    errorFg = Color(0xFFDC2626),
+)
+
+private val DarkTomlPalette = TomlPalette(
+    codeBg = Color(0xFF1C1F26),
+    codeFg = Color(0xFFE5E7EB),
+    codeMuted = Color(0xFF7D8594),
+    lineNumberFg = Color(0xFF5A606D),
+    sectionFg = Color(0xFF7CB0FF),
+    stringFg = Color(0xFF5EEAD4),
+    numberFg = Color(0xFFFBBF24),
+    boolFg = Color(0xFFA5B4FC),
+    trackBg = Color(0xFF1C1F26),
+    activePillBg = Color(0xFF2B303B),
+    secondaryButtonBg = Color(0xFF232730),
+    validBg = Color(0xFF0D2F22),
+    validFg = Color(0xFF34D399),
+    errorBg = Color(0xFF331414),
+    errorFg = Color(0xFFF87171),
+)
+
+private val MonoCodeStyle = TextStyle(
+    fontFamily = FontFamily.Monospace,
+    fontSize = 13.sp,
+    lineHeight = 20.sp,
+    letterSpacing = 0.sp,
+    fontFeatureSettings = "tnum",
+)
+
+private const val SCOPE_ALL = "__ALL__"
+
+private sealed interface ImportValidation {
+    data object Empty : ImportValidation
+    data class Valid(val config: NetworkConfig, val networkName: String) : ImportValidation
+    data class Invalid(val message: String) : ImportValidation
+}
+
+/**
+ * TOML 配置导入与导出全屏子页面（DESIGN.md §5.6）。
+ *
+ * 无底栏、无弹窗遮罩、无水平分割线。
+ * 同时支持从网络列表页打开（`initialMode = TomlIoMode.Import`）与从编辑器打开导出指定网络
+ * （`initialMode = TomlIoMode.Export, initialNetworkId = net.id`）。
+ */
+@Composable
+fun TomlIoScreen(
+    networks: List<SavedNetwork>,
+    onBack: () -> Unit,
+    onImported: (NetworkConfig) -> Unit,
+    initialMode: TomlIoMode = TomlIoMode.Import,
+    initialNetworkId: String? = null,
+    initialImportText: String = "",
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val haptics = rememberHaptics()
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val palette = if (isDark) DarkTomlPalette else LightTomlPalette
+
+    var mode by rememberSaveable { mutableStateOf(initialMode) }
+
+    // --- Export state ---
+    val initialScope = remember(networks, initialNetworkId) {
+        when {
+            initialNetworkId != null && networks.any { it.id == initialNetworkId } -> initialNetworkId
+            networks.size == 1 -> networks.first().id
+            networks.isNotEmpty() -> networks.first().id
+            else -> SCOPE_ALL
+        }
+    }
+    var selectedScope by rememberSaveable { mutableStateOf(initialScope) }
+    LaunchedEffect(networks) {
+        if (selectedScope != SCOPE_ALL && networks.none { it.id == selectedScope }) {
+            selectedScope = networks.firstOrNull()?.id ?: SCOPE_ALL
+        }
+    }
+
+    val exportPayload = remember(networks, selectedScope) {
+        buildExportPayload(networks, selectedScope)
+    }
+
+    // --- Import state ---
+    var importValue by remember { mutableStateOf(TextFieldValue(initialImportText)) }
+    val validation = remember(importValue.text) {
+        validateToml(importValue.text, context.getString(R.string.toml_parse_failed))
+    }
+
+    fun toast(message: String) =
+        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+
+    fun shareExport() {
+        if (exportPayload.toml.isBlank()) return
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, exportPayload.fileName)
+            putExtra(Intent.EXTRA_TEXT, exportPayload.toml)
+        }
+        context.startActivity(
+            Intent.createChooser(send, context.getString(R.string.toml_share_chooser)),
+        )
+    }
+
+    val saveFileLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/plain"),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        runCatching {
+            context.contentResolver.openOutputStream(uri)?.use { out ->
+                out.write(exportPayload.toml.toByteArray(Charsets.UTF_8))
+            } ?: throw IllegalStateException(context.getString(R.string.toml_write_failed))
+        }.fold(
+            onSuccess = { toast(context.getString(R.string.toml_saved, exportPayload.fileName)) },
+            onFailure = { e -> toast(context.getString(R.string.toml_save_failed, e.message ?: "")) },
+        )
+    }
+
+    val openFileLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        runCatching {
+            context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+        }.fold(
+            onSuccess = { content ->
+                if (content.isNullOrBlank()) {
+                    haptics.reject()
+                    toast(context.getString(R.string.toml_file_empty))
+                } else {
+                    importValue = TextFieldValue(content)
+                }
+            },
+            onFailure = { e ->
+                haptics.reject()
+                toast(context.getString(R.string.toml_file_read_failed, e.message ?: ""))
+            },
+        )
+    }
+
+    Scaffold(
+        modifier = modifier.fillMaxSize(),
+        containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        topBar = {
+            TomlTopBar(
+                mode = mode,
+                canShare = exportPayload.toml.isNotBlank(),
+                canClear = importValue.text.isNotEmpty(),
+                onBack = onBack,
+                onShare = ::shareExport,
+                onClear = { importValue = TextFieldValue("") },
+            )
+        },
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(horizontal = 16.dp),
+        ) {
+            Spacer(Modifier.height(4.dp))
+            TomlSegmentedControl(
+                mode = mode,
+                palette = palette,
+                onModeChange = { mode = it },
+            )
+            Spacer(Modifier.height(16.dp))
+
+            AnimatedContent(
+                targetState = mode,
+                transitionSpec = {
+                    fadeIn(tween(180)) togetherWith fadeOut(tween(140))
+                },
+                label = "toml_io_mode",
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            ) { currentMode ->
+                when (currentMode) {
+                    TomlIoMode.Export -> {
+                        ExportContent(
+                            networks = networks,
+                            selectedScope = selectedScope,
+                            payload = exportPayload,
+                            palette = palette,
+                            onSelectScope = { selectedScope = it },
+                            onCopy = {
+                                if (exportPayload.toml.isNotBlank()) {
+                                    clipboard.setText(AnnotatedString(exportPayload.toml))
+                                    toast(context.getString(R.string.toml_copied_clipboard))
+                                }
+                            },
+                            onSave = {
+                                if (exportPayload.toml.isNotBlank()) {
+                                    saveFileLauncher.launch(exportPayload.fileName)
+                                }
+                            },
+                        )
+                    }
+
+                    TomlIoMode.Import -> {
+                        ImportContent(
+                            value = importValue,
+                            validation = validation,
+                            palette = palette,
+                            onValueChange = { importValue = it },
+                            onPickFile = {
+                                openFileLauncher.launch(arrayOf("text/*", "application/toml", "application/octet-stream", "*/*"))
+                            },
+                            onPasteClipboard = {
+                                val pasted = clipboard.getText()?.text
+                                if (pasted.isNullOrBlank()) {
+                                    toast("剪贴板为空")
+                                } else {
+                                    importValue = TextFieldValue(pasted)
+                                }
+                            },
+                            onConfirmImport = {
+                                val valid = validation as? ImportValidation.Valid
+                                if (valid != null) {
+                                    onImported(valid.config)
+                                } else {
+                                    haptics.reject()
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TomlTopBar(
+    mode: TomlIoMode,
+    canShare: Boolean,
+    canClear: Boolean,
+    onBack: () -> Unit,
+    onShare: () -> Unit,
+    onClear: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .statusBarsPadding()
+            .height(56.dp)
+            .padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconButton(onClick = onBack) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                contentDescription = stringResource(R.string.common_back),
+                tint = MaterialTheme.colorScheme.onSurface,
+            )
+        }
+        Text(
+            text = "配置导入与导出",
+            style = MaterialTheme.typography.titleMedium.copy(
+                fontSize = 18.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.sp,
+            ),
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = 4.dp),
+        )
+        when (mode) {
+            TomlIoMode.Export -> {
+                TextButton(
+                    onClick = onShare,
+                    enabled = canShare,
+                ) {
+                    Text(
+                        text = stringResource(R.string.toml_share),
+                        style = MaterialTheme.typography.labelLarge.copy(letterSpacing = 0.sp),
+                    )
+                }
+            }
+
+            TomlIoMode.Import -> {
+                TextButton(
+                    onClick = onClear,
+                    enabled = canClear,
+                ) {
+                    Text(
+                        text = stringResource(R.string.common_clear),
+                        style = MaterialTheme.typography.labelLarge.copy(letterSpacing = 0.sp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TomlSegmentedControl(
+    mode: TomlIoMode,
+    palette: TomlPalette,
+    onModeChange: (TomlIoMode) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(palette.trackBg)
+            .padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        SegmentedPill(
+            label = stringResource(R.string.common_import),
+            selected = mode == TomlIoMode.Import,
+            palette = palette,
+            onClick = { onModeChange(TomlIoMode.Import) },
+            modifier = Modifier.weight(1f),
+        )
+        SegmentedPill(
+            label = "导出",
+            selected = mode == TomlIoMode.Export,
+            palette = palette,
+            onClick = { onModeChange(TomlIoMode.Export) },
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
+private fun SegmentedPill(
+    label: String,
+    selected: Boolean,
+    palette: TomlPalette,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val bgColor by animateColorAsState(
+        targetValue = if (selected) palette.activePillBg else Color.Transparent,
+        animationSpec = tween(160),
+        label = "segment_bg",
+    )
+    val textColor by animateColorAsState(
+        targetValue = if (selected) {
+            MaterialTheme.colorScheme.onSurface
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        animationSpec = tween(160),
+        label = "segment_fg",
+    )
+    Box(
+        modifier = modifier
+            .height(36.dp)
+            .clip(RoundedCornerShape(9.dp))
+            .background(bgColor)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium.copy(
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                letterSpacing = 0.sp,
+            ),
+            color = textColor,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun ExportContent(
+    networks: List<SavedNetwork>,
+    selectedScope: String,
+    payload: ExportPayload,
+    palette: TomlPalette,
+    onSelectScope: (String) -> Unit,
+    onCopy: () -> Unit,
+    onSave: () -> Unit,
+) {
+    var copied by remember { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1800)
+            copied = false
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        // Network scope selector chips
+        if (networks.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                networks.forEach { net ->
+                    ScopeChip(
+                        label = net.config.networkName.ifBlank { "default" },
+                        selected = selectedScope == net.id,
+                        palette = palette,
+                        onClick = { onSelectScope(net.id) },
+                    )
+                }
+                if (networks.size > 1) {
+                    ScopeChip(
+                        label = "全部配置 (${networks.size})",
+                        selected = selectedScope == SCOPE_ALL,
+                        palette = palette,
+                        onClick = { onSelectScope(SCOPE_ALL) },
+                    )
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+        }
+
+        // Filename & byte size metadata row
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = payload.fileName,
+                style = MonoCodeStyle.copy(
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            Spacer(Modifier.width(12.dp))
+            Text(
+                text = "${payload.lineCount} 行 · ${formatBytes(payload.byteCount)}",
+                style = MonoCodeStyle.copy(
+                    fontSize = 12.sp,
+                    color = palette.codeMuted,
+                ),
+                maxLines = 1,
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+
+        // Full-height soft code surface
+        Surface(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            color = palette.codeBg,
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
+        ) {
+            if (payload.toml.isBlank()) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "暂无可导出的网络配置",
+                        style = MaterialTheme.typography.bodyMedium.copy(letterSpacing = 0.sp),
+                        color = palette.codeMuted,
+                    )
+                }
+            } else {
+                val highlighted = remember(payload.toml, palette) {
+                    highlightTomlThemed(payload.toml, palette)
+                }
+                val linesCount = remember(payload.toml) { payload.lineCount.coerceAtLeast(1) }
+                val gutterWidth = remember(linesCount) {
+                    (linesCount.toString().length * 9 + 14).coerceAtLeast(32).dp
+                }
+                val lineNumbers = remember(linesCount) {
+                    (1..linesCount).joinToString("\n")
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(vertical = 14.dp),
+                ) {
+                    Text(
+                        text = lineNumbers,
+                        style = MonoCodeStyle.copy(
+                            color = palette.lineNumberFg,
+                            textAlign = TextAlign.End,
+                        ),
+                        modifier = Modifier
+                            .widthIn(min = gutterWidth)
+                            .padding(start = 10.dp, end = 10.dp),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .horizontalScroll(rememberScrollState())
+                            .padding(end = 14.dp),
+                    ) {
+                        SelectionContainer {
+                            Text(
+                                text = highlighted,
+                                style = MonoCodeStyle.copy(color = palette.codeFg),
+                                softWrap = false,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+
+        // Bottom pinned dual action bar
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Surface(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(enabled = payload.toml.isNotBlank()) {
+                        onCopy()
+                        copied = true
+                    },
+                shape = RoundedCornerShape(12.dp),
+                color = palette.secondaryButtonBg,
+                tonalElevation = 0.dp,
+                shadowElevation = 0.dp,
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxSize(),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = if (copied) AppIcons.Check else AppIcons.ContentCopy,
+                        contentDescription = null,
+                        tint = if (copied) palette.validFg else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = if (copied) stringResource(R.string.common_copied) else "复制文本",
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontWeight = FontWeight.Medium,
+                            letterSpacing = 0.sp,
+                        ),
+                        color = if (copied) palette.validFg else MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+            }
+
+            Button(
+                onClick = onSave,
+                enabled = payload.toml.isNotBlank(),
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                ),
+                elevation = ButtonDefaults.buttonElevation(
+                    defaultElevation = 0.dp,
+                    pressedElevation = 0.dp,
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp),
+            ) {
+                Icon(
+                    imageVector = AppIcons.Download,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "保存到文件",
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontWeight = FontWeight.Medium,
+                        letterSpacing = 0.sp,
+                    ),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScopeChip(
+    label: String,
+    selected: Boolean,
+    palette: TomlPalette,
+    onClick: () -> Unit,
+) {
+    val bgColor = if (selected) {
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+    } else {
+        palette.trackBg
+    }
+    val fgColor = if (selected) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    Box(
+        modifier = Modifier
+            .height(34.dp)
+            .clip(CircleShape)
+            .background(bgColor)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall.copy(
+                fontSize = 13.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                letterSpacing = 0.sp,
+            ),
+            color = fgColor,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun ImportContent(
+    value: TextFieldValue,
+    validation: ImportValidation,
+    palette: TomlPalette,
+    onValueChange: (TextFieldValue) -> Unit,
+    onPickFile: () -> Unit,
+    onPasteClipboard: () -> Unit,
+    onConfirmImport: () -> Unit,
+) {
+    val visualTransformation = remember(palette) {
+        VisualTransformation { text ->
+            TransformedText(highlightTomlThemed(text.text, palette), OffsetMapping.Identity)
+        }
+    }
+
+    val lineCount = remember(value.text) {
+        value.text.count { it == '\n' } + 1
+    }
+    val gutterWidth = remember(lineCount) {
+        (lineCount.toString().length * 9 + 14).coerceAtLeast(32).dp
+    }
+    val lineNumbers = remember(lineCount) {
+        (1..lineCount).joinToString("\n")
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        // Top dual quick actions (14dp radius)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            QuickActionButton(
+                icon = AppIcons.FolderOpen,
+                label = "选择 .toml 文件",
+                palette = palette,
+                onClick = onPickFile,
+                modifier = Modifier.weight(1f),
+            )
+            QuickActionButton(
+                icon = AppIcons.ContentCopy,
+                label = "粘贴剪贴板",
+                palette = palette,
+                onClick = onPasteClipboard,
+                modifier = Modifier.weight(1f),
+            )
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        // Full-height editable monospace TOML input area
+        Surface(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            color = palette.codeBg,
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(vertical = 14.dp),
+            ) {
+                Text(
+                    text = lineNumbers,
+                    style = MonoCodeStyle.copy(
+                        color = palette.lineNumberFg,
+                        textAlign = TextAlign.End,
+                    ),
+                    modifier = Modifier
+                        .widthIn(min = gutterWidth)
+                        .padding(start = 10.dp, end = 10.dp),
+                )
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState())
+                        .padding(end = 14.dp),
+                ) {
+                    BasicTextField(
+                        value = value,
+                        onValueChange = onValueChange,
+                        textStyle = MonoCodeStyle.copy(color = palette.codeFg),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        visualTransformation = visualTransformation,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .widthIn(min = 240.dp),
+                        decorationBox = { innerTextField ->
+                            Box {
+                                if (value.text.isEmpty()) {
+                                    Text(
+                                        text = "# 粘贴或选择 EasyTier TOML 配置\n[network_identity]\nnetwork_name = \"office-mesh\"\nnetwork_secret = \"\"",
+                                        style = MonoCodeStyle.copy(color = palette.codeMuted),
+                                    )
+                                }
+                                innerTextField()
+                            }
+                        },
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        // Inline validation status banner
+        AnimatedVisibility(
+            visible = validation !is ImportValidation.Empty,
+            enter = fadeIn(tween(150)),
+            exit = fadeOut(tween(120)),
+        ) {
+            when (validation) {
+                is ImportValidation.Valid -> {
+                    ValidationBanner(
+                        dotColor = palette.validFg,
+                        bgColor = palette.validBg,
+                        textColor = palette.validFg,
+                        message = "格式有效 · 检测到 1 个网络（${validation.networkName}）",
+                    )
+                }
+
+                is ImportValidation.Invalid -> {
+                    ValidationBanner(
+                        dotColor = palette.errorFg,
+                        bgColor = palette.errorBg,
+                        textColor = palette.errorFg,
+                        message = validation.message,
+                    )
+                }
+
+                ImportValidation.Empty -> Unit
+            }
+        }
+
+        if (validation !is ImportValidation.Empty) {
+            Spacer(Modifier.height(12.dp))
+        }
+
+        // Bottom full-width primary button
+        Button(
+            onClick = onConfirmImport,
+            enabled = validation is ImportValidation.Valid,
+            shape = RoundedCornerShape(12.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+            ),
+            elevation = ButtonDefaults.buttonElevation(
+                defaultElevation = 0.dp,
+                pressedElevation = 0.dp,
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 16.dp)
+                .height(48.dp),
+        ) {
+            Text(
+                text = "导入配置",
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    letterSpacing = 0.sp,
+                ),
+            )
+        }
+    }
+}
+
+@Composable
+private fun QuickActionButton(
+    icon: ImageVector,
+    label: String,
+    palette: TomlPalette,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier
+            .height(44.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(14.dp),
+        color = palette.trackBg,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    letterSpacing = 0.sp,
+                ),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ValidationBanner(
+    dotColor: Color,
+    bgColor: Color,
+    textColor: Color,
+    message: String,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(bgColor)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Box(
+            modifier = Modifier
+                .padding(top = 5.dp)
+                .size(7.dp)
+                .clip(CircleShape)
+                .background(dotColor),
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = message,
+            style = MaterialTheme.typography.bodySmall.copy(
+                fontSize = 12.5.sp,
+                lineHeight = 18.sp,
+                letterSpacing = 0.sp,
+            ),
+            color = textColor,
+            maxLines = 4,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Immutable
+private data class ExportPayload(
+    val toml: String,
+    val fileName: String,
+    val byteCount: Int,
+    val lineCount: Int,
+)
+
+private fun buildExportPayload(networks: List<SavedNetwork>, scope: String): ExportPayload {
+    if (networks.isEmpty()) {
+        return ExportPayload(toml = "", fileName = "easytier.toml", byteCount = 0, lineCount = 0)
+    }
+    if (scope == SCOPE_ALL && networks.size > 1) {
+        val combined = networks.joinToString("\n\n") { net ->
+            val name = net.config.networkName.ifBlank { "default" }
+            "# ===== $name =====\n" + TomlGenerator.generate(net.config, includeInstanceId = false).trimEnd()
+        }
+        return ExportPayload(
+            toml = combined,
+            fileName = "easytier-all.toml",
+            byteCount = combined.toByteArray(Charsets.UTF_8).size,
+            lineCount = combined.count { it == '\n' } + 1,
+        )
+    }
+    val target = networks.firstOrNull { it.id == scope } ?: networks.first()
+    val toml = TomlGenerator.generate(target.config, includeInstanceId = false).trimEnd()
+    return ExportPayload(
+        toml = toml,
+        fileName = suggestedTomlFileName(target.config.networkName),
+        byteCount = toml.toByteArray(Charsets.UTF_8).size,
+        lineCount = if (toml.isEmpty()) 0 else toml.count { it == '\n' } + 1,
+    )
+}
+
+private fun validateToml(raw: String, fallbackError: String): ImportValidation {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return ImportValidation.Empty
+    return TomlImporter.parse(trimmed).fold(
+        onSuccess = { cfg ->
+            ImportValidation.Valid(
+                config = cfg,
+                networkName = cfg.networkName.ifBlank { "default" },
+            )
+        },
+        onFailure = { e ->
+            ImportValidation.Invalid(e.message?.takeIf { it.isNotBlank() } ?: fallbackError)
+        },
+    )
+}
+
+private fun suggestedTomlFileName(networkName: String): String =
+    networkName.replace(Regex("[\\\\/:*?\"<>|\\s]+"), "_")
+        .trim('_', '.')
+        .ifBlank { "easytier" } + ".toml"
+
+private fun formatBytes(bytes: Int): String = when {
+    bytes < 1024 -> "$bytes B"
+    else -> String.format(Locale.US, "%.1f KB", bytes / 1024f)
+}
+
+/**
+ * 主题感知的 TOML 语法高亮（浅色/深色双色板高对比度）。
+ * 注释灰斜体、表头主蓝加粗、字符串青绿、数值琥珀、布尔靛蓝。
+ */
+private fun highlightTomlThemed(text: String, palette: TomlPalette): AnnotatedString {
+    val builder = AnnotatedString.Builder(text.length)
+    builder.append(text)
+    val n = text.length
+    var i = 0
+
+    fun lineEnd(from: Int): Int {
+        var j = from
+        while (j < n && text[j] != '\n') j++
+        return j
+    }
+
+    fun isLineStart(idx: Int): Boolean {
+        var j = idx - 1
+        while (j >= 0 && text[j] != '\n') {
+            if (text[j] != ' ' && text[j] != '\t') return false
+            j--
+        }
+        return true
+    }
+
+    while (i < n) {
+        val ch = text[i]
+        when {
+            ch == '#' -> {
+                val end = lineEnd(i)
+                builder.addStyle(
+                    SpanStyle(color = palette.codeMuted, fontStyle = FontStyle.Italic),
+                    i,
+                    end,
+                )
+                i = end
+            }
+
+            ch == '"' || ch == '\'' -> {
+                val quote = ch
+                val triple = text.startsWith("$quote$quote$quote", i)
+                var j = i + if (triple) 3 else 1
+                var end = -1
+                while (j < n) {
+                    if (quote == '"' && text[j] == '\\') {
+                        j += 2
+                        continue
+                    }
+                    if (text[j] == quote) {
+                        if (!triple) {
+                            end = j + 1
+                            break
+                        }
+                        if (text.startsWith("$quote$quote$quote", j)) {
+                            end = j + 3
+                            break
+                        }
+                    }
+                    if (!triple && text[j] == '\n') break
+                    j++
+                }
+                if (end == -1) end = if (triple) n else lineEnd(i)
+                builder.addStyle(SpanStyle(color = palette.stringFg), i, end)
+                i = end
+            }
+
+            ch == '[' && isLineStart(i) -> {
+                val close = text.indexOf(']', i)
+                val end = (if (close == -1) lineEnd(i) else close + 1).coerceAtMost(n)
+                builder.addStyle(
+                    SpanStyle(color = palette.sectionFg, fontWeight = FontWeight.SemiBold),
+                    i,
+                    end,
+                )
+                i = end
+            }
+
+            ch.isLetterOrDigit() || ch in "_-.:" -> {
+                var j = i
+                while (j < n && (text[j].isLetterOrDigit() || text[j] in "_-.:+")) j++
+                val token = text.substring(i, j)
+                val style = when {
+                    token == "true" || token == "false" ->
+                        SpanStyle(color = palette.boolFg, fontWeight = FontWeight.Medium)
+                    token.any(Char::isDigit) -> SpanStyle(color = palette.numberFg)
+                    else -> null
+                }
+                if (style != null) builder.addStyle(style, i, j)
+                i = j
+            }
+
+            else -> i++
+        }
+    }
+    return builder.toAnnotatedString()
+}
