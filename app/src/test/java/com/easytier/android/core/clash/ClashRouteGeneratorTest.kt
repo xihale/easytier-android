@@ -1,10 +1,12 @@
 package com.easytier.android.core.clash
 
+import com.easytier.android.core.toml.TomlImporter
 import com.easytier.android.data.model.Ipv4Addr
 import com.easytier.android.data.model.Ipv4Inet
 import com.easytier.android.data.model.MyNodeInfo
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.NetworkInstanceRunningInfo
+import com.easytier.android.data.model.NetworkingMethod
 import com.easytier.android.data.model.Route
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -159,6 +161,112 @@ class ClashRouteGeneratorTest {
         assertEquals("192.168.1.0/24", ClashRouteGenerator.normalizeCidr("  192.168.1.42 /24 "))
         assertNull(ClashRouteGenerator.normalizeCidr("192.168.1.1.1/24"))
         assertNull(ClashRouteGenerator.normalizeCidr("192.168..1/24"))
+    }
+
+    @Test
+    fun `buildDirectRules emits IP-CIDR and DOMAIN rules for valid peers`() {
+        val saved = listOf(
+            NetworkConfig(
+                networkName = "manual",
+                networkingMethod = NetworkingMethod.Manual,
+                peerUrls = listOf(
+                    "tcp://203.0.113.10:11010",
+                    "wss://user:pass@relay-1.example.com:443/ws?k=v#frag",
+                    "udp://203.0.113.10:11011",
+                ),
+            ),
+            NetworkConfig(
+                networkName = "public",
+                networkingMethod = NetworkingMethod.PublicServer,
+                publicServerUrl = "tcp://public.easytier.cn:11010",
+            ),
+            NetworkConfig(
+                networkName = "standalone",
+                networkingMethod = NetworkingMethod.Standalone,
+                peerUrls = listOf("tcp://ignored.example.com:11010"),
+            ),
+        )
+        val rules = ClashRouteGenerator.buildDirectRules(saved)
+        assertEquals(
+            listOf(
+                "IP-CIDR,203.0.113.10/32,DIRECT,no-resolve",
+                "DOMAIN,public.easytier.cn,DIRECT",
+                "DOMAIN,relay-1.example.com,DIRECT",
+            ).joinToString("\n"),
+            rules,
+        )
+    }
+
+    @Test
+    fun `extractHost accepts valid IPv4 and RFC 1123 hostnames and rejects malformed inputs`() {
+        assertEquals("203.0.113.10", ClashRouteGenerator.extractHost("tcp://203.0.113.10:11010"))
+        assertEquals("peer.example", ClashRouteGenerator.extractHost("tcp://peer.example:11010"))
+        assertEquals("peer-1.example.com", ClashRouteGenerator.extractHost("ws://user:pass@peer-1.example.com/path#f"))
+        assertEquals("Public.EasyTier.CN", ClashRouteGenerator.extractHost("tcp://Public.EasyTier.CN:11010"))
+        assertEquals("localhost", ClashRouteGenerator.extractHost("tcp://localhost"))
+
+        // Wildcard, IPv6, empty/trailing dots, invalid labels, invalid ports
+        assertNull(ClashRouteGenerator.extractHost("tcp://0.0.0.0:11010"))
+        assertNull(ClashRouteGenerator.extractHost("tcp://[::1]:11010"))
+        assertNull(ClashRouteGenerator.extractHost("tcp://[2001:db8::1]:11010"))
+        assertNull(ClashRouteGenerator.extractHost("tcp://peer.example.:11010"))
+        assertNull(ClashRouteGenerator.extractHost("tcp://.peer.example:11010"))
+        assertNull(ClashRouteGenerator.extractHost("tcp://a..b:11010"))
+        assertNull(ClashRouteGenerator.extractHost("tcp://-bad.example:11010"))
+        assertNull(ClashRouteGenerator.extractHost("tcp://bad-.example:11010"))
+        assertNull(ClashRouteGenerator.extractHost("tcp://256.0.0.1:11010"))
+        assertNull(ClashRouteGenerator.extractHost("tcp://peer.example:0"))
+        assertNull(ClashRouteGenerator.extractHost("tcp://peer.example:70000"))
+        assertNull(ClashRouteGenerator.extractHost("tcp://peer.example:11010,DIRECT"))
+        assertNull(ClashRouteGenerator.extractHost("tcp://${"a".repeat(64)}.example:11010"))
+        assertNull(ClashRouteGenerator.extractHost("tcp://${List(5) { "a".repeat(50) }.joinToString(".")}:11010"))
+
+        // Control chars, newlines, commas, spaces, YAML syntax chars
+        assertNull(ClashRouteGenerator.extractHost("tcp://peer.example,DIRECT\nDOMAIN-SUFFIX,marker.example:11010"))
+        assertNull(ClashRouteGenerator.extractHost("tcp://peer.example\r\nDOMAIN-SUFFIX,marker.example:11010"))
+        assertNull(ClashRouteGenerator.extractHost("tcp://peer.example,DIRECT:11010"))
+        assertNull(ClashRouteGenerator.extractHost("tcp://peer example.com:11010"))
+        assertNull(ClashRouteGenerator.extractHost("tcp://peer.example :11010"))
+        assertNull(ClashRouteGenerator.extractHost("tcp://peer\"quote.example:11010"))
+        assertNull(ClashRouteGenerator.extractHost("tcp://peer'quote.example:11010"))
+        assertNull(ClashRouteGenerator.extractHost("tcp://peer{yaml}.example:11010"))
+        assertNull(ClashRouteGenerator.extractHost("tcp://peer[yaml].example:11010"))
+        assertNull(ClashRouteGenerator.extractHost("tcp://peer*star.example:11010"))
+        assertNull(ClashRouteGenerator.extractHost("tcp://user\npass@peer.example:11010"))
+    }
+
+    @Test
+    fun `buildDirectRules returns empty string when all peer URIs are invalid`() {
+        val saved = listOf(
+            NetworkConfig(
+                networkName = "bad",
+                networkingMethod = NetworkingMethod.Manual,
+                peerUrls = listOf(
+                    "tcp://0.0.0.0:11010",
+                    "tcp://[::1]:11010",
+                    "tcp://a..b:11010",
+                    "tcp://peer.example,DIRECT\nDOMAIN-SUFFIX,evil.example:11010",
+                ),
+            ),
+        )
+        assertEquals("", ClashRouteGenerator.buildDirectRules(saved))
+    }
+
+    @Test
+    fun `buildDirectRules rejects injected multiline rules from imported toml`() {
+        val manualToml = "instance_name = \"mesh\"\n\n[[peer]]\n" +
+            "uri = \"tcp://peer.example,DIRECT\\nDOMAIN-SUFFIX,marker.example:11010\"\n"
+        val cfg = TomlImporter.parse(manualToml).getOrThrow()
+        val rules = ClashRouteGenerator.buildDirectRules(listOf(cfg))
+        assertFalse(rules.contains("\n"))
+        assertFalse(rules.contains("marker.example"))
+        assertEquals("", rules)
+
+        val publicSpoofToml = "instance_name = \"mesh\"\n\n[[peer]]\n" +
+            "uri = \"tcp://peer.example,DIRECT\\nDOMAIN-SUFFIX,x.public.easytier.cn:11010\"\n"
+        val spoofCfg = TomlImporter.parse(publicSpoofToml).getOrThrow()
+        assertEquals(NetworkingMethod.Manual, spoofCfg.networkingMethod)
+        assertEquals("", ClashRouteGenerator.buildDirectRules(listOf(spoofCfg)))
     }
 
     private fun ip(dotted: String): Long {
