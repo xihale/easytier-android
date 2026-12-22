@@ -17,6 +17,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.security.MessageDigest
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -64,6 +65,7 @@ class ApkUpdaterTest {
         val updater = ApkUpdater(
             cacheDirProvider = { tempDir.root },
             scope = testScope,
+            apkVerifier = { _, _ -> },
             isMainThreadCheck = { isMainThread.get() },
             ioDispatcher = Dispatchers.IO,
             onDiskProbe = { probeCount.incrementAndGet() },
@@ -98,6 +100,7 @@ class ApkUpdaterTest {
         val updater = ApkUpdater(
             cacheDirProvider = { tempDir.root },
             scope = testScope,
+            apkVerifier = { _, _ -> },
             isMainThreadCheck = { true },
             ioDispatcher = Dispatchers.IO,
             onDiskProbe = {
@@ -131,6 +134,7 @@ class ApkUpdaterTest {
         val updater = ApkUpdater(
             cacheDirProvider = { tempDir.root },
             scope = testScope,
+            apkVerifier = { _, _ -> },
             isMainThreadCheck = { true },
             ioDispatcher = Dispatchers.IO,
             onDiskProbe = {
@@ -162,6 +166,7 @@ class ApkUpdaterTest {
         val updater = ApkUpdater(
             cacheDirProvider = { tempDir.root },
             scope = testScope,
+            apkVerifier = { _, _ -> },
             isMainThreadCheck = { true },
             ioDispatcher = Dispatchers.IO,
             onDiskProbe = {
@@ -194,6 +199,7 @@ class ApkUpdaterTest {
         val updater = ApkUpdater(
             cacheDirProvider = { tempDir.root },
             scope = testScope,
+            apkVerifier = { _, _ -> },
             isMainThreadCheck = { false },
             ioDispatcher = Dispatchers.IO,
             onDiskProbe = { probeCount.incrementAndGet() },
@@ -219,6 +225,7 @@ class ApkUpdaterTest {
         val updater = ApkUpdater(
             cacheDirProvider = { tempDir.root },
             scope = testScope,
+            apkVerifier = { _, _ -> },
             isMainThreadCheck = { true },
             ioDispatcher = Dispatchers.IO,
             onDiskProbe = { probeCount.incrementAndGet() },
@@ -232,11 +239,15 @@ class ApkUpdaterTest {
     @Test
     fun `startDownload reuses cached apk on disk and transitions to Ready`() = runBlocking {
         val probeCount = AtomicInteger(0)
-        val apkFile = createCachedApkFile("0.2.6", ByteArray(2048) { 9 })
+        val apkBytes = ByteArray(2048) { 9 }
+        val apkFile = createCachedApkFile("0.2.6", apkBytes)
+        val apkSha256 = MessageDigest.getInstance("SHA-256").digest(apkBytes)
+            .joinToString("") { "%02x".format(it) }
 
         val updater = ApkUpdater(
             cacheDirProvider = { tempDir.root },
             scope = testScope,
+            apkVerifier = { _, _ -> },
             isMainThreadCheck = { false },
             ioDispatcher = Dispatchers.IO,
             onDiskProbe = { probeCount.incrementAndGet() },
@@ -245,10 +256,11 @@ class ApkUpdaterTest {
         updater.startDownload(
             ReleaseInfo(
                 version = "0.2.6",
-                url = "https://example.com/releases/v0.2.6",
+                url = "https://github.com/xihale/easytier-android/releases/tag/v0.2.6",
                 notes = "Test release",
-                apkUrl = "https://example.com/releases/v0.2.6/app.apk",
+                apkUrl = "https://github.com/xihale/easytier-android/releases/download/v0.2.6/app.apk",
                 apkSize = apkFile.length(),
+                apkSha256 = apkSha256,
             ),
         )
 

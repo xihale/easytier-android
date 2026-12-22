@@ -23,7 +23,8 @@
         android:label="@string/app_name"
         android:localeConfig="@xml/locales_config"
         android:supportsRtl="true"
-        android:theme="@style/Theme.EasyTier">
+        android:theme="@style/Theme.EasyTier"
+        android:usesCleartextTraffic="false">
 
         <activity
             android:name=".MainActivity"

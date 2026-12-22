@@ -51,6 +51,8 @@ data class AppSettings(
     val pendingUpdateNotes: String = "",
     val pendingUpdateApkUrl: String = "",
     val pendingUpdateApkSize: Long = 0L,
+    val pendingUpdateApkSha256: String = "",
+    val pendingUpdateApkChecksumUrl: String = "",
 )
 
 /**
@@ -90,6 +92,8 @@ class SettingsRepository(
         val PENDING_NOTES = stringPreferencesKey("pending_update_notes")
         val PENDING_APK_URL = stringPreferencesKey("pending_update_apk_url")
         val PENDING_APK_SIZE = longPreferencesKey("pending_update_apk_size")
+        val PENDING_APK_SHA256 = stringPreferencesKey("pending_update_apk_sha256")
+        val PENDING_APK_CHECKSUM_URL = stringPreferencesKey("pending_update_apk_checksum_url")
     }
 
     val settings: Flow<AppSettings> = context.settingsDataStore.data
@@ -124,6 +128,8 @@ class SettingsRepository(
                 pendingUpdateNotes = p[Keys.PENDING_NOTES] ?: "",
                 pendingUpdateApkUrl = p[Keys.PENDING_APK_URL] ?: "",
                 pendingUpdateApkSize = p[Keys.PENDING_APK_SIZE] ?: 0L,
+                pendingUpdateApkSha256 = p[Keys.PENDING_APK_SHA256] ?: "",
+                pendingUpdateApkChecksumUrl = p[Keys.PENDING_APK_CHECKSUM_URL] ?: "",
             )
         }
         .distinctUntilChanged()
@@ -202,6 +208,8 @@ class SettingsRepository(
             it[Keys.PENDING_NOTES] = info.notes ?: ""
             it[Keys.PENDING_APK_URL] = info.apkUrl ?: ""
             it[Keys.PENDING_APK_SIZE] = info.apkSize
+            it[Keys.PENDING_APK_SHA256] = info.apkSha256 ?: ""
+            it[Keys.PENDING_APK_CHECKSUM_URL] = info.apkChecksumUrl ?: ""
         }
 
     suspend fun clearPendingUpdate() = context.settingsDataStore.edit {
@@ -210,6 +218,8 @@ class SettingsRepository(
         it.remove(Keys.PENDING_NOTES)
         it.remove(Keys.PENDING_APK_URL)
         it.remove(Keys.PENDING_APK_SIZE)
+        it.remove(Keys.PENDING_APK_SHA256)
+        it.remove(Keys.PENDING_APK_CHECKSUM_URL)
     }
 
     suspend fun recordUpdateCheck(
@@ -225,6 +235,8 @@ class SettingsRepository(
                 it[Keys.PENDING_NOTES] = pendingUpdate.notes ?: ""
                 it[Keys.PENDING_APK_URL] = pendingUpdate.apkUrl ?: ""
                 it[Keys.PENDING_APK_SIZE] = pendingUpdate.apkSize
+                it[Keys.PENDING_APK_SHA256] = pendingUpdate.apkSha256 ?: ""
+                it[Keys.PENDING_APK_CHECKSUM_URL] = pendingUpdate.apkChecksumUrl ?: ""
             }
             clearPending -> {
                 it.remove(Keys.PENDING_VERSION)
@@ -232,6 +244,8 @@ class SettingsRepository(
                 it.remove(Keys.PENDING_NOTES)
                 it.remove(Keys.PENDING_APK_URL)
                 it.remove(Keys.PENDING_APK_SIZE)
+                it.remove(Keys.PENDING_APK_SHA256)
+                it.remove(Keys.PENDING_APK_CHECKSUM_URL)
             }
         }
     }

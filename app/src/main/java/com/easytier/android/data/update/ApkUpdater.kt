@@ -21,11 +21,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 
 /** 应用内 APK 下载状态。 */
 sealed interface ApkDownloadState {
@@ -59,8 +61,9 @@ sealed interface ApkDownloadState {
  * 应用内 APK 下载与安装管理器（零额外依赖）。
  *
  * - 挂在应用级 [com.easytier.android.AppContainer] 中：关闭弹窗或切换页面后下载继续进行。
- * - 支持复用同版本已缓存的完整 APK，避免重复消耗流量。
- * - 先写 `.part` 临时文件，完整落盘后原子重命名，并自动清理旧版本残留缓存。
+ * - 仅允许白名单 HTTPS 域名（含所有 3xx 重定向跳转目标）。
+ * - 先写 `.part` 临时文件，校验 SHA-256 摘要以及 APK 包名/签名证书通过后才原子重命名。
+ * - 复用同版本缓存前同样重新校验完整性与签名，并自动清理旧版本或未通过校验的残留缓存。
  */
 class ApkUpdater internal constructor(
     private val cacheDirProvider: () -> File,
@@ -70,14 +73,18 @@ class ApkUpdater internal constructor(
     },
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val onDiskProbe: () -> Unit = {},
+    private val appContext: Context? = null,
+    private val connectionFactory: (URL) -> HttpURLConnection = { it.openConnection() as HttpURLConnection },
+    private val apkVerifier: (Context?, File) -> Unit = { ctx, file ->
+        ApkVerifier.verifyApk(requireNotNull(ctx) { "Context is required for APK verification" }, file)
+    },
 ) {
-
-    constructor(
-        appContext: Context,
-        scope: CoroutineScope,
-    ) : this(
+    constructor(appContext: Context, scope: CoroutineScope) : this(
         cacheDirProvider = { appContext.cacheDir },
         scope = scope,
+        appContext = appContext,
+        connectionFactory = { it.openConnection() as HttpURLConnection },
+        apkVerifier = { ctx, file -> ApkVerifier.verifyApk(requireNotNull(ctx), file) },
     )
 
     private val _state = MutableStateFlow<ApkDownloadState>(ApkDownloadState.Idle)
@@ -86,12 +93,14 @@ class ApkUpdater internal constructor(
     private data class CachedApk(
         val version: String,
         val size: Long,
+        val sha256: String?,
         val file: File,
     )
 
     private data class ProbeKey(
         val version: String,
         val expectedSize: Long,
+        val expectedSha256: String?,
     )
 
     @Volatile
@@ -120,8 +129,8 @@ class ApkUpdater internal constructor(
         active?.cancel()
     }
 
-    private fun launchMainThreadProbe(version: String, expectedSize: Long) {
-        val key = ProbeKey(version, expectedSize)
+    private fun launchMainThreadProbe(version: String, expectedSize: Long, expectedSha256: String?) {
+        val key = ProbeKey(version, expectedSize, expectedSha256)
         var previousJob: Job? = null
         val newJob: Job
         synchronized(probeLock) {
@@ -136,8 +145,8 @@ class ApkUpdater internal constructor(
             var jobRef: Job? = null
             newJob = scope.launch(ioDispatcher, start = CoroutineStart.LAZY) {
                 try {
-                    cachedApkOnDisk(version, expectedSize)?.let { file ->
-                        cachedApkRef = CachedApk(version, file.length(), file)
+                    cachedApkOnDisk(version, expectedSize, expectedSha256)?.let { file ->
+                        cachedApkRef = CachedApk(version, file.length(), expectedSha256, file)
                     }
                 } finally {
                     synchronized(probeLock) {
@@ -155,6 +164,9 @@ class ApkUpdater internal constructor(
         newJob.start()
     }
 
+    private fun monotonicMillis(): Long =
+        runCatching { SystemClock.elapsedRealtime() }.getOrElse { System.currentTimeMillis() }
+
     private fun updatesDir(create: Boolean = true): File =
         File(cacheDirProvider(), UPDATES_DIR_NAME).apply {
             if (create) mkdirs()
@@ -165,21 +177,53 @@ class ApkUpdater internal constructor(
         return File(updatesDir(create = createDir), "easytier-v$safe.apk")
     }
 
-    private fun cachedApkOnDisk(version: String, expectedSize: Long = 0L): File? {
+    internal fun cachedApkOnDisk(
+        version: String,
+        expectedSize: Long = 0L,
+        expectedSha256: String? = null,
+    ): File? {
         onDiskProbe()
         val file = targetApkFile(version, createDir = false)
         if (!file.isFile) return null
         val size = file.length()
-        if (size <= 0L) return null
-        if (expectedSize > 0L && size != expectedSize) return null
+        if (size <= 0L || (expectedSize > 0L && size != expectedSize)) {
+            deleteUnverifiedCache(file)
+            return null
+        }
+        val normalizedExpectedSha256 = parseSha256Digest(expectedSha256)
+        if (normalizedExpectedSha256 != null) {
+            val actualSha256 = runCatching { sha256Hex(file) }.getOrNull()
+            if (actualSha256 == null || !constantTimeHexEquals(actualSha256, normalizedExpectedSha256)) {
+                deleteUnverifiedCache(file)
+                return null
+            }
+        }
+        val verified = runCatching { apkVerifier(appContext, file) }.isSuccess
+        if (!verified) {
+            deleteUnverifiedCache(file)
+            return null
+        }
         return file
     }
 
-    /** 检查是否已有同版本已下载好的完整 APK 缓存（主线程不执行同步磁盘 IO）。 */
-    fun cachedApk(version: String, expectedSize: Long = 0L): File? {
+    private fun deleteUnverifiedCache(file: File) {
+        if (cachedApkRef?.file?.absolutePath == file.absolutePath) {
+            cachedApkRef = null
+        }
+        runCatching { file.delete() }
+    }
+
+    /** 检查是否已有同版本已下载好且通过校验的完整 APK 缓存（主线程不执行同步磁盘 IO）。 */
+    fun cachedApk(
+        version: String,
+        expectedSize: Long = 0L,
+        expectedSha256: String? = null,
+    ): File? {
+        val normalizedExpectedSha256 = parseSha256Digest(expectedSha256)
         val cached = cachedApkRef
         if (cached != null && cached.version == version &&
-            (expectedSize <= 0L || cached.size == expectedSize)
+            (expectedSize <= 0L || cached.size == expectedSize) &&
+            (normalizedExpectedSha256 == null || cached.sha256 == normalizedExpectedSha256)
         ) {
             return cached.file
         }
@@ -188,11 +232,11 @@ class ApkUpdater internal constructor(
             return null
         }
         if (isMainThread()) {
-            launchMainThreadProbe(version, expectedSize)
+            launchMainThreadProbe(version, expectedSize, normalizedExpectedSha256)
             return null
         }
-        return cachedApkOnDisk(version, expectedSize)?.also { file ->
-            cachedApkRef = CachedApk(version, file.length(), file)
+        return cachedApkOnDisk(version, expectedSize, normalizedExpectedSha256)?.also { file ->
+            cachedApkRef = CachedApk(version, file.length(), normalizedExpectedSha256, file)
         }
     }
 
@@ -209,27 +253,34 @@ class ApkUpdater internal constructor(
         downloadJob = scope.launch(ioDispatcher) {
             prev?.cancelAndJoin()
 
-            // 已缓存完整包直接就绪，无需重复下载
-            cachedApkOnDisk(info.version, info.apkSize)?.let { existing ->
-                cachedApkRef = CachedApk(info.version, existing.length(), existing)
-                _state.value = ApkDownloadState.Ready(info.version, existing)
-                return@launch
-            }
-
-            val target = targetApkFile(info.version)
-            val part = File(target.parentFile, "${target.name}.part")
-            cleanupOldFiles(keepName = target.name)
-            part.delete()
-            _state.value = ApkDownloadState.Downloading(
-                version = info.version,
-                downloadedBytes = 0L,
-                totalBytes = info.apkSize,
-            )
-
+            var part: File? = null
             try {
-                downloadWithRedirects(
+                // 先校验初始 APK URL 白名单，拒绝明文 HTTP 或非 GitHub 域名，避免写盘或发起连接
+                UpdateUrlValidator.requireValidDownloadUrl(apkUrl)
+
+                val expectedSha256 = resolveExpectedSha256(info, apkUrl)
+
+                // 已缓存且通过 SHA-256 与签名校验的完整包直接就绪，无需重复下载
+                cachedApkOnDisk(info.version, info.apkSize, expectedSha256)?.let { existing ->
+                    cachedApkRef = CachedApk(info.version, existing.length(), expectedSha256, existing)
+                    _state.value = ApkDownloadState.Ready(info.version, existing)
+                    return@launch
+                }
+
+                val target = targetApkFile(info.version)
+                val partFile = File(target.parentFile, "${target.name}.part")
+                part = partFile
+                cleanupOldFiles(keepName = target.name)
+                partFile.delete()
+                _state.value = ApkDownloadState.Downloading(
+                    version = info.version,
+                    downloadedBytes = 0L,
+                    totalBytes = info.apkSize,
+                )
+
+                val computedSha256 = downloadWithRedirects(
                     urlString = apkUrl,
-                    dest = part,
+                    dest = partFile,
                     fallbackTotal = info.apkSize,
                 ) { downloaded, total ->
                     _state.value = ApkDownloadState.Downloading(
@@ -240,21 +291,26 @@ class ApkUpdater internal constructor(
                 }
 
                 ensureActive()
-                if (target.exists()) target.delete()
-                if (!part.renameTo(target)) {
-                    part.copyTo(target, overwrite = true)
-                    part.delete()
+                if (!constantTimeHexEquals(computedSha256, expectedSha256)) {
+                    throw IOException("APK SHA-256 checksum mismatch")
                 }
-                cachedApkRef = CachedApk(info.version, target.length(), target)
+                apkVerifier(appContext, partFile)
+
+                if (target.exists()) target.delete()
+                if (!partFile.renameTo(target)) {
+                    partFile.copyTo(target, overwrite = true)
+                    partFile.delete()
+                }
+                cachedApkRef = CachedApk(info.version, target.length(), expectedSha256, target)
                 _state.value = ApkDownloadState.Ready(info.version, target)
             } catch (e: CancellationException) {
-                part.delete()
+                part?.delete()
                 if ((_state.value as? ApkDownloadState.Downloading)?.version == info.version) {
                     _state.value = ApkDownloadState.Idle
                 }
                 throw e
             } catch (e: Exception) {
-                part.delete()
+                part?.delete()
                 _state.value = ApkDownloadState.Failed(
                     version = info.version,
                     message = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName,
@@ -290,43 +346,97 @@ class ApkUpdater internal constructor(
         }
     }
 
-    private suspend fun downloadWithRedirects(
+    private suspend fun resolveExpectedSha256(info: ReleaseInfo, apkUrl: String): String {
+        parseSha256Digest(info.apkSha256)?.let { return it }
+        val checksumUrl = info.apkChecksumUrl?.takeIf { it.isNotBlank() }
+            ?: throw IOException("Missing APK SHA-256 checksum")
+        val checksumText = downloadTextWithRedirects(checksumUrl, MAX_CHECKSUM_BYTES)
+        val expectedFileName = runCatching {
+            URL(apkUrl).path.substringAfterLast('/').takeIf { it.isNotBlank() }
+        }.getOrNull()
+        return parseSha256ChecksumFile(checksumText, expectedFileName)
+            ?: throw IOException("Invalid APK SHA-256 checksum file")
+    }
+
+    private suspend fun openValidatedConnectionWithRedirects(
+        urlString: String,
+        accept: String,
+    ): HttpURLConnection {
+        var currentUrl = urlString
+        var redirects = 0
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val validatedUrl = UpdateUrlValidator.requireValidDownloadUrl(currentUrl)
+            val connection = connectionFactory(validatedUrl).apply {
+                instanceFollowRedirects = false
+                connectTimeout = 15_000
+                readTimeout = 30_000
+                setRequestProperty("User-Agent", "easytier-android")
+                setRequestProperty("Accept", accept)
+            }
+            val code = try {
+                connection.responseCode
+            } catch (e: Exception) {
+                connection.disconnect()
+                throw e
+            }
+            if (code in REDIRECT_CODES) {
+                val location = connection.getHeaderField("Location")
+                connection.disconnect()
+                if (location.isNullOrBlank()) {
+                    throw IOException("HTTP $code without Location")
+                }
+                if (++redirects > MAX_REDIRECTS) {
+                    throw IOException("Too many redirects")
+                }
+                val resolvedUrl = URL(validatedUrl, location).toString()
+                UpdateUrlValidator.requireValidDownloadUrl(resolvedUrl)
+                currentUrl = resolvedUrl
+                continue
+            }
+            if (code !in 200..299) {
+                connection.disconnect()
+                throw IOException("HTTP $code")
+            }
+            return connection
+        }
+    }
+
+    private suspend fun downloadTextWithRedirects(urlString: String, maxBytes: Int): String {
+        val conn = openValidatedConnectionWithRedirects(urlString, accept = "text/plain, */*")
+        try {
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(4 * 1024)
+            var total = 0
+            conn.inputStream.use { input ->
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val read = input.read(buf)
+                    if (read < 0) break
+                    total += read
+                    if (total > maxBytes) {
+                        throw IOException("Checksum file exceeds $maxBytes bytes")
+                    }
+                    out.write(buf, 0, read)
+                }
+            }
+            return out.toString(Charsets.UTF_8.name())
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    internal suspend fun downloadWithRedirects(
         urlString: String,
         dest: File,
         fallbackTotal: Long,
         onProgress: (downloaded: Long, total: Long) -> Unit,
-    ) {
-        var currentUrl = urlString
-        var conn: HttpURLConnection? = null
+    ): String {
+        val activeConn = openValidatedConnectionWithRedirects(
+            urlString = urlString,
+            accept = "application/octet-stream",
+        )
         try {
-            var redirects = 0
-            while (true) {
-                val connection = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
-                    instanceFollowRedirects = false
-                    connectTimeout = 15_000
-                    readTimeout = 30_000
-                    setRequestProperty("User-Agent", "easytier-android")
-                    setRequestProperty("Accept", "application/octet-stream")
-                }
-                conn = connection
-                val code = connection.responseCode
-                if (code in REDIRECT_CODES) {
-                    val location = connection.getHeaderField("Location")
-                        ?: throw IOException("HTTP $code without Location")
-                    connection.disconnect()
-                    if (++redirects > MAX_REDIRECTS) {
-                        throw IOException("Too many redirects")
-                    }
-                    currentUrl = URL(URL(currentUrl), location).toString()
-                    continue
-                }
-                if (code !in 200..299) {
-                    throw IOException("HTTP $code")
-                }
-                break
-            }
-
-            val activeConn = conn ?: throw IOException("Connection unavailable")
             val contentLength = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                 activeConn.contentLengthLong
             } else {
@@ -337,6 +447,7 @@ class ApkUpdater internal constructor(
             var downloaded = 0L
             var lastEmitAt = 0L
             val buf = ByteArray(DOWNLOAD_BUFFER_SIZE)
+            val digest = MessageDigest.getInstance("SHA-256")
             activeConn.inputStream.use { input ->
                 FileOutputStream(dest).use { output ->
                     while (true) {
@@ -344,8 +455,9 @@ class ApkUpdater internal constructor(
                         val read = input.read(buf)
                         if (read < 0) break
                         output.write(buf, 0, read)
+                        digest.update(buf, 0, read)
                         downloaded += read
-                        val now = SystemClock.elapsedRealtime()
+                        val now = monotonicMillis()
                         if (now - lastEmitAt >= PROGRESS_THROTTLE_MS) {
                             lastEmitAt = now
                             onProgress(downloaded, total)
@@ -358,14 +470,16 @@ class ApkUpdater internal constructor(
                 throw IOException("Empty APK file")
             }
             onProgress(downloaded, total)
+            return digest.digest().toHexStringLower()
         } finally {
-            conn?.disconnect()
+            activeConn.disconnect()
         }
     }
 
     companion object {
         private const val UPDATES_DIR_NAME = "updates"
         private const val MAX_REDIRECTS = 5
+        private const val MAX_CHECKSUM_BYTES = 16 * 1024
         private const val PROGRESS_THROTTLE_MS = 100L
         private const val DOWNLOAD_BUFFER_SIZE = 64 * 1024
         private val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
@@ -386,8 +500,9 @@ class ApkUpdater internal constructor(
                 Uri.parse("package:${context.packageName}"),
             )
 
-        /** 通过 FileProvider 调起系统原生 APK 安装器。 */
+        /** 校验 APK 包名与签名证书后，通过 FileProvider 调起系统原生 APK 安装器。 */
         fun installApk(context: Context, file: File): Result<Unit> = runCatching {
+            ApkVerifier.verifyApk(context, file)
             val uri = FileProvider.getUriForFile(
                 context,
                 "${context.packageName}.fileprovider",
