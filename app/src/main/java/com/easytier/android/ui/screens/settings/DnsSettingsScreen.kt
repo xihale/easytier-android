@@ -1,9 +1,12 @@
 package com.easytier.android.ui.screens.settings
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -18,6 +21,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -27,7 +31,6 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.InputChip
@@ -35,32 +38,48 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.easytier.android.R
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.easytier.android.ui.components.AppCard
+import com.easytier.android.R
 import com.easytier.android.ui.components.AppSnackbarHost
-import com.easytier.android.ui.components.PillBadge
 import com.easytier.android.ui.components.applyQuickPrefix
 import com.easytier.android.ui.components.rememberHaptics
 import com.easytier.android.ui.icons.AppIcons
@@ -68,10 +87,9 @@ import com.easytier.android.util.DnsServers
 import kotlinx.coroutines.launch
 
 /**
- * DNS 上游独立设置页：Magic DNS 转发普通域名查询的上游服务器（DoT/DoH）。
- * 全局生效，注入所有开启 Magic DNS 的网络；清空列表 = 核心内置默认（纯 UDP）。
- *
- * 版式自上而下：已添加列表（协议徽标 + 地址 + 删除）→ 添加输入框 → 一行说明 → 预置快捷 chip。
+ * DNS 上游独立设置页（DESIGN.md v3）：
+ * - 极简无分割线：服务器列表与快捷操作分别收纳于 16dp 圆角扁平容器，无描边、无阴影、无行间分割线。
+ * - 服务器行仅保留左侧拖拽排序手柄 + 中间等宽 DNS 地址 + 右侧轻量编辑/删除图标，不展示协议胶囊标签。
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -82,18 +100,46 @@ fun DnsSettingsScreen(onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val haptics = rememberHaptics()
+    val density = LocalDensity.current
+
+    val containerShape = RoundedCornerShape(16.dp)
+    val defaultRowHeightPx = remember(density) { with(density) { 52.dp.roundToPx() } }
+
+    var showAddDialog by remember { mutableStateOf(false) }
+    var editingIndex by remember { mutableStateOf<Int?>(null) }
+
+    // 拖拽本地快照：拖动期间即时换位，松手后再一次性持久化到 ViewModel
+    var localServers by remember { mutableStateOf(settings.dnsServers) }
+    var draggingServer by remember { mutableStateOf<String?>(null) }
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    val rowHeights = remember { mutableStateMapOf<String, Int>() }
+
+    LaunchedEffect(settings.dnsServers, draggingServer) {
+        if (draggingServer == null) {
+            localServers = settings.dnsServers
+        }
+    }
+
+    val currentServersState = rememberUpdatedState(localServers)
+    val persistedServersState = rememberUpdatedState(settings.dnsServers)
 
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { AppSnackbarHost(snackbar) },
         // 外层（MainActivity 的）Scaffold 已处理系统栏/底栏 inset，这里清零杜绝双重 pad
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 8.dp),
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.common_back))
+                    Icon(
+                        Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = stringResource(R.string.common_back),
+                    )
                 }
                 Text(
                     stringResource(R.string.dns_title),
@@ -103,104 +149,190 @@ fun DnsSettingsScreen(onBack: () -> Unit) {
             }
         },
     ) { padding ->
-        val s = settings
-        var editingIndex by remember { mutableStateOf<Int?>(null) }
-
-        // 统一添加入口：去重 + 格式校验（与核心 parse_dns_forward_server 同口径）
-        fun addServer(raw: String) {
-            val v = raw.trim()
-            when {
-                v.isEmpty() -> Unit
-                v in s.dnsServers -> {
-                    haptics.reject()
-                    scope.launch {
-                        snackbar.showSnackbar(context.getString(R.string.dns_dup_snack))
-                    }
-                }
-                !DnsServers.isValid(v) -> {
-                    haptics.reject()
-                    scope.launch {
-                        snackbar.showSnackbar(context.getString(R.string.dns_invalid_snack))
-                    }
-                }
-                else -> {
-                    vm.setDnsServers(s.dnsServers + v)
-                }
-            }
-        }
-
         Column(
             Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(rememberScrollState(), enabled = draggingServer == null)
                 .imePadding()
                 .padding(horizontal = 16.dp),
         ) {
-            AppCard(Modifier.animateContentSize(animationSpec = tween(durationMillis = 200))) {
-                Column {
-                    // 已添加上游：协议徽标 + 等宽地址 + 删除；空列表回退核心内置默认
-                    if (s.dnsServers.isEmpty()) {
+            Spacer(Modifier.height(4.dp))
+
+            // 组 1：上游 DNS 服务器列表（扁平 16dp 圆角容器，零描边、零阴影、零分割线）
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .animateContentSize(animationSpec = tween(durationMillis = 200)),
+                shape = containerShape,
+                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                tonalElevation = 0.dp,
+                shadowElevation = 0.dp,
+            ) {
+                Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                    if (localServers.isEmpty()) {
                         Text(
-                            stringResource(R.string.dns_empty),
+                            text = stringResource(R.string.dns_empty),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
                         )
                     } else {
-                        s.dnsServers.forEachIndexed { i, server ->
-                            ServerRow(
-                                server = server,
-                                onEdit = { editingIndex = i },
-                                onDelete = {
-                                    vm.setDnsServers(s.dnsServers - server)
-                                },
-                            )
-                            if (i < s.dnsServers.lastIndex) {
-                                HorizontalDivider(
-                                    modifier = Modifier.padding(horizontal = 16.dp),
-                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                        localServers.forEachIndexed { index, server ->
+                            key(server) {
+                                val isDragging = draggingServer == server
+                                val dragModifier = Modifier
+                                    .pointerInput(server) {
+                                        detectDragGestures(
+                                            onDragStart = {
+                                                draggingServer = server
+                                                dragOffsetY = 0f
+                                                haptics.heavy()
+                                            },
+                                            onDrag = { change, dragAmount ->
+                                                change.consume()
+                                                dragOffsetY += dragAmount.y
+                                                val list = currentServersState.value
+                                                val fromIndex = list.indexOf(server)
+                                                if (fromIndex == -1) return@detectDragGestures
+
+                                                if (fromIndex < list.lastIndex) {
+                                                    val nextItem = list[fromIndex + 1]
+                                                    val nextHeight = rowHeights[nextItem] ?: defaultRowHeightPx
+                                                    if (dragOffsetY > nextHeight * 0.5f) {
+                                                        val updated = list.toMutableList()
+                                                        updated[fromIndex] = nextItem
+                                                        updated[fromIndex + 1] = server
+                                                        localServers = updated
+                                                        dragOffsetY -= nextHeight
+                                                        haptics.toggle(true)
+                                                        return@detectDragGestures
+                                                    }
+                                                }
+
+                                                if (fromIndex > 0) {
+                                                    val prevItem = list[fromIndex - 1]
+                                                    val prevHeight = rowHeights[prevItem] ?: defaultRowHeightPx
+                                                    if (dragOffsetY < -prevHeight * 0.5f) {
+                                                        val updated = list.toMutableList()
+                                                        updated[fromIndex] = prevItem
+                                                        updated[fromIndex - 1] = server
+                                                        localServers = updated
+                                                        dragOffsetY += prevHeight
+                                                        haptics.toggle(true)
+                                                    }
+                                                }
+                                            },
+                                            onDragEnd = {
+                                                val finalOrder = currentServersState.value
+                                                draggingServer = null
+                                                dragOffsetY = 0f
+                                                if (finalOrder != persistedServersState.value) {
+                                                    vm.setDnsServers(finalOrder)
+                                                }
+                                            },
+                                            onDragCancel = {
+                                                val finalOrder = currentServersState.value
+                                                draggingServer = null
+                                                dragOffsetY = 0f
+                                                if (finalOrder != persistedServersState.value) {
+                                                    vm.setDnsServers(finalOrder)
+                                                }
+                                            },
+                                        )
+                                    }
+
+                                ServerRow(
+                                    server = server,
+                                    isDragging = isDragging,
+                                    dragOffsetY = if (isDragging) dragOffsetY else 0f,
+                                    dragHandleModifier = dragModifier,
+                                    onMeasured = { height -> rowHeights[server] = height },
+                                    onEdit = { editingIndex = index },
+                                    onDelete = {
+                                        val next = settings.dnsServers - server
+                                        localServers = next
+                                        vm.setDnsServers(next)
+                                    },
                                 )
                             }
                         }
                     }
-                    HorizontalDivider(
-                        modifier = Modifier.padding(horizontal = 16.dp),
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                    )
-                    var input by remember { mutableStateOf("") }
-                    fun submitAdd() {
-                        addServer(input)
-                        input = ""
-                    }
-                    OutlinedTextField(
-                        value = input,
-                        onValueChange = { input = it },
-                        label = { Text(stringResource(R.string.dns_add)) },
-                        placeholder = { Text(DnsServers.DEFAULT_SERVER) },
-                        singleLine = true,
-                        trailingIcon = {
-                            IconButton(
-                                onClick = ::submitAdd,
-                                enabled = input.isNotBlank(),
-                            ) {
-                                Icon(Icons.Filled.Add, stringResource(R.string.common_add))
-                            }
-                        },
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                        keyboardActions = KeyboardActions(onDone = { submitAdd() }),
+                }
+            }
+
+            Spacer(Modifier.height(24.dp))
+
+            // 组 2：快捷操作容器（独立扁平 16dp 圆角容器，零描边、零阴影、零分割线）
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = containerShape,
+                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                tonalElevation = 0.dp,
+                shadowElevation = 0.dp,
+            ) {
+                Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
-                    )
+                            .defaultMinSize(minHeight = 52.dp)
+                            .clickable { showAddDialog = true }
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Add,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = "添加 DNS 服务器",
+                            style = MaterialTheme.typography.bodyLarge.copy(
+                                fontWeight = FontWeight.Medium,
+                                letterSpacing = 0.sp,
+                            ),
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+
+                    val hasCustomServers = settings.dnsServers.isNotEmpty()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 52.dp)
+                            .clickable(enabled = hasCustomServers) {
+                                haptics.toggle(false)
+                                vm.setDnsServers(emptyList())
+                                scope.launch {
+                                    snackbar.showSnackbar(context.getString(R.string.dns_empty))
+                                }
+                            }
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "恢复系统默认",
+                            style = MaterialTheme.typography.bodyLarge.copy(
+                                fontWeight = FontWeight.Normal,
+                                letterSpacing = 0.sp,
+                            ),
+                            color = if (hasCustomServers) {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                            },
+                        )
+                    }
                 }
             }
 
             Text(
-                stringResource(R.string.dns_hint),
-                style = MaterialTheme.typography.bodySmall,
+                text = stringResource(R.string.dns_hint),
+                style = MaterialTheme.typography.bodySmall.copy(letterSpacing = 0.sp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 4.dp, vertical = 12.dp),
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 14.dp),
             )
 
             // 预置快捷添加：点按加入，再点移除（开关式），已加入的带选中态与 ✓
@@ -210,13 +342,15 @@ fun DnsSettingsScreen(onBack: () -> Unit) {
                 modifier = Modifier.padding(horizontal = 4.dp),
             ) {
                 DnsServers.PRESETS.forEach { (url, labelRes) ->
-                    val added = url in s.dnsServers
+                    val added = url in settings.dnsServers
                     val label = stringResource(labelRes)
                     InputChip(
                         selected = added,
                         onClick = {
                             haptics.toggle(!added)
-                            vm.setDnsServers(if (added) s.dnsServers - url else s.dnsServers + url)
+                            vm.setDnsServers(
+                                if (added) settings.dnsServers - url else settings.dnsServers + url,
+                            )
                         },
                         label = { Text(label) },
                         leadingIcon = if (added) {
@@ -237,16 +371,31 @@ fun DnsSettingsScreen(onBack: () -> Unit) {
             Spacer(Modifier.height(24.dp))
         }
 
-        val activeIndex = editingIndex
-        if (activeIndex != null && activeIndex in s.dnsServers.indices) {
+        if (showAddDialog) {
             DnsEditDialog(
-                initialValue = s.dnsServers[activeIndex],
-                existingServers = s.dnsServers,
+                title = "添加 DNS 服务器",
+                initialValue = "",
+                existingServers = settings.dnsServers,
+                editingIndex = -1,
+                onDismiss = { showAddDialog = false },
+                onConfirm = { newUrl ->
+                    vm.setDnsServers(settings.dnsServers + newUrl)
+                    showAddDialog = false
+                },
+            )
+        }
+
+        val activeIndex = editingIndex
+        if (activeIndex != null && activeIndex in settings.dnsServers.indices) {
+            DnsEditDialog(
+                title = stringResource(R.string.dns_edit_title),
+                initialValue = settings.dnsServers[activeIndex],
+                existingServers = settings.dnsServers,
                 editingIndex = activeIndex,
                 onDismiss = { editingIndex = null },
                 onConfirm = { newUrl ->
                     vm.setDnsServers(
-                        s.dnsServers.toMutableList().apply { set(activeIndex, newUrl) },
+                        settings.dnsServers.toMutableList().apply { set(activeIndex, newUrl) },
                     )
                     editingIndex = null
                 },
@@ -255,44 +404,117 @@ fun DnsSettingsScreen(onBack: () -> Unit) {
     }
 }
 
-/** 上游行：协议徽标（DoT/DoH/UDP/TCP）+ 等宽地址（点按可编辑）+ 删除按钮。 */
+/**
+ * 上游行（极简无协议标签）：
+ * 左侧拖拽手柄（支持上下拖动调整优先级）+ 中间等宽 DNS 地址 + 右侧轻量编辑与删除图标。
+ */
 @Composable
-private fun ServerRow(server: String, onEdit: () -> Unit, onDelete: () -> Unit) {
+private fun ServerRow(
+    server: String,
+    isDragging: Boolean,
+    dragOffsetY: Float,
+    dragHandleModifier: Modifier,
+    onMeasured: (Int) -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit,
+) {
     val deleteLabel = stringResource(R.string.common_delete_item, server)
     val editLabel = stringResource(R.string.common_edit_item, server)
-    Row(
-        Modifier
+    val rowBg by animateColorAsState(
+        targetValue = if (isDragging) {
+            MaterialTheme.colorScheme.surfaceContainerHigh
+        } else {
+            Color.Transparent
+        },
+        animationSpec = tween(durationMillis = 120),
+        label = "dnsRowDragBg",
+    )
+    val rowElevation = if (isDragging) 6.dp else 0.dp
+    val rowShape = RoundedCornerShape(12.dp)
+
+    Surface(
+        modifier = Modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = 48.dp)
-            .clickable(onClickLabel = editLabel, onClick = onEdit)
-            .padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+            .zIndex(if (isDragging) 1f else 0f)
+            .onSizeChanged { onMeasured(it.height) }
+            .graphicsLayer {
+                translationY = dragOffsetY
+                scaleX = if (isDragging) 1.015f else 1f
+                scaleY = if (isDragging) 1.015f else 1f
+            },
+        shape = rowShape,
+        color = rowBg,
+        tonalElevation = 0.dp,
+        shadowElevation = rowElevation,
     ) {
-        PillBadge(
-            text = schemeLabel(server),
-            containerColor = MaterialTheme.colorScheme.secondaryContainer,
-            labelColor = MaterialTheme.colorScheme.onSecondaryContainer,
-        )
-        Text(
-            server,
-            style = MaterialTheme.typography.bodyMedium,
-            fontFamily = FontFamily.Monospace,
-            modifier = Modifier.weight(1f),
-        )
-        Icon(
-            Icons.Filled.Edit,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
-            modifier = Modifier.size(16.dp),
-        )
-        IconButton(onClick = onDelete) {
-            Icon(
-                AppIcons.Close,
-                deleteLabel,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(18.dp),
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 52.dp)
+                .clip(rowShape)
+                .clickable(enabled = !isDragging, onClickLabel = editLabel, onClick = onEdit)
+                .padding(start = 6.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Box(
+                modifier = dragHandleModifier
+                    .size(40.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = DragIndicatorIcon,
+                    contentDescription = "拖动调整顺序",
+                    tint = if (isDragging) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                    },
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+
+            Text(
+                text = server,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontFamily = FontFamily.Monospace,
+                    fontFeatureSettings = "tnum",
+                    fontWeight = FontWeight.Medium,
+                    letterSpacing = 0.sp,
+                ),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(vertical = 8.dp, horizontal = 4.dp),
             )
+
+            IconButton(
+                onClick = onEdit,
+                enabled = !isDragging,
+                modifier = Modifier.size(40.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Edit,
+                    contentDescription = editLabel,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+
+            IconButton(
+                onClick = onDelete,
+                enabled = !isDragging,
+                modifier = Modifier.size(40.dp),
+            ) {
+                Icon(
+                    imageVector = AppIcons.Close,
+                    contentDescription = deleteLabel,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                    modifier = Modifier.size(18.dp),
+                )
+            }
         }
     }
 }
@@ -300,6 +522,7 @@ private fun ServerRow(server: String, onEdit: () -> Unit, onDelete: () -> Unit) 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DnsEditDialog(
+    title: String,
     initialValue: String,
     existingServers: List<String>,
     editingIndex: Int,
@@ -347,9 +570,20 @@ private fun DnsEditDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.dns_edit_title)) },
+        shape = RoundedCornerShape(16.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+        tonalElevation = 0.dp,
+        title = {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.sp,
+                ),
+            )
+        },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedTextField(
                     value = fieldValue,
                     onValueChange = { next ->
@@ -357,11 +591,20 @@ private fun DnsEditDialog(
                         errorMessage = validate(next.text)
                     },
                     label = { Text(stringResource(R.string.dns_add)) },
-                    placeholder = { Text(DnsServers.DEFAULT_SERVER) },
+                    placeholder = {
+                        Text(
+                            text = DnsServers.DEFAULT_SERVER,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                    },
                     singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
                     isError = errorMessage != null,
                     supportingText = errorMessage?.let { err -> { Text(err) } },
-                    textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace),
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(
+                        fontFamily = FontFamily.Monospace,
+                        fontFeatureSettings = "tnum",
+                    ),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(onDone = { trySubmit() }),
                     modifier = Modifier
@@ -403,11 +646,20 @@ private fun DnsEditDialog(
     )
 }
 
-/** URL scheme → 展示用协议名。 */
-private fun schemeLabel(url: String): String = when (url.substringBefore("://", "").lowercase()) {
-    "tls" -> "DoT"
-    "https" -> "DoH"
-    "udp" -> "UDP"
-    "tcp" -> "TCP"
-    else -> "DNS"
+/**
+ * 官方 Material `drag_indicator` 24px 路径数据（项目仅依赖 material-icons-core，未引入 extended）。
+ */
+private val DragIndicatorIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "DragIndicator",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f,
+    ).addPath(
+        pathData = PathParser().parsePathString(
+            "M11 18c0 1.1-.9 2-2 2s-2-.9-2-2 .9-2 2-2 2 .9 2 2zm-2-8c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0-6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm6 4c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z",
+        ).toNodes(),
+        fill = SolidColor(Color.Black),
+    ).build()
 }
