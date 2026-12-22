@@ -4,6 +4,7 @@ import com.easytier.android.core.clash.ClashRouteGenerator
 import com.easytier.android.core.toml.TomlGenerator
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.NetworkInstanceRunningInfo
+import com.easytier.android.data.model.Route
 
 /**
  * 系统 VPN（TUN）接口目标规格。
@@ -46,11 +47,24 @@ internal object TunRoutePlanner {
         if (config.enableManualRoutes == true && !config.routes.isNullOrEmpty()) {
             rawRoutes.addAll(config.routes)
         } else {
+            val exitNodes = config.exitNodes.orEmpty()
+                .map { it.trim() }
+                .filterTo(HashSet()) { it.isNotEmpty() }
             for (route in info.routes) {
                 // 跨网段静态 IP 对等节点也能直走 TUN，不会漏向物理默认网关
-                route.ipv4Addr?.toCidrString()?.let { rawRoutes.add(it) }
+                route.ipv4Addr?.toCidrString()?.let { peerCidr ->
+                    val normalizedPeer = ClashRouteGenerator.normalizeCidr(peerCidr)
+                    if (normalizedPeer != null && isSafePeerProxyCidr(normalizedPeer, allowDefaultRoute = false)) {
+                        rawRoutes.add(normalizedPeer)
+                    }
+                }
+                val allowDefaultRoute = matchesExitNode(route, exitNodes)
                 for (proxy in route.proxyCidrs) {
-                    rawRoutes.add(extractTargetCidr(proxy))
+                    val target = extractTargetCidr(proxy)
+                    val normalized = ClashRouteGenerator.normalizeCidr(target) ?: continue
+                    if (isSafePeerProxyCidr(normalized, allowDefaultRoute = allowDefaultRoute)) {
+                        rawRoutes.add(normalized)
+                    }
                 }
             }
         }
@@ -72,6 +86,84 @@ internal object TunRoutePlanner {
             dnsZone = dnsZone,
             mtu = mtu,
         )
+    }
+
+    private data class Ipv4Range(val start: Long, val end: Long)
+
+    private val RESERVED_NON_ROUTABLE_RANGES = listOf(
+        Ipv4Range(0x00000000L, 0x00FFFFFFL), // 0.0.0.0/8 ("this" network)
+        Ipv4Range(0x7F000000L, 0x7FFFFFFFL), // 127.0.0.0/8 (loopback)
+        Ipv4Range(0xA9FE0000L, 0xA9FEFFFFL), // 169.254.0.0/16 (link-local)
+        Ipv4Range(0xE0000000L, 0xEFFFFFFFL), // 224.0.0.0/4 (multicast)
+        Ipv4Range(0xF0000000L, 0xFFFFFFFFL), // 240.0.0.0/4 (reserved / broadcast)
+    )
+
+    private const val MIN_PEER_PREFIX_LENGTH = 8
+
+    /**
+     * 校验远端对等节点通告的 CIDR 是否安全可下发：
+     * - 拒绝非法 CIDR；
+     * - 拒绝前缀长度 < 8 的默认/拆分默认或过宽路由（如 0.0.0.0/0、0.0.0.0/1、128.0.0.0/1），
+     *   仅当 [allowDefaultRoute] 为 true 时放行默认（/0）与拆分默认（/1）路由；
+     * - 拒绝与保留/不可路由网段重叠的前缀（0.0.0.0/8、127.0.0.0/8、169.254.0.0/16、224.0.0.0/4、240.0.0.0/4）。
+     */
+    internal fun isSafePeerProxyCidr(
+        cidr: String,
+        allowDefaultRoute: Boolean = false,
+    ): Boolean {
+        val parsed = parseNormalizedCidr(cidr) ?: return false
+        val (network, prefixLen) = parsed
+        if (prefixLen < MIN_PEER_PREFIX_LENGTH) {
+            return allowDefaultRoute && (prefixLen == 0 || prefixLen == 1)
+        }
+        return !overlapsReservedNonRoutable(network, prefixLen)
+    }
+
+    /**
+     * 判断规范化 CIDR 是否属于非法的或保留不可路由 IPv4 网段
+     *（0.0.0.0/8、127.0.0.0/8、169.254.0.0/16、224.0.0.0/4、240.0.0.0/4）。
+     * 默认路由（0.0.0.0/0）与拆分默认路由（0.0.0.0/1、128.0.0.0/1）返回 false，
+     * 以便已授权的出口节点或手动路由正常下发至 TUN。
+     */
+    internal fun isReservedNonRoutableCidr(cidr: String): Boolean {
+        val parsed = parseNormalizedCidr(cidr) ?: return true
+        val (network, prefixLen) = parsed
+        if (prefixLen == 0 || prefixLen == 1) return false
+        return overlapsReservedNonRoutable(network, prefixLen)
+    }
+
+    private fun parseNormalizedCidr(cidr: String): Pair<Long, Int>? {
+        val normalized = ClashRouteGenerator.normalizeCidr(cidr) ?: return null
+        val slash = normalized.indexOf('/')
+        if (slash <= 0) return null
+        val addr = ClashRouteGenerator.parseIpv4(normalized.take(slash)) ?: return null
+        val prefixLen = normalized.substring(slash + 1).toIntOrNull()?.takeIf { it in 0..32 } ?: return null
+        return addr to prefixLen
+    }
+
+    private fun overlapsReservedNonRoutable(network: Long, prefixLen: Int): Boolean {
+        val hostMask = if (prefixLen == 32) 0L else (1L shl (32 - prefixLen)) - 1L
+        val end = network or hostMask
+        return RESERVED_NON_ROUTABLE_RANGES.any { range ->
+            network <= range.end && range.start <= end
+        }
+    }
+
+    private fun matchesExitNode(route: Route, exitNodes: Set<String>): Boolean {
+        if (exitNodes.isEmpty()) return false
+        val peerIp = route.ipv4Addr?.toIpString()
+        if (peerIp != null && exitNodes.any { it.equals(peerIp, ignoreCase = true) }) {
+            return true
+        }
+        val peerCidr = route.ipv4Addr?.toCidrString()
+        if (peerCidr != null && exitNodes.any { it.equals(peerCidr, ignoreCase = true) }) {
+            return true
+        }
+        val hostname = route.hostname.trim()
+        if (hostname.isNotEmpty() && exitNodes.any { it.equals(hostname, ignoreCase = true) }) {
+            return true
+        }
+        return false
     }
 
     /**
