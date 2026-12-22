@@ -367,6 +367,7 @@ class VpnController(
         private data class RoutePlanKey(
             val ipv4Addr: Ipv4Inet?,
             val proxyCidrs: List<String>,
+            val hostname: String,
         )
 
         fun matches(config: NetworkConfig, info: NetworkInstanceRunningInfo): Boolean {
@@ -379,7 +380,7 @@ class VpnController(
             for (i in nextRoutes.indices) {
                 val a = this.routes[i]
                 val b = nextRoutes[i]
-                if (a.ipv4Addr != b.ipv4Addr || a.proxyCidrs != b.proxyCidrs) {
+                if (a.ipv4Addr != b.ipv4Addr || a.proxyCidrs != b.proxyCidrs || a.hostname != b.hostname) {
                     mismatchIndex = i
                     break
                 }
@@ -392,12 +393,12 @@ class VpnController(
             val counts = HashMap<RoutePlanKey, Int>(remaining * 2)
             for (i in mismatchIndex until this.routes.size) {
                 val r = this.routes[i]
-                val key = RoutePlanKey(r.ipv4Addr, r.proxyCidrs)
+                val key = RoutePlanKey(r.ipv4Addr, r.proxyCidrs, r.hostname)
                 counts[key] = (counts[key] ?: 0) + 1
             }
             for (i in mismatchIndex until nextRoutes.size) {
                 val r = nextRoutes[i]
-                val key = RoutePlanKey(r.ipv4Addr, r.proxyCidrs)
+                val key = RoutePlanKey(r.ipv4Addr, r.proxyCidrs, r.hostname)
                 val count = counts[key] ?: return false
                 if (count == 1) counts.remove(key) else counts[key] = count - 1
             }

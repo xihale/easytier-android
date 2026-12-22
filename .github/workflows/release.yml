@@ -77,11 +77,13 @@ jobs:
           SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
         run: ./gradlew :app:assembleRelease
 
-      - name: Rename APK with version
+      - name: Rename APK with version and generate SHA-256 checksum
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
-          cp app/build/outputs/apk/release/app-release.apk \
-             "EasyTierAndroid-${VERSION}-arm64-v8a.apk"
+          APK_NAME="EasyTierAndroid-${VERSION}-arm64-v8a.apk"
+          cp app/build/outputs/apk/release/app-release.apk "${APK_NAME}"
+          sha256sum "${APK_NAME}" > "${APK_NAME}.sha256"
+          cat "${APK_NAME}.sha256"
 
       - name: Prepare release notes
         run: |
@@ -105,6 +107,8 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: EasyTierAndroid-*-arm64-v8a.apk
+          files: |
+            EasyTierAndroid-*-arm64-v8a.apk
+            EasyTierAndroid-*-arm64-v8a.apk.sha256
           body_path: ${{ runner.temp }}/release-notes.md
           prerelease: ${{ contains(github.ref_name, '-') }}

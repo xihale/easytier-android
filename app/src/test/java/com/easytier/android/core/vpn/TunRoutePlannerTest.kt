@@ -1,5 +1,6 @@
 package com.easytier.android.core.vpn
 
+import com.easytier.android.core.clash.ClashRouteGenerator
 import com.easytier.android.data.model.Ipv4Addr
 import com.easytier.android.data.model.Ipv4Inet
 import com.easytier.android.data.model.MyNodeInfo
@@ -9,6 +10,7 @@ import com.easytier.android.data.model.PeerConnInfo
 import com.easytier.android.data.model.PeerConnStats
 import com.easytier.android.data.model.PeerInfo
 import com.easytier.android.data.model.Route
+import com.easytier.android.data.model.RuntimeJson
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -124,6 +126,121 @@ class TunRoutePlannerTest {
     }
 
     @Test
+    fun `drops default split-default and reserved peer proxyCidrs under default config`() {
+        val config = RuntimeJson.json.decodeFromString(
+            NetworkConfig.serializer(),
+            """{"network_name":"shared-mesh"}""",
+        )
+        val blocked = listOf(
+            "0.0.0.0/0",
+            "0.0.0.0/1",
+            "128.0.0.0/1",
+            "0.0.0.0/8",
+            "127.0.0.0/8",
+            "169.254.0.0/16",
+            "224.0.0.0/4",
+            "240.0.0.0/4",
+        )
+        val info = NetworkInstanceRunningInfo(
+            myNodeInfo = MyNodeInfo(virtualIpv4 = inet("10.144.144.2", 24)),
+            routes = listOf(
+                Route(
+                    peerId = 2,
+                    ipv4Addr = inet("10.144.144.5", 24),
+                    proxyCidrs = blocked + listOf(
+                        "192.168.1.0/24->0.0.0.0/0",
+                        "192.168.50.0/24",
+                    ),
+                ),
+            ),
+        )
+
+        val spec = TunRoutePlanner.plan("shared-mesh", config, info)!!
+        val clashCidrs = ClashRouteGenerator.collectCidrs(listOf(info), listOf(config))
+
+        for (cidr in blocked) {
+            assertFalse("VPN routes must not include $cidr", cidr in spec.routes)
+            assertFalse("Clash CIDRs must not include $cidr", cidr in clashCidrs)
+        }
+        assertEquals(listOf("10.144.144.0/24", "192.168.50.0/24"), spec.routes)
+        assertEquals(listOf("10.144.144.0/24", "192.168.50.0/24"), clashCidrs)
+    }
+
+    @Test
+    fun `allows default and split-default routes only from peers matching exitNodes`() {
+        val config = NetworkConfig(
+            networkName = "mesh",
+            exitNodes = listOf("10.144.144.5", "exit-gw"),
+        )
+        val info = NetworkInstanceRunningInfo(
+            myNodeInfo = MyNodeInfo(virtualIpv4 = inet("10.144.144.2", 24)),
+            routes = listOf(
+                Route(
+                    peerId = 2,
+                    ipv4Addr = inet("10.144.144.5", 24),
+                    proxyCidrs = listOf("0.0.0.0/0", "127.0.0.0/8", "224.0.0.0/4", "0.0.0.0/8"),
+                ),
+                Route(
+                    peerId = 3,
+                    ipv4Addr = inet("10.144.144.6", 24),
+                    hostname = "EXIT-GW",
+                    proxyCidrs = listOf("0.0.0.0/1", "128.0.0.0/1", "169.254.0.0/16", "240.0.0.0/4"),
+                ),
+                Route(
+                    peerId = 4,
+                    ipv4Addr = inet("10.144.144.7", 24),
+                    hostname = "untrusted-peer",
+                    proxyCidrs = listOf("0.0.0.0/0", "192.168.60.0/24"),
+                ),
+            ),
+        )
+
+        val spec = TunRoutePlanner.plan("mesh", config, info)!!
+        assertEquals(
+            listOf("0.0.0.0/0", "0.0.0.0/1", "10.144.144.0/24", "128.0.0.0/1", "192.168.60.0/24"),
+            spec.routes,
+        )
+    }
+
+    @Test
+    fun `manual routes mode still honors explicit user routes including default route`() {
+        val config = NetworkConfig(
+            networkName = "manual",
+            enableManualRoutes = true,
+            routes = listOf("0.0.0.0/0", "192.168.50.0/24"),
+        )
+        val info = NetworkInstanceRunningInfo(
+            myNodeInfo = MyNodeInfo(virtualIpv4 = inet("10.144.144.2", 24)),
+            routes = listOf(Route(peerId = 2, proxyCidrs = listOf("127.0.0.0/8"))),
+        )
+
+        val spec = TunRoutePlanner.plan("manual", config, info)!!
+        assertEquals(listOf("0.0.0.0/0", "10.144.144.0/24", "192.168.50.0/24"), spec.routes)
+    }
+
+    @Test
+    fun `isReservedNonRoutableCidr flags reserved ranges while allowing normal and default routes`() {
+        assertTrue(TunRoutePlanner.isReservedNonRoutableCidr("0.0.0.0/8"))
+        assertTrue(TunRoutePlanner.isReservedNonRoutableCidr("127.0.0.0/8"))
+        assertTrue(TunRoutePlanner.isReservedNonRoutableCidr("127.0.0.1/32"))
+        assertTrue(TunRoutePlanner.isReservedNonRoutableCidr("169.254.0.0/16"))
+        assertTrue(TunRoutePlanner.isReservedNonRoutableCidr("169.254.169.254/32"))
+        assertTrue(TunRoutePlanner.isReservedNonRoutableCidr("224.0.0.0/4"))
+        assertTrue(TunRoutePlanner.isReservedNonRoutableCidr("239.255.255.250/32"))
+        assertTrue(TunRoutePlanner.isReservedNonRoutableCidr("240.0.0.0/4"))
+        assertTrue(TunRoutePlanner.isReservedNonRoutableCidr("255.255.255.255/32"))
+        assertTrue(TunRoutePlanner.isReservedNonRoutableCidr("not-a-cidr"))
+
+        assertFalse(TunRoutePlanner.isReservedNonRoutableCidr("0.0.0.0/0"))
+        assertFalse(TunRoutePlanner.isReservedNonRoutableCidr("0.0.0.0/1"))
+        assertFalse(TunRoutePlanner.isReservedNonRoutableCidr("128.0.0.0/1"))
+        assertFalse(TunRoutePlanner.isReservedNonRoutableCidr("10.0.0.0/8"))
+        assertFalse(TunRoutePlanner.isReservedNonRoutableCidr("172.16.0.0/12"))
+        assertFalse(TunRoutePlanner.isReservedNonRoutableCidr("192.168.0.0/16"))
+        assertFalse(TunRoutePlanner.isReservedNonRoutableCidr("100.64.0.0/10"))
+    }
+
+    @Test
     fun `TunPlanInputSnapshot matches reordered identical routes without re-planning and rejects diffs`() {
         val cfg = NetworkConfig(networkName = "mesh")
         val myIp = inet("10.144.144.2", 24)
@@ -146,7 +263,7 @@ class TunRoutePlannerTest {
         val reordered = baseInfo.copy(
             routes = listOf(
                 r1.copy(pathLatency = 99),
-                r3.copy(hostname = "peer-3"),
+                r3.copy(pathLatency = 1),
                 r2.copy(pathLatency = 5),
             ),
         )
@@ -159,5 +276,10 @@ class TunRoutePlannerTest {
             routes = listOf(r1, r3, r2.copy(proxyCidrs = listOf("192.168.11.0/24"))),
         )
         assertFalse(snapshot.matches(cfg, changedProxy))
+
+        val changedHostname = baseInfo.copy(
+            routes = listOf(r1, r3.copy(hostname = "peer-3"), r2),
+        )
+        assertFalse(snapshot.matches(cfg, changedHostname))
     }
 }

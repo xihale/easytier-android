@@ -71,25 +71,7 @@ class UpdateChecker(
     suspend fun checkNow(): UpdateCheckResult = withContext(Dispatchers.IO) {
         try {
             val response = fetchLatestReleaseJson()
-            json.decodeFromString<GithubRelease>(response)
-                .takeIf { it.tagName.isNotBlank() }
-                ?.let { release ->
-                    val latest = release.tagName.removePrefix("v").removePrefix("V")
-                    if (isNewerVersion(latest, currentVersion())) {
-                        val apkAsset = selectApkAsset(release.assets)
-                        UpdateCheckResult.Newer(
-                            ReleaseInfo(
-                                version = latest,
-                                url = release.htmlUrl,
-                                notes = release.body,
-                                apkUrl = apkAsset?.browserDownloadUrl,
-                                apkSize = apkAsset?.size ?: 0L,
-                            ),
-                        )
-                    } else {
-                        UpdateCheckResult.UpToDate
-                    }
-                } ?: UpdateCheckResult.Error
+            parseReleaseResponse(response, currentVersion())
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -148,7 +130,7 @@ class UpdateChecker(
         const val WEEKLY = "weekly"
     }
 
-    private companion object {
+    internal companion object {
         const val REPO = "xihale/easytier-android"
         const val MAX_RESPONSE_BYTES = 256 * 1024
         val json = Json { ignoreUnknownKeys = true; isLenient = true }
@@ -176,22 +158,66 @@ internal fun isNewerVersion(latest: String, current: String): Boolean {
     return false
 }
 
-/** 从 GitHub Release 资产中挑选最匹配的 APK（优先 arm64-v8a，否则回退首个 .apk）。 */
+/** 解析 GitHub Release JSON 并校验 release.htmlUrl 与附件 URL 白名单。 */
+internal fun parseReleaseResponse(response: String, currentVersion: String): UpdateCheckResult {
+    val release = UpdateChecker.json.decodeFromString<GithubRelease>(response)
+        .takeIf { it.tagName.isNotBlank() }
+        ?: return UpdateCheckResult.Error
+    if (!UpdateUrlValidator.isValidReleasePageUrl(release.htmlUrl)) {
+        return UpdateCheckResult.Error
+    }
+    val latest = release.tagName.removePrefix("v").removePrefix("V")
+    if (!isNewerVersion(latest, currentVersion)) {
+        return UpdateCheckResult.UpToDate
+    }
+    val apkAsset = selectApkAsset(release.assets)
+    val checksumAsset = apkAsset?.let { selectChecksumAsset(release.assets, it) }
+    return UpdateCheckResult.Newer(
+        ReleaseInfo(
+            version = latest,
+            url = release.htmlUrl,
+            notes = release.body,
+            apkUrl = apkAsset?.browserDownloadUrl,
+            apkSize = apkAsset?.size ?: 0L,
+            apkSha256 = parseSha256Digest(apkAsset?.digest),
+            apkChecksumUrl = checksumAsset?.browserDownloadUrl,
+        ),
+    )
+}
+
+/** 从 GitHub Release 资产中挑选最匹配的 APK（优先 arm64-v8a，否则回退首个 .apk；仅允许白名单 HTTPS 源）。 */
 internal fun selectApkAsset(assets: List<GithubAsset>): GithubAsset? {
     val apks = assets.filter {
-        it.name.endsWith(".apk", ignoreCase = true) && it.browserDownloadUrl.isNotBlank()
+        it.name.endsWith(".apk", ignoreCase = true) &&
+            UpdateUrlValidator.isValidDownloadUrl(it.browserDownloadUrl)
     }
     if (apks.isEmpty()) return null
     return apks.firstOrNull { it.name.contains("arm64-v8a", ignoreCase = true) }
         ?: apks.first()
 }
 
+/** 从 GitHub Release 资产中挑选对应的 SHA-256 校验和文件（优先 `<apk>.sha256`，否则回退 `SHA256SUMS`）。 */
+internal fun selectChecksumAsset(
+    assets: List<GithubAsset>,
+    apkAsset: GithubAsset,
+): GithubAsset? {
+    val valid = assets.filter { UpdateUrlValidator.isValidDownloadUrl(it.browserDownloadUrl) }
+    val exactName = "${apkAsset.name}.sha256"
+    return valid.firstOrNull { it.name.equals(exactName, ignoreCase = true) }
+        ?: valid.firstOrNull {
+            it.name.equals("SHA256SUMS", ignoreCase = true) ||
+                it.name.equals("SHA256SUMS.txt", ignoreCase = true) ||
+                it.name.equals("checksums.sha256", ignoreCase = true)
+        }
+}
+
 /** GitHub Release 中的单个附件。 */
 @Serializable
-internal data class GithubAsset(
+internal data class GithubAsset @JvmOverloads constructor(
     val name: String,
     @SerialName("browser_download_url") val browserDownloadUrl: String,
     val size: Long = 0L,
+    val digest: String? = null,
 )
 
 /** 本仓库发布的某个 GitHub Release 条目（仅需的字段）。 */
@@ -204,12 +230,14 @@ private data class GithubRelease(
 )
 
 /** 一次版本检查的结果。 */
-data class ReleaseInfo(
+data class ReleaseInfo @JvmOverloads constructor(
     val version: String,          // 去掉 v 前缀，如 "0.2.6"
     val url: String,              // GitHub 发布页（兜底回退用）
     val notes: String?,           // 发布说明
     val apkUrl: String? = null,   // 直链 APK 资产 URL（应用内下载用）
     val apkSize: Long = 0L,       // APK 字节数（可选，用于展示与缓存校验）
+    val apkSha256: String? = null, // 期望的 APK SHA-256 十六进制摘要（优先来自 GitHub asset digest）
+    val apkChecksumUrl: String? = null, // 备选 .sha256 / SHA256SUMS 资产直链
 )
 
 sealed interface UpdateCheckResult {
