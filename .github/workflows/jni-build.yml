@@ -103,10 +103,18 @@ jobs:
 
       - name: Determine release tag
         id: tag
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          VERSION="${{ inputs.version }}"
-          [ -z "$VERSION" ] && VERSION="$(date +%Y%m%d)-$(cd easytier-upstream && git rev-parse --short HEAD)"
-          echo "tag=jni-${VERSION}" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          VERSION="$INPUT_VERSION"
+          if [ -z "$VERSION" ]; then
+            VERSION="$(date +%Y%m%d)-$(cd easytier-upstream && git rev-parse --short HEAD)"
+          elif [[ ! "$VERSION" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "::error::Invalid version input: must match ^[A-Za-z0-9._-]+$ (no whitespace, newlines, slashes, or shell metacharacters)" >&2
+            exit 1
+          fi
+          printf 'tag=jni-%s\n' "$VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Resolve upstream commit
         id: upstream
