@@ -1,0 +1,351 @@
+package com.easytier.android.ui.screens.networks
+
+import com.easytier.android.core.engine.InstanceState
+import com.easytier.android.data.model.Ipv4Addr
+import com.easytier.android.data.model.Ipv4Inet
+import com.easytier.android.data.model.MyNodeInfo
+import com.easytier.android.data.model.NetworkConfig
+import com.easytier.android.data.model.NetworkInstanceRunningInfo
+import com.easytier.android.data.model.NetworkingMethod
+import com.easytier.android.data.model.PeerConnInfo
+import com.easytier.android.data.model.PeerConnStats
+import com.easytier.android.data.model.PeerInfo
+import com.easytier.android.data.model.Route
+import com.easytier.android.data.model.SavedNetwork
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class NetworksUiStateTest {
+
+    private fun network(
+        id: String,
+        name: String,
+        enabled: Boolean = true,
+        method: NetworkingMethod = NetworkingMethod.PublicServer,
+    ) = SavedNetwork(
+        id = id,
+        config = NetworkConfig(
+            networkName = name,
+            networkingMethod = method,
+        ),
+        enabled = enabled,
+    )
+
+    private fun ipv4(a: Int, b: Int, c: Int, d: Int): Ipv4Inet =
+        Ipv4Inet(
+            address = Ipv4Addr(
+                ((a.toLong() and 0xFF) shl 24) or
+                    ((b.toLong() and 0xFF) shl 16) or
+                    ((c.toLong() and 0xFF) shl 8) or
+                    (d.toLong() and 0xFF),
+            ),
+            networkLength = 24,
+        )
+
+    @Test
+    fun `projectNetworkRowStatus is invariant across peer byte and latency ticks`() {
+        val ip = ipv4(10, 144, 144, 2)
+        val tick1 = InstanceState.Running(
+            NetworkInstanceRunningInfo(
+                running = true,
+                myNodeInfo = MyNodeInfo(virtualIpv4 = ip),
+                routes = listOf(Route(peerId = 10, pathLatency = 15)),
+                peers = listOf(
+                    PeerInfo(
+                        peerId = 10,
+                        conns = listOf(
+                            PeerConnInfo(
+                                stats = PeerConnStats(
+                                    rxBytes = "1024",
+                                    txBytes = "2048",
+                                    latencyUs = "15000",
+                                ),
+                                lossRate = 0.0f,
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        val tick2 = InstanceState.Running(
+            NetworkInstanceRunningInfo(
+                running = true,
+                myNodeInfo = MyNodeInfo(virtualIpv4 = ip),
+                routes = listOf(Route(peerId = 10, pathLatency = 82)),
+                peers = listOf(
+                    PeerInfo(
+                        peerId = 10,
+                        conns = listOf(
+                            PeerConnInfo(
+                                stats = PeerConnStats(
+                                    rxBytes = "987654321",
+                                    txBytes = "123456789",
+                                    latencyUs = "82000",
+                                ),
+                                lossRate = 0.08f,
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+
+        val status1 = projectNetworkRowStatus(tick1, NetworkingMethod.PublicServer)
+        val status2 = projectNetworkRowStatus(tick2, NetworkingMethod.PublicServer)
+
+        assertEquals(NetworkRowStatus.Running("10.144.144.2"), status1)
+        assertEquals(status1, status2)
+    }
+
+    @Test
+    fun `projectNetworkRowStatus covers all status transitions`() {
+        assertEquals(
+            NetworkRowStatus.Stopped,
+            projectNetworkRowStatus(null, NetworkingMethod.PublicServer),
+        )
+        assertEquals(
+            NetworkRowStatus.Stopped,
+            projectNetworkRowStatus(InstanceState.Stopped, NetworkingMethod.PublicServer),
+        )
+        assertEquals(
+            NetworkRowStatus.Starting,
+            projectNetworkRowStatus(InstanceState.Starting, NetworkingMethod.PublicServer),
+        )
+        assertEquals(
+            NetworkRowStatus.Connecting,
+            projectNetworkRowStatus(
+                InstanceState.Running(NetworkInstanceRunningInfo(running = true)),
+                NetworkingMethod.PublicServer,
+            ),
+        )
+        assertEquals(
+            NetworkRowStatus.Connecting,
+            projectNetworkRowStatus(
+                InstanceState.Running(NetworkInstanceRunningInfo(running = true)),
+                NetworkingMethod.Manual,
+            ),
+        )
+        assertEquals(
+            NetworkRowStatus.Running("10.126.126.1"),
+            projectNetworkRowStatus(
+                InstanceState.Running(
+                    NetworkInstanceRunningInfo(
+                        running = true,
+                        myNodeInfo = MyNodeInfo(virtualIpv4 = ipv4(10, 126, 126, 1)),
+                    ),
+                ),
+                NetworkingMethod.PublicServer,
+            ),
+        )
+        assertEquals(
+            NetworkRowStatus.Running(null),
+            projectNetworkRowStatus(
+                InstanceState.Running(
+                    NetworkInstanceRunningInfo(
+                        running = true,
+                        peers = listOf(PeerInfo(peerId = 42)),
+                    ),
+                ),
+                NetworkingMethod.PublicServer,
+            ),
+        )
+        assertEquals(
+            NetworkRowStatus.Running(null),
+            projectNetworkRowStatus(
+                InstanceState.Running(
+                    NetworkInstanceRunningInfo(
+                        running = true,
+                        routes = listOf(Route(peerId = 42)),
+                    ),
+                ),
+                NetworkingMethod.Manual,
+            ),
+        )
+        assertEquals(
+            NetworkRowStatus.Error("bind failed"),
+            projectNetworkRowStatus(
+                InstanceState.Error("bind failed"),
+                NetworkingMethod.PublicServer,
+            ),
+        )
+    }
+
+    @Test
+    fun `projectNetworkRowStatus keeps Standalone running without peers out of Connecting`() {
+        val emptyRunning = InstanceState.Running(NetworkInstanceRunningInfo(running = true))
+
+        assertEquals(
+            NetworkRowStatus.Running(null),
+            projectNetworkRowStatus(emptyRunning, NetworkingMethod.Standalone),
+        )
+    }
+
+    @Test
+    fun `projectNetworkRowStatuses keys by network id and stays equal across traffic ticks`() {
+        val publicNet = network("id-1", "shared", method = NetworkingMethod.PublicServer)
+        val standaloneNet = network("id-2", "shared", method = NetworkingMethod.Standalone)
+        val emptyRunning = InstanceState.Running(NetworkInstanceRunningInfo(running = true))
+
+        val statuses = projectNetworkRowStatuses(
+            networks = listOf(publicNet, standaloneNet),
+            states = mapOf("shared" to emptyRunning),
+        )
+
+        assertEquals(NetworkRowStatus.Connecting, statuses["id-1"])
+        assertEquals(NetworkRowStatus.Running(null), statuses["id-2"])
+
+        val ip = ipv4(10, 0, 0, 5)
+        val netA = network("id-a", "net-a")
+        val mapTick1 = projectNetworkRowStatuses(
+            networks = listOf(netA),
+            states = mapOf(
+                "net-a" to InstanceState.Running(
+                    NetworkInstanceRunningInfo(
+                        running = true,
+                        myNodeInfo = MyNodeInfo(virtualIpv4 = ip),
+                        peers = listOf(
+                            PeerInfo(
+                                peerId = 1,
+                                conns = listOf(PeerConnInfo(stats = PeerConnStats("10", "20", "1000"))),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        val mapTick2 = projectNetworkRowStatuses(
+            networks = listOf(netA),
+            states = mapOf(
+                "net-a" to InstanceState.Running(
+                    NetworkInstanceRunningInfo(
+                        running = true,
+                        myNodeInfo = MyNodeInfo(virtualIpv4 = ip),
+                        peers = listOf(
+                            PeerInfo(
+                                peerId = 1,
+                                conns = listOf(PeerConnInfo(stats = PeerConnStats("9999", "8888", "5000"))),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        assertEquals(mapTick1, mapTick2)
+    }
+
+    @Test
+    fun `computeNetworksHeroSummary returns empty zeros when nothing is running`() {
+        val standaloneOnly = listOf(
+            network("id-1", "solo", enabled = true, method = NetworkingMethod.Standalone),
+            network("id-2", "off", enabled = false, method = NetworkingMethod.PublicServer),
+        )
+
+        val summary = computeNetworksHeroSummary(standaloneOnly, emptyMap())
+
+        assertEquals(0, summary.activeCount)
+        assertEquals(1, summary.enabledCount)
+        assertEquals(2, summary.totalCount)
+        assertEquals(0, summary.runningCount)
+        assertNull(summary.singleRunningIp)
+        assertEquals(0, summary.nodeCount)
+        assertEquals(0L, summary.rxTotal)
+        assertEquals(0L, summary.txTotal)
+        assertFalse(summary.requiresNetwork)
+    }
+
+    @Test
+    fun `computeNetworksHeroSummary aggregates single running network with local node count`() {
+        val net1 = network("id-1", "home", enabled = true, method = NetworkingMethod.PublicServer)
+        val runningNoPeers = InstanceState.Running(
+            NetworkInstanceRunningInfo(
+                running = true,
+                myNodeInfo = MyNodeInfo(virtualIpv4 = ipv4(10, 144, 144, 1)),
+            ),
+        )
+
+        val summary = computeNetworksHeroSummary(
+            networks = listOf(net1),
+            states = mapOf("home" to runningNoPeers),
+        )
+
+        assertEquals(1, summary.activeCount)
+        assertEquals(1, summary.enabledCount)
+        assertEquals(1, summary.totalCount)
+        assertEquals(1, summary.runningCount)
+        assertEquals("10.144.144.1", summary.singleRunningIp)
+        assertEquals(1, summary.nodeCount)
+        assertEquals(0L, summary.rxTotal)
+        assertEquals(0L, summary.txTotal)
+        assertTrue(summary.requiresNetwork)
+    }
+
+    @Test
+    fun `computeNetworksHeroSummary deduplicates peer ids and sums traffic across running networks`() {
+        val net1 = network("id-1", "net-1", enabled = true)
+        val net2 = network("id-2", "net-2", enabled = true)
+        val net3 = network("id-3", "net-3", enabled = false)
+
+        val states = mapOf(
+            "net-1" to InstanceState.Running(
+                NetworkInstanceRunningInfo(
+                    running = true,
+                    myNodeInfo = MyNodeInfo(virtualIpv4 = ipv4(10, 0, 0, 1)),
+                    peers = listOf(
+                        PeerInfo(
+                            peerId = 100L,
+                            conns = listOf(
+                                PeerConnInfo(stats = PeerConnStats(rxBytes = "100", txBytes = "200")),
+                                PeerConnInfo(stats = PeerConnStats(rxBytes = "50", txBytes = "75")),
+                            ),
+                        ),
+                        PeerInfo(
+                            peerId = 200L,
+                            conns = listOf(
+                                PeerConnInfo(stats = PeerConnStats(rxBytes = "300", txBytes = "400")),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+            "net-2" to InstanceState.Running(
+                NetworkInstanceRunningInfo(
+                    running = true,
+                    myNodeInfo = MyNodeInfo(virtualIpv4 = ipv4(10, 0, 1, 1)),
+                    peers = listOf(
+                        // Duplicate peerId 200L should be deduplicated in nodeCount,
+                        // while its connection traffic is still included in totals.
+                        PeerInfo(
+                            peerId = 200L,
+                            conns = listOf(
+                                PeerConnInfo(stats = PeerConnStats(rxBytes = "1000", txBytes = "2000")),
+                            ),
+                        ),
+                        PeerInfo(
+                            peerId = 300L,
+                            conns = listOf(
+                                PeerConnInfo(stats = null),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+            "net-3" to InstanceState.Starting,
+        )
+
+        val summary = computeNetworksHeroSummary(listOf(net1, net2, net3), states)
+
+        assertEquals(3, summary.activeCount)
+        assertEquals(2, summary.enabledCount)
+        assertEquals(3, summary.totalCount)
+        assertEquals(2, summary.runningCount)
+        assertNull(summary.singleRunningIp)
+        // Unique peerIds: {100, 200, 300} -> 3 + 1 local node = 4
+        assertEquals(4, summary.nodeCount)
+        assertEquals(1450L, summary.rxTotal)
+        assertEquals(2675L, summary.txTotal)
+        assertTrue(summary.requiresNetwork)
+    }
+}
