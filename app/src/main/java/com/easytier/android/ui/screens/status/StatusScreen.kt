@@ -9,7 +9,6 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -27,20 +26,18 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.BottomSheetDefaults
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -258,7 +255,7 @@ fun StatusScreen(
                 )
             }
         } else {
-            SharedPulseProvider(enabled = hasDirectPeer) {
+            SharedPulseProvider(enabled = hasDirectPeer && selectedPeer == null) {
                 LazyColumn(
                     Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 28.dp),
@@ -999,6 +996,7 @@ private fun PeerDetailDialog(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        modifier = Modifier.statusBarsPadding(),
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
         containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
         tonalElevation = 0.dp,
@@ -1008,31 +1006,25 @@ private fun PeerDetailDialog(
             )
         },
     ) {
-        SharedPulseProvider(enabled = route.isDirect) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 24.dp),
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 24.dp)
+                .verticalScroll(rememberScrollState()),
+        ) {
+            // 头部：状态点 + 22sp Bold 主机名 + 语义胶囊 + 关闭按钮
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
             ) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .weight(1f, fill = false)
-                    .verticalScroll(rememberScrollState()),
-            ) {
-                // 头部：状态点 + 22sp Bold 主机名 + 语义胶囊 + 关闭按钮
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.Top,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            StatusDot(
-                                color = dotColor,
-                                size = 8.dp,
-                                pulse = route.isDirect,
-                            )
+                Column(Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        StatusDot(
+                            color = dotColor,
+                            size = 8.dp,
+                            pulse = false,
+                        )
                             Spacer(Modifier.width(10.dp))
                             Text(
                                 hostname,
@@ -1162,64 +1154,19 @@ private fun PeerDetailDialog(
                     }
                 }
 
-                // 版本与环境
-                Column(Modifier.fillMaxWidth().padding(top = 28.dp, bottom = 8.dp)) {
-                    SheetSectionTitle("节点信息")
-                    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                        SheetKeyValueRow(hostLabel, route.hostname.ifBlank { "--" }, monospace = false)
-                        SheetKeyValueRow("Peer ID", route.peerId.toString())
-                        SheetKeyValueRow(versionLabel, route.version.ifBlank { "--" })
-                        route.stunInfo?.let {
-                            SheetKeyValueRow(natTypeLabel, stringResource(it.udpNatType.labelRes), monospace = false)
-                        }
-                        SheetKeyValueRow("所属网络", tagged.network, monospace = false)
+            // 版本与环境
+            Column(Modifier.fillMaxWidth().padding(top = 28.dp, bottom = 24.dp)) {
+                SheetSectionTitle("节点信息")
+                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    SheetKeyValueRow(hostLabel, route.hostname.ifBlank { "--" }, monospace = false)
+                    SheetKeyValueRow("Peer ID", route.peerId.toString())
+                    SheetKeyValueRow(versionLabel, route.version.ifBlank { "--" })
+                    route.stunInfo?.let {
+                        SheetKeyValueRow(natTypeLabel, stringResource(it.udpNatType.labelRes), monospace = false)
                     }
+                    SheetKeyValueRow("所属网络", tagged.network, monospace = false)
                 }
             }
-
-            // 底部双按钮：48dp 高、12dp 圆角
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(top = 20.dp, bottom = 20.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                if (ip != null) {
-                    OutlinedButton(
-                        onClick = { onCopyIp(ip) },
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            contentColor = MaterialTheme.colorScheme.onSurface,
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp),
-                    ) {
-                        Text(
-                            "复制 IP",
-                            style = MaterialTheme.typography.labelLarge,
-                        )
-                    }
-                }
-                Button(
-                    onClick = onDismiss,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary,
-                    ),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp),
-                ) {
-                    Text(
-                        "完成",
-                        style = MaterialTheme.typography.labelLarge,
-                    )
-                }
-            }
-        }
         }
     }
 }
