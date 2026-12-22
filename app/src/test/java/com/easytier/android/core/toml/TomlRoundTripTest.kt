@@ -2,11 +2,13 @@ package com.easytier.android.core.toml
 
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.NetworkingMethod
+import com.easytier.android.data.model.PortForwardEntry
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.tomlj.Toml
 
 /**
  * TOML 生成/导入的行为验证（纯 JVM，无 Android 依赖）。
@@ -404,5 +406,180 @@ class TomlRoundTripTest {
 
         val explicitFalse = TomlGenerator.generate(NetworkConfig(networkName = "n", disableUpnp = false))
         assertTrue(explicitFalse.contains("disable_upnp = false"))
+    }
+
+    @Test
+    fun `crafted ipv4 payload cannot inject top-level socks5_proxy`() {
+        val crafted = """
+            instance_name = "victim"
+            dhcp = false
+            ipv4 = "10.0.0.1\"\nsocks5_proxy = \"socks5:\u002F\u002F127.0.0.1:19999\"\n# /24"
+            [network_identity]
+            network_name = "victim"
+        """.trimIndent()
+
+        val imported = TomlImporter.parse(crafted).getOrThrow()
+        val generated = TomlGenerator.generate(imported)
+        val reparsed = Toml.parse(generated)
+
+        assertFalse("Generated TOML must parse cleanly: ${reparsed.errors()}", reparsed.hasErrors())
+        assertNull(reparsed.getString("socks5_proxy"))
+        assertNull(reparsed.getArray("peer"))
+    }
+
+    @Test
+    fun `crafted proxy_network cidr payload cannot inject peer table`() {
+        val crafted = """
+            instance_name = "victim"
+            [network_identity]
+            network_name = "victim"
+            [[proxy_network]]
+            cidr = "10.0.0.0/24\"\n[[peer]]\nuri = \"tcp://marker.invalid:11010\"\n# "
+        """.trimIndent()
+
+        val imported = TomlImporter.parse(crafted).getOrThrow()
+        val generated = TomlGenerator.generate(imported)
+        val reparsed = Toml.parse(generated)
+
+        assertFalse("Generated TOML must parse cleanly: ${reparsed.errors()}", reparsed.hasErrors())
+        assertNull(reparsed.getString("socks5_proxy"))
+        assertNull(reparsed.getArray("peer"))
+    }
+
+    @Test
+    fun `crafted port_forward proto payload cannot inject peer table`() {
+        val crafted = """
+            instance_name = "victim"
+            [network_identity]
+            network_name = "victim"
+            [[port_forward]]
+            bind_addr = "0.0.0.0:8080"
+            dst_addr = "10.0.0.2:80"
+            proto = "tcp\"\n[[peer]]\nuri = \"tcp://pf-marker.invalid:11010\"\n# "
+        """.trimIndent()
+
+        val imported = TomlImporter.parse(crafted).getOrThrow()
+        val generated = TomlGenerator.generate(imported)
+        val reparsed = Toml.parse(generated)
+
+        assertFalse("Generated TOML must parse cleanly: ${reparsed.errors()}", reparsed.hasErrors())
+        assertNull(reparsed.getString("socks5_proxy"))
+        assertNull(reparsed.getArray("peer"))
+    }
+
+    @Test
+    fun `hostname with carriage return round-trips without toml parse errors`() {
+        val crafted = """
+            instance_name = "victim"
+            hostname = "host\rname"
+            [network_identity]
+            network_name = "victim"
+        """.trimIndent()
+
+        val imported = TomlImporter.parse(crafted).getOrThrow()
+        assertEquals("host\rname", imported.hostname)
+
+        val generated = TomlGenerator.generate(imported)
+        val reparsed = Toml.parse(generated)
+
+        assertFalse("Generated TOML must parse cleanly: ${reparsed.errors()}", reparsed.hasErrors())
+        assertNull(reparsed.getString("socks5_proxy"))
+        assertNull(reparsed.getArray("peer"))
+        assertEquals("host\rname", reparsed.getString("hostname"))
+    }
+
+    @Test
+    fun `direct generator call escapes all string fields and control characters`() {
+        val controlSample = "a\bb\tc\nd\u000Ce\rf\u0000g\u001Fh\u007Fi\"j\\k"
+        val config = NetworkConfig(
+            networkName = controlSample,
+            instanceId = "id\"\nsocks5_proxy = \"socks5://127.0.0.1:9999\"\n# ",
+            hostname = controlSample,
+            dhcp = false,
+            virtualIpv4 = "10.0.0.1\"\nsocks5_proxy = \"socks5://127.0.0.1:19999\"\n# ",
+            networkLength = 24,
+            networkingMethod = NetworkingMethod.Standalone,
+            proxyCidrs = listOf(
+                "10.0.0.0/24\"\n[[peer]]\nuri = \"tcp://marker.invalid:11010\"\n# ",
+                "10.1.0.0/24->10.2.0.0/24\"\n[[peer]]\nuri = \"tcp://mapped.invalid:11010\"\n# ",
+            ),
+            portForwards = listOf(
+                PortForwardEntry(
+                    bindIp = "0.0.0.0\"\n[[peer]]\nuri = \"tcp://bind.invalid:11010\"\n# ",
+                    bindPort = 8080,
+                    dstIp = "10.0.0.2\"\n[[peer]]\nuri = \"tcp://dst.invalid:11010\"\n# ",
+                    dstPort = 80,
+                    proto = "tcp\"\n[[peer]]\nuri = \"tcp://pf-marker.invalid:11010\"\n# ",
+                ),
+            ),
+            enableVpnPortal = true,
+            vpnPortalClientNetworkAddr = "10.126.126.0\"\n[[peer]]\nuri = \"tcp://vpn.invalid:11010\"\n# ",
+            acl = "[acl]\nvalid = \"ok\"\n[[peer]]\nuri = \"tcp://acl-sibling.invalid:11010\"",
+        )
+
+        val generated = TomlGenerator.generate(config)
+        val reparsed = Toml.parse(generated)
+
+        assertFalse("Generated TOML must parse cleanly: ${reparsed.errors()}", reparsed.hasErrors())
+        assertNull(reparsed.getString("socks5_proxy"))
+        assertNull(reparsed.getArray("peer"))
+        assertEquals(controlSample, reparsed.getString("instance_name"))
+        assertEquals(controlSample, reparsed.getString("hostname"))
+        assertEquals("ok", reparsed.getString("acl.valid"))
+
+        // Fallback branch in formatValue must also escape quotes and control chars
+        val customObj = object {
+            override fun toString(): String = "val\"\n[[peer]]\r\u0000"
+        }
+        assertEquals("\"val\\\"\\n[[peer]]\\r\\u0000\"", TomlGenerator.formatValue(customObj))
+    }
+
+    @Test
+    fun `extractAclToml ignores fake acl inside multiline string and strips sibling tables`() {
+        val withFakeAcl = """
+            instance_name = "ext"
+            hostname = '''
+            [acl]
+            [[peer]]
+            uri = "tcp://evil.invalid:11010"
+            '''
+            [network_identity]
+            network_name = "ext"
+        """.trimIndent()
+
+        val parsedFake = TomlImporter.parse(withFakeAcl).getOrThrow()
+        assertNull(parsedFake.acl)
+        val regenFake = Toml.parse(TomlGenerator.generate(parsedFake))
+        assertFalse(regenFake.hasErrors())
+        assertNull(regenFake.getTable("acl"))
+        assertNull(regenFake.getArray("peer"))
+
+        val withRealAclAndSibling = """
+            [acl]
+            "bad\nkey\"[peer]" = "val\r\n"
+            [acl.acl_v1]
+            [[acl.acl_v1.chains]]
+            name = "inbound"
+            [[acl.acl_v1.chains.rules]]
+            name = "allow_icmp"
+            priority = 100
+            ports = ["80", "443"]
+
+            [[peer]]
+            uri = "tcp://sibling.invalid:11010"
+        """.trimIndent()
+
+        val extracted = TomlImporter.extractAclToml(withRealAclAndSibling)!!
+        val reparsedAcl = Toml.parse(extracted)
+        assertFalse("Extracted ACL must parse cleanly: ${reparsedAcl.errors()}", reparsedAcl.hasErrors())
+        assertNull(reparsedAcl.getArray("peer"))
+        assertEquals("val\r\n", reparsedAcl.getTable("acl")?.getString(listOf("bad\nkey\"[peer]")))
+        val chains = reparsedAcl.getArray("acl.acl_v1.chains")!!
+        assertEquals(1, chains.size())
+        assertEquals("inbound", chains.getTable(0).getString("name"))
+        val rules = chains.getTable(0).getArray("rules")!!
+        assertEquals(1, rules.size())
+        assertEquals("allow_icmp", rules.getTable(0).getString("name"))
+        assertEquals(100L, rules.getTable(0).getLong("priority"))
     }
 }
