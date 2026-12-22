@@ -51,7 +51,14 @@ data class AppSettings(
     val pendingUpdateNotes: String = "",
     val pendingUpdateApkUrl: String = "",
     val pendingUpdateApkSize: Long = 0L,
+    val pendingUpdateApkSha256: String = "",
+    val pendingUpdateApkChecksumUrl: String = "",
 )
+
+internal interface SettingsSource {
+    val settings: Flow<AppSettings>
+    suspend fun setServiceDesiredRunning(running: Boolean)
+}
 
 /**
  * 应用设置仓库（DataStore）。
@@ -59,7 +66,7 @@ data class AppSettings(
 class SettingsRepository(
     private val context: Context,
     scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
-) {
+) : SettingsSource {
 
     private val bootPrefs = context.applicationContext
         .getSharedPreferences("settings_boot_cache", Context.MODE_PRIVATE)
@@ -90,9 +97,11 @@ class SettingsRepository(
         val PENDING_NOTES = stringPreferencesKey("pending_update_notes")
         val PENDING_APK_URL = stringPreferencesKey("pending_update_apk_url")
         val PENDING_APK_SIZE = longPreferencesKey("pending_update_apk_size")
+        val PENDING_APK_SHA256 = stringPreferencesKey("pending_update_apk_sha256")
+        val PENDING_APK_CHECKSUM_URL = stringPreferencesKey("pending_update_apk_checksum_url")
     }
 
-    val settings: Flow<AppSettings> = context.settingsDataStore.data
+    override val settings: Flow<AppSettings> = context.settingsDataStore.data
         .catch { e ->
             if (e is IOException) emit(emptyPreferences()) else throw e
         }
@@ -124,6 +133,8 @@ class SettingsRepository(
                 pendingUpdateNotes = p[Keys.PENDING_NOTES] ?: "",
                 pendingUpdateApkUrl = p[Keys.PENDING_APK_URL] ?: "",
                 pendingUpdateApkSize = p[Keys.PENDING_APK_SIZE] ?: 0L,
+                pendingUpdateApkSha256 = p[Keys.PENDING_APK_SHA256] ?: "",
+                pendingUpdateApkChecksumUrl = p[Keys.PENDING_APK_CHECKSUM_URL] ?: "",
             )
         }
         .distinctUntilChanged()
@@ -156,8 +167,9 @@ class SettingsRepository(
     suspend fun setAutoStart(enabled: Boolean) =
         context.settingsDataStore.edit { it[Keys.AUTO_START] = enabled }
 
-    suspend fun setServiceDesiredRunning(running: Boolean) =
+    override suspend fun setServiceDesiredRunning(running: Boolean) {
         context.settingsDataStore.edit { it[Keys.SERVICE_DESIRED_RUNNING] = running }
+    }
 
     suspend fun setIdleSleepMinutes(minutes: Int) =
         context.settingsDataStore.edit { it[Keys.IDLE_SLEEP_MIN] = minutes.coerceIn(0..240) }
@@ -202,6 +214,8 @@ class SettingsRepository(
             it[Keys.PENDING_NOTES] = info.notes ?: ""
             it[Keys.PENDING_APK_URL] = info.apkUrl ?: ""
             it[Keys.PENDING_APK_SIZE] = info.apkSize
+            it[Keys.PENDING_APK_SHA256] = info.apkSha256 ?: ""
+            it[Keys.PENDING_APK_CHECKSUM_URL] = info.apkChecksumUrl ?: ""
         }
 
     suspend fun clearPendingUpdate() = context.settingsDataStore.edit {
@@ -210,6 +224,8 @@ class SettingsRepository(
         it.remove(Keys.PENDING_NOTES)
         it.remove(Keys.PENDING_APK_URL)
         it.remove(Keys.PENDING_APK_SIZE)
+        it.remove(Keys.PENDING_APK_SHA256)
+        it.remove(Keys.PENDING_APK_CHECKSUM_URL)
     }
 
     suspend fun recordUpdateCheck(
@@ -225,6 +241,8 @@ class SettingsRepository(
                 it[Keys.PENDING_NOTES] = pendingUpdate.notes ?: ""
                 it[Keys.PENDING_APK_URL] = pendingUpdate.apkUrl ?: ""
                 it[Keys.PENDING_APK_SIZE] = pendingUpdate.apkSize
+                it[Keys.PENDING_APK_SHA256] = pendingUpdate.apkSha256 ?: ""
+                it[Keys.PENDING_APK_CHECKSUM_URL] = pendingUpdate.apkChecksumUrl ?: ""
             }
             clearPending -> {
                 it.remove(Keys.PENDING_VERSION)
@@ -232,6 +250,8 @@ class SettingsRepository(
                 it.remove(Keys.PENDING_NOTES)
                 it.remove(Keys.PENDING_APK_URL)
                 it.remove(Keys.PENDING_APK_SIZE)
+                it.remove(Keys.PENDING_APK_SHA256)
+                it.remove(Keys.PENDING_APK_CHECKSUM_URL)
             }
         }
     }

@@ -444,35 +444,41 @@ private fun currentValueSearchText(id: EditorSettingId, config: NetworkConfig): 
 }
 
 /** 统计「P2P 与打洞」折叠分组中偏离核心默认值的开关数。 */
-fun countModifiedP2pFlags(config: NetworkConfig): Int = listOf(
-    config.disableP2p == true,
-    config.p2pOnly == true,
-    config.lazyP2p == false,
-    config.needP2p == true,
-    config.disableUdpHolePunching == true,
-    config.disableTcpHolePunching == true,
-    config.disableSymHolePunching == true,
-    config.disableUpnp == true,
-    config.disableRelayData == true,
-    config.relayAllPeerRpc == true,
-).count { it }
+fun countModifiedP2pFlags(config: NetworkConfig): Int {
+    var count = 0
+    if (config.disableP2p == true) count++
+    if (config.p2pOnly == true) count++
+    if (config.lazyP2p == false) count++
+    if (config.needP2p == true) count++
+    if (config.disableUdpHolePunching == true) count++
+    if (config.disableTcpHolePunching == true) count++
+    if (config.disableSymHolePunching == true) count++
+    if (config.disableUpnp == true) count++
+    if (config.disableRelayData == true) count++
+    if (config.relayAllPeerRpc == true) count++
+    return count
+}
 
 /** 统计「传输协议与代理」折叠分组中偏离核心默认值的开关数。 */
-fun countModifiedTransportFlags(config: NetworkConfig): Int = listOf(
-    config.enableKcpProxy == true,
-    config.disableKcpInput == true,
-    config.enableQuicProxy == true,
-    config.disableQuicInput == true,
-    config.useSmoltcp == true,
-    config.enableUdpBroadcastRelay == true,
-).count { it }
+fun countModifiedTransportFlags(config: NetworkConfig): Int {
+    var count = 0
+    if (config.enableKcpProxy == true) count++
+    if (config.disableKcpInput == true) count++
+    if (config.enableQuicProxy == true) count++
+    if (config.disableQuicInput == true) count++
+    if (config.useSmoltcp == true) count++
+    if (config.enableUdpBroadcastRelay == true) count++
+    return count
+}
 
 /** 统计「安全与底层」折叠分组中偏离核心默认值的开关数（bindDevice 默认 true）。 */
-fun countModifiedSecurityFlags(config: NetworkConfig): Int = listOf(
-    config.disableEncryption == true,
-    config.bindDevice == false,
-    config.proxyForwardBySystem == true,
-).count { it }
+fun countModifiedSecurityFlags(config: NetworkConfig): Int {
+    var count = 0
+    if (config.disableEncryption == true) count++
+    if (config.bindDevice == false) count++
+    if (config.proxyForwardBySystem == true) count++
+    return count
+}
 
 /** 将 bit/s 数值格式化为可读速率预览（如 `100 Mbps (12.5 MB/s)`）。 */
 fun formatBitratePreview(bps: Long): String {

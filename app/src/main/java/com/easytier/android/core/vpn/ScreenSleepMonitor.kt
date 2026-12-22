@@ -154,16 +154,27 @@ internal fun computeSleepDecision(
     }
 }
 
+internal interface ScreenSleepController {
+    val isStarted: Boolean
+    val screenInteractive: Boolean
+    fun start()
+    fun stop()
+    fun currentSnapshot(): ScreenSleepSnapshot
+    fun refresh(): ScreenSleepSnapshot
+}
+
 /**
  * 亮屏、充电与时间变更监听器。
  *
  * 动态注册系统受保护广播（`ACTION_SCREEN_ON` 无法静态注册），
  * 为 [VpnController] 提供休眠唤醒与时段/充电重评信号。
  */
+internal typealias ScreenSleepMonitorPort = ScreenSleepController
+
 internal class ScreenSleepMonitor(
     context: Context,
     private val onStateChanged: (state: ScreenSleepSnapshot) -> Unit,
-) {
+) : ScreenSleepController {
     private val appContext = context.applicationContext
     private val powerManager = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
 
@@ -173,11 +184,11 @@ internal class ScreenSleepMonitor(
     @Volatile
     private var observerRegistered = false
 
-    val isStarted: Boolean
+    override val isStarted: Boolean
         get() = registered
 
     @Volatile
-    var screenInteractive: Boolean = true
+    override var screenInteractive: Boolean = true
         private set
 
     @Volatile
@@ -188,7 +199,7 @@ internal class ScreenSleepMonitor(
     var isWirelessDebugging: Boolean = false
         private set
 
-    fun currentSnapshot() = ScreenSleepSnapshot(
+    override fun currentSnapshot() = ScreenSleepSnapshot(
         screenInteractive = screenInteractive,
         isCharging = isCharging,
         isWirelessDebugging = isWirelessDebugging,
@@ -231,7 +242,7 @@ internal class ScreenSleepMonitor(
     }
 
     /** 开始监听（幂等）。 */
-    fun start() {
+    override fun start() {
         if (registered) return
         refresh()
         val filter = IntentFilter().apply {
@@ -266,7 +277,7 @@ internal class ScreenSleepMonitor(
     }
 
     /** 停止监听（幂等）。 */
-    fun stop() {
+    override fun stop() {
         if (registered) {
             registered = false
             runCatching {
@@ -286,7 +297,7 @@ internal class ScreenSleepMonitor(
     }
 
     /** 主动刷新当前状态快照。 */
-    fun refresh(): ScreenSleepSnapshot {
+    override fun refresh(): ScreenSleepSnapshot {
         screenInteractive = queryScreenInteractive()
         isCharging = queryCharging()
         isWirelessDebugging = queryWirelessDebugging()

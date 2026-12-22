@@ -57,6 +57,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -90,9 +91,17 @@ import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.ui.components.rememberHaptics
 import com.easytier.android.ui.icons.AppIcons
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.io.OutputStream
 import java.util.Locale
 
 /** TOML 导入/导出子页面模式。 */
@@ -166,6 +175,8 @@ private val MonoCodeStyle = TextStyle(
 
 private const val SCOPE_ALL = "__ALL__"
 
+internal const val MAX_IMPORT_TOML_BYTES = 1024 * 1024
+
 private sealed interface ImportValidation {
     data object Empty : ImportValidation
     data class Valid(val config: NetworkConfig, val networkName: String) : ImportValidation
@@ -193,6 +204,8 @@ fun TomlIoScreen(
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val haptics = rememberHaptics()
+    val coroutineScope = rememberCoroutineScope()
+    val importJobHolder = remember { object { var job: Job? = null } }
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val palette = if (isDark) DarkTomlPalette else LightTomlPalette
 
@@ -256,36 +269,45 @@ fun TomlIoScreen(
         ActivityResultContracts.CreateDocument("text/plain"),
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        runCatching {
-            context.contentResolver.openOutputStream(uri)?.use { out ->
-                out.write(exportPayload.toml.toByteArray(Charsets.UTF_8))
-            } ?: throw IllegalStateException(context.getString(R.string.toml_write_failed))
-        }.fold(
-            onSuccess = { toast(context.getString(R.string.toml_saved, exportPayload.fileName)) },
-            onFailure = { e -> toast(context.getString(R.string.toml_save_failed, e.message ?: "")) },
-        )
+        val tomlContent = exportPayload.toml
+        val fileName = exportPayload.fileName
+        val writeFailedMessage = context.getString(R.string.toml_write_failed)
+        coroutineScope.launch {
+            writeTomlToStream(
+                content = tomlContent,
+                nullStreamErrorMessage = writeFailedMessage,
+            ) {
+                context.contentResolver.openOutputStream(uri)
+            }.fold(
+                onSuccess = { toast(context.getString(R.string.toml_saved, fileName)) },
+                onFailure = { e -> toast(context.getString(R.string.toml_save_failed, e.message ?: "")) },
+            )
+        }
     }
 
     val openFileLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        runCatching {
-            context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
-        }.fold(
-            onSuccess = { content ->
-                if (content.isNullOrBlank()) {
+        importJobHolder.job?.cancel()
+        importJobHolder.job = coroutineScope.launch {
+            readTomlFromStream {
+                context.contentResolver.openInputStream(uri)
+            }.fold(
+                onSuccess = { content ->
+                    if (content.isNullOrBlank()) {
+                        haptics.reject()
+                        toast(context.getString(R.string.toml_file_empty))
+                    } else {
+                        importValue = TextFieldValue(content)
+                    }
+                },
+                onFailure = { e ->
                     haptics.reject()
-                    toast(context.getString(R.string.toml_file_empty))
-                } else {
-                    importValue = TextFieldValue(content)
-                }
-            },
-            onFailure = { e ->
-                haptics.reject()
-                toast(context.getString(R.string.toml_file_read_failed, e.message ?: ""))
-            },
-        )
+                    toast(context.getString(R.string.toml_file_read_failed, e.message ?: ""))
+                },
+            )
+        }
     }
 
     Scaffold(
@@ -1076,6 +1098,57 @@ private fun buildExportPayload(networks: List<SavedNetwork>, scope: String): Exp
         byteCount = toml.toByteArray(Charsets.UTF_8).size,
         lineCount = if (toml.isEmpty()) 0 else toml.count { it == '\n' } + 1,
     )
+}
+
+internal suspend fun writeTomlToStream(
+    content: String,
+    nullStreamErrorMessage: String,
+    dispatcher: CoroutineDispatcher = Dispatchers.IO,
+    openOutputStream: () -> OutputStream?,
+): Result<Unit> = withContext(dispatcher) {
+    try {
+        openOutputStream()?.use { out ->
+            out.write(content.toByteArray(Charsets.UTF_8))
+        } ?: throw IllegalStateException(nullStreamErrorMessage)
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
+}
+
+internal suspend fun readTomlFromStream(
+    maxBytes: Int = MAX_IMPORT_TOML_BYTES,
+    dispatcher: CoroutineDispatcher = Dispatchers.IO,
+    openInputStream: () -> InputStream?,
+): Result<String?> {
+    require(maxBytes >= 0) { "maxBytes must be non-negative" }
+    return withContext(dispatcher) {
+        try {
+            val text = openInputStream()?.use { input ->
+                val out = ByteArrayOutputStream()
+                val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                var totalRead = 0
+                while (true) {
+                    ensureActive()
+                    val read = input.read(buffer)
+                    if (read == -1) break
+                    if (read > maxBytes - totalRead) {
+                        throw IllegalStateException("File exceeds maximum size of $maxBytes bytes")
+                    }
+                    out.write(buffer, 0, read)
+                    totalRead += read
+                }
+                out.toString(Charsets.UTF_8.name())
+            }
+            Result.success(text)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
 }
 
 private fun validateToml(raw: String, fallbackError: String): ImportValidation {
