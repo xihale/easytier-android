@@ -9,7 +9,9 @@ import android.os.Looper
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
@@ -60,10 +62,23 @@ sealed interface ApkDownloadState {
  * - 支持复用同版本已缓存的完整 APK，避免重复消耗流量。
  * - 先写 `.part` 临时文件，完整落盘后原子重命名，并自动清理旧版本残留缓存。
  */
-class ApkUpdater(
-    private val appContext: Context,
+class ApkUpdater internal constructor(
+    private val cacheDirProvider: () -> File,
     private val scope: CoroutineScope,
+    private val isMainThreadCheck: () -> Boolean = {
+        runCatching { Looper.myLooper() == Looper.getMainLooper() }.getOrDefault(false)
+    },
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val onDiskProbe: () -> Unit = {},
 ) {
+
+    constructor(
+        appContext: Context,
+        scope: CoroutineScope,
+    ) : this(
+        cacheDirProvider = { appContext.cacheDir },
+        scope = scope,
+    )
 
     private val _state = MutableStateFlow<ApkDownloadState>(ApkDownloadState.Idle)
     val state: StateFlow<ApkDownloadState> = _state.asStateFlow()
@@ -74,17 +89,74 @@ class ApkUpdater(
         val file: File,
     )
 
+    private data class ProbeKey(
+        val version: String,
+        val expectedSize: Long,
+    )
+
     @Volatile
     private var downloadJob: Job? = null
 
     @Volatile
     private var cachedApkRef: CachedApk? = null
 
-    private fun isMainThread(): Boolean =
-        runCatching { Looper.myLooper() == Looper.getMainLooper() }.getOrDefault(false)
+    private val probeLock = Any()
+    private var probeJob: Job? = null
+    private var probeKey: ProbeKey? = null
+
+    private fun isMainThread(): Boolean = isMainThreadCheck()
+
+    internal fun setStateForTest(state: ApkDownloadState) {
+        _state.value = state
+    }
+
+    private fun clearProbeTracking() {
+        val active: Job?
+        synchronized(probeLock) {
+            active = probeJob
+            probeJob = null
+            probeKey = null
+        }
+        active?.cancel()
+    }
+
+    private fun launchMainThreadProbe(version: String, expectedSize: Long) {
+        val key = ProbeKey(version, expectedSize)
+        var previousJob: Job? = null
+        val newJob: Job
+        synchronized(probeLock) {
+            val active = probeJob
+            if (probeKey == key && active != null && !active.isCompleted && !active.isCancelled) {
+                return
+            }
+            if (probeKey != key) {
+                previousJob = active
+            }
+            probeKey = key
+            var jobRef: Job? = null
+            newJob = scope.launch(ioDispatcher, start = CoroutineStart.LAZY) {
+                try {
+                    cachedApkOnDisk(version, expectedSize)?.let { file ->
+                        cachedApkRef = CachedApk(version, file.length(), file)
+                    }
+                } finally {
+                    synchronized(probeLock) {
+                        if (probeJob === jobRef) {
+                            probeJob = null
+                            probeKey = null
+                        }
+                    }
+                }
+            }
+            jobRef = newJob
+            probeJob = newJob
+        }
+        previousJob?.cancel()
+        newJob.start()
+    }
 
     private fun updatesDir(create: Boolean = true): File =
-        File(appContext.cacheDir, UPDATES_DIR_NAME).apply {
+        File(cacheDirProvider(), UPDATES_DIR_NAME).apply {
             if (create) mkdirs()
         }
 
@@ -94,6 +166,7 @@ class ApkUpdater(
     }
 
     private fun cachedApkOnDisk(version: String, expectedSize: Long = 0L): File? {
+        onDiskProbe()
         val file = targetApkFile(version, createDir = false)
         if (!file.isFile) return null
         val size = file.length()
@@ -110,12 +183,12 @@ class ApkUpdater(
         ) {
             return cached.file
         }
+        val current = _state.value
+        if (current is ApkDownloadState.Downloading && current.version == version) {
+            return null
+        }
         if (isMainThread()) {
-            scope.launch(Dispatchers.IO) {
-                cachedApkOnDisk(version, expectedSize)?.let { file ->
-                    cachedApkRef = CachedApk(version, file.length(), file)
-                }
-            }
+            launchMainThreadProbe(version, expectedSize)
             return null
         }
         return cachedApkOnDisk(version, expectedSize)?.also { file ->
@@ -131,8 +204,9 @@ class ApkUpdater(
             return
         }
 
+        clearProbeTracking()
         val prev = downloadJob
-        downloadJob = scope.launch(Dispatchers.IO) {
+        downloadJob = scope.launch(ioDispatcher) {
             prev?.cancelAndJoin()
 
             // 已缓存完整包直接就绪，无需重复下载
@@ -191,10 +265,11 @@ class ApkUpdater(
 
     /** 取消当前下载并异步清理临时文件。 */
     fun cancel() {
+        clearProbeTracking()
         val prev = downloadJob
         downloadJob = null
         _state.value = ApkDownloadState.Idle
-        scope.launch(Dispatchers.IO) {
+        scope.launch(ioDispatcher) {
             prev?.cancelAndJoin()
             updatesDir(create = false)
                 .listFiles { f -> f.name.endsWith(".part") }
