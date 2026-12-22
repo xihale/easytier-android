@@ -1,5 +1,6 @@
 package com.easytier.android.core.toml
 
+import com.easytier.android.core.vpn.PortAvoidance
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.NetworkingMethod
 import com.easytier.android.data.model.PortForwardEntry
@@ -41,7 +42,8 @@ class TomlRoundTripTest {
             NetworkConfig(networkName = "n", enableSocks5 = true, socks5Port = 1080),
         )
         // 核心只认顶层键 socks5_proxy（toml.rs Config），不是 [flags]
-        assertTrue(toml.contains("socks5_proxy = \"socks5://0.0.0.0:1080\""))
+        assertTrue(toml.contains("socks5_proxy = \"socks5://127.0.0.1:1080\""))
+        assertFalse(toml.contains("socks5://0.0.0.0:"))
         assertFalse(toml.contains("enable_socks5"))
         assertFalse(toml.contains("socks5_port"))
         // 顶层键必须在第一个 [table] 头之前
@@ -262,6 +264,29 @@ class TomlRoundTripTest {
     }
 
     @Test
+    fun `malformed or multiline peer URIs are not inferred as public server`() {
+        val malformedUris = listOf(
+            "tcp://evil\\n.public.easytier.cn:11010",
+            "tcp://peer.example,DIRECT\\nDOMAIN-SUFFIX,x.public.easytier.cn:11010",
+            "tcp://a..public.easytier.cn:11010",
+            "tcp://user\\npass@public.easytier.cn:11010",
+            "tcp://-bad.public.easytier.cn:11010",
+        )
+        malformedUris.forEach { uri ->
+            val parsed = TomlImporter.parse(
+                """
+                [network_identity]
+                network_name = "n"
+                [[peer]]
+                uri = "$uri"
+                """.trimIndent(),
+            ).getOrThrow()
+            assertEquals("Expected Manual for $uri", NetworkingMethod.Manual, parsed.networkingMethod)
+            assertNull(parsed.publicServerUrl)
+        }
+    }
+
+    @Test
     fun `generate after import is idempotent for rich config`() {
         val original = NetworkConfig(
             networkName = "rich",
@@ -327,6 +352,42 @@ class TomlRoundTripTest {
         assertEquals("ext", parsed.networkName)
         assertEquals(true, parsed.enableSocks5)
         assertEquals(7890, parsed.socks5Port)
+    }
+
+    @Test
+    fun `importing socks5 proxy regenerates loopback 127_0_0_1 address`() {
+        for (inputProxy in listOf("socks5://0.0.0.0:7890", "socks5://127.0.0.1:7890")) {
+            val parsed = TomlImporter.parse(
+                """
+                instance_name = "ext"
+                dhcp = true
+                listeners = ["tcp://0.0.0.0:11010"]
+                socks5_proxy = "$inputProxy"
+                [network_identity]
+                network_name = "ext"
+                """.trimIndent(),
+            ).getOrThrow()
+            assertEquals(true, parsed.enableSocks5)
+            assertEquals(7890, parsed.socks5Port)
+
+            val regenerated = TomlGenerator.generate(parsed, includeInstanceId = false)
+            assertTrue(regenerated.contains("socks5_proxy = \"socks5://127.0.0.1:7890\""))
+            assertFalse(regenerated.contains("socks5://0.0.0.0:"))
+        }
+    }
+
+    @Test
+    fun `port avoidance pipeline emits loopback socks5 proxy`() {
+        val finalConfig = PortAvoidance.resolve(
+            config = NetworkConfig(networkName = "office"),
+            runningConfigs = emptyList(),
+            selfName = "office",
+            socks5Enabled = true,
+            requestedSocks5Port = 1080,
+        )
+        val toml = TomlGenerator.generate(finalConfig, includeInstanceId = false)
+        assertTrue(toml.contains("socks5_proxy = \"socks5://127.0.0.1:1080\""))
+        assertFalse(toml.contains("socks5://0.0.0.0:"))
     }
 
     @Test

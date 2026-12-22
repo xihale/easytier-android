@@ -373,7 +373,7 @@ class VpnController(
             for (i in nextRoutes.indices) {
                 val a = this.routes[i]
                 val b = nextRoutes[i]
-                if (a.ipv4Addr != b.ipv4Addr || a.proxyCidrs != b.proxyCidrs) return false
+                if (a.ipv4Addr != b.ipv4Addr || a.proxyCidrs != b.proxyCidrs || a.hostname != b.hostname) return false
             }
             return true
         }

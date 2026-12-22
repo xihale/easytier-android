@@ -89,7 +89,7 @@ object TomlGenerator {
         // 不是 [flags]；必须在任何 [table] 头之前写出。
         if (config.enableSocks5 == true) {
             val port = config.socks5Port ?: 1080
-            sb.appendLine("socks5_proxy = ${quote("socks5://0.0.0.0:$port")}")
+            sb.appendLine("socks5_proxy = ${quote("socks5://127.0.0.1:$port")}")
         }
 
         // 出口节点：同样是核心 Config 的顶层键（Vec<IpAddr>）

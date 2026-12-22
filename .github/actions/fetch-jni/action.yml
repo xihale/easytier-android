@@ -1,5 +1,5 @@
 name: Fetch prebuilt EasyTier JNI
-description: 从本仓库最新 jni-* Release 下载预编译的 libeasytier_android_jni-<abi>.so 到 app/src/main/jniLibs
+description: 从锁文件固定版本的 jni-* Release 下载预编译的 libeasytier_android_jni-<abi>.so 到 app/src/main/jniLibs 并强制校验 SHA-256
 runs:
   using: composite
   steps:
@@ -11,44 +11,128 @@ runs:
         UPSTREAM_REPO: "xihale/easytier-android"
       run: |
         set -euo pipefail
-        TAG=$(curl -sf -H "Authorization: Bearer $GH_TOKEN" \
-          "https://api.github.com/repos/$REPO/releases?per_page=100" |
-          jq -r '[.[].tag_name | select(startswith("jni-"))][0] // empty')
-        FETCH_REPO="$REPO"
-        if [ -z "$TAG" ]; then
-          echo "在 $REPO 未找到 jni-* Release，回退到上游仓库 $UPSTREAM_REPO 查询预编译 JNI..."
-          FETCH_REPO="$UPSTREAM_REPO"
-          TAG=$(curl -sf -H "Authorization: Bearer $GH_TOKEN" \
-            "https://api.github.com/repos/$FETCH_REPO/releases?per_page=100" |
-            jq -r '[.[].tag_name | select(startswith("jni-"))][0] // empty')
-        fi
-        if [ -z "$TAG" ]; then
-          echo "::error::未找到 jni-* 前缀的 Release。请先按 README「JNI 库版本管理」本地构建并上传 .so"
+        LOCKFILE="${JNI_LOCKFILE:-.github/actions/fetch-jni/jni-lock.json}"
+        API_BASE="${GITHUB_API_URL:-https://api.github.com}"
+        API_BASE="${API_BASE%/}"
+
+        if [ ! -f "$LOCKFILE" ]; then
+          echo "::error::缺少 JNI 锁文件: $LOCKFILE"
           exit 1
         fi
-        echo "使用 JNI 预编译产物: $TAG (来源: $FETCH_REPO)"
-        curl -sf -H "Authorization: Bearer $GH_TOKEN" \
-          "https://api.github.com/repos/$FETCH_REPO/releases/tags/$TAG" |
-          jq -r '.assets[] | select(.name | test("^libeasytier_android_jni-.+\\.so$")) | [.name, .browser_download_url] | @tsv' |
-        while IFS=$'\t' read -r name url; do
-          abi=${name#libeasytier_android_jni-}
-          abi=${abi%.so}
-          mkdir -p "app/src/main/jniLibs/$abi"
-          curl -sfL \
-            -o "app/src/main/jniLibs/$abi/libeasytier_android_jni.so" "$url"
-          # 附带 .sha256 时校验下载产物（旧的 jni-* Release 可能没有校验和，缺失则跳过）
-          if curl -fsSL -o /tmp/jni-checksum.txt "${url}.sha256" 2>/dev/null; then
-            expected=$(awk '{print $1}' /tmp/jni-checksum.txt)
-            actual=$(sha256sum "app/src/main/jniLibs/$abi/libeasytier_android_jni.so" | awk '{print $1}')
-            if [ "$expected" != "$actual" ]; then
-              echo "::error::$name sha256 校验失败：期望 $expected，实际 $actual"
-              exit 1
-            fi
-            echo "sha256 校验通过: $name ($actual)"
-          else
-            echo "警告: $TAG 缺少 $name.sha256，跳过校验"
+        if ! jq -e 'type == "object"' "$LOCKFILE" >/dev/null 2>&1; then
+          echo "::error::JNI 锁文件不是合法的 JSON 对象: $LOCKFILE"
+          exit 1
+        fi
+
+        TAG="$(jq -r '.tag // empty' "$LOCKFILE")"
+        LOCK_REPO="$(jq -r '.repo // empty' "$LOCKFILE")"
+        if [ -z "$TAG" ] || [[ ! "$TAG" =~ ^jni-[A-Za-z0-9._-]+$ ]]; then
+          echo "::error::JNI 锁文件缺少合法的 jni-* tag: $LOCKFILE"
+          exit 1
+        fi
+        if [ -z "$LOCK_REPO" ] || [[ ! "$LOCK_REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
+          echo "::error::JNI 锁文件缺少合法的 repo 字段: $LOCKFILE"
+          exit 1
+        fi
+
+        ASSET_COUNT="$(jq -r 'if (.assets | type) == "object" then (.assets | length) else 0 end' "$LOCKFILE")"
+        if [ "$ASSET_COUNT" -eq 0 ]; then
+          echo "::error::JNI 锁文件未声明任何 ABI 资产: $LOCKFILE"
+          exit 1
+        fi
+
+        CURL_AUTH=()
+        if [ -n "${GH_TOKEN:-}" ]; then
+          CURL_AUTH=(-H "Authorization: Bearer $GH_TOKEN")
+        fi
+
+        TMP_DIR="$(mktemp -d)"
+        trap 'rm -rf "$TMP_DIR"' EXIT
+
+        FALLBACK_REPO="${LOCK_REPO:-${UPSTREAM_REPO:-xihale/easytier-android}}"
+        FETCH_REPO=""
+        RELEASE_JSON="$TMP_DIR/release.json"
+
+        CANDIDATE_REPOS=()
+        if [ -n "${REPO:-}" ]; then
+          CANDIDATE_REPOS+=("$REPO")
+        fi
+        if [ -z "${REPO:-}" ] || [ "$FALLBACK_REPO" != "$REPO" ]; then
+          CANDIDATE_REPOS+=("$FALLBACK_REPO")
+        fi
+
+        for candidate in "${CANDIDATE_REPOS[@]}"; do
+          if curl -fsSL "${CURL_AUTH[@]}" \
+            "$API_BASE/repos/$candidate/releases/tags/$TAG" \
+            -o "$RELEASE_JSON"; then
+            FETCH_REPO="$candidate"
+            break
           fi
-          rm -f /tmp/jni-checksum.txt
-          echo "已下载 $name -> app/src/main/jniLibs/$abi/"
+          if [ "$candidate" = "${REPO:-}" ] && [ "$FALLBACK_REPO" != "$candidate" ]; then
+            echo "在 $candidate 未找到固定版本 $TAG，回退到上游仓库 $FALLBACK_REPO 查询..."
+          fi
         done
+
+        if [ -z "$FETCH_REPO" ]; then
+          echo "::error::未找到固定版本的 JNI Release: $TAG（已尝试: ${CANDIDATE_REPOS[*]}）"
+          exit 1
+        fi
+
+        ACTUAL_TAG="$(jq -r '.tag_name // empty' "$RELEASE_JSON")"
+        if [ "$ACTUAL_TAG" != "$TAG" ]; then
+          echo "::error::Release tag 不匹配：期望 $TAG，实际 ${ACTUAL_TAG:-<empty>}"
+          exit 1
+        fi
+
+        echo "使用固定版本 JNI 预编译产物: $TAG (来源: $FETCH_REPO)"
+
+        VERIFIED_COUNT=0
+        while IFS=$'\t' read -r abi name expected_sha256; do
+          if [ -z "$abi" ] || [[ ! "$abi" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "::error::锁文件中包含非法 ABI 名称: '$abi'"
+            exit 1
+          fi
+          if [ -z "$name" ] || [[ ! "$name" =~ ^libeasytier_android_jni-.+\.so$ ]]; then
+            echo "::error::锁文件中 ABI '$abi' 的资产名称非法: '$name'"
+            exit 1
+          fi
+          if [[ ! "$expected_sha256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::锁文件中 ABI '$abi' ($name) 缺少合法的 64 位小写 SHA-256 摘要"
+            exit 1
+          fi
+
+          url_count="$(jq -r --arg name "$name" '[.assets[]? | select(.name == $name) | .browser_download_url | select(type == "string" and length > 0)] | length' "$RELEASE_JSON")"
+          if [ "$url_count" -ne 1 ]; then
+            echo "::error::Release $TAG 中缺少唯一匹配的预期资产 $name (找到 $url_count 个)"
+            exit 1
+          fi
+          url="$(jq -r --arg name "$name" '[.assets[]? | select(.name == $name) | .browser_download_url][0]' "$RELEASE_JSON")"
+
+          tmp_so="$TMP_DIR/$abi.so"
+          if ! curl -fsSL -o "$tmp_so" "$url"; then
+            echo "::error::下载 $name 失败: $url"
+            exit 1
+          fi
+          if [ ! -s "$tmp_so" ]; then
+            echo "::error::下载的资产为空文件: $name"
+            exit 1
+          fi
+
+          actual_sha256="$(sha256sum "$tmp_so" | awk '{print $1}')"
+          if [ "$actual_sha256" != "$expected_sha256" ]; then
+            echo "::error::$name sha256 校验失败：期望 $expected_sha256，实际 $actual_sha256"
+            exit 1
+          fi
+
+          mkdir -p "app/src/main/jniLibs/$abi"
+          mv "$tmp_so" "app/src/main/jniLibs/$abi/libeasytier_android_jni.so"
+          VERIFIED_COUNT=$((VERIFIED_COUNT + 1))
+          echo "sha256 校验通过: $name ($actual_sha256) -> app/src/main/jniLibs/$abi/libeasytier_android_jni.so"
+        done < <(jq -r '.assets | to_entries[] | [.key, (.value.name // ""), (.value.sha256 // "")] | @tsv' "$LOCKFILE")
+
+        if [ "$VERIFIED_COUNT" -ne "$ASSET_COUNT" ]; then
+          echo "::error::已校验资产数量 ($VERIFIED_COUNT) 与锁文件声明数量 ($ASSET_COUNT) 不一致"
+          exit 1
+        fi
+
         ls -la app/src/main/jniLibs/*/
