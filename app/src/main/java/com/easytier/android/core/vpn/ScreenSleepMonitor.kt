@@ -169,6 +169,8 @@ internal interface ScreenSleepController {
  * 动态注册系统受保护广播（`ACTION_SCREEN_ON` 无法静态注册），
  * 为 [VpnController] 提供休眠唤醒与时段/充电重评信号。
  */
+internal typealias ScreenSleepMonitorPort = ScreenSleepController
+
 internal class ScreenSleepMonitor(
     context: Context,
     private val onStateChanged: (state: ScreenSleepSnapshot) -> Unit,

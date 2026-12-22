@@ -23,6 +23,10 @@ import java.io.IOException
 
 private val Context.networksDataStore by preferencesDataStore(name = "networks")
 
+internal interface NetworksSource {
+    val networks: Flow<List<SavedNetwork>>
+}
+
 /**
  * 已保存网络配置仓库（DataStore 持久化）。
  * 每个 SavedNetwork 以 instance_id 为 key 存储 JSON。
@@ -30,14 +34,14 @@ private val Context.networksDataStore by preferencesDataStore(name = "networks")
 class NetworksRepository(
     private val context: Context,
     scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
-) {
+) : NetworksSource {
 
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = false
     }
 
-    val networks: Flow<List<SavedNetwork>> = context.networksDataStore.data
+    override val networks: Flow<List<SavedNetwork>> = context.networksDataStore.data
         // DataStore 读取中途文件损坏/IO 异常会让整个 Flow 永久报错，UI 卡死在加载态；
         // 这里降级为空配置并记日志，让用户至少还能新建/重建网络。
         .catch { e ->

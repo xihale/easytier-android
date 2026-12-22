@@ -55,13 +55,18 @@ data class AppSettings(
     val pendingUpdateApkChecksumUrl: String = "",
 )
 
+internal interface SettingsSource {
+    val settings: Flow<AppSettings>
+    suspend fun setServiceDesiredRunning(running: Boolean)
+}
+
 /**
  * 应用设置仓库（DataStore）。
  */
 class SettingsRepository(
     private val context: Context,
     scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
-) {
+) : SettingsSource {
 
     private val bootPrefs = context.applicationContext
         .getSharedPreferences("settings_boot_cache", Context.MODE_PRIVATE)
@@ -96,7 +101,7 @@ class SettingsRepository(
         val PENDING_APK_CHECKSUM_URL = stringPreferencesKey("pending_update_apk_checksum_url")
     }
 
-    val settings: Flow<AppSettings> = context.settingsDataStore.data
+    override val settings: Flow<AppSettings> = context.settingsDataStore.data
         .catch { e ->
             if (e is IOException) emit(emptyPreferences()) else throw e
         }
@@ -162,8 +167,9 @@ class SettingsRepository(
     suspend fun setAutoStart(enabled: Boolean) =
         context.settingsDataStore.edit { it[Keys.AUTO_START] = enabled }
 
-    suspend fun setServiceDesiredRunning(running: Boolean) =
+    override suspend fun setServiceDesiredRunning(running: Boolean) {
         context.settingsDataStore.edit { it[Keys.SERVICE_DESIRED_RUNNING] = running }
+    }
 
     suspend fun setIdleSleepMinutes(minutes: Int) =
         context.settingsDataStore.edit { it[Keys.IDLE_SLEEP_MIN] = minutes.coerceIn(0..240) }
