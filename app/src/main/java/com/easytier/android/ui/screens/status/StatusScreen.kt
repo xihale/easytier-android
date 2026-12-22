@@ -9,6 +9,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -23,32 +24,33 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Surface
+import androidx.compose.material3.BottomSheetDefaults
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.repeatOnLifecycle
-import com.easytier.android.ui.components.SharedPulseProvider
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -59,31 +61,38 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.res.stringResource
-import com.easytier.android.R
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.easytier.android.AppContainer
+import com.easytier.android.R
 import com.easytier.android.core.engine.InstanceState
-import com.easytier.android.data.model.NetworkInstanceRunningInfo
 import com.easytier.android.data.model.LatencyTier
+import com.easytier.android.data.model.NetworkInstanceRunningInfo
 import com.easytier.android.data.model.PeerRoutePair
 import com.easytier.android.data.model.peerLatencyBadge
 import com.easytier.android.data.model.peerRoutePairs
-
 import com.easytier.android.data.model.publicIps
 import com.easytier.android.data.model.publicListeners
 import com.easytier.android.ui.components.AppCard
 import com.easytier.android.ui.components.AppSnackbarHost
 import com.easytier.android.ui.components.EmptyState
+import com.easytier.android.ui.components.GroupedSection
 import com.easytier.android.ui.components.InfoRow
 import com.easytier.android.ui.components.PillBadge
 import com.easytier.android.ui.components.RateChart
 import com.easytier.android.ui.components.SectionHeader
+import com.easytier.android.ui.components.SharedPulseProvider
 import com.easytier.android.ui.components.StatusDot
 import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.ui.theme.LocalStatusColors
@@ -155,7 +164,7 @@ private data class TaggedPeer(
     val pair: PeerRoutePair,
 )
 
-/** 状态页：汇总全部运行中网络的本机信息 / 流量 / 对等节点。 */
+/** 状态页：Calm Instrument 风格，汇总全部运行中网络的本机信息 / 流量 / 对等节点。 */
 @Composable
 fun StatusScreen(
     container: AppContainer,
@@ -167,7 +176,6 @@ fun StatusScreen(
     val rxHistory by vm.rxRateHistory.collectAsStateWithLifecycle()
     val txHistory by vm.txRateHistory.collectAsStateWithLifecycle()
 
-    // IP 点击复制反馈：剪贴板写入 + 底部 Snackbar「已复制」（LocalClipboardManager + AnnotatedString）
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
@@ -178,7 +186,7 @@ fun StatusScreen(
             scope.launch { snackbarHostState.showSnackbar(copiedLabel) }
         }
     }
-    // 单击节点卡打开详情对话框；长按复制 IP
+
     var selectedPeer by remember { mutableStateOf<TaggedPeer?>(null) }
 
     LaunchedEffect(Unit) {
@@ -208,7 +216,6 @@ fun StatusScreen(
             info.peerRoutePairs().map { TaggedPeer(name, it) }
         }
     }
-    // peerId → 主机名（空名回退 peer-<id>），供详情对话框解析下一跳
     val hostnameByPeer = remember(running) {
         running.associate { (name, info) ->
             name to info.routes.associate { r ->
@@ -226,41 +233,56 @@ fun StatusScreen(
             info.peers.sumOf { p -> p.conns.sumOf { c -> c.stats?.txBytesLong ?: 0L } }
         }
     }
-    // 外层 Box 承载内容与全局 SnackbarHost；空状态与列表两个分支都包在 Box 内
+
     Box(Modifier.fillMaxSize()) {
         if (running.isEmpty()) {
             val starting = states.values.any { it is InstanceState.Starting }
             val error = states.values.filterIsInstance<InstanceState.Error>().firstOrNull()
             val offlineEmpty = error == null && !starting && serviceRunning && !isNetworkAvailable
-            // 居中空状态：Box 垂直水平居中，避免写死 top 偏移
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                EmptyState(
-                    icon = AppIcons.CloudOff,
-                    title = when {
-                        error != null -> stringResource(R.string.status_empty_error)
-                        offlineEmpty -> stringResource(R.string.status_empty_offline)
-                        starting -> stringResource(R.string.state_starting)
-                        else -> stringResource(R.string.status_empty_none)
-                    },
-                    hint = when {
-                        error != null -> error.message
-                        offlineEmpty -> stringResource(R.string.status_empty_offline_hint)
-                        else -> stringResource(R.string.status_empty_hint)
-                    },
+            Column(Modifier.fillMaxSize()) {
+                Text(
+                    stringResource(R.string.nav_status),
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 8.dp),
                 )
+                Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                    EmptyState(
+                        icon = AppIcons.CloudOff,
+                        title = when {
+                            error != null -> stringResource(R.string.status_empty_error)
+                            offlineEmpty -> stringResource(R.string.status_empty_offline)
+                            starting -> stringResource(R.string.state_starting)
+                            else -> stringResource(R.string.status_empty_none)
+                        },
+                        hint = when {
+                            error != null -> error.message
+                            offlineEmpty -> stringResource(R.string.status_empty_offline_hint)
+                            else -> stringResource(R.string.status_empty_hint)
+                        },
+                    )
+                }
             }
         } else {
             SharedPulseProvider {
                 LazyColumn(
                     Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 28.dp),
+                    verticalArrangement = Arrangement.spacedBy(20.dp),
                 ) {
+                    item(key = "headline") {
+                        Text(
+                            stringResource(R.string.nav_status),
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+
                     if (serviceRunning && !isNetworkAvailable) {
                         item(key = "offline_banner") {
                             AppCard {
                                 Row(
-                                    Modifier.fillMaxWidth().padding(14.dp),
+                                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
@@ -268,6 +290,7 @@ fun StatusScreen(
                                         AppIcons.CloudOff,
                                         contentDescription = null,
                                         tint = LocalStatusColors.current.warning,
+                                        modifier = Modifier.size(18.dp),
                                     )
                                     Text(
                                         stringResource(R.string.status_offline_banner),
@@ -278,8 +301,12 @@ fun StatusScreen(
                             }
                         }
                     }
-                    item { NodeInfoCard(running, onCopyIp = copyIpToClipboard) }
-                    item {
+
+                    item(key = "local_node") {
+                        NodeInfoCard(running, onCopyIp = copyIpToClipboard)
+                    }
+
+                    item(key = "traffic") {
                         TrafficCard(
                             rxRate = rxHistory.lastOrNull() ?: 0,
                             txRate = txHistory.lastOrNull() ?: 0,
@@ -290,36 +317,34 @@ fun StatusScreen(
                         )
                     }
 
-                    item { SectionHeader(stringResource(R.string.status_peers_header, taggedPeers.size)) }
-                    if (taggedPeers.isEmpty()) {
-                        item {
-                            AppCard {
-                                Text(
-                                    stringResource(R.string.status_peers_empty),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(16.dp),
-                                )
-                            }
-                        }
-                    } else {
-                        items(
-                            taggedPeers,
-                            // peerId 在同一 network 内唯一；不要掺入位置 index，否则 key 随重排变化失去稳定意义
-                            key = { p -> "${p.network}-${p.pair.route.peerId}-${p.pair.defaultConn?.connId ?: ""}" },
-                            contentType = { "peer" },
-                        ) { tagged ->
-                            Box(Modifier.animateItem()) {
-                                PeerCard(
-                                    tagged.pair,
-                                    networkName = if (multi) tagged.network else null,
-                                    onClick = {
-                                        selectedPeer = tagged
-                                    },
-                                    onLongClick = {
-                                        tagged.pair.route.ipv4Addr?.toIpString()?.let(copyIpToClipboard)
-                                    },
-                                )
+                    item(key = "peers_section") {
+                        Column(Modifier.fillMaxWidth()) {
+                            SectionHeader(
+                                stringResource(R.string.status_peers_header, taggedPeers.size),
+                                modifier = Modifier.padding(top = 0.dp, bottom = 8.dp),
+                            )
+                            GroupedSection(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest) {
+                                if (taggedPeers.isEmpty()) {
+                                    Text(
+                                        stringResource(R.string.status_peers_empty),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 20.dp),
+                                    )
+                                } else {
+                                    taggedPeers.forEach { tagged ->
+                                        key("${tagged.network}-${tagged.pair.route.peerId}-${tagged.pair.defaultConn?.connId ?: ""}") {
+                                            PeerRow(
+                                                pair = tagged.pair,
+                                                networkName = if (multi) tagged.network else null,
+                                                onClick = { selectedPeer = tagged },
+                                                onLongClick = {
+                                                    tagged.pair.route.ipv4Addr?.toIpString()?.let(copyIpToClipboard)
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -347,14 +372,17 @@ fun StatusScreen(
 @Composable
 private fun ListenerChip(label: String) {
     Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(8.dp),
     ) {
         Text(
             label,
-            style = MaterialTheme.typography.labelMedium,
-            fontFamily = FontFamily.Monospace,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontFamily = FontFamily.Monospace,
+                fontFeatureSettings = "tnum",
+            ),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
         )
     }
 }
@@ -385,8 +413,7 @@ private fun listenerLabels(urls: List<String>): List<String> {
 
 private val PROTO_ORDER = listOf("TCP", "UDP", "WG", "WS", "WSS", "QUIC", "TLS")
 
-/** 本机节点信息卡：多个运行中网络并列展示。 */
-@OptIn(ExperimentalLayoutApi::class)
+/** 本机节点信息面板：扁平 16dp 圆角容器、零边框零分割线、等宽 tnum IP + 可折叠详情。 */
 @Composable
 private fun NodeInfoCard(
     running: List<Pair<String, NetworkInstanceRunningInfo>>,
@@ -413,13 +440,12 @@ private fun NodeInfoCard(
                     stringResource(R.string.status_local_node),
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Row(
                     Modifier
                         .clip(RoundedCornerShape(8.dp))
-                        .clickable {
-                            expanded = !expanded
-                        }
+                        .clickable { expanded = !expanded }
                         .padding(horizontal = 8.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -440,42 +466,101 @@ private fun NodeInfoCard(
             if (single != null) {
                 val ip = single.myNodeInfo?.virtualIpv4?.toIpString()
                 if (ip != null) {
-                    Text(
-                        ip,
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier
-                            .padding(top = 8.dp)
-                            // 点击 IP 复制到剪贴板；clip 让涟漪不超出文本区域
+                    Row(
+                        Modifier
+                            .padding(top = 10.dp)
                             .clip(MaterialTheme.shapes.small)
-                            .clickable(onClickLabel = copyIpLabel) { onCopyIp(ip) },
-                    )
+                            .clickable(onClickLabel = copyIpLabel) { onCopyIp(ip) }
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            ip,
+                            style = MaterialTheme.typography.headlineSmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                                fontFeatureSettings = "tnum",
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Icon(
+                            AppIcons.ContentCopy,
+                            contentDescription = copyIpLabel,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(start = 8.dp).size(16.dp),
+                        )
+                    }
                 }
-                Column(Modifier.padding(top = 8.dp)) {
-                    InfoRow(hostLabel, single.myNodeInfo?.hostname ?: "--")
-                    // myNodeInfo 为 null 时 toString() 会显示字面量 "null"，改为占位符
+                Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    InfoRow(hostLabel, single.myNodeInfo?.hostname ?: "--", monospace = false)
                     InfoRow("Peer ID", single.myNodeInfo?.peerId?.takeIf { it != 0L }?.toString() ?: "--")
                     AnimatedVisibility(
                         visible = expanded,
                         enter = expandVertically(tween(220, easing = FastOutSlowInEasing)) + fadeIn(tween(180)),
                         exit = shrinkVertically(tween(180, easing = FastOutSlowInEasing)) + fadeOut(tween(120)),
                     ) {
-                        Column { NodeDetails(single) }
+                        Column(Modifier.padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            NodeDetails(single)
+                        }
                     }
                 }
             } else {
-                Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     running.forEach { (name, info) ->
-                        val ip = info.myNodeInfo?.virtualIpv4?.toIpString() ?: "--"
-                        InfoRow(name, ip)
+                        val ip = info.myNodeInfo?.virtualIpv4?.toIpString()
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(MaterialTheme.shapes.small)
+                                .then(
+                                    if (ip != null) {
+                                        Modifier.clickable(onClickLabel = copyIpLabel) { onCopyIp(ip) }
+                                    } else {
+                                        Modifier
+                                    },
+                                )
+                                .padding(vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                name,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    ip ?: "--",
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontFamily = FontFamily.Monospace,
+                                        fontFeatureSettings = "tnum",
+                                        fontWeight = FontWeight.Medium,
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                if (ip != null) {
+                                    Icon(
+                                        AppIcons.ContentCopy,
+                                        contentDescription = copyIpLabel,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(start = 6.dp).size(14.dp),
+                                    )
+                                }
+                            }
+                        }
                         AnimatedVisibility(
                             visible = expanded,
                             enter = expandVertically(tween(220, easing = FastOutSlowInEasing)) + fadeIn(tween(180)),
                             exit = shrinkVertically(tween(180, easing = FastOutSlowInEasing)) + fadeOut(tween(120)),
                         ) {
-                            Column(Modifier.padding(start = 4.dp, bottom = 8.dp)) {
-                                InfoRow(hostLabel, info.myNodeInfo?.hostname ?: "--")
+                            Column(
+                                Modifier.padding(start = 8.dp, bottom = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                InfoRow(hostLabel, info.myNodeInfo?.hostname ?: "--", monospace = false)
                                 InfoRow("Peer ID", info.myNodeInfo?.peerId?.takeIf { it != 0L }?.toString() ?: "--")
                                 NodeDetails(info)
                             }
@@ -496,16 +581,14 @@ private fun NodeDetails(info: NetworkInstanceRunningInfo) {
     val listenersLabel = stringResource(R.string.status_listeners)
     val noListenersLabel = stringResource(R.string.status_no_listeners)
     info.myNodeInfo?.stunInfo?.let { stun ->
-        InfoRow(natTypeLabel, stringResource(stun.udpNatType.labelRes))
+        InfoRow(natTypeLabel, stringResource(stun.udpNatType.labelRes), monospace = false)
         stun.publicIps().takeIf { it.isNotEmpty() }?.let { ips ->
             InfoRow(publicIpLabel, ips.joinToString("\n"))
         }
     }
     InfoRow(versionLabel, info.myNodeInfo?.version ?: "--")
     val listeners = remember(info) { info.myNodeInfo?.publicListeners().orEmpty() }
-    // 监听行：与 InfoRow 相同的「标签左 / 内容右」结构；FlowRow 负责换行，
-    // 横向 spacedBy 是关键——否则同一行的胶囊会直接贴在一起
-    Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.Top) {
+    Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.Top) {
         Text(
             listenersLabel,
             style = MaterialTheme.typography.bodyMedium,
@@ -533,7 +616,7 @@ private fun NodeDetails(info: NetworkInstanceRunningInfo) {
     }
 }
 
-/** 流量卡：速率曲线 + 下/上行两列（实时速率与累计流量，颜色对应曲线）。 */
+/** 流量卡：极简无网格双线面积图 + 并列两列等宽 tnum 速率统计（无竖线分隔）。 */
 @Composable
 private fun TrafficCard(
     rxRate: Long,
@@ -547,11 +630,19 @@ private fun TrafficCard(
     val upLabel = stringResource(R.string.status_uplink)
     AppCard {
         Column(Modifier.padding(16.dp)) {
-            Text(stringResource(R.string.status_traffic), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(12.dp))
+            Text(
+                stringResource(R.string.status_traffic),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(14.dp))
             RateChart(rxHistory = rxHistory, txHistory = txHistory)
-            Spacer(Modifier.height(12.dp))
-            Row(Modifier.fillMaxWidth()) {
+            Spacer(Modifier.height(16.dp))
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(20.dp),
+            ) {
                 TrafficStat(
                     icon = AppIcons.ArrowDownward,
                     label = downLabel,
@@ -573,7 +664,7 @@ private fun TrafficCard(
     }
 }
 
-/** 单方向速率块：方向标题 + 实时速率（等宽加粗）+ 累计流量。 */
+/** 单方向速率块：方向标题 + 实时速率（等宽 tnum 加粗）+ 累计流量（等宽 tnum）。 */
 @Composable
 private fun TrafficStat(
     icon: ImageVector,
@@ -595,15 +686,20 @@ private fun TrafficStat(
         }
         Text(
             rate,
-            style = MaterialTheme.typography.titleMedium,
-            fontFamily = FontFamily.Monospace,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(top = 2.dp),
+            style = MaterialTheme.typography.titleMedium.copy(
+                fontFamily = FontFamily.Monospace,
+                fontFeatureSettings = "tnum",
+                fontWeight = FontWeight.SemiBold,
+            ),
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.padding(top = 4.dp),
         )
         Text(
             stringResource(R.string.status_total, total),
-            style = MaterialTheme.typography.labelMedium,
-            fontFamily = FontFamily.Monospace,
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontFamily = FontFamily.Monospace,
+                fontFeatureSettings = "tnum",
+            ),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 2.dp),
         )
@@ -611,12 +707,12 @@ private fun TrafficStat(
 }
 
 /**
- * 对等节点卡：名称 + 延迟，IP + 路由代价（官方 cost==1 p2p / relay(n)）。
- * 单击查看详情，长按复制 IP；combinedClickable 放在内层 Column（Card 会裁剪内容，涟漪不出圆角）。
+ * 分组列表内的单个对等节点行：无边框、无分割线，依赖充足纵向留白与对齐呼吸。
+ * 左：7dp 状态点 + 主机名 / 等宽 IP · 路由类型；右：紧凑语义延迟胶囊。
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun PeerCard(
+private fun PeerRow(
     pair: PeerRoutePair,
     networkName: String? = null,
     onClick: () -> Unit = {},
@@ -626,7 +722,6 @@ private fun PeerCard(
     val route = pair.route
     val conn = pair.defaultConn
     val connLatencyRaw = conn?.stats?.latencyMs
-    val loss = (conn?.lossRate ?: 0f) * 100
     val isDirect = route.isDirect
     val hostname = route.hostname.takeIf { it.isNotBlank() } ?: "peer-${route.peerId}"
     val ip = route.ipv4Addr?.toIpString() ?: "--"
@@ -635,14 +730,13 @@ private fun PeerCard(
     val latencyFmt = stringResource(R.string.status_peer_latency)
     val viewPeerLabel = stringResource(R.string.status_a11y_view_peer)
     val copyIpLabel = stringResource(R.string.common_copy_ip)
-    val costLabel = when {
+    val routeTypeLabel = when {
         route.isPublicServer -> stringResource(R.string.method_public_server)
         isDirect && proto != null -> stringResource(R.string.status_cost_p2p_proto, proto)
         isDirect -> stringResource(R.string.status_cost_p2p)
-        else -> stringResource(R.string.status_cost_relay, route.cost)
+        else -> "Relay (${route.cost})"
     }
 
-    // 延迟分级：连接中/未知用中性色；<80 良好，<200 一般，其余较差（规则见 peerLatencyBadge）
     val badge = peerLatencyBadge(connLatencyRaw, route.pathLatency)
     val latencyText = if (badge.connecting) {
         connectingLabel
@@ -651,7 +745,7 @@ private fun PeerCard(
     }
     val (rawLatencyContainer, rawLatencyLabel) = when (badge.tier) {
         LatencyTier.NEUTRAL -> Pair(
-            MaterialTheme.colorScheme.surfaceContainerHigh,
+            MaterialTheme.colorScheme.surfaceContainer,
             MaterialTheme.colorScheme.onSurfaceVariant,
         )
         LatencyTier.GOOD -> Pair(statusColors.successContainer, statusColors.onSuccessContainer)
@@ -669,107 +763,172 @@ private fun PeerCard(
         label = "peerLatencyLabel",
     )
 
-    AppCard {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .combinedClickable(
-                    onClickLabel = viewPeerLabel,
-                    onLongClickLabel = copyIpLabel,
-                    onClick = onClick,
-                    onLongClick = onLongClick,
+    val dotColor = when {
+        route.isPublicServer -> MaterialTheme.colorScheme.primary
+        isDirect -> statusColors.success
+        else -> statusColors.warning
+    }
+
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .combinedClickable(
+                onClickLabel = viewPeerLabel,
+                onLongClickLabel = copyIpLabel,
+                onClick = onClick,
+                onLongClick = onLongClick,
+            )
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        StatusDot(
+            color = dotColor,
+            size = 7.dp,
+            pulse = isDirect,
+        )
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    hostname,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
-                .padding(16.dp),
-        ) {
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                    StatusDot(
-                        when {
-                            route.isPublicServer -> MaterialTheme.colorScheme.primary
-                            isDirect -> statusColors.success
-                            else -> statusColors.warning
-                        },
-                        // 直接连接呼吸光晕，一眼区分 P2P 链路
-                        pulse = isDirect,
-                    )
+                if (networkName != null) {
+                    Spacer(Modifier.width(6.dp))
                     Text(
-                        hostname,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Medium,
+                        networkName,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
-                        modifier = Modifier.padding(start = 8.dp).weight(1f, fill = false),
+                        overflow = TextOverflow.Ellipsis,
                     )
-                    if (networkName != null) {
-                        PillBadge(
-                            text = networkName,
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(start = 8.dp),
-                        )
-                    }
                 }
-                PillBadge(latencyText, latencyContainer, latencyLabel)
             }
-
-            Row(
-                Modifier.fillMaxWidth().padding(top = 6.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    ip,
-                    style = MaterialTheme.typography.bodySmall,
+            Text(
+                "$ip · $routeTypeLabel",
+                style = MaterialTheme.typography.bodySmall.copy(
                     fontFamily = FontFamily.Monospace,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                PillBadge(
-                    text = costLabel,
-                    containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
-                    labelColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                )
-            }
-
-            Row(
-                Modifier.fillMaxWidth().padding(top = 6.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    "↑ ${Format.bytes(conn?.stats?.txBytesLong ?: 0)}   ↓ ${Format.bytes(conn?.stats?.rxBytesLong ?: 0)}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    stringResource(R.string.status_loss, if (loss > 0.5f) "%.1f".format(loss) else "0"),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (loss > 5f) MaterialTheme.colorScheme.error
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+                    fontFeatureSettings = "tnum",
+                ),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 3.dp),
+            )
+        }
+        Spacer(Modifier.width(12.dp))
+        Surface(
+            color = latencyContainer,
+            shape = RoundedCornerShape(50),
+        ) {
+            Text(
+                latencyText,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = if (badge.connecting) FontFamily.Default else FontFamily.Monospace,
+                    fontFeatureSettings = if (badge.connecting) null else "tnum",
+                    fontWeight = FontWeight.Medium,
+                ),
+                color = latencyLabel,
+                maxLines = 1,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            )
         }
     }
 }
 
-/** 详情分组小标题。 */
+/** 底部弹窗分组小标题：克制中性色，无分割线，依赖上方留白区分层次。 */
 @Composable
-private fun DetailSection(title: String) {
+private fun SheetSectionTitle(title: String) {
     Text(
         title,
-        style = MaterialTheme.typography.labelLarge,
-        fontWeight = FontWeight.Medium,
-        color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.padding(top = 14.dp, bottom = 2.dp),
+        style = MaterialTheme.typography.bodySmall.copy(
+            fontWeight = FontWeight.Medium,
+            letterSpacing = 0.2.sp,
+        ),
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(bottom = 14.dp),
     )
 }
 
+/** 底部弹窗 Key-Value 行：直接落在纯净底色上，无灰框无分割线。 */
+@Composable
+private fun SheetKeyValueRow(
+    label: String,
+    value: String,
+    monospace: Boolean = true,
+) {
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.Top,
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(end = 16.dp),
+        )
+        Text(
+            value,
+            style = if (monospace) {
+                MaterialTheme.typography.bodyMedium.copy(
+                    fontFamily = FontFamily.Monospace,
+                    fontFeatureSettings = "tnum",
+                    fontWeight = FontWeight.Medium,
+                )
+            } else {
+                MaterialTheme.typography.bodyMedium.copy(
+                    fontWeight = FontWeight.Medium,
+                )
+            },
+            color = MaterialTheme.colorScheme.onSurface,
+            textAlign = TextAlign.End,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+/** 底部弹窗顶部 3 列核心遥测指标：直接落在纯净底色上，无内嵌灰盒、无边框、无分割线。 */
+@Composable
+private fun HeroMetricColumn(
+    value: String,
+    label: String,
+    valueColor: Color = MaterialTheme.colorScheme.onSurface,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier) {
+        Text(
+            value,
+            style = MaterialTheme.typography.titleLarge.copy(
+                fontSize = 20.sp,
+                lineHeight = 26.sp,
+                fontFamily = FontFamily.Monospace,
+                fontFeatureSettings = "tnum",
+                fontWeight = FontWeight.SemiBold,
+            ),
+            color = valueColor,
+            maxLines = 1,
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            label,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+        )
+    }
+}
+
 /**
- * 对等节点详情对话框：IP（点击复制）/ 基本信息 / 路由 / 连接隧道。
- * 内容为打开时的快照，不随状态页 2s 轮询刷新；限高滚动对齐 LicenseTextDialog。
- * hostnames：本网络内 peerId → 主机名，用于下一跳显示对端名字。
+ * 对等节点详情底部弹窗（ModalBottomSheet）：
+ * 纯净 surfaceContainerLowest 背景（浅色 #FFFFFF / 深色 #15171C），
+ * 零水平分割线、零内嵌灰色底块，仅依靠字号字重对比、等宽 tnum 对齐与充足留白分层。
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PeerDetailDialog(
     tagged: TaggedPeer,
@@ -777,19 +936,18 @@ private fun PeerDetailDialog(
     onCopyIp: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val statusColors = LocalStatusColors.current
     val route = tagged.pair.route
     val conn = tagged.pair.defaultConn
     val stats = conn?.stats
     val hostname = route.hostname.takeIf { it.isNotBlank() } ?: "peer-${route.peerId}"
     val ip = route.ipv4Addr?.toIpString()
+    val lossPercent = (conn?.lossRate ?: 0f) * 100f
+
     val hostLabel = stringResource(R.string.status_hostname)
     val versionLabel = stringResource(R.string.status_version)
     val natTypeLabel = stringResource(R.string.status_nat_type)
-    val basicSection = stringResource(R.string.status_dialog_basic)
-    val routeSection = stringResource(R.string.status_dialog_route)
-    val tunnelSection = stringResource(R.string.status_dialog_tunnel)
     val connTypeLabelTitle = stringResource(R.string.status_conn_type)
-    val routeCostLabel = stringResource(R.string.status_route_cost)
     val pathLatencyLabel = stringResource(R.string.status_path_latency)
     val nextHopLabel = stringResource(R.string.status_next_hop)
     val nextHopNone = stringResource(R.string.status_next_hop_none)
@@ -798,105 +956,282 @@ private fun PeerDetailDialog(
     val protoLabel = stringResource(R.string.status_proto)
     val localAddrLabel = stringResource(R.string.status_local_addr)
     val remoteAddrLabel = stringResource(R.string.status_remote_addr)
-    val latencyLabel = stringResource(R.string.status_latency)
     val rxTxLabel = stringResource(R.string.status_rx_tx)
-    val lossRateLabel = stringResource(R.string.status_loss_rate)
     val connIdLabel = stringResource(R.string.status_conn_id)
     val latencyFmt = stringResource(R.string.status_peer_latency)
     val copyIpLabel = stringResource(R.string.common_copy_ip)
-    // 与卡片徽标一致的三态：公共服务器 / P2P 直连 / 中转
+
+    val dotColor = when {
+        route.isPublicServer -> MaterialTheme.colorScheme.primary
+        route.isDirect -> statusColors.success
+        else -> statusColors.warning
+    }
+    val (shortBadgeText, badgeContainer, badgeLabel) = when {
+        route.isPublicServer -> Triple(
+            stringResource(R.string.method_public_server),
+            MaterialTheme.colorScheme.primaryContainer,
+            MaterialTheme.colorScheme.onPrimaryContainer,
+        )
+        route.isDirect -> Triple(
+            stringResource(R.string.status_cost_p2p),
+            statusColors.successContainer,
+            statusColors.onSuccessContainer,
+        )
+        else -> Triple(
+            stringResource(R.string.status_conn_relay),
+            statusColors.warningContainer,
+            statusColors.onWarningContainer,
+        )
+    }
     val connTypeLabel = when {
         route.isPublicServer -> stringResource(R.string.method_public_server)
         route.isDirect -> stringResource(R.string.status_conn_p2p)
         else -> stringResource(R.string.status_conn_relay)
     }
 
-    AlertDialog(
+    val heroLatencyMs = stats?.latencyMs?.takeIf { it > 0 } ?: route.pathLatency.takeIf { it > 0 }
+    val heroLatencyText = if (heroLatencyMs != null) latencyFmt.format(heroLatencyMs) else "--"
+    val heroLatencyColor = when {
+        heroLatencyMs == null -> MaterialTheme.colorScheme.onSurface
+        heroLatencyMs < 80 -> statusColors.success
+        heroLatencyMs < 200 -> statusColors.warning
+        else -> MaterialTheme.colorScheme.error
+    }
+    val heroLossText = if (conn != null) {
+        if (lossPercent > 0.05f) "%.1f%%".format(lossPercent) else "0%"
+    } else {
+        "--"
+    }
+    val heroLossColor = if (lossPercent > 5f) {
+        MaterialTheme.colorScheme.error
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
+
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
         onDismissRequest = onDismiss,
-        title = {
-            Column {
-                Text(hostname, maxLines = 1)
-                Text(
-                    tagged.network,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+        sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+        tonalElevation = 0.dp,
+        dragHandle = {
+            BottomSheetDefaults.DragHandle(
+                color = MaterialTheme.colorScheme.outlineVariant,
+            )
         },
-        text = {
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 24.dp),
+        ) {
             Column(
                 Modifier
-                    .heightIn(max = 420.dp)
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
                     .verticalScroll(rememberScrollState()),
             ) {
-                if (ip != null) {
-                    Row(
-                        Modifier
-                            .clip(MaterialTheme.shapes.small)
-                            .clickable(onClickLabel = copyIpLabel) { onCopyIp(ip) }
-                            .padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                // 头部：状态点 + 22sp Bold 主机名 + 语义胶囊 + 关闭按钮
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            StatusDot(
+                                color = dotColor,
+                                size = 8.dp,
+                                pulse = route.isDirect,
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                hostname,
+                                style = MaterialTheme.typography.titleLarge.copy(
+                                    fontSize = 22.sp,
+                                    lineHeight = 28.sp,
+                                    fontWeight = FontWeight.Bold,
+                                ),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            PillBadge(
+                                text = shortBadgeText,
+                                containerColor = badgeContainer,
+                                labelColor = badgeLabel,
+                            )
+                        }
+                        if (ip != null) {
+                            Row(
+                                Modifier
+                                    .padding(top = 6.dp)
+                                    .clip(MaterialTheme.shapes.small)
+                                    .clickable(onClickLabel = copyIpLabel) { onCopyIp(ip) }
+                                    .padding(vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    ip,
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontFamily = FontFamily.Monospace,
+                                        fontFeatureSettings = "tnum",
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Icon(
+                                    AppIcons.ContentCopy,
+                                    contentDescription = copyIpLabel,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(start = 6.dp).size(14.dp),
+                                )
+                            }
+                        }
+                    }
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.size(36.dp),
                     ) {
-                        Text(
-                            ip,
-                            style = MaterialTheme.typography.titleLarge,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold,
-                        )
                         Icon(
-                            AppIcons.ContentCopy,
-                            null,
+                            AppIcons.Close,
+                            contentDescription = stringResource(R.string.common_close),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(start = 6.dp).size(16.dp),
+                            modifier = Modifier.size(20.dp),
                         )
                     }
                 }
 
-                DetailSection(basicSection)
-                InfoRow(hostLabel, route.hostname.ifBlank { "--" }, monospace = false)
-                InfoRow("Peer ID", route.peerId.toString())
-                InfoRow(versionLabel, route.version.ifBlank { "--" })
-                route.stunInfo?.let { InfoRow(natTypeLabel, stringResource(it.udpNatType.labelRes), monospace = false) }
-
-                DetailSection(routeSection)
-                InfoRow(connTypeLabelTitle, connTypeLabel, monospace = false)
-                InfoRow(routeCostLabel, route.cost.toString())
-                InfoRow(
-                    pathLatencyLabel,
-                    if (route.pathLatency > 0) latencyFmt.format(route.pathLatency) else "--",
-                )
-                InfoRow(
-                    nextHopLabel,
-                    when {
-                        route.nextHopPeerId == 0L -> "--"
-                        route.nextHopPeerId == route.peerId -> nextHopNone
-                        else -> hostnames[route.nextHopPeerId] ?: nextHopFmt.format(route.nextHopPeerId)
-                    },
-                    monospace = false,
-                )
-                if (route.proxyCidrs.isNotEmpty()) {
-                    InfoRow(proxyCidrsLabel, route.proxyCidrs.joinToString("\n"))
+                // 3 列核心遥测指标（直接落在纯净白底/深色底上，无灰框无分割线）
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(top = 24.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    HeroMetricColumn(
+                        value = heroLatencyText,
+                        label = stringResource(R.string.status_latency),
+                        valueColor = heroLatencyColor,
+                        modifier = Modifier.weight(1f),
+                    )
+                    HeroMetricColumn(
+                        value = heroLossText,
+                        label = stringResource(R.string.status_loss_rate),
+                        valueColor = heroLossColor,
+                        modifier = Modifier.weight(1f),
+                    )
+                    HeroMetricColumn(
+                        value = route.cost.toString(),
+                        label = "直连代价",
+                        modifier = Modifier.weight(1f),
+                    )
                 }
 
-                if (conn != null) {
-                    DetailSection(tunnelSection)
-                    conn.tunnel?.let { tunnel ->
-                        InfoRow(protoLabel, tunnel.protoLabel)
-                        tunnel.localAddr?.url?.takeIf { it.isNotBlank() }?.let { InfoRow(localAddrLabel, it) }
-                        tunnel.remoteAddr?.url?.takeIf { it.isNotBlank() }?.let { InfoRow(remoteAddrLabel, it) }
+                // 连接详情
+                Column(Modifier.fillMaxWidth().padding(top = 28.dp)) {
+                    SheetSectionTitle("连接详情")
+                    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                        SheetKeyValueRow(connTypeLabelTitle, connTypeLabel, monospace = false)
+                        SheetKeyValueRow(
+                            pathLatencyLabel,
+                            if (route.pathLatency > 0) latencyFmt.format(route.pathLatency) else "--",
+                        )
+                        SheetKeyValueRow(
+                            nextHopLabel,
+                            when {
+                                route.nextHopPeerId == 0L -> "--"
+                                route.nextHopPeerId == route.peerId -> nextHopNone
+                                else -> hostnames[route.nextHopPeerId] ?: nextHopFmt.format(route.nextHopPeerId)
+                            },
+                            monospace = false,
+                        )
+                        if (route.proxyCidrs.isNotEmpty()) {
+                            SheetKeyValueRow(proxyCidrsLabel, route.proxyCidrs.joinToString("\n"))
+                        }
+                        if (conn != null) {
+                            conn.tunnel?.let { tunnel ->
+                                SheetKeyValueRow(protoLabel, tunnel.protoLabel)
+                                tunnel.localAddr?.url?.takeIf { it.isNotBlank() }?.let {
+                                    SheetKeyValueRow(localAddrLabel, it)
+                                }
+                                tunnel.remoteAddr?.url?.takeIf { it.isNotBlank() }?.let {
+                                    SheetKeyValueRow(remoteAddrLabel, it)
+                                }
+                            }
+                            stats?.let {
+                                SheetKeyValueRow(
+                                    rxTxLabel,
+                                    "↓ ${Format.bytes(it.rxBytesLong)} / ↑ ${Format.bytes(it.txBytesLong)}",
+                                )
+                            }
+                            if (conn.connId.isNotBlank()) {
+                                SheetKeyValueRow(connIdLabel, conn.connId)
+                            }
+                        }
                     }
-                    stats?.let {
-                        InfoRow(latencyLabel, if (it.latencyMs > 0) latencyFmt.format(it.latencyMs) else "--")
-                        InfoRow(rxTxLabel, "↓ ${Format.bytes(it.rxBytesLong)} / ↑ ${Format.bytes(it.txBytesLong)}")
+                }
+
+                // 版本与环境
+                Column(Modifier.fillMaxWidth().padding(top = 28.dp, bottom = 8.dp)) {
+                    SheetSectionTitle("版本与环境")
+                    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                        SheetKeyValueRow(hostLabel, route.hostname.ifBlank { "--" }, monospace = false)
+                        SheetKeyValueRow("Peer ID", route.peerId.toString())
+                        SheetKeyValueRow(versionLabel, route.version.ifBlank { "--" })
+                        route.stunInfo?.let {
+                            SheetKeyValueRow(natTypeLabel, stringResource(it.udpNatType.labelRes), monospace = false)
+                        }
+                        SheetKeyValueRow("所属网络", tagged.network, monospace = false)
                     }
-                    InfoRow(lossRateLabel, "%.1f%%".format((conn.lossRate) * 100))
-                    if (conn.connId.isNotBlank()) InfoRow(connIdLabel, conn.connId)
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_close)) }
-        },
-    )
-}
 
+            // 底部双按钮：48dp 高、12dp 圆角
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(top = 20.dp, bottom = 20.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (ip != null) {
+                    OutlinedButton(
+                        onClick = { onCopyIp(ip) },
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp),
+                    ) {
+                        Text(
+                            "复制 IP",
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
+                }
+                Button(
+                    onClick = onDismiss,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp),
+                ) {
+                    Text(
+                        "完成",
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+            }
+        }
+    }
+}

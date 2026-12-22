@@ -22,7 +22,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 
-/** 速率曲线图（双线：rx/tx 平滑贝塞尔曲线 + 渐变填充 + 最新采样点指示）。 */
+/** 极简双线面积速率图（下行 primary / 上行 tertiary，无噪点网格线，平滑贝塞尔曲线 + 末端锚点）。 */
 @Composable
 fun RateChart(
     rxHistory: List<Long>,
@@ -32,7 +32,7 @@ fun RateChart(
 ) {
     val lineColor = MaterialTheme.colorScheme.primary
     val secondary = MaterialTheme.colorScheme.tertiary
-    val gridColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+    val baselineColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
 
     val strokeWidthPx = with(LocalDensity.current) { 2.dp.toPx() }
     val lineStroke = remember(strokeWidthPx) {
@@ -41,10 +41,10 @@ fun RateChart(
     val linePath = remember { Path() }
     val areaPath = remember { Path() }
     val rxBrush = remember(lineColor) {
-        Brush.verticalGradient(listOf(lineColor.copy(alpha = 0.20f), Color.Transparent))
+        Brush.verticalGradient(listOf(lineColor.copy(alpha = 0.16f), Color.Transparent))
     }
     val txBrush = remember(secondary) {
-        Brush.verticalGradient(listOf(secondary.copy(alpha = 0.10f), Color.Transparent))
+        Brush.verticalGradient(listOf(secondary.copy(alpha = 0.09f), Color.Transparent))
     }
 
     // 两条曲线共用一个量程（取各自最大值的较大者），平滑过渡量程跳变
@@ -72,18 +72,19 @@ fun RateChart(
     Canvas(
         modifier
             .fillMaxWidth()
-            .height(96.dp),
+            .height(104.dp),
     ) {
         val n = maxOf(rxHistory.size, txHistory.size)
-        val gridStroke = 0.75.dp.toPx()
-        // 网格线（无数据时也绘制底格，保持卡片视觉结构稳定）
-        for (i in 1..3) {
-            val y = size.height * i / 4f
-            drawLine(gridColor, Offset(0f, y), Offset(size.width, y), strokeWidth = gridStroke)
-        }
+        // 仅保留极轻底线承托面积图，不绘制水平网格线以保持 Instrument 风格纯净
+        drawLine(
+            color = baselineColor,
+            start = Offset(0f, size.height),
+            end = Offset(size.width, size.height),
+            strokeWidth = 0.75.dp.toPx(),
+        )
         if (n < 2) return@Canvas
 
-        val topPad = 4.dp.toPx()
+        val topPad = 6.dp.toPx()
         val usableHeight = (size.height - topPad).coerceAtLeast(1f)
         val dotRadius = 3.dp.toPx()
         val haloRadius = 6.dp.toPx()
@@ -122,7 +123,7 @@ private fun DrawScope.drawSeries(
         if (i == 0) {
             linePath.moveTo(x, y)
         } else {
-            // 水平中点控制点的三次贝塞尔：平滑过渡且严格单调不越界（不会跌破底线或冲出峰值）
+            // 水平中点控制点的三次贝塞尔：平滑过渡且严格单调不越界
             val midX = (prevX + x) * 0.5f
             linePath.cubicTo(midX, prevY, midX, y, x, y)
         }
@@ -144,6 +145,6 @@ private fun DrawScope.drawSeries(
     )
     // 末端采样点锚点
     val endCenter = Offset(prevX, prevY)
-    drawCircle(color.copy(alpha = 0.24f), radius = haloRadius, center = endCenter)
+    drawCircle(color.copy(alpha = 0.22f), radius = haloRadius, center = endCenter)
     drawCircle(color, radius = dotRadius, center = endCenter)
 }
