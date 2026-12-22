@@ -52,10 +52,16 @@ class EasyTierForegroundService : Service() {
                 Log.i(TAG, "收到通知栏停止指令")
                 recoveryJob?.cancel()
                 safeStartForeground(buildNotification(getString(R.string.vpn_state_stopping)))
+                clearPendingStart()
                 stopAllExternally()
                 stopSelf()
                 return START_NOT_STICKY
             }
+        }
+        if (consumePendingStop()) {
+            safeStartForeground(buildNotification(getString(R.string.vpn_state_stopping)))
+            stopSelf()
+            return START_NOT_STICKY
         }
 
         // START_STICKY 进程被回收后系统以 null intent 拉起，或任务划掉兜底恢复：
@@ -103,6 +109,7 @@ class EasyTierForegroundService : Service() {
      * 降级为普通通知保活而不触发主线程崩溃。
      */
     private fun safeStartForeground(notification: Notification) {
+        markStartForegroundCalled()
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 startForeground(
@@ -141,6 +148,7 @@ class EasyTierForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        clearPendingStart()
         recoveryJob?.cancel()
         scope.cancel()
         runCatching {
@@ -196,16 +204,56 @@ class EasyTierForegroundService : Service() {
         private const val RECOVER_ALARM_REQUEST_CODE = 1002
         private const val EXTRA_TEXT = "extra_text"
 
+        private val stateLock = Any()
+        private var pendingStartForeground = false
+        private var stopRequested = false
+
+        private fun markStartForegroundCalled() = synchronized(stateLock) {
+            pendingStartForeground = false
+        }
+
+        private fun consumePendingStop(): Boolean = synchronized(stateLock) {
+            pendingStartForeground = false
+            val shouldStop = stopRequested
+            stopRequested = false
+            shouldStop
+        }
+
+        private fun clearPendingStart() = synchronized(stateLock) {
+            pendingStartForeground = false
+            stopRequested = false
+        }
+
         fun start(context: Context, text: String) {
             val intent = Intent(context, EasyTierForegroundService::class.java).apply {
                 putExtra(EXTRA_TEXT, text)
             }
+            synchronized(stateLock) {
+                stopRequested = false
+                pendingStartForeground = true
+            }
             runCatching {
                 ContextCompat.startForegroundService(context, intent)
-            }.onFailure { Log.w(TAG, "启动前台保活服务受限: ${it.message}") }
+            }.onFailure {
+                clearPendingStart()
+                Log.w(TAG, "启动前台保活服务受限: ${it.message}")
+            }
         }
 
         fun stop(context: Context) {
+            val deferStop = synchronized(stateLock) {
+                if (pendingStartForeground) {
+                    stopRequested = true
+                    true
+                } else {
+                    stopRequested = false
+                    false
+                }
+            }
+            // 若 startForegroundService 刚发出但 onStartCommand 尚未执行，
+            // 直接 stopService 会导致 Android 12+ 抛 ForegroundServiceDidNotStartInTimeException 崩溃；
+            // 标记延后停止，由 onStartCommand 在 startForeground 后立即 stopSelf。
+            if (deferStop) return
             runCatching {
                 context.stopService(Intent(context, EasyTierForegroundService::class.java))
             }.onFailure { Log.w(TAG, "停止前台服务失败: ${it.message}") }
