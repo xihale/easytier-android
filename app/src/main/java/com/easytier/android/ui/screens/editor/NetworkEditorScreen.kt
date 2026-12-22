@@ -343,13 +343,6 @@ fun NetworkEditorScreen(
                                     modifier = Modifier.size(20.dp),
                                 )
                             }
-                            TextButton(onClick = ::saveOnly) {
-                                Text(
-                                    text = stringResource(R.string.editor_save),
-                                    color = MaterialTheme.colorScheme.primary,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                            }
                         }
                     }
                 }
@@ -406,6 +399,7 @@ fun NetworkEditorScreen(
                         )
                     }
                 }
+                Spacer(Modifier.height(4.dp))
             }
 
             when {

@@ -18,7 +18,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Icon
@@ -88,11 +87,91 @@ fun StringListEditor(
     quickPrefixes: List<String> = emptyList(),
     validator: ((String) -> String?)? = null,
     monospace: Boolean = true,
+    embedded: Boolean = false,
 ) {
     // null = 弹窗关闭；-1 = 新增；>=0 = 编辑对应下标条目
     var editingIndex by remember { mutableStateOf<Int?>(null) }
     val resolvedEmptyHint = emptyHint ?: stringResource(R.string.list_empty_default)
     val resolvedAddText = addButtonText ?: stringResource(R.string.list_add_title, label)
+
+    val listContent: @Composable () -> Unit = {
+        Column(Modifier.fillMaxWidth()) {
+            if (items.isEmpty()) {
+                Text(
+                    text = resolvedEmptyHint,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = if (embedded) 0.dp else 14.dp, vertical = 10.dp),
+                )
+            } else {
+                items.forEachIndexed { index, item ->
+                    val badge = badgeProvider?.invoke(item)
+                    val deleteLabel = stringResource(R.string.common_delete_item, item)
+                    val editLabel = stringResource(R.string.common_edit_item, item)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 46.dp)
+                            .clickable(onClickLabel = editLabel) { editingIndex = index }
+                            .padding(start = if (embedded) 0.dp else 14.dp, end = if (embedded) 0.dp else 4.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (badge != null) {
+                            PillBadge(
+                                text = badge,
+                                containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                labelColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                            )
+                        }
+                        Text(
+                            text = item,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontFamily = if (monospace) FontFamily.Monospace else null,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconButton(
+                            onClick = {
+                                onChange(items.toMutableList().apply { removeAt(index) })
+                            },
+                            modifier = Modifier.size(36.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = deleteLabel,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 44.dp)
+                    .clickable { editingIndex = -1 }
+                    .padding(horizontal = if (embedded) 0.dp else 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Add,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = resolvedAddText,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
+    }
 
     Column(
         modifier
@@ -100,123 +179,23 @@ fun StringListEditor(
             .animateContentSize(animationSpec = tween(durationMillis = 180)),
     ) {
         if (label.isNotBlank()) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f),
-                )
-                if (items.isNotEmpty()) {
-                    PillBadge(
-                        text = items.size.toString(),
-                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                        labelColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                    )
-                }
-            }
+            Text(
+                text = if (items.isNotEmpty()) "$label · ${items.size}" else label,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(bottom = 4.dp),
+            )
         }
 
-        Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-        ) {
-            Column(Modifier.fillMaxWidth()) {
-                if (items.isEmpty()) {
-                    Text(
-                        text = resolvedEmptyHint,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                    )
-                } else {
-                    items.forEachIndexed { index, item ->
-                        val badge = badgeProvider?.invoke(item)
-                        val deleteLabel = stringResource(R.string.common_delete_item, item)
-                        val editLabel = stringResource(R.string.common_edit_item, item)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = 48.dp)
-                                .clickable(onClickLabel = editLabel) { editingIndex = index }
-                                .padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            if (badge != null) {
-                                PillBadge(
-                                    text = badge,
-                                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                    labelColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                                )
-                            }
-                            Text(
-                                text = item,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontFamily = if (monospace) FontFamily.Monospace else null,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Icon(
-                                imageVector = Icons.Filled.Edit,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
-                                modifier = Modifier.size(16.dp),
-                            )
-                            IconButton(
-                                onClick = {
-                                    onChange(items.toMutableList().apply { removeAt(index) })
-                                },
-                                modifier = Modifier.size(40.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Close,
-                                    contentDescription = deleteLabel,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 46.dp)
-                        .clickable { editingIndex = -1 }
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Add,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Text(
-                        text = resolvedAddText,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (items.isNotEmpty()) {
-                        Text(
-                            text = stringResource(R.string.list_tap_to_edit_hint),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
+        if (embedded) {
+            listContent()
+        } else {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+            ) {
+                listContent()
             }
         }
     }

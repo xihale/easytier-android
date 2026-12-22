@@ -39,6 +39,8 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -182,6 +184,7 @@ fun TomlIoScreen(
     initialMode: TomlIoMode = TomlIoMode.Import,
     initialNetworkId: String? = null,
     initialImportText: String = "",
+    lockMode: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -276,6 +279,7 @@ fun TomlIoScreen(
         topBar = {
             TomlTopBar(
                 mode = mode,
+                lockMode = lockMode,
                 canShare = exportPayload.toml.isNotBlank(),
                 canClear = importValue.text.isNotEmpty(),
                 onBack = onBack,
@@ -293,12 +297,14 @@ fun TomlIoScreen(
                 .padding(horizontal = 16.dp),
         ) {
             Spacer(Modifier.height(4.dp))
-            TomlSegmentedControl(
-                mode = mode,
-                palette = palette,
-                onModeChange = { mode = it },
-            )
-            Spacer(Modifier.height(16.dp))
+            if (!lockMode) {
+                TomlSegmentedControl(
+                    mode = mode,
+                    palette = palette,
+                    onModeChange = { mode = it },
+                )
+                Spacer(Modifier.height(16.dp))
+            }
 
             AnimatedContent(
                 targetState = mode,
@@ -366,12 +372,18 @@ fun TomlIoScreen(
 @Composable
 private fun TomlTopBar(
     mode: TomlIoMode,
+    lockMode: Boolean,
     canShare: Boolean,
     canClear: Boolean,
     onBack: () -> Unit,
     onShare: () -> Unit,
     onClear: () -> Unit,
 ) {
+    val title = when {
+        lockMode && mode == TomlIoMode.Import -> stringResource(R.string.common_import)
+        lockMode && mode == TomlIoMode.Export -> stringResource(R.string.editor_export_toml)
+        else -> "导入与导出"
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -388,7 +400,7 @@ private fun TomlTopBar(
             )
         }
         Text(
-            text = "配置导入与导出",
+            text = title,
             style = MaterialTheme.typography.titleMedium.copy(
                 fontSize = 18.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -403,25 +415,37 @@ private fun TomlTopBar(
         )
         when (mode) {
             TomlIoMode.Export -> {
-                TextButton(
+                IconButton(
                     onClick = onShare,
                     enabled = canShare,
                 ) {
-                    Text(
-                        text = stringResource(R.string.toml_share),
-                        style = MaterialTheme.typography.labelLarge.copy(letterSpacing = 0.sp),
+                    Icon(
+                        imageVector = Icons.Filled.Share,
+                        contentDescription = stringResource(R.string.toml_share),
+                        tint = if (canShare) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+                        },
+                        modifier = Modifier.size(20.dp),
                     )
                 }
             }
 
             TomlIoMode.Import -> {
-                TextButton(
+                IconButton(
                     onClick = onClear,
                     enabled = canClear,
                 ) {
-                    Text(
-                        text = stringResource(R.string.common_clear),
-                        style = MaterialTheme.typography.labelLarge.copy(letterSpacing = 0.sp),
+                    Icon(
+                        imageVector = Icons.Filled.Delete,
+                        contentDescription = stringResource(R.string.common_clear),
+                        tint = if (canClear) {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.32f)
+                        },
+                        modifier = Modifier.size(20.dp),
                     )
                 }
             }
@@ -521,34 +545,6 @@ private fun ExportContent(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Network scope selector chips
-        if (networks.isNotEmpty()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                networks.forEach { net ->
-                    ScopeChip(
-                        label = net.config.networkName.ifBlank { "default" },
-                        selected = selectedScope == net.id,
-                        palette = palette,
-                        onClick = { onSelectScope(net.id) },
-                    )
-                }
-                if (networks.size > 1) {
-                    ScopeChip(
-                        label = "全部配置 (${networks.size})",
-                        selected = selectedScope == SCOPE_ALL,
-                        palette = palette,
-                        onClick = { onSelectScope(SCOPE_ALL) },
-                    )
-                }
-            }
-            Spacer(Modifier.height(10.dp))
-        }
-
         // Filename & byte size metadata row
         Row(
             modifier = Modifier
@@ -595,7 +591,7 @@ private fun ExportContent(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = "暂无可导出的网络配置",
+                        text = "暂无可导出配置",
                         style = MaterialTheme.typography.bodyMedium.copy(letterSpacing = 0.sp),
                         color = palette.codeMuted,
                     )
@@ -681,7 +677,7 @@ private fun ExportContent(
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = if (copied) stringResource(R.string.common_copied) else "复制文本",
+                        text = if (copied) stringResource(R.string.common_copied) else "复制",
                         style = MaterialTheme.typography.labelLarge.copy(
                             fontWeight = FontWeight.Medium,
                             letterSpacing = 0.sp,
@@ -715,7 +711,7 @@ private fun ExportContent(
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = "保存到文件",
+                    text = "保存",
                     style = MaterialTheme.typography.labelLarge.copy(
                         fontWeight = FontWeight.Medium,
                         letterSpacing = 0.sp,
@@ -799,14 +795,14 @@ private fun ImportContent(
         ) {
             QuickActionButton(
                 icon = AppIcons.FolderOpen,
-                label = "选择 .toml 文件",
+                label = "选择文件",
                 palette = palette,
                 onClick = onPickFile,
                 modifier = Modifier.weight(1f),
             )
             QuickActionButton(
                 icon = AppIcons.ContentCopy,
-                label = "粘贴剪贴板",
+                label = "粘贴",
                 palette = palette,
                 onClick = onPasteClipboard,
                 modifier = Modifier.weight(1f),
@@ -860,7 +856,7 @@ private fun ImportContent(
                             Box {
                                 if (value.text.isEmpty()) {
                                     Text(
-                                        text = "# 粘贴或选择 EasyTier TOML 配置\n[network_identity]\nnetwork_name = \"office-mesh\"\nnetwork_secret = \"\"",
+                                        text = "# 在此粘贴 TOML 配置\n[network_identity]\nnetwork_name = \"office-mesh\"\nnetwork_secret = \"\"",
                                         style = MonoCodeStyle.copy(color = palette.codeMuted),
                                     )
                                 }
@@ -886,7 +882,7 @@ private fun ImportContent(
                         dotColor = palette.validFg,
                         bgColor = palette.validBg,
                         textColor = palette.validFg,
-                        message = "格式有效 · 检测到 1 个网络（${validation.networkName}）",
+                        message = "已识别网络：${validation.networkName}",
                     )
                 }
 
@@ -926,7 +922,7 @@ private fun ImportContent(
                 .height(48.dp),
         ) {
             Text(
-                text = "导入配置",
+                text = "导入",
                 style = MaterialTheme.typography.labelLarge.copy(
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Medium,

@@ -288,7 +288,7 @@ fun DnsSettingsScreen(onBack: () -> Unit) {
                             modifier = Modifier.size(18.dp),
                         )
                         Text(
-                            text = "添加 DNS 服务器",
+                            text = "添加服务器",
                             style = MaterialTheme.typography.bodyLarge.copy(
                                 fontWeight = FontWeight.Medium,
                                 letterSpacing = 0.sp,
@@ -313,7 +313,7 @@ fun DnsSettingsScreen(onBack: () -> Unit) {
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "恢复系统默认",
+                            text = "恢复默认",
                             style = MaterialTheme.typography.bodyLarge.copy(
                                 fontWeight = FontWeight.Normal,
                                 letterSpacing = 0.sp,
@@ -373,7 +373,7 @@ fun DnsSettingsScreen(onBack: () -> Unit) {
 
         if (showAddDialog) {
             DnsEditDialog(
-                title = "添加 DNS 服务器",
+                title = "添加服务器",
                 initialValue = "",
                 existingServers = settings.dnsServers,
                 editingIndex = -1,

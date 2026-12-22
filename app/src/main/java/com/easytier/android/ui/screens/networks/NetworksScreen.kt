@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SwipeToDismissBox
@@ -229,34 +230,8 @@ fun NetworksScreen(
     Box(Modifier.fillMaxSize()) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 104.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
         ) {
-            item(key = "page_header") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 4.dp, bottom = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = stringResource(R.string.nav_networks),
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    TextButton(
-                        onClick = openTomlIoOrFallback,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                    ) {
-                        Text(
-                            text = "导入/导出",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                    }
-                }
-            }
-
             item(key = "hero") {
                 val requiresNetwork = remember(networks) {
                     networks.any { it.enabled && it.config.networkingMethod != NetworkingMethod.Standalone }
@@ -300,8 +275,19 @@ fun NetworksScreen(
             }
 
             item(key = "header") {
-                SectionHeader(stringResource(R.string.networks_mine))
-                Spacer(Modifier.height(8.dp))
+                SectionHeader(stringResource(R.string.networks_mine)) {
+                    IconButton(
+                        onClick = openTomlIoOrFallback,
+                    ) {
+                        Icon(
+                            imageVector = AppIcons.Upload,
+                            contentDescription = stringResource(R.string.common_import),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
             }
 
             if (networks.isEmpty()) {

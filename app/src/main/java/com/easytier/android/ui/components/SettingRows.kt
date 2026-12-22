@@ -104,7 +104,11 @@ fun SwitchRow(
             onCheckedChange(!checked)
         },
         trailing = {
-            Switch(checked = checked, onCheckedChange = null)
+            Switch(
+                checked = checked,
+                onCheckedChange = null,
+                colors = appSwitchColors(),
+            )
         },
     )
 }

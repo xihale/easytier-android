@@ -48,7 +48,10 @@ import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import androidx.compose.material3.SwitchColors
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -186,6 +189,44 @@ fun AppCard(
         ) {
             content()
         }
+    }
+}
+
+/**
+ * 统一 Switch 配色：去掉 Material 默认关闭态生硬的死灰描边，
+ * 采用轻盈无边框轨道 + 纯白滑块（iOS / Things 3 风格），浅深双主题自然通透。
+ */
+@Composable
+fun appSwitchColors(): SwitchColors {
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    return if (isDark) {
+        SwitchDefaults.colors(
+            checkedThumbColor = Color.White,
+            checkedTrackColor = MaterialTheme.colorScheme.primary,
+            checkedBorderColor = Color.Transparent,
+            uncheckedThumbColor = Color(0xFFD1D5DB),
+            uncheckedTrackColor = Color(0xFF2A2E39),
+            uncheckedBorderColor = Color.Transparent,
+            disabledCheckedThumbColor = Color.White.copy(alpha = 0.6f),
+            disabledCheckedTrackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.4f),
+            disabledUncheckedThumbColor = Color(0xFF6B7280),
+            disabledUncheckedTrackColor = Color(0xFF1E2129),
+            disabledUncheckedBorderColor = Color.Transparent,
+        )
+    } else {
+        SwitchDefaults.colors(
+            checkedThumbColor = Color.White,
+            checkedTrackColor = MaterialTheme.colorScheme.primary,
+            checkedBorderColor = Color.Transparent,
+            uncheckedThumbColor = Color.White,
+            uncheckedTrackColor = Color(0xFFE3E7EF),
+            uncheckedBorderColor = Color.Transparent,
+            disabledCheckedThumbColor = Color.White.copy(alpha = 0.8f),
+            disabledCheckedTrackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+            disabledUncheckedThumbColor = Color.White.copy(alpha = 0.7f),
+            disabledUncheckedTrackColor = Color(0xFFEEF0F4),
+            disabledUncheckedBorderColor = Color.Transparent,
+        )
     }
 }
 

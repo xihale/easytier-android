@@ -27,7 +27,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -38,6 +37,7 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -67,7 +67,6 @@ import com.easytier.android.ui.components.PillBadge
 import com.easytier.android.ui.components.SectionHeader
 import com.easytier.android.ui.components.StringListEditor
 import com.easytier.android.ui.components.SwitchRow
-import com.easytier.android.ui.components.extractProtocolBadge
 import com.easytier.android.ui.icons.AppIcons
 
 private const val OFFICIAL_PUBLIC_SERVER = "tcp://public.easytier.cn:11010"
@@ -160,6 +159,12 @@ internal fun AdvancedTab(config: NetworkConfig, update: ((NetworkConfig) -> Netw
             HostnameField(config, update)
             DevNameField(config, update)
             MtuField(config, update)
+        }
+    }
+
+    Spacer(Modifier.height(12.dp))
+    GroupedSection {
+        Column(Modifier.padding(vertical = 10.dp)) {
             ListenerUrlsField(config, update)
         }
     }
@@ -185,7 +190,10 @@ internal fun AdvancedTab(config: NetworkConfig, update: ((NetworkConfig) -> Netw
         }
     }
 
-    Spacer(Modifier.height(12.dp))
+    SectionHeader(
+        stringResource(R.string.editor_section_flags),
+        modifier = Modifier.padding(horizontal = 4.dp),
+    )
     CollapsibleCardSection(
         title = stringResource(R.string.editor_section_p2p),
         expanded = expandP2p,
@@ -204,7 +212,7 @@ internal fun AdvancedTab(config: NetworkConfig, update: ((NetworkConfig) -> Netw
         RelayAllPeerRpcSwitch(config, update)
     }
 
-    Spacer(Modifier.height(12.dp))
+    Spacer(Modifier.height(10.dp))
     CollapsibleCardSection(
         title = stringResource(R.string.editor_section_transport),
         expanded = expandTransport,
@@ -219,7 +227,7 @@ internal fun AdvancedTab(config: NetworkConfig, update: ((NetworkConfig) -> Netw
         UdpBroadcastRelaySwitch(config, update)
     }
 
-    Spacer(Modifier.height(12.dp))
+    Spacer(Modifier.height(10.dp))
     CollapsibleCardSection(
         title = stringResource(R.string.editor_section_security),
         expanded = expandSecurity,
@@ -236,11 +244,29 @@ internal fun AdvancedTab(config: NetworkConfig, update: ((NetworkConfig) -> Netw
         modifier = Modifier.padding(horizontal = 4.dp),
     )
     GroupedSection {
-        Column(Modifier.padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            ProxyCidrsField(config, update)
+        Column(Modifier.padding(vertical = 4.dp)) {
             ManualRoutesControl(config, update)
             RelayWhitelistControl(config, update)
+        }
+    }
+
+    Spacer(Modifier.height(12.dp))
+    GroupedSection {
+        Column(Modifier.padding(vertical = 10.dp)) {
+            ProxyCidrsField(config, update)
+        }
+    }
+
+    Spacer(Modifier.height(12.dp))
+    GroupedSection {
+        Column(Modifier.padding(vertical = 10.dp)) {
             ExitNodesField(config, update)
+        }
+    }
+
+    Spacer(Modifier.height(12.dp))
+    GroupedSection {
+        Column(Modifier.padding(vertical = 14.dp)) {
             RecvBpsLimitField(config, update)
         }
     }
@@ -543,11 +569,12 @@ private fun PublicServerField(config: NetworkConfig, update: ((NetworkConfig) ->
             modifier = Modifier.fillMaxWidth(),
         )
         if (config.publicServerUrl?.trim() != OFFICIAL_PUBLIC_SERVER) {
-            AssistChip(
+            TextButton(
                 onClick = { update { it.copy(publicServerUrl = OFFICIAL_PUBLIC_SERVER) } },
-                label = { Text(stringResource(R.string.editor_use_official_server)) },
-                modifier = Modifier.padding(top = 6.dp),
-            )
+                modifier = Modifier.padding(top = 2.dp),
+            ) {
+                Text(stringResource(R.string.editor_use_official_server))
+            }
         }
     }
 }
@@ -561,8 +588,8 @@ private fun PeerUrlsField(config: NetworkConfig, update: ((NetworkConfig) -> Net
         placeholder = "tcp://203.0.113.10:11010",
         emptyHint = stringResource(R.string.editor_peers_empty),
         addButtonText = stringResource(R.string.editor_peers_add),
-        badgeProvider = ::extractProtocolBadge,
         quickPrefixes = PEER_PROTOCOL_PREFIXES,
+        embedded = true,
         modifier = CardInnerModifier,
     )
 }
@@ -621,8 +648,8 @@ private fun ListenerUrlsField(config: NetworkConfig, update: ((NetworkConfig) ->
         placeholder = "tcp://0.0.0.0:11010",
         emptyHint = stringResource(R.string.editor_listeners_empty),
         addButtonText = stringResource(R.string.editor_listeners_add),
-        badgeProvider = ::extractProtocolBadge,
         quickPrefixes = LISTENER_PROTOCOL_PREFIXES,
+        embedded = true,
         modifier = CardInnerModifier,
     )
 }
@@ -864,6 +891,7 @@ private fun ProxyCidrsField(config: NetworkConfig, update: ((NetworkConfig) -> N
         placeholder = "10.0.0.0/24",
         emptyHint = stringResource(R.string.editor_proxy_cidrs_empty),
         addButtonText = stringResource(R.string.editor_proxy_cidrs_add),
+        embedded = true,
         modifier = CardInnerModifier,
     )
 }
@@ -888,7 +916,8 @@ private fun ManualRoutesControl(config: NetworkConfig, update: ((NetworkConfig) 
                 placeholder = "10.147.0.0/16",
                 emptyHint = stringResource(R.string.editor_routes_empty),
                 addButtonText = stringResource(R.string.editor_routes_add),
-                modifier = CardInnerModifier.padding(top = 6.dp, bottom = 4.dp),
+                embedded = true,
+                modifier = CardInnerModifier.padding(top = 4.dp, bottom = 8.dp),
             )
         }
     }
@@ -914,7 +943,8 @@ private fun RelayWhitelistControl(config: NetworkConfig, update: ((NetworkConfig
                 placeholder = "172.16.0.0/12",
                 emptyHint = stringResource(R.string.editor_whitelist_empty),
                 addButtonText = stringResource(R.string.editor_whitelist_add),
-                modifier = CardInnerModifier.padding(top = 6.dp, bottom = 4.dp),
+                embedded = true,
+                modifier = CardInnerModifier.padding(top = 4.dp, bottom = 8.dp),
             )
         }
     }
@@ -929,6 +959,7 @@ private fun ExitNodesField(config: NetworkConfig, update: ((NetworkConfig) -> Ne
         placeholder = "10.126.126.1",
         emptyHint = stringResource(R.string.editor_exit_nodes_empty),
         addButtonText = stringResource(R.string.editor_exit_nodes_add),
+        embedded = true,
         modifier = CardInnerModifier,
     )
 }
@@ -1024,11 +1055,6 @@ private fun PortForwardEditor(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                PillBadge(
-                    text = pf.proto.uppercase(),
-                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                    labelColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                )
                 Text(
                     "${pf.bindIp}:${pf.bindPort} → $dstPreview",
                     style = MaterialTheme.typography.titleSmall.copy(

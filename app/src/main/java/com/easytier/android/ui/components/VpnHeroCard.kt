@@ -123,6 +123,7 @@ fun ServiceHeroCard(
                         haptics.toggle(it)
                         onToggle(it)
                     },
+                    colors = appSwitchColors(),
                     modifier = Modifier.semantics { contentDescription = serviceLabel },
                 )
             }

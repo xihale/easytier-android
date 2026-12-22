@@ -239,45 +239,29 @@ fun StatusScreen(
             val starting = states.values.any { it is InstanceState.Starting }
             val error = states.values.filterIsInstance<InstanceState.Error>().firstOrNull()
             val offlineEmpty = error == null && !starting && serviceRunning && !isNetworkAvailable
-            Column(Modifier.fillMaxSize()) {
-                Text(
-                    stringResource(R.string.nav_status),
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 8.dp),
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                EmptyState(
+                    icon = AppIcons.CloudOff,
+                    title = when {
+                        error != null -> stringResource(R.string.status_empty_error)
+                        offlineEmpty -> stringResource(R.string.status_empty_offline)
+                        starting -> stringResource(R.string.state_starting)
+                        else -> stringResource(R.string.status_empty_none)
+                    },
+                    hint = when {
+                        error != null -> error.message
+                        offlineEmpty -> stringResource(R.string.status_empty_offline_hint)
+                        else -> stringResource(R.string.status_empty_hint)
+                    },
                 )
-                Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                    EmptyState(
-                        icon = AppIcons.CloudOff,
-                        title = when {
-                            error != null -> stringResource(R.string.status_empty_error)
-                            offlineEmpty -> stringResource(R.string.status_empty_offline)
-                            starting -> stringResource(R.string.state_starting)
-                            else -> stringResource(R.string.status_empty_none)
-                        },
-                        hint = when {
-                            error != null -> error.message
-                            offlineEmpty -> stringResource(R.string.status_empty_offline_hint)
-                            else -> stringResource(R.string.status_empty_hint)
-                        },
-                    )
-                }
             }
         } else {
             SharedPulseProvider {
                 LazyColumn(
                     Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 28.dp),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 28.dp),
                     verticalArrangement = Arrangement.spacedBy(20.dp),
                 ) {
-                    item(key = "headline") {
-                        Text(
-                            stringResource(R.string.nav_status),
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
-
                     if (serviceRunning && !isNetworkAvailable) {
                         item(key = "offline_banner") {
                             AppCard {
@@ -1126,7 +1110,7 @@ private fun PeerDetailDialog(
                     )
                     HeroMetricColumn(
                         value = route.cost.toString(),
-                        label = "直连代价",
+                        label = "跳数",
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -1177,7 +1161,7 @@ private fun PeerDetailDialog(
 
                 // 版本与环境
                 Column(Modifier.fillMaxWidth().padding(top = 28.dp, bottom = 8.dp)) {
-                    SheetSectionTitle("版本与环境")
+                    SheetSectionTitle("节点信息")
                     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                         SheetKeyValueRow(hostLabel, route.hostname.ifBlank { "--" }, monospace = false)
                         SheetKeyValueRow("Peer ID", route.peerId.toString())

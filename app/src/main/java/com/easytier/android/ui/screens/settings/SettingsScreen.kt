@@ -472,7 +472,7 @@ fun SettingsScreen(
                     AppSettingId.Socks5Port -> s.socks5Port.toString()
                     AppSettingId.DnsUpstream -> "$dnsSummary ${s.dnsServers.joinToString(" ")}"
                     AppSettingId.ClashHelp -> clashSubtitle
-                    AppSettingId.TomlIo -> "配置导入与导出 toml"
+                    AppSettingId.TomlIo -> "导入与导出 备份 恢复 toml"
                     AppSettingId.AutoStart -> bootSubtitle
                     AppSettingId.Sleep -> sleepEntrySubtitle
                     AppSettingId.Theme -> themeLabel
@@ -587,8 +587,8 @@ fun SettingsScreen(
                     trailing = { Chevron() },
                 )
                 AppSettingId.TomlIo -> SettingRow(
-                    title = "配置导入与导出",
-                    subtitle = "导入或导出 TOML 配置文件",
+                    title = "导入与导出",
+                    subtitle = "备份或恢复 TOML 配置",
                     icon = AppIcons.Upload,
                     onClick = onOpenTomlIo,
                     trailing = { Chevron() },

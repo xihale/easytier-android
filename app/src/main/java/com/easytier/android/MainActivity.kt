@@ -255,7 +255,7 @@ private fun EasyTierAppNavHost(container: AppContainer) {
                     onCreateNetwork = { navController.navigate("editor/new") },
                     onEditNetwork = { id -> navController.navigate("editor/$id") },
                     onOpenStatus = { navController.navigateTopLevel("status") },
-                    onOpenTomlIo = { navController.navigate("toml_io?mode=import") },
+                    onOpenTomlIo = { navController.navigate("toml_io?mode=import&locked=true") },
                 )
             }
             composable("status") {
@@ -279,7 +279,7 @@ private fun EasyTierAppNavHost(container: AppContainer) {
                 SleepSettingsScreen(onBack = { navController.popBackStack() })
             }
             composable(
-                route = "toml_io?mode={mode}&networkId={networkId}",
+                route = "toml_io?mode={mode}&networkId={networkId}&locked={locked}",
                 arguments = listOf(
                     navArgument("mode") {
                         type = NavType.StringType
@@ -290,16 +290,22 @@ private fun EasyTierAppNavHost(container: AppContainer) {
                         nullable = true
                         defaultValue = null
                     },
+                    navArgument("locked") {
+                        type = NavType.BoolType
+                        defaultValue = false
+                    },
                 ),
             ) { entry ->
                 val modeArg = entry.arguments?.getString("mode")
                 val networkIdArg = entry.arguments?.getString("networkId")
+                val lockedArg = entry.arguments?.getBoolean("locked") ?: false
                 val networks by container.networksRepository.networks
                     .collectAsStateWithLifecycle(initialValue = emptyList())
                 TomlIoScreen(
                     networks = networks,
                     initialMode = if (modeArg == "export") TomlIoMode.Export else TomlIoMode.Import,
                     initialNetworkId = networkIdArg,
+                    lockMode = lockedArg,
                     onBack = { navController.popBackStack() },
                     onImported = { cfg ->
                         scope.launch {
@@ -318,7 +324,7 @@ private fun EasyTierAppNavHost(container: AppContainer) {
                     onSaved = { _ -> navController.popBackStack() },
                     onBack = { navController.popBackStack() },
                     onOpenExportToml = { exportId ->
-                        navController.navigate("toml_io?mode=export&networkId=$exportId")
+                        navController.navigate("toml_io?mode=export&networkId=$exportId&locked=true")
                     },
                 )
             }
