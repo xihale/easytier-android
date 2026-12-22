@@ -55,6 +55,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -89,7 +90,9 @@ import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.ui.components.rememberHaptics
 import com.easytier.android.ui.icons.AppIcons
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 /** TOML 导入/导出子页面模式。 */
@@ -217,8 +220,21 @@ fun TomlIoScreen(
 
     // --- Import state ---
     var importValue by remember { mutableStateOf(TextFieldValue(initialImportText)) }
-    val validation = remember(importValue.text) {
-        validateToml(importValue.text, context.getString(R.string.toml_parse_failed))
+    val parseFailedFallback = stringResource(R.string.toml_parse_failed)
+    val validation by produceState<ImportValidation>(
+        initialValue = ImportValidation.Empty,
+        key1 = importValue.text,
+        key2 = parseFailedFallback,
+    ) {
+        val raw = importValue.text
+        if (raw.isBlank()) {
+            value = ImportValidation.Empty
+            return@produceState
+        }
+        delay(200)
+        value = withContext(Dispatchers.Default) {
+            validateToml(raw, parseFailedFallback)
+        }
     }
 
     fun toast(message: String) =
@@ -772,8 +788,19 @@ private fun ImportContent(
     onConfirmImport: () -> Unit,
 ) {
     val visualTransformation = remember(palette) {
+        var lastRaw: String? = null
+        var lastResult: TransformedText? = null
         VisualTransformation { text ->
-            TransformedText(highlightTomlThemed(text.text, palette), OffsetMapping.Identity)
+            val raw = text.text
+            val cached = lastResult
+            if (raw == lastRaw && cached != null) {
+                cached
+            } else {
+                TransformedText(highlightTomlThemed(raw, palette), OffsetMapping.Identity).also {
+                    lastRaw = raw
+                    lastResult = it
+                }
+            }
         }
     }
 
@@ -1067,10 +1094,15 @@ private fun validateToml(raw: String, fallbackError: String): ImportValidation {
     )
 }
 
+private val FILE_NAME_SANITIZE_REGEX = Regex("[\\\\/:*?\"<>|\\s]+")
+
 private fun suggestedTomlFileName(networkName: String): String =
-    networkName.replace(Regex("[\\\\/:*?\"<>|\\s]+"), "_")
+    networkName.replace(FILE_NAME_SANITIZE_REGEX, "_")
         .trim('_', '.')
         .ifBlank { "easytier" } + ".toml"
+
+private fun isTripleQuoteAt(text: String, idx: Int, quote: Char): Boolean =
+    idx + 2 < text.length && text[idx] == quote && text[idx + 1] == quote && text[idx + 2] == quote
 
 private fun formatBytes(bytes: Int): String = when {
     bytes < 1024 -> "$bytes B"
@@ -1117,7 +1149,7 @@ internal fun highlightTomlThemed(text: String, palette: TomlPalette): AnnotatedS
 
             ch == '"' || ch == '\'' -> {
                 val quote = ch
-                val triple = text.startsWith("$quote$quote$quote", i)
+                val triple = isTripleQuoteAt(text, i, quote)
                 var j = i + if (triple) 3 else 1
                 var end = -1
                 while (j < n) {
@@ -1130,7 +1162,7 @@ internal fun highlightTomlThemed(text: String, palette: TomlPalette): AnnotatedS
                             end = j + 1
                             break
                         }
-                        if (text.startsWith("$quote$quote$quote", j)) {
+                        if (isTripleQuoteAt(text, j, quote)) {
                             end = j + 3
                             break
                         }

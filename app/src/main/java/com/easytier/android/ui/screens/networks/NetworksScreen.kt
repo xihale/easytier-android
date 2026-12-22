@@ -93,6 +93,7 @@ import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.ui.theme.LocalStatusColors
 import com.easytier.android.util.Format
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -180,7 +181,7 @@ fun NetworksScreen(
 
     // VPN 关闭（仅引擎模式）时无需系统 VPN 权限
     val enableVpn by remember(container) {
-        container.settingsRepository.settings.map { it.enableVpn }
+        container.settingsRepository.settings.map { it.enableVpn }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = true)
 
     // 开启服务（引擎）前先确保 VPN 已授权；授权通过后再真正启动

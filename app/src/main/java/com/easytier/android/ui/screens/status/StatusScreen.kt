@@ -99,6 +99,7 @@ import com.easytier.android.ui.theme.LocalStatusColors
 import com.easytier.android.util.Format
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
@@ -173,8 +174,6 @@ fun StatusScreen(
     val states by vm.states.collectAsStateWithLifecycle()
     val serviceRunning by vm.serviceRunning.collectAsStateWithLifecycle()
     val isNetworkAvailable by vm.isNetworkAvailable.collectAsStateWithLifecycle()
-    val rxHistory by vm.rxRateHistory.collectAsStateWithLifecycle()
-    val txHistory by vm.txRateHistory.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -216,6 +215,9 @@ fun StatusScreen(
             info.peerRoutePairs().map { TaggedPeer(name, it) }
         }
     }
+    val hasDirectPeer = remember(taggedPeers) {
+        taggedPeers.any { it.pair.route.isDirect }
+    }
     val hostnameByPeer = remember(running) {
         running.associate { (name, info) ->
             name to info.routes.associate { r ->
@@ -256,7 +258,7 @@ fun StatusScreen(
                 )
             }
         } else {
-            SharedPulseProvider {
+            SharedPulseProvider(enabled = hasDirectPeer) {
                 LazyColumn(
                     Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 28.dp),
@@ -292,10 +294,8 @@ fun StatusScreen(
 
                     item(key = "traffic") {
                         TrafficCard(
-                            rxRate = rxHistory.lastOrNull() ?: 0,
-                            txRate = txHistory.lastOrNull() ?: 0,
-                            rxHistory = rxHistory,
-                            txHistory = txHistory,
+                            rxRateHistory = vm.rxRateHistory,
+                            txRateHistory = vm.txRateHistory,
                             rxTotal = rxTotal,
                             txTotal = txTotal,
                         )
@@ -317,7 +317,7 @@ fun StatusScreen(
                                     )
                                 } else {
                                     taggedPeers.forEach { tagged ->
-                                        key("${tagged.network}-${tagged.pair.route.peerId}-${tagged.pair.defaultConn?.connId ?: ""}") {
+                                        key("${tagged.network}-${tagged.pair.route.peerId}") {
                                             PeerRow(
                                                 pair = tagged.pair,
                                                 networkName = if (multi) tagged.network else null,
@@ -603,13 +603,15 @@ private fun NodeDetails(info: NetworkInstanceRunningInfo) {
 /** 流量卡：极简无网格双线面积图 + 并列两列等宽 tnum 速率统计（无竖线分隔）。 */
 @Composable
 private fun TrafficCard(
-    rxRate: Long,
-    txRate: Long,
-    rxHistory: List<Long>,
-    txHistory: List<Long>,
+    rxRateHistory: StateFlow<List<Long>>,
+    txRateHistory: StateFlow<List<Long>>,
     rxTotal: Long,
     txTotal: Long,
 ) {
+    val rxHistory by rxRateHistory.collectAsStateWithLifecycle()
+    val txHistory by txRateHistory.collectAsStateWithLifecycle()
+    val rxRate = rxHistory.lastOrNull() ?: 0
+    val txRate = txHistory.lastOrNull() ?: 0
     val downLabel = stringResource(R.string.status_downlink)
     val upLabel = stringResource(R.string.status_uplink)
     AppCard {

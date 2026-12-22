@@ -58,7 +58,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
@@ -278,19 +282,28 @@ fun StatusDot(
 }
 
 val LocalSharedPulseProgress = compositionLocalOf<State<Float>?> { null }
+private val StaticPulseProgress: State<Float> = mutableFloatStateOf(0f)
 
 @Composable
-fun SharedPulseProvider(content: @Composable () -> Unit) {
-    val transition = rememberInfiniteTransition(label = "sharedPeerPulse")
-    val progress = transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1100, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "sharedPeerPulseProgress",
-    )
+fun SharedPulseProvider(
+    enabled: Boolean = true,
+    content: @Composable () -> Unit,
+) {
+    val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val progress: State<Float> = if (enabled && lifecycleState.isAtLeast(Lifecycle.State.RESUMED)) {
+        val transition = rememberInfiniteTransition(label = "sharedPeerPulse")
+        transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1100, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "sharedPeerPulseProgress",
+        )
+    } else {
+        StaticPulseProgress
+    }
     CompositionLocalProvider(LocalSharedPulseProgress provides progress) {
         content()
     }
@@ -313,15 +326,24 @@ private fun PulsingStatusDot(
         return
     }
     val sharedProgress = LocalSharedPulseProgress.current
-    val progressState = sharedProgress ?: rememberInfiniteTransition(label = "statusDotPulse").animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1100, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "statusDotPulseProgress",
-    )
+    val progressState: State<Float> = if (sharedProgress != null) {
+        sharedProgress
+    } else {
+        val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+        if (lifecycleState.isAtLeast(Lifecycle.State.RESUMED)) {
+            rememberInfiniteTransition(label = "statusDotPulse").animateFloat(
+                initialValue = 0f,
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 1100, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Reverse,
+                ),
+                label = "statusDotPulseProgress",
+            )
+        } else {
+            StaticPulseProgress
+        }
+    }
     // 外层固定为圆点尺寸：光晕溢出绘制，通过 graphicsLayer 变换不影响测量与布局
     Box(
         modifier.size(size),

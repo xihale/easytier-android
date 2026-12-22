@@ -37,6 +37,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Modifier
@@ -64,7 +65,9 @@ import com.easytier.android.ui.screens.toml.TomlIoMode
 import com.easytier.android.ui.screens.toml.TomlIoScreen
 import com.easytier.android.ui.theme.EasyTierTheme
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -95,8 +98,12 @@ class MainActivity : ComponentActivity() {
         // 初始设置快照（内存快照或轻量缓存）：避免主线程阻塞 DataStore I/O，首帧不闪主题
         val initialSettings = container.settingsRepository.initialSettings()
         setContent {
-            val settings by container.settingsRepository.settings.collectAsStateWithLifecycle(initialValue = initialSettings)
-            val dark = when (settings.themeMode) {
+            val themeMode by remember(container) {
+                container.settingsRepository.settings
+                    .map { it.themeMode }
+                    .distinctUntilChanged()
+            }.collectAsStateWithLifecycle(initialValue = initialSettings.themeMode)
+            val dark = when (themeMode) {
                 "light" -> false
                 "dark" -> true
                 else -> androidx.compose.foundation.isSystemInDarkTheme()

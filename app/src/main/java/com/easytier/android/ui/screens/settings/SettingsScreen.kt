@@ -107,6 +107,8 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
+private val WHITESPACE_REGEX = Regex("\\s+")
+
 class SettingsViewModel : ViewModel() {
 
     private val repo: SettingsRepository =
@@ -463,7 +465,7 @@ fun SettingsScreen(
         if (!isSearching) {
             APP_SETTINGS_META
         } else {
-            val tokens = searchQuery.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+            val tokens = searchQuery.trim().lowercase().split(WHITESPACE_REGEX).filter { it.isNotEmpty() }
             APP_SETTINGS_META.filter { meta ->
                 if (meta.id == AppSettingId.Socks5Port && !s.enableSocks5) return@filter false
                 val extra = when (meta.id) {

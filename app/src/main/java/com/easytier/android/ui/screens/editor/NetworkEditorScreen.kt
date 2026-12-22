@@ -76,6 +76,7 @@ import com.easytier.android.ui.components.rememberWithVpnPermission
 import com.easytier.android.ui.icons.AppIcons
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -240,7 +241,7 @@ fun NetworkEditorScreen(
     }
 
     val enableVpn by remember(container) {
-        container.settingsRepository.settings.map { it.enableVpn }
+        container.settingsRepository.settings.map { it.enableVpn }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = true)
 
     val saveAndEnableWithPermission = rememberWithVpnPermission(enabled = enableVpn) {

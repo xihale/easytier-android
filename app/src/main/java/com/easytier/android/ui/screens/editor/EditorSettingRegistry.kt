@@ -397,13 +397,15 @@ val ALL_EDITOR_SETTINGS: List<EditorSettingMeta> = listOf(
     ),
 )
 
+private val WHITESPACE_REGEX = Regex("\\s+")
+
 /** 过滤编辑页设置：按空白切词 AND 匹配，覆盖本地化文案、英文参数名与当前已填配置值。 */
 fun filterEditorSettings(
     query: String,
     config: NetworkConfig,
     resolveText: (EditorSettingMeta) -> String,
 ): List<EditorSettingMeta> {
-    val tokens = query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+    val tokens = query.trim().lowercase().split(WHITESPACE_REGEX).filter { it.isNotEmpty() }
     if (tokens.isEmpty()) return ALL_EDITOR_SETTINGS
     return ALL_EDITOR_SETTINGS.filter { meta ->
         val haystack = buildString {
