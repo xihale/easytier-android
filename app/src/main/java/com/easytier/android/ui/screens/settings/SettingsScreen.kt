@@ -82,6 +82,7 @@ import com.easytier.android.data.update.ApkDownloadState
 import com.easytier.android.data.update.ApkUpdater
 import com.easytier.android.data.update.ReleaseInfo
 import com.easytier.android.data.update.UpdateCheckResult
+import com.easytier.android.data.update.UpdateUrlValidator
 import com.easytier.android.ui.components.AppSnackbarHost
 import com.easytier.android.ui.components.ChoiceRow
 import com.easytier.android.ui.components.EmptyState
@@ -162,8 +163,8 @@ class SettingsViewModel : ViewModel() {
 
     fun cancelApkDownload() = apkUpdater.cancel()
 
-    fun cachedApk(version: String, expectedSize: Long): File? =
-        apkUpdater.cachedApk(version, expectedSize)
+    fun cachedApk(version: String, expectedSize: Long, expectedSha256: String? = null): File? =
+        apkUpdater.cachedApk(version, expectedSize, expectedSha256)
 
     private val _updateCheckResult = MutableStateFlow<UpdateCheckResult>(UpdateCheckResult.Idle)
     val updateCheckResult: StateFlow<UpdateCheckResult> = _updateCheckResult.asStateFlow()
@@ -786,6 +787,8 @@ fun SettingsScreen(
                                         notes = s.pendingUpdateNotes.ifBlank { null },
                                         apkUrl = s.pendingUpdateApkUrl.ifBlank { null },
                                         apkSize = s.pendingUpdateApkSize,
+                                        apkSha256 = s.pendingUpdateApkSha256.ifBlank { null },
+                                        apkChecksumUrl = s.pendingUpdateApkChecksumUrl.ifBlank { null },
                                     )
                                 },
                                 trailing = {
@@ -900,8 +903,8 @@ fun SettingsScreen(
         }
     }
     updateDialogInfo?.let { info ->
-        val cachedFile = remember(info.version, info.apkSize, downloadState) {
-            vm.cachedApk(info.version, info.apkSize)
+        val cachedFile = remember(info.version, info.apkSize, info.apkSha256, downloadState) {
+            vm.cachedApk(info.version, info.apkSize, info.apkSha256)
         }
         InAppUpdateDialog(
             info = info,
@@ -914,8 +917,10 @@ fun SettingsScreen(
             onCancelDownload = { vm.cancelApkDownload() },
             onInstall = { file -> launchInstall(file) },
             onOpenBrowser = {
-                runCatching {
-                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(info.url)))
+                if (UpdateUrlValidator.isValidReleasePageUrl(info.url)) {
+                    runCatching {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(info.url)))
+                    }
                 }
                 updateDialogInfo = null
             },
