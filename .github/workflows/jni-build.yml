@@ -26,13 +26,24 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Resolve upstream ref
+        id: resolve-ref
+        run: |
+          set -e
+          REF="${{ inputs.upstream_ref }}"
+          if [ -z "$REF" ] && [ -f patches/UPSTREAM_REF ]; then
+            REF="$(tr -d '[:space:]' < patches/UPSTREAM_REF)"
+          fi
+          echo "使用上游 ref: ${REF:-<default branch>}"
+          echo "ref=$REF" >> "$GITHUB_OUTPUT"
+
       - name: Checkout EasyTier upstream
         uses: actions/checkout@v4
         with:
           repository: EasyTier/EasyTier
           path: easytier-upstream
-          # 留空时 checkout 默认分支；填上游 tag / SHA 时构建指定版本
-          ref: ${{ inputs.upstream_ref }}
+          # 优先使用手动输入的 upstream_ref，否则回退到 patches/UPSTREAM_REF 钉住的 commit
+          ref: ${{ steps.resolve-ref.outputs.ref }}
 
       - name: Apply repo patches to upstream
         run: |

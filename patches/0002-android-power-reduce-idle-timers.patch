@@ -1,0 +1,117 @@
+diff --git a/easytier-core/src/config/peers.rs b/easytier-core/src/config/peers.rs
+index ee40002..c918921 100644
+--- a/easytier-core/src/config/peers.rs
++++ b/easytier-core/src/config/peers.rs
+@@ -256,6 +256,9 @@ impl PeerRuntimeSnapshot {
+             pinned_peers: Vec::new(),
+             peer_group_memberships: Vec::new(),
+             acl_group_declarations: Vec::new(),
++            #[cfg(target_os = "android")]
++            ospf_update_my_foreign_network_interval_sec: 60,
++            #[cfg(not(target_os = "android"))]
+             ospf_update_my_foreign_network_interval_sec: 10,
+             max_direct_conns_per_peer_in_foreign_network: 3,
+             hmac_secret_digest: false,
+diff --git a/easytier-core/src/instance/config.rs b/easytier-core/src/instance/config.rs
+index 3e5fa9f..f1b612a 100644
+--- a/easytier-core/src/instance/config.rs
++++ b/easytier-core/src/instance/config.rs
+@@ -30,6 +30,9 @@ use easytier_proto::common::CompressionAlgoPb;
+ 
+ use super::{CoreConnectivityConfig, CoreInstanceConfig};
+ 
++#[cfg(target_os = "android")]
++const OSPF_UPDATE_MY_FOREIGN_NETWORK_INTERVAL_SEC: u64 = 60;
++#[cfg(not(target_os = "android"))]
+ const OSPF_UPDATE_MY_FOREIGN_NETWORK_INTERVAL_SEC: u64 = 10;
+ const MAX_DIRECT_CONNS_PER_PEER_IN_FOREIGN_NETWORK: usize = 3;
+ 
+diff --git a/easytier-core/src/peers/conn/peer_conn_ping.rs b/easytier-core/src/peers/conn/peer_conn_ping.rs
+index 88f9daf..2310f9f 100644
+--- a/easytier-core/src/peers/conn/peer_conn_ping.rs
++++ b/easytier-core/src/peers/conn/peer_conn_ping.rs
+@@ -70,6 +70,9 @@ impl PingIntervalController {
+             last_send_logic_time: 0,
+ 
+             backoff_idx: 0,
++            #[cfg(target_os = "android")]
++            max_backoff_idx: 7,
++            #[cfg(not(target_os = "android"))]
+             max_backoff_idx: 5,
+ 
+             last_throughput,
+@@ -77,6 +80,12 @@ impl PingIntervalController {
+     }
+ 
+     async fn tick(&mut self) {
++        #[cfg(target_os = "android")]
++        if self.backoff_idx >= 3 && self.loss_counter.load(Ordering::Relaxed) == 0 {
++            crate::foundation::time::sleep(Duration::from_secs(4)).await;
++            self.logic_time += 4;
++            return;
++        }
+         self.interval.tick().await;
+         self.logic_time += 1;
+     }
+diff --git a/easytier-core/src/peers/route/peer_ospf_route.rs b/easytier-core/src/peers/route/peer_ospf_route.rs
+index c35a10e..a55c356 100644
+--- a/easytier-core/src/peers/route/peer_ospf_route.rs
++++ b/easytier-core/src/peers/route/peer_ospf_route.rs
+@@ -3658,12 +3658,17 @@ impl RouteSessionManager {
+                 };
+ 
+                 // if we are initiator, we should ensure the dst has the session.
+-                let sync_as_initiator = if last_sync.elapsed().as_secs() > 10 {
+-                    last_sync = Instant::now();
+-                    true
+-                } else {
+-                    false
+-                };
++                #[cfg(target_os = "android")]
++                const OSPF_INITIATOR_SYNC_INTERVAL_SECS: u64 = 60;
++                #[cfg(not(target_os = "android"))]
++                const OSPF_INITIATOR_SYNC_INTERVAL_SECS: u64 = 10;
++                let sync_as_initiator =
++                    if last_sync.elapsed().as_secs() > OSPF_INITIATOR_SYNC_INTERVAL_SECS {
++                        last_sync = Instant::now();
++                        true
++                    } else {
++                        false
++                    };
+ 
+                 if service_impl
+                     .sync_route_with_peer(dst_peer_id, peer_rpc.clone(), sync_as_initiator)
+@@ -3689,8 +3694,12 @@ impl RouteSessionManager {
+ 
+             sync_now = sync_now.resubscribe();
+ 
++            #[cfg(target_os = "android")]
++            const OSPF_SESSION_IDLE_POLL_SECS: u64 = 10;
++            #[cfg(not(target_os = "android"))]
++            const OSPF_SESSION_IDLE_POLL_SECS: u64 = 1;
+             select! {
+-                _ = crate::foundation::time::sleep(Duration::from_secs(1)) => {}
++                _ = crate::foundation::time::sleep(Duration::from_secs(OSPF_SESSION_IDLE_POLL_SECS)) => {}
+                 ret = sync_now.recv() => if let Err(e) = ret {
+                     tracing::debug!(?e, "session_task sync_now recv failed, ospf route may exit");
+                     break;
+@@ -4349,6 +4358,10 @@ impl PeerRoute {
+                 }
+             };
+ 
++            #[cfg(target_os = "android")]
++            const OSPF_MY_INFO_IDLE_POLL_SECS: u64 = 10;
++            #[cfg(not(target_os = "android"))]
++            const OSPF_MY_INFO_IDLE_POLL_SECS: u64 = 1;
+             select! {
+                 Some(ev) = peer_event => {
+                     if let Ok(ev_ref) = &ev {
+@@ -4368,7 +4381,7 @@ impl PeerRoute {
+                             service_impl.context.subscribe_runtime_changes();
+                     }
+                 }
+-                _ = crate::foundation::time::sleep(Duration::from_secs(1)) => {}
++                _ = crate::foundation::time::sleep(Duration::from_secs(OSPF_MY_INFO_IDLE_POLL_SECS)) => {}
+             }
+         }
+     }
