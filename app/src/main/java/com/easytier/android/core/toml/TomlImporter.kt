@@ -1,5 +1,6 @@
 package com.easytier.android.core.toml
 
+import com.easytier.android.core.clash.ClashRouteGenerator
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.NetworkingMethod
 import com.easytier.android.data.model.PortForwardEntry
@@ -181,8 +182,8 @@ object TomlImporter {
      * 公共服务器域名时才推断为公服模式，其余一律保留为手动节点。
      */
     private fun isPublicServerUrl(url: String): Boolean {
-        val host = url.substringAfter("://", "").substringBefore('/')
-            .substringAfterLast('@').substringBeforeLast(':').lowercase()
+        if (!url.contains("://")) return false
+        val host = ClashRouteGenerator.extractHost(url)?.lowercase() ?: return false
         return PUBLIC_SERVER_HOSTS.any { host == it || host.endsWith(".$it") }
     }
 }

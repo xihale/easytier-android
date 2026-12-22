@@ -260,6 +260,29 @@ class TomlRoundTripTest {
     }
 
     @Test
+    fun `malformed or multiline peer URIs are not inferred as public server`() {
+        val malformedUris = listOf(
+            "tcp://evil\\n.public.easytier.cn:11010",
+            "tcp://peer.example,DIRECT\\nDOMAIN-SUFFIX,x.public.easytier.cn:11010",
+            "tcp://a..public.easytier.cn:11010",
+            "tcp://user\\npass@public.easytier.cn:11010",
+            "tcp://-bad.public.easytier.cn:11010",
+        )
+        malformedUris.forEach { uri ->
+            val parsed = TomlImporter.parse(
+                """
+                [network_identity]
+                network_name = "n"
+                [[peer]]
+                uri = "$uri"
+                """.trimIndent(),
+            ).getOrThrow()
+            assertEquals("Expected Manual for $uri", NetworkingMethod.Manual, parsed.networkingMethod)
+            assertNull(parsed.publicServerUrl)
+        }
+    }
+
+    @Test
     fun `generate after import is idempotent for rich config`() {
         val original = NetworkConfig(
             networkName = "rich",
