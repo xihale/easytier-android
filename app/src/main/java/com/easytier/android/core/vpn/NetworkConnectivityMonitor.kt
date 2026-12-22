@@ -68,12 +68,14 @@ internal class NetworkConnectivityMonitor(
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-            val caps = runCatching { connectivityManager?.getNetworkCapabilities(network) }.getOrNull()
-            val isWifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
-            val isValidated = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
-            activeNetworks[network] = PhysicalNetState(isWifi = isWifi, isValidated = isValidated)
+            val prev = activeNetworks[network]
+            activeNetworks[network] = PhysicalNetState(
+                isWifi = prev?.isWifi ?: false,
+                isValidated = prev?.isValidated ?: false,
+                linkHash = prev?.linkHash ?: 0,
+            )
             syncPhysicalNetworkFlag()
-            scheduleNotify(triggerMulticastBurst = isWifi)
+            scheduleNotify(triggerMulticastBurst = prev?.isWifi ?: false)
         }
 
         override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
@@ -130,7 +132,7 @@ internal class NetworkConnectivityMonitor(
 
     /** 查询当前物理网络与互联网连通性快照（即使未开启监听也可调用）。 */
     fun querySnapshot(): ConnectivitySnapshot {
-        if (monitoring && activeNetworks.isNotEmpty()) {
+        if (monitoring) {
             val values = activeNetworks.values
             return ConnectivitySnapshot(
                 hasPhysicalNetwork = values.isNotEmpty(),
@@ -149,8 +151,6 @@ internal class NetworkConnectivityMonitor(
             }
             monitoring = true
             activeNetworks.clear()
-            seedActiveNetworksLocked()
-            syncPhysicalNetworkFlag()
             val cm = connectivityManager
             if (cm != null) {
                 val request = NetworkRequest.Builder()
@@ -185,13 +185,14 @@ internal class NetworkConnectivityMonitor(
      * 窗口到期后自动释放，避免常驻破坏 Wi-Fi 省电休眠。
      */
     fun triggerDiscoveryBurst() {
+        if (!monitoring) return
+        if (!isScreenInteractive()) {
+            Log.d(TAG, "屏幕已关闭，跳过 Wi-Fi 组播发现脉冲窗口")
+            return
+        }
         synchronized(lockGuard) {
             if (!monitoring) return
-            if (!isScreenInteractive()) {
-                Log.d(TAG, "屏幕已关闭，跳过 Wi-Fi 组播发现脉冲窗口")
-                return
-            }
-            if (!hasActiveWifi() && !isSystemWifiConnected()) return
+            if (!hasActiveWifi()) return
             acquireMulticastLockLocked()
             multicastBurstJob?.cancel()
             multicastBurstJob = scope.launch {
@@ -222,46 +223,27 @@ internal class NetworkConnectivityMonitor(
         _hasPhysicalNetwork.value = activeNetworks.isNotEmpty()
     }
 
-    @Suppress("DEPRECATION")
-    private fun seedActiveNetworksLocked() {
-        val cm = connectivityManager ?: return
-        runCatching {
-            for (network in cm.allNetworks) {
-                val caps = cm.getNetworkCapabilities(network) ?: continue
-                if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
-                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                ) {
-                    activeNetworks[network] = PhysicalNetState(
-                        isWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI),
-                        isValidated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
-                    )
-                }
-            }
-        }
-    }
-
-    @Suppress("DEPRECATION")
     private fun querySystemConnectivity(): ConnectivitySnapshot {
         val cm = connectivityManager ?: return ConnectivitySnapshot(
             hasPhysicalNetwork = true,
             hasValidatedInternet = true,
         )
         return runCatching {
-            var hasPhysical = false
-            var hasValidated = false
-            for (network in cm.allNetworks) {
-                val caps = cm.getNetworkCapabilities(network) ?: continue
-                if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
-                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                ) {
-                    hasPhysical = true
-                    if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
-                        hasValidated = true
-                        break
-                    }
-                }
-            }
-            ConnectivitySnapshot(hasPhysicalNetwork = hasPhysical, hasValidatedInternet = hasValidated)
+            val active = cm.activeNetwork ?: return ConnectivitySnapshot(
+                hasPhysicalNetwork = false,
+                hasValidatedInternet = false,
+            )
+            val caps = cm.getNetworkCapabilities(active) ?: return ConnectivitySnapshot(
+                hasPhysicalNetwork = false,
+                hasValidatedInternet = false,
+            )
+            val hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            val hasValidated = hasInternet &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            ConnectivitySnapshot(
+                hasPhysicalNetwork = hasInternet,
+                hasValidatedInternet = hasValidated,
+            )
         }.getOrElse {
             ConnectivitySnapshot(hasPhysicalNetwork = true, hasValidatedInternet = true)
         }
@@ -271,13 +253,6 @@ internal class NetworkConnectivityMonitor(
 
     private fun isScreenInteractive(): Boolean =
         runCatching { powerManager?.isInteractive ?: true }.getOrDefault(true)
-
-    private fun isSystemWifiConnected(): Boolean = runCatching {
-        val cm = connectivityManager ?: return false
-        val active = cm.activeNetwork ?: return false
-        val caps = cm.getNetworkCapabilities(active) ?: return false
-        caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
-    }.getOrDefault(false)
 
     private fun acquireMulticastLockLocked() {
         if (multicastLock?.isHeld == true) return

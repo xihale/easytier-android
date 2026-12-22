@@ -36,11 +36,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.debounce
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -187,11 +183,15 @@ class VpnController(
 
     init {
         scope.launch {
-            // VPN 开关变化实时生效：关闭即拆 TUN；开启且服务运行中则补建
-            settingsRepository.settings
-                .map { it.enableVpn }
-                .distinctUntilChanged()
-                .collect { enabled ->
+            var prevVpnEnabled: Boolean? = null
+            var prevSleepOptions: ScreenSleepOptions? = null
+            var prevGlobalNetOptions: GlobalNetOptions? = null
+            var globalNetReloadJob: Job? = null
+            settingsRepository.settings.collect { settings ->
+                // VPN 开关变化实时生效：关闭即拆 TUN；开启且服务运行中则补建
+                val enabled = settings.enableVpn
+                if (enabled != prevVpnEnabled) {
+                    prevVpnEnabled = enabled
                     vpnEnabled = enabled
                     startMutex.withLock {
                         if (_sleeping.value) return@withLock
@@ -216,25 +216,42 @@ class VpnController(
                         }
                     }
                 }
-        }
-        scope.launch {
-            // 休眠选项变更时立即重新评估（关闭开关、走出定时窗口或插电时若正在休眠则立刻唤醒）
-            settingsRepository.settings
-                .map {
-                    ScreenSleepOptions(
-                        idleSleepMinutes = it.idleSleepMinutes,
-                        scheduleEnabled = it.sleepScheduleEnabled,
-                        scheduleStartMinutes = it.sleepScheduleStartMinutes,
-                        scheduleEndMinutes = it.sleepScheduleEndMinutes,
-                        keepAwakeWhileCharging = it.keepAwakeWhileCharging,
-                        keepAwakeOnWirelessDebugging = it.keepAwakeOnWirelessDebugging,
-                    )
-                }
-                .distinctUntilChanged()
-                .collect { opts ->
+                // 休眠选项变更时立即重新评估（关闭开关、走出定时窗口或插电时若正在休眠则立刻唤醒）
+                val opts = ScreenSleepOptions(
+                    idleSleepMinutes = settings.idleSleepMinutes,
+                    scheduleEnabled = settings.sleepScheduleEnabled,
+                    scheduleStartMinutes = settings.sleepScheduleStartMinutes,
+                    scheduleEndMinutes = settings.sleepScheduleEndMinutes,
+                    keepAwakeWhileCharging = settings.keepAwakeWhileCharging,
+                    keepAwakeOnWirelessDebugging = settings.keepAwakeOnWirelessDebugging,
+                )
+                if (opts != prevSleepOptions) {
+                    prevSleepOptions = opts
                     sleepOptions = opts
                     evaluateScreenSleepState()
                 }
+                // 全局 SOCKS5 / DNS 上游在服务运行中修改时防抖同步到运行实例，避免手工重启
+                val globalNet = GlobalNetOptions(
+                    enableSocks5 = settings.enableSocks5,
+                    socks5Port = settings.socks5Port,
+                    dnsServers = settings.dnsServers,
+                )
+                if (prevGlobalNetOptions == null) {
+                    prevGlobalNetOptions = globalNet
+                } else if (globalNet != prevGlobalNetOptions) {
+                    prevGlobalNetOptions = globalNet
+                    globalNetReloadJob?.cancel()
+                    globalNetReloadJob = scope.launch {
+                        delay(600L)
+                        if (!_serviceRunning.value || _sleeping.value) return@launch
+                        startMutex.withLock {
+                            if (!_serviceRunning.value || _sleeping.value || runningNetworks.isEmpty()) return@withLock
+                            val snapshot = runningNetworks.values.toList()
+                            snapshot.forEach { startNetworkLocked(it) }
+                        }
+                    }
+                }
+            }
         }
         scope.launch {
             // 有效业务流量活动变化时，若启用了空闲休眠且当前息屏则重置/重算倒计时；亮屏时跳过避免无效 IPC
@@ -247,22 +264,6 @@ class VpnController(
                     evaluateScreenSleepState()
                 }
             }
-        }
-        scope.launch {
-            // 全局 SOCKS5 / DNS 上游在服务运行中修改时防抖同步到运行实例，避免手工重启
-            settingsRepository.settings
-                .map { GlobalNetOptions(it.enableSocks5, it.socks5Port, it.dnsServers) }
-                .distinctUntilChanged()
-                .drop(1)
-                .debounce(600L)
-                .collect {
-                    if (!_serviceRunning.value || _sleeping.value) return@collect
-                    startMutex.withLock {
-                        if (!_serviceRunning.value || _sleeping.value || runningNetworks.isEmpty()) return@withLock
-                        val snapshot = runningNetworks.values.toList()
-                        snapshot.forEach { startNetworkLocked(it) }
-                    }
-                }
         }
         scope.launch {
             // 物理网络在服务运行期间彻底断开超过防抖窗口时提示用户
@@ -851,6 +852,8 @@ class VpnController(
         keepAwakeReleasedAtMs = 0L
         sleepingNetworks.clear()
         screenSleepMonitor.stop()
+        offlineWaitJob?.cancel()
+        offlineWaitJob = null
         offlineAlertJob?.cancel()
         offlineAlertJob = null
         offlineWaitJob?.cancel()
@@ -867,8 +870,19 @@ class VpnController(
     }
 
     private fun evaluateScreenSleepState() {
+        if (!_serviceRunning.value) {
+            sleepScheduleJob?.cancel()
+            sleepScheduleJob = null
+            sleepScheduleDeadlineMs = 0L
+            sleepScheduleKey = null
+            return
+        }
         val opts = sleepOptions
-        val state = screenSleepMonitor.refresh()
+        val state = if (screenSleepMonitor.isStarted) {
+            screenSleepMonitor.currentSnapshot()
+        } else {
+            screenSleepMonitor.refresh()
+        }
         val nowElapsed = runCatching { SystemClock.elapsedRealtime() }.getOrDefault(0L)
         val nowMillis = System.currentTimeMillis()
         val heldByConnection = isKeepAwakeHeld(
@@ -974,7 +988,11 @@ class VpnController(
         startMutex.withLock {
             if (!_serviceRunning.value || _sleeping.value) return@withLock
             val opts = sleepOptions
-            val state = screenSleepMonitor.refresh()
+            val state = if (screenSleepMonitor.isStarted) {
+                screenSleepMonitor.currentSnapshot()
+            } else {
+                screenSleepMonitor.refresh()
+            }
             val heldByConnection = isKeepAwakeHeld(
                 keepAwakeWhileCharging = opts.keepAwakeWhileCharging,
                 isCharging = state.isCharging,
@@ -1099,6 +1117,8 @@ class VpnController(
         sleepScheduleJob = null
         sleepingNetworks.clear()
         screenSleepMonitor.stop()
+        offlineWaitJob?.cancel()
+        offlineWaitJob = null
         offlineAlertJob?.cancel()
         offlineAlertJob = null
         connectivityMonitor.stop()

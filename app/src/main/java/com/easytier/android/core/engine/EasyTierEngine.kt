@@ -16,6 +16,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -204,6 +205,12 @@ class EasyTierEngine(private val appContext: Context? = null) {
                 stopPolling()
             }
         }
+    }
+
+    /** 取消引擎内部协程作用域，供宿主销毁时清理资源。 */
+    fun shutdown() {
+        stopPolling()
+        scope.cancel()
     }
 
     private fun markFastBootstrap(durationMs: Long) {

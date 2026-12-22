@@ -173,19 +173,22 @@ internal class ScreenSleepMonitor(
     @Volatile
     private var observerRegistered = false
 
+    val isStarted: Boolean
+        get() = registered
+
     @Volatile
-    var screenInteractive: Boolean = queryScreenInteractive()
+    var screenInteractive: Boolean = true
         private set
 
     @Volatile
-    var isCharging: Boolean = queryCharging()
+    var isCharging: Boolean = false
         private set
 
     @Volatile
-    var isWirelessDebugging: Boolean = queryWirelessDebugging()
+    var isWirelessDebugging: Boolean = false
         private set
 
-    private fun currentSnapshot() = ScreenSleepSnapshot(
+    fun currentSnapshot() = ScreenSleepSnapshot(
         screenInteractive = screenInteractive,
         isCharging = isCharging,
         isWirelessDebugging = isWirelessDebugging,
