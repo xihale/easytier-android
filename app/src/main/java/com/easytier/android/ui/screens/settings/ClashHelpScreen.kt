@@ -127,7 +127,7 @@ fun ClashHelpScreen(onBack: () -> Unit) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             combine(
                 container.settingsRepository.settings,
-                container.engine.states,
+                container.engine.topologyStates,
                 container.networksRepository.networks,
             ) { settings, states, networks ->
                 val running = states.values

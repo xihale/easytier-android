@@ -10,8 +10,10 @@ import com.easytier.android.data.model.PeerConnStats
 import com.easytier.android.data.model.PeerInfo
 import com.easytier.android.data.model.Route
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TunRoutePlannerTest {
@@ -119,5 +121,43 @@ class TunRoutePlannerTest {
         assertEquals(false, spec.magicDns)
         assertNull(spec.dnsZone)
         assertEquals(listOf("10.144.0.0/24", "10.88.1.0/24"), spec.routes)
+    }
+
+    @Test
+    fun `TunPlanInputSnapshot matches reordered identical routes without re-planning and rejects diffs`() {
+        val cfg = NetworkConfig(networkName = "mesh")
+        val myIp = inet("10.144.144.2", 24)
+        val r1 = Route(peerId = 1, ipv4Addr = inet("10.144.144.3", 24), proxyCidrs = listOf("10.1.0.0/16"), pathLatency = 10)
+        val r2 = Route(peerId = 2, ipv4Addr = inet("10.144.144.4", 24), proxyCidrs = listOf("192.168.10.0/24"), pathLatency = 20)
+        val r3 = Route(peerId = 3, ipv4Addr = inet("10.144.144.5", 24), proxyCidrs = emptyList(), pathLatency = 30)
+
+        val baseInfo = NetworkInstanceRunningInfo(
+            myNodeInfo = MyNodeInfo(virtualIpv4 = myIp),
+            routes = listOf(r1, r2, r3),
+        )
+        val planned = TunRoutePlanner.plan("mesh", cfg, baseInfo)
+        val snapshot = VpnController.TunPlanInputSnapshot(
+            config = cfg,
+            virtualIpv4 = myIp,
+            routes = baseInfo.routes,
+            planned = planned,
+        )
+
+        val reordered = baseInfo.copy(
+            routes = listOf(
+                r1.copy(pathLatency = 99),
+                r3.copy(hostname = "peer-3"),
+                r2.copy(pathLatency = 5),
+            ),
+        )
+        assertTrue(snapshot.matches(cfg, reordered))
+
+        val duplicateMismatch = baseInfo.copy(routes = listOf(r1, r1, r2))
+        assertFalse(snapshot.matches(cfg, duplicateMismatch))
+
+        val changedProxy = baseInfo.copy(
+            routes = listOf(r1, r3, r2.copy(proxyCidrs = listOf("192.168.11.0/24"))),
+        )
+        assertFalse(snapshot.matches(cfg, changedProxy))
     }
 }

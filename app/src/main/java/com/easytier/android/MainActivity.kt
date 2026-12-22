@@ -158,6 +158,7 @@ class MainActivity : ComponentActivity() {
 }
 
 private val TOP_LEVEL_ROUTES = setOf("networks", "status", "settings")
+private val LIVE_TELEMETRY_ROUTES = setOf("networks", "status")
 
 @Composable
 private fun EasyTierAppNavHost(container: AppContainer) {
@@ -165,6 +166,10 @@ private fun EasyTierAppNavHost(container: AppContainer) {
     val backStack by navController.currentBackStackEntryAsState()
     val currentRoute = backStack?.destination?.route
     val scope = rememberCoroutineScope()
+
+    LaunchedEffect(container, currentRoute) {
+        container.engine.setLiveTelemetryActive(currentRoute in LIVE_TELEMETRY_ROUTES)
+    }
 
     Scaffold(
         bottomBar = {
