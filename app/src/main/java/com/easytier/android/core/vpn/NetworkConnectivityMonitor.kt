@@ -202,6 +202,15 @@ internal class NetworkConnectivityMonitor(
         }
     }
 
+    /** 息屏时立即结束尚未到期的 Wi-Fi 组播发现脉冲，尽快恢复 802.11 硬件省电过滤。 */
+    fun cancelDiscoveryBurst() {
+        synchronized(lockGuard) {
+            multicastBurstJob?.cancel()
+            multicastBurstJob = null
+        }
+        releaseMulticastLock()
+    }
+
     private fun scheduleNotify(triggerMulticastBurst: Boolean) {
         if (!monitoring) return
         if (triggerMulticastBurst) {
@@ -282,6 +291,6 @@ internal class NetworkConnectivityMonitor(
     companion object {
         private const val TAG = "NetConnMonitor"
         private const val HANDOFF_DEBOUNCE_MS = 350L
-        private const val DISCOVERY_BURST_MS = 45_000L
+        private const val DISCOVERY_BURST_MS = 15_000L
     }
 }

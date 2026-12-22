@@ -170,7 +170,9 @@ object TomlGenerator {
         // 避免多节点或内网不可达节点在蜂窝网络下持续高频探测耗电；显式设为 false 时仍尊重用户配置。
         flags["lazy_p2p"] = config.lazyP2p ?: true
         config.needP2p?.let { flags["need_p2p"] = it }
-        config.disableUpnp?.let { flags["disable_upnp"] = it }
+        // Android 端默认关闭 UPnP（核心默认为 false）：蜂窝与常见 Wi-Fi 环境下 SSDP 组播探测基本无效，
+        // 还会周期性唤醒无线芯片并增加内核态 UDP 开销；显式设为 false 时仍尊重用户配置。
+        flags["disable_upnp"] = config.disableUpnp ?: true
         config.disableRelayData?.let { flags["disable_relay_data"] = it }
         config.enableUdpBroadcastRelay?.let { flags["enable_udp_broadcast_relay"] = it }
         config.disableIpv6?.let { flags["enable_ipv6"] = !it }
@@ -253,7 +255,10 @@ object TomlGenerator {
             put("lazy_p2p", DEFAULT_FLAGS["lazy_p2p"]!! to effectiveLazyP2p)
         }
         config.needP2p?.let { put("need_p2p", DEFAULT_FLAGS["need_p2p"]!! to it) }
-        config.disableUpnp?.let { put("disable_upnp", DEFAULT_FLAGS["disable_upnp"]!! to it) }
+        val effectiveDisableUpnp = config.disableUpnp ?: true
+        if (effectiveDisableUpnp != DEFAULT_FLAGS["disable_upnp"]) {
+            put("disable_upnp", DEFAULT_FLAGS["disable_upnp"]!! to effectiveDisableUpnp)
+        }
         config.disableRelayData?.let { put("disable_relay_data", DEFAULT_FLAGS["disable_relay_data"]!! to it) }
         config.enableUdpBroadcastRelay?.let { put("enable_udp_broadcast_relay", DEFAULT_FLAGS["enable_udp_broadcast_relay"]!! to it) }
         config.disableIpv6?.let { put("enable_ipv6", true to !it) }

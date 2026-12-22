@@ -132,6 +132,9 @@ class VpnController(
 
     /** 亮屏、充电、无线调试与时间状态监听（用于按设置自动暂停/恢复核心以降低待机耗电）。 */
     private val screenSleepMonitor = ScreenSleepMonitor(context) { state ->
+        if (!state.screenInteractive) {
+            connectivityMonitor.cancelDiscoveryBurst()
+        }
         if (state.screenInteractive && _sleeping.value) {
             sleepJob?.cancel()
             sleepJob = null
@@ -727,7 +730,8 @@ class VpnController(
         recoveryJobs.remove(name)?.cancel()
         val attempt = recoveryAttempts[name] ?: 0
         recoveryAttempts[name] = attempt + 1
-        val delayMs = nextRecoveryBackoffMs(attempt)
+        val screenInteractive = screenSleepMonitor.screenInteractive
+        val delayMs = nextRecoveryBackoffMs(attempt, screenInteractive = screenInteractive)
         recoveryJobs[name] = scope.launch {
             delay(delayMs)
             if (!_serviceRunning.value || !autoRecoverMode) return@launch
@@ -1152,6 +1156,8 @@ class VpnController(
         private const val OFFLINE_ALERT_DEBOUNCE_MS = 2_000L
         private const val RECOVERY_BASE_DELAY_MS = 3_000L
         private const val RECOVERY_MAX_DELAY_MS = 30_000L
+        private const val RECOVERY_SCREEN_OFF_BASE_DELAY_MS = 5_000L
+        private const val RECOVERY_SCREEN_OFF_MAX_DELAY_MS = 300_000L
 
         internal fun shouldRecoverOnSystemRestart(
             isAlwaysOnVpn: Boolean,
@@ -1167,9 +1173,15 @@ class VpnController(
         internal fun shouldAbortOnWatchdog(autoRecoverMode: Boolean): Boolean =
             !autoRecoverMode
 
-        internal fun nextRecoveryBackoffMs(attempt: Int): Long {
+        internal fun nextRecoveryBackoffMs(
+            attempt: Int,
+            screenInteractive: Boolean = true,
+        ): Long = if (screenInteractive) {
             val shift = attempt.coerceIn(0, 4)
-            return (RECOVERY_BASE_DELAY_MS shl shift).coerceAtMost(RECOVERY_MAX_DELAY_MS)
+            (RECOVERY_BASE_DELAY_MS shl shift).coerceAtMost(RECOVERY_MAX_DELAY_MS)
+        } else {
+            val shift = attempt.coerceIn(0, 6)
+            (RECOVERY_SCREEN_OFF_BASE_DELAY_MS shl shift).coerceAtMost(RECOVERY_SCREEN_OFF_MAX_DELAY_MS)
         }
 
         internal fun requiresPhysicalNetwork(networks: List<SavedNetwork>): Boolean =

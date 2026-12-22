@@ -189,5 +189,15 @@ class VpnConnectionHealthTest {
         assertEquals(24_000L, VpnController.nextRecoveryBackoffMs(3))
         assertEquals(30_000L, VpnController.nextRecoveryBackoffMs(4))
         assertEquals(30_000L, VpnController.nextRecoveryBackoffMs(10))
+
+        // Screen-off backoff stretches up to 5 minutes to avoid waking cellular radio continuously
+        assertEquals(5_000L, VpnController.nextRecoveryBackoffMs(0, screenInteractive = false))
+        assertEquals(10_000L, VpnController.nextRecoveryBackoffMs(1, screenInteractive = false))
+        assertEquals(20_000L, VpnController.nextRecoveryBackoffMs(2, screenInteractive = false))
+        assertEquals(40_000L, VpnController.nextRecoveryBackoffMs(3, screenInteractive = false))
+        assertEquals(80_000L, VpnController.nextRecoveryBackoffMs(4, screenInteractive = false))
+        assertEquals(160_000L, VpnController.nextRecoveryBackoffMs(5, screenInteractive = false))
+        assertEquals(300_000L, VpnController.nextRecoveryBackoffMs(6, screenInteractive = false))
+        assertEquals(300_000L, VpnController.nextRecoveryBackoffMs(10, screenInteractive = false))
     }
 }

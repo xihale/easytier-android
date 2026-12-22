@@ -392,6 +392,17 @@ class TomlRoundTripTest {
         )
         assertEquals(true, diff["latency_first"]?.second)
         assertEquals(true, diff["enable_socks5"]?.second)
+        assertEquals(true, diff["lazy_p2p"]?.second)
+        assertEquals(true, diff["disable_upnp"]?.second)
         assertNull(diff["no_tun"])
+    }
+
+    @Test
+    fun `disable upnp defaults to true on android and respects explicit false`() {
+        val defaultToml = TomlGenerator.generate(NetworkConfig(networkName = "n"))
+        assertTrue(defaultToml.contains("disable_upnp = true"))
+
+        val explicitFalse = TomlGenerator.generate(NetworkConfig(networkName = "n", disableUpnp = false))
+        assertTrue(explicitFalse.contains("disable_upnp = false"))
     }
 }
