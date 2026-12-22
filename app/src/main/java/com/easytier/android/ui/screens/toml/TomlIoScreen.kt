@@ -97,7 +97,7 @@ enum class TomlIoMode {
 }
 
 @Immutable
-private data class TomlPalette(
+internal data class TomlPalette(
     val codeBg: Color,
     val codeFg: Color,
     val codeMuted: Color,
@@ -133,7 +133,7 @@ private val LightTomlPalette = TomlPalette(
     errorFg = Color(0xFFDC2626),
 )
 
-private val DarkTomlPalette = TomlPalette(
+internal val DarkTomlPalette = TomlPalette(
     codeBg = Color(0xFF1C1F26),
     codeFg = Color(0xFFE5E7EB),
     codeMuted = Color(0xFF7D8594),
@@ -1085,7 +1085,7 @@ private fun formatBytes(bytes: Int): String = when {
  * 主题感知的 TOML 语法高亮（浅色/深色双色板高对比度）。
  * 注释灰斜体、表头主蓝加粗、字符串青绿、数值琥珀、布尔靛蓝。
  */
-private fun highlightTomlThemed(text: String, palette: TomlPalette): AnnotatedString {
+internal fun highlightTomlThemed(text: String, palette: TomlPalette): AnnotatedString {
     val builder = AnnotatedString.Builder(text.length)
     builder.append(text)
     val n = text.length

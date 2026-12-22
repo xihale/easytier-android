@@ -64,7 +64,6 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.easytier.android.AppContainer
 import com.easytier.android.R
-import com.easytier.android.core.toml.TomlGenerator
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.ui.components.AppSnackbarHost
@@ -72,8 +71,6 @@ import com.easytier.android.ui.components.ConfirmDialog
 import com.easytier.android.ui.components.EmptyState
 import com.easytier.android.ui.components.InlineSearchBar
 import com.easytier.android.ui.components.PillBadge
-import com.easytier.android.ui.components.TomlExportDialog
-import com.easytier.android.ui.components.TomlImportDialog
 import com.easytier.android.ui.components.rememberHaptics
 import com.easytier.android.ui.components.rememberWithVpnPermission
 import com.easytier.android.ui.icons.AppIcons
@@ -219,7 +216,6 @@ fun NetworkEditorScreen(
     val pfScroll = rememberScrollState()
     var searchActive by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
-    var showExportDialog by remember { mutableStateOf(false) }
     var showDiscardDialog by remember { mutableStateOf(false) }
 
     val dirty = network != null && network != original
@@ -337,8 +333,6 @@ fun NetworkEditorScreen(
                                     val currentId = network?.id
                                     if (onOpenExportToml != null && currentId != null) {
                                         onOpenExportToml(currentId)
-                                    } else {
-                                        showExportDialog = true
                                     }
                                 },
                             ) {
@@ -542,16 +536,5 @@ fun NetworkEditorScreen(
             },
             onDismiss = { showDiscardDialog = false },
         )
-    }
-    if (showExportDialog) {
-        network?.let { current ->
-            TomlExportDialog(
-                toml = remember(current.config) {
-                    TomlGenerator.generate(current.config, includeInstanceId = false)
-                },
-                networkName = current.config.networkName,
-                onDismiss = { showExportDialog = false },
-            )
-        }
     }
 }

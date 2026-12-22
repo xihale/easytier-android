@@ -86,7 +86,6 @@ import com.easytier.android.ui.components.EmptyState
 import com.easytier.android.ui.components.GroupedSection
 import com.easytier.android.ui.components.SectionHeader
 import com.easytier.android.ui.components.ServiceHeroCard
-import com.easytier.android.ui.components.TomlImportDialog
 import com.easytier.android.ui.components.rememberHaptics
 import com.easytier.android.ui.components.rememberWithVpnPermission
 import com.easytier.android.ui.icons.AppIcons
@@ -159,7 +158,6 @@ fun NetworksScreen(
     val context = LocalContext.current
     val haptics = rememberHaptics()
     var pendingDelete by remember { mutableStateOf<SavedNetwork?>(null) }
-    var showImportDialog by remember { mutableStateOf(false) }
 
     val isNetworkAvailable by vm.isNetworkAvailable.collectAsStateWithLifecycle()
 
@@ -168,11 +166,8 @@ fun NetworksScreen(
     }
 
     val openTomlIoOrFallback = {
-        if (onOpenTomlIo != null) {
-            onOpenTomlIo()
-        } else {
-            showImportDialog = true
-        }
+        onOpenTomlIo?.invoke()
+        Unit
     }
 
     LaunchedEffect(Unit) {
@@ -413,26 +408,6 @@ fun NetworksScreen(
             Icon(
                 imageVector = Icons.Filled.Add,
                 contentDescription = stringResource(R.string.networks_new),
-            )
-        }
-
-        // 首页直接导入为新建网络（onOpenTomlIo 未接入时的回退弹窗）
-        if (showImportDialog) {
-            TomlImportDialog(
-                initialText = "",
-                onDismiss = { showImportDialog = false },
-                onImported = { cfg ->
-                    showImportDialog = false
-                    if (networks.any { it.config.networkName == cfg.networkName }) {
-                        haptics.reject()
-                        showSnack(context.getString(R.string.networks_import_dup, cfg.networkName))
-                    } else {
-                        scope.launch {
-                            container.networksRepository.save(NetworksRepository.newNetwork(cfg))
-                            showSnack(context.getString(R.string.networks_imported, cfg.networkName))
-                        }
-                    }
-                },
             )
         }
 

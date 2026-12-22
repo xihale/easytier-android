@@ -492,12 +492,6 @@ fun stateAccent(state: InstanceState?): Color = when (state) {
     null, InstanceState.Stopped -> MaterialTheme.colorScheme.outline
 }
 
-/** 零分割线间距占位：保持调用方签名兼容，移除生硬的水平分割线。 */
-@Composable
-fun CardDivider(modifier: Modifier = Modifier) {
-    Spacer(modifier = modifier.height(4.dp))
-}
-
 /**
  * 顶栏内联搜索框：返回按钮退出搜索、自动获焦、一键清空、软键盘 Search 收起键盘。
  */
