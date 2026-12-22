@@ -136,10 +136,12 @@
              .excluded_forward_nameservers(vec![fake_ip.into()])
              .build()?;
          let mut dns_server = Server::new(dns_config);
-@@ -455,3 +459,116 @@
+@@ -455,3 +459,408 @@
          println!("MagicDnsServerInstance dropped");
      }
  }
++
++const MAX_CONCURRENT_DNS_FORWARD_LOOKUPS: usize = 8;
 +
 +/// Resolves the `dns_forward_servers` flag into hickory name server configs.
 +/// Entries that fail to parse or resolve are skipped with a warning, so one
@@ -148,12 +150,76 @@
 +/// and active-TUN self-lookup loops); custom hostnames expand to all resolved
 +/// addresses (IPv4 first, then IPv6) under a bounded timeout.
 +async fn resolve_dns_forward_servers(urls: Vec<String>) -> Vec<NameServerConfig> {
-+    let mut ret = Vec::new();
-+    for raw in urls {
-+        if raw.trim().is_empty() {
-+            continue;
++    resolve_dns_forward_servers_with(urls, |entry| async move {
++        parse_dns_forward_server(&entry).await
++    })
++    .await
++}
++
++async fn resolve_dns_forward_servers_with<F, Fut>(
++    urls: Vec<String>,
++    mut resolver: F,
++) -> Vec<NameServerConfig>
++where
++    F: FnMut(String) -> Fut,
++    Fut: std::future::Future<Output = anyhow::Result<Vec<NameServerConfig>>> + Send + 'static,
++{
++    let entries: Vec<(usize, String, String)> = urls
++        .into_iter()
++        .filter_map(|raw| {
++            let trimmed = raw.trim().to_owned();
++            if trimmed.is_empty() {
++                None
++            } else {
++                Some((raw, trimmed))
++            }
++        })
++        .enumerate()
++        .map(|(index, (raw, trimmed))| (index, raw, trimmed))
++        .collect();
++
++    if entries.is_empty() {
++        return Vec::new();
++    }
++
++    let mut results: Vec<Option<(String, anyhow::Result<Vec<NameServerConfig>>)>> =
++        std::iter::repeat_with(|| None).take(entries.len()).collect();
++    let mut join_set = tokio::task::JoinSet::new();
++    let mut pending = entries.into_iter();
++
++    let spawn_next = |join_set: &mut tokio::task::JoinSet<_>,
++                      pending: &mut std::vec::IntoIter<(usize, String, String)>,
++                      resolver: &mut F| {
++        if let Some((index, raw, trimmed)) = pending.next() {
++            let fut = resolver(trimmed);
++            join_set.spawn(async move { (index, raw, fut.await) });
++            true
++        } else {
++            false
 +        }
-+        match parse_dns_forward_server(raw.trim()).await {
++    };
++
++    for _ in 0..MAX_CONCURRENT_DNS_FORWARD_LOOKUPS {
++        if !spawn_next(&mut join_set, &mut pending, &mut resolver) {
++            break;
++        }
++    }
++
++    while let Some(joined) = join_set.join_next().await {
++        match joined {
++            Ok((index, raw, res)) => {
++                results[index] = Some((raw, res));
++            }
++            Err(error) => {
++                tracing::warn!(?error, "dns_forward_servers lookup task failed, skipped");
++            }
++        }
++        spawn_next(&mut join_set, &mut pending, &mut resolver);
++    }
++
++    let mut ret = Vec::new();
++    for (raw, res) in results.into_iter().flatten() {
++        match res {
 +            Ok(configs) => ret.extend(configs),
 +            Err(error) => {
 +                tracing::warn!(url = %raw, ?error, "invalid dns_forward_servers entry, skipped");
@@ -161,7 +227,10 @@
 +        }
 +    }
 +    if !ret.is_empty() {
-+        tracing::info!(count = ret.len(), "using explicitly configured dns forward servers");
++        tracing::info!(
++            count = ret.len(),
++            "using explicitly configured dns forward servers"
++        );
 +    }
 +    ret
 +}
@@ -252,6 +321,229 @@
 +            config
 +        })
 +        .collect())
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use hickory_proto::xfer::Protocol;
++    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
++    use std::sync::atomic::{AtomicUsize, Ordering};
++    use std::time::Instant;
++
++    fn dummy_config(octet: u8) -> NameServerConfig {
++        NameServerConfig::new(
++            SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, octet)), 53),
++            Protocol::Udp,
++        )
++    }
++
++    fn socket_addrs(configs: &[NameServerConfig]) -> Vec<SocketAddr> {
++        configs.iter().map(|c| c.socket_addr).collect()
++    }
++
++    #[tokio::test]
++    async fn resolve_dns_forward_servers_runs_slow_lookups_concurrently() {
++        let urls = vec![
++            "udp://10.0.0.1:53".to_string(),
++            "udp://10.0.0.2:53".to_string(),
++            "udp://10.0.0.3:53".to_string(),
++            "udp://10.0.0.4:53".to_string(),
++        ];
++        let delay = Duration::from_millis(200);
++        let started = Instant::now();
++        let resolved = resolve_dns_forward_servers_with(urls, |entry| async move {
++            tokio::time::sleep(delay).await;
++            let octet = entry
++                .strip_prefix("udp://10.0.0.")
++                .and_then(|s| s.strip_suffix(":53"))
++                .unwrap()
++                .parse::<u8>()
++                .unwrap();
++            Ok(vec![dummy_config(octet)])
++        })
++        .await;
++        let elapsed = started.elapsed();
++        assert_eq!(
++            socket_addrs(&resolved),
++            vec![
++                dummy_config(1).socket_addr,
++                dummy_config(2).socket_addr,
++                dummy_config(3).socket_addr,
++                dummy_config(4).socket_addr,
++            ]
++        );
++        assert!(
++            elapsed < delay * 2,
++            "expected concurrent resolution near 1 delay window ({:?}), got {:?}",
++            delay,
++            elapsed
++        );
++    }
++
++    #[tokio::test]
++    async fn resolve_dns_forward_servers_preserves_input_order_when_later_entries_finish_first() {
++        let urls = vec![
++            "slow-first".to_string(),
++            "medium-second".to_string(),
++            "fast-third".to_string(),
++            "medium-second".to_string(),
++        ];
++        let resolved = resolve_dns_forward_servers_with(urls, |entry| async move {
++            match entry.as_str() {
++                "slow-first" => {
++                    tokio::time::sleep(Duration::from_millis(120)).await;
++                    Ok(vec![dummy_config(1), dummy_config(2)])
++                }
++                "medium-second" => {
++                    tokio::time::sleep(Duration::from_millis(60)).await;
++                    Ok(vec![dummy_config(3)])
++                }
++                "fast-third" => {
++                    tokio::time::sleep(Duration::from_millis(10)).await;
++                    Ok(vec![dummy_config(4), dummy_config(5)])
++                }
++                other => anyhow::bail!("unexpected entry {other}"),
++            }
++        })
++        .await;
++
++        assert_eq!(
++            socket_addrs(&resolved),
++            vec![
++                dummy_config(1).socket_addr,
++                dummy_config(2).socket_addr,
++                dummy_config(3).socket_addr,
++                dummy_config(4).socket_addr,
++                dummy_config(5).socket_addr,
++                dummy_config(3).socket_addr,
++            ]
++        );
++    }
++
++    #[tokio::test]
++    async fn resolve_dns_forward_servers_skips_errors_and_keeps_valid_entries_in_order() {
++        let urls = vec![
++            "valid-1".to_string(),
++            "invalid-url".to_string(),
++            "timeout-host".to_string(),
++            "valid-2".to_string(),
++            "panic-task".to_string(),
++            "valid-3".to_string(),
++        ];
++        let resolved = resolve_dns_forward_servers_with(urls, |entry| async move {
++            match entry.as_str() {
++                "valid-1" => {
++                    tokio::time::sleep(Duration::from_millis(40)).await;
++                    Ok(vec![dummy_config(11)])
++                }
++                "invalid-url" => anyhow::bail!("unsupported scheme"),
++                "timeout-host" => {
++                    tokio::time::sleep(Duration::from_millis(20)).await;
++                    anyhow::bail!("dns lookup timed out")
++                }
++                "valid-2" => Ok(vec![dummy_config(22)]),
++                "panic-task" => panic!("simulated lookup task panic"),
++                "valid-3" => {
++                    tokio::time::sleep(Duration::from_millis(10)).await;
++                    Ok(vec![dummy_config(33)])
++                }
++                other => anyhow::bail!("unexpected entry {other}"),
++            }
++        })
++        .await;
++
++        assert_eq!(
++            socket_addrs(&resolved),
++            vec![
++                dummy_config(11).socket_addr,
++                dummy_config(22).socket_addr,
++                dummy_config(33).socket_addr,
++            ]
++        );
++    }
++
++    #[tokio::test]
++    async fn resolve_dns_forward_servers_skips_blank_lines_and_handles_empty_input() {
++        let calls = Arc::new(AtomicUsize::new(0));
++        let calls_ref = calls.clone();
++        let empty = resolve_dns_forward_servers_with(
++            vec!["".to_string(), "   ".to_string(), "\t\n".to_string()],
++            move |_| {
++                let calls = calls_ref.clone();
++                async move {
++                    calls.fetch_add(1, Ordering::SeqCst);
++                    Ok(vec![dummy_config(1)])
++                }
++            },
++        )
++        .await;
++        assert!(empty.is_empty());
++        assert_eq!(calls.load(Ordering::SeqCst), 0);
++
++        let mixed = resolve_dns_forward_servers_with(
++            vec![
++                "  ".to_string(),
++                "  entry-1  ".to_string(),
++                "".to_string(),
++                "\tentry-2\n".to_string(),
++                "   ".to_string(),
++            ],
++            |entry| async move {
++                match entry.as_str() {
++                    "entry-1" => Ok(vec![dummy_config(1)]),
++                    "entry-2" => Ok(vec![dummy_config(2)]),
++                    other => anyhow::bail!("expected trimmed entry, got {other:?}"),
++                }
++            },
++        )
++        .await;
++        assert_eq!(
++            socket_addrs(&mixed),
++            vec![dummy_config(1).socket_addr, dummy_config(2).socket_addr]
++        );
++    }
++
++    #[tokio::test]
++    async fn resolve_dns_forward_servers_bounds_concurrency_to_limit() {
++        let total = MAX_CONCURRENT_DNS_FORWARD_LOOKUPS + 4;
++        let urls: Vec<String> = (1..=total).map(|i| format!("entry-{i}")).collect();
++        let active = Arc::new(AtomicUsize::new(0));
++        let peak = Arc::new(AtomicUsize::new(0));
++
++        let active_ref = active.clone();
++        let peak_ref = peak.clone();
++        let resolved = resolve_dns_forward_servers_with(urls, move |entry| {
++            let active = active_ref.clone();
++            let peak = peak_ref.clone();
++            async move {
++                let current = active.fetch_add(1, Ordering::SeqCst) + 1;
++                peak.fetch_max(current, Ordering::SeqCst);
++                tokio::time::sleep(Duration::from_millis(60)).await;
++                active.fetch_sub(1, Ordering::SeqCst);
++                let idx = entry.strip_prefix("entry-").unwrap().parse::<u8>().unwrap();
++                Ok(vec![dummy_config(idx)])
++            }
++        })
++        .await;
++
++        assert_eq!(resolved.len(), total);
++        let expected: Vec<SocketAddr> = (1..=total as u8)
++            .map(|i| dummy_config(i).socket_addr)
++            .collect();
++        assert_eq!(socket_addrs(&resolved), expected);
++        assert!(
++            peak.load(Ordering::SeqCst) <= MAX_CONCURRENT_DNS_FORWARD_LOOKUPS,
++            "peak concurrency {} exceeded limit {}",
++            peak.load(Ordering::SeqCst),
++            MAX_CONCURRENT_DNS_FORWARD_LOOKUPS
++        );
++        assert!(
++            peak.load(Ordering::SeqCst) > 1,
++            "expected concurrent execution, peak was {}",
++            peak.load(Ordering::SeqCst)
++        );
++    }
 +}
 --- a/easytier/Cargo.toml
 +++ b/easytier/Cargo.toml
