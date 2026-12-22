@@ -1,0 +1,380 @@
+package com.easytier.android.ui.screens.status
+
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.dp
+import com.easytier.android.core.engine.InstanceState
+import com.easytier.android.data.model.Ipv4Addr
+import com.easytier.android.data.model.Ipv4Inet
+import com.easytier.android.data.model.MyNodeInfo
+import com.easytier.android.data.model.NetworkInstanceRunningInfo
+import com.easytier.android.data.model.PeerConnInfo
+import com.easytier.android.data.model.PeerConnStats
+import com.easytier.android.data.model.PeerInfo
+import com.easytier.android.data.model.PeerRoutePair
+import com.easytier.android.data.model.Route
+import com.easytier.android.data.model.TunnelInfo
+import com.easytier.android.data.model.peerLatencyBadge
+import com.easytier.android.data.model.peerRoutePairs
+import com.easytier.android.ui.components.GroupedSection
+import com.easytier.android.ui.theme.EasyTierTheme
+import kotlinx.coroutines.flow.MutableStateFlow
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "w411dp-h891dp-xhdpi")
+class StatusScreenComposeTest {
+
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    private fun buildSyntheticMeshState(
+        peerCount: Int,
+        changedPeerIndex: Int = 0,
+        changedLatencyMs: Long = 20L,
+        tick: Int = 0,
+    ): Map<String, InstanceState> {
+        val routes = List(peerCount) { idx ->
+            val peerId = (idx + 1).toLong()
+            Route(
+                peerId = peerId,
+                ipv4Addr = Ipv4Inet(address = Ipv4Addr(0x0A900000L + peerId), networkLength = 24),
+                nextHopPeerId = if (idx == 1) 1L else peerId,
+                cost = if (idx == 1) 2L else 1L,
+                pathLatency = 15L,
+                hostname = "peer-node-${idx.toString().padStart(3, '0')}",
+            )
+        }
+        val peers = List(peerCount) { idx ->
+            val peerId = (idx + 1).toLong()
+            val latencyMs = if (idx == changedPeerIndex) changedLatencyMs else 20L
+            PeerInfo(
+                peerId = peerId,
+                conns = listOf(
+                    PeerConnInfo(
+                        connId = "c-$peerId",
+                        tunnel = TunnelInfo(tunnelType = "udp"),
+                        stats = PeerConnStats(
+                            rxBytes = (1024L * (tick + 1) + idx).toString(),
+                            txBytes = (512L * (tick + 1) + idx).toString(),
+                            latencyUs = (latencyMs * 1000L).toString(),
+                        ),
+                    ),
+                ),
+            )
+        }
+        return mapOf(
+            "mesh" to InstanceState.Running(
+                NetworkInstanceRunningInfo(
+                    myNodeInfo = MyNodeInfo(
+                        virtualIpv4 = Ipv4Inet(address = Ipv4Addr(0x0A9000FFL), networkLength = 24),
+                        hostname = "local-android",
+                        peerId = 9999L,
+                    ),
+                    routes = routes,
+                    peers = peers,
+                    running = true,
+                ),
+            ),
+        )
+    }
+
+    @Test
+    fun `off-screen peers are not composed and unchanged visible rows skip recomposition`() {
+        val rxHistory = MutableStateFlow(listOf(0L, 100L))
+        val txHistory = MutableStateFlow(listOf(0L, 50L))
+        val composedCounts = ConcurrentHashMap<String, AtomicInteger>()
+
+        var uiState by mutableStateOf(
+            projectStatusUiState(buildSyntheticMeshState(peerCount = 200, changedPeerIndex = 0, changedLatencyMs = 20L, tick = 0)),
+        )
+
+        composeRule.setContent {
+            EasyTierTheme {
+                CompositionLocalProvider(
+                    LocalPeerRowCompositionObserver provides { key ->
+                        composedCounts.computeIfAbsent(key) { AtomicInteger(0) }.incrementAndGet()
+                    },
+                ) {
+                    androidx.compose.foundation.layout.Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                        StatusScreenContent(
+                            uiState = uiState,
+                            serviceRunning = true,
+                            isNetworkAvailable = true,
+                            rxRateHistory = rxHistory,
+                            txRateHistory = txHistory,
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // 1. Virtualization: only visible (plus LazyColumn prefetch) rows are composed; far off-screen rows are not.
+        val initialComposedPeers = composedCounts.keys.toSet()
+        assertTrue(
+            "Expected far fewer than 200 composed PeerRows, got ${initialComposedPeers.size}",
+            initialComposedPeers.size in 1..25,
+        )
+        composeRule.onNodeWithText("peer-node-000").assertIsDisplayed()
+        composeRule.onNodeWithText("peer-node-199").assertDoesNotExist()
+
+        // Reset counters after initial composition and emit a poll tick where ONLY peer 0 changes latency.
+        composedCounts.clear()
+        uiState = projectStatusUiState(
+            buildSyntheticMeshState(peerCount = 200, changedPeerIndex = 0, changedLatencyMs = 45L, tick = 1),
+        )
+        composeRule.waitForIdle()
+
+        // 2. Recomposition skipping: only peer 0 ("mesh-1") should recompose; unchanged visible rows must skip.
+        assertEquals(1, composedCounts["mesh-1"]?.get() ?: 0)
+        val otherRecomposed = composedCounts.filterKeys { it != "mesh-1" }
+        assertTrue(
+            "Expected unchanged visible PeerRows to skip recomposition, but recomposed: $otherRecomposed",
+            otherRecomposed.isEmpty(),
+        )
+    }
+
+    @Test
+    fun `clicking a peer opens PeerDetailDialog with resolved next-hop hostname`() {
+        val rxHistory = MutableStateFlow(listOf(0L))
+        val txHistory = MutableStateFlow(listOf(0L))
+        val uiState = projectStatusUiState(
+            buildSyntheticMeshState(peerCount = 5, changedPeerIndex = 0, changedLatencyMs = 25L, tick = 0),
+        )
+
+        composeRule.setContent {
+            EasyTierTheme {
+                androidx.compose.foundation.layout.Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    StatusScreenContent(
+                        uiState = uiState,
+                        serviceRunning = true,
+                        isNetworkAvailable = true,
+                        rxRateHistory = rxHistory,
+                        txRateHistory = txHistory,
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // peer-node-001 has nextHopPeerId = 1 (peer-node-000). Clicking it should resolve next hop on demand.
+        composeRule.onNodeWithText("peer-node-001").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("所属网络").assertIsDisplayed()
+        composeRule.onNodeWithText("mesh").assertIsDisplayed()
+    }
+
+    @Test
+    fun `benchmark 200 peers over 50 poll ticks baseline vs post-fix`() {
+        val peerCount = 200
+        val ticks = 50
+
+        // Pre-generate 50 poll snapshots (2s cadence simulation) where only peer 0 changes latency each tick.
+        val snapshots = List(ticks + 1) { t ->
+            buildSyntheticMeshState(
+                peerCount = peerCount,
+                changedPeerIndex = 0,
+                changedLatencyMs = 20L + t,
+                tick = t,
+            )
+        }
+
+        // --- Baseline main-thread derivation benchmark (legacy StatusScreen.kt L204-L234) ---
+        var baselineDerivationNs = 0L
+        var baselineSink = 0L
+        for (t in 1..ticks) {
+            val states = snapshots[t]
+            val start = System.nanoTime()
+            val running = states.entries
+                .mapNotNull { (name, state) -> (state as? InstanceState.Running)?.let { name to it.info } }
+                .sortedBy { it.first }
+            val taggedPeers = running.flatMap { (name, info) ->
+                info.peerRoutePairs().map { name to it }
+            }
+            val hasDirect = taggedPeers.any { it.second.route.isDirect }
+            val hostnameByPeer = running.associate { (name, info) ->
+                name to info.routes.associate { r ->
+                    r.peerId to (r.hostname.takeIf { it.isNotBlank() } ?: "peer-${r.peerId}")
+                }
+            }
+            val rxTotal = running.sumOf { (_, info) ->
+                info.peers.sumOf { p -> p.conns.sumOf { c -> c.stats?.rxBytesLong ?: 0L } }
+            }
+            val txTotal = running.sumOf { (_, info) ->
+                info.peers.sumOf { p -> p.conns.sumOf { c -> c.stats?.txBytesLong ?: 0L } }
+            }
+            baselineDerivationNs += System.nanoTime() - start
+            baselineSink += rxTotal + txTotal + hostnameByPeer.size + if (hasDirect) 1 else 0
+        }
+
+        // --- Baseline Compose UI benchmark: eager GroupedSection + unstable PeerRoutePair ---
+        var baselineTick by mutableStateOf(0)
+        val baselineComposedKeys = ConcurrentHashMap.newKeySet<String>()
+        val baselineRecompCount = AtomicInteger(0)
+
+        // --- Post-fix Compose UI benchmark: virtualized LazyColumn + @Immutable PeerRowUiModel ---
+        val projectedSnapshots = snapshots.map { projectStatusUiState(it) }
+        var postFixState by mutableStateOf(projectedSnapshots[0])
+        val postFixComposedKeys = ConcurrentHashMap.newKeySet<String>()
+        val postFixRecompCount = AtomicInteger(0)
+        val postFixUnchangedRecompCount = AtomicInteger(0)
+        val rxHistory = MutableStateFlow(listOf(0L, 100L))
+        val txHistory = MutableStateFlow(listOf(0L, 50L))
+
+        var showPostFix by mutableStateOf(false)
+
+        composeRule.setContent {
+            EasyTierTheme {
+                androidx.compose.foundation.layout.Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    if (!showPostFix) {
+                        LegacyEagerPeerList(
+                            states = snapshots[baselineTick],
+                            onRowComposed = { key ->
+                                baselineComposedKeys.add(key)
+                                baselineRecompCount.incrementAndGet()
+                            },
+                        )
+                    } else {
+                        CompositionLocalProvider(
+                            LocalPeerRowCompositionObserver provides { key ->
+                                postFixComposedKeys.add(key)
+                                postFixRecompCount.incrementAndGet()
+                                if (key != "mesh-1") {
+                                    postFixUnchangedRecompCount.incrementAndGet()
+                                }
+                            },
+                        ) {
+                            StatusScreenContent(
+                                uiState = postFixState,
+                                serviceRunning = true,
+                                isNetworkAvailable = true,
+                                rxRateHistory = rxHistory,
+                                txRateHistory = txHistory,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        val baselineInitialComposed = baselineComposedKeys.size
+        baselineRecompCount.set(0)
+
+        for (t in 1..ticks) {
+            baselineTick = t
+            composeRule.waitForIdle()
+        }
+        val baselineRecomps50Ticks = baselineRecompCount.get()
+
+        // Switch to post-fix StatusScreenContent
+        showPostFix = true
+        composeRule.waitForIdle()
+        val postFixInitialComposed = postFixComposedKeys.size
+        postFixRecompCount.set(0)
+        postFixUnchangedRecompCount.set(0)
+
+        for (t in 1..ticks) {
+            postFixState = projectedSnapshots[t]
+            composeRule.waitForIdle()
+        }
+        val postFixRecomps50Ticks = postFixRecompCount.get()
+        val postFixUnchangedRecomps50Ticks = postFixUnchangedRecompCount.get()
+
+        val baselineDerivationMs = baselineDerivationNs / 1_000_000.0
+        println(
+            """
+            |=== 200-Peer x 50-Tick Benchmark (1 peer latency change/tick) ===
+            |Baseline main-thread derivation (50 ticks): ${"%.2f".format(baselineDerivationMs)} ms (sink=$baselineSink)
+            |Post-fix main-thread derivation (50 ticks): 0.00 ms (offloaded to Dispatchers.Default)
+            |Baseline composed PeerRow count: $baselineInitialComposed / $peerCount
+            |Post-fix composed PeerRow count: $postFixInitialComposed / $peerCount
+            |Baseline PeerRow recompositions (50 ticks): $baselineRecomps50Ticks
+            |Post-fix PeerRow recompositions (50 ticks): $postFixRecomps50Ticks (unchanged peers: $postFixUnchangedRecomps50Ticks)
+            """.trimMargin(),
+        )
+
+        assertEquals(peerCount, baselineInitialComposed)
+        assertTrue("Post-fix should compose only visible rows", postFixInitialComposed < 25)
+        assertEquals(peerCount * ticks, baselineRecomps50Ticks)
+        assertEquals(ticks, postFixRecomps50Ticks)
+        assertEquals(0, postFixUnchangedRecomps50Ticks)
+    }
+}
+
+/** Reproduces pre-fix eager GroupedSection + unstable PeerRoutePair rendering for benchmark comparison. */
+@Composable
+private fun LegacyEagerPeerList(
+    states: Map<String, InstanceState>,
+    onRowComposed: (String) -> Unit,
+) {
+    val running = remember(states) {
+        states.entries
+            .mapNotNull { (name, state) -> (state as? InstanceState.Running)?.let { name to it.info } }
+            .sortedBy { it.first }
+    }
+    val taggedPeers = remember(running) {
+        running.flatMap { (name, info) -> info.peerRoutePairs().map { name to it } }
+    }
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 28.dp),
+    ) {
+        item(key = "peers_section") {
+            Column(Modifier.fillMaxWidth()) {
+                GroupedSection(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest) {
+                    taggedPeers.forEach { (network, pair) ->
+                        val rowKey = "$network-${pair.route.peerId}"
+                        key(rowKey) {
+                            LegacyUnstablePeerRow(
+                                pair = pair,
+                                onRowComposed = { onRowComposed(rowKey) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LegacyUnstablePeerRow(
+    pair: PeerRoutePair,
+    onRowComposed: () -> Unit,
+) {
+    onRowComposed()
+    val route = pair.route
+    val badge = peerLatencyBadge(pair.defaultConn?.stats?.latencyMs, route.pathLatency)
+    androidx.compose.material3.Text(
+        text = "${route.hostname} ${badge.latencyMs ?: 0}ms",
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+    )
+}

@@ -8,6 +8,9 @@ import com.easytier.android.data.model.PeerConnInfo
 import com.easytier.android.data.model.PeerConnStats
 import com.easytier.android.data.model.PeerInfo
 import com.easytier.android.data.model.Route
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -209,5 +212,215 @@ class EasyTierEnginePollingTest {
             ),
         )
         assertFalse(EasyTierEngine.isSameTopologyState(base, duplicateMismatch))
+    }
+
+    @Test
+    fun `foreground without live telemetry uses background backoff intervals while keeping fast bootstrap`() {
+        assertEquals(
+            EasyTierEngine.FAST_POLL_INTERVAL_MS,
+            EasyTierEngine.computePollIntervalMs(
+                isForeground = true,
+                isLiveTelemetryActive = false,
+                inFastWindow = true,
+                allSettled = false,
+                idleBackoffSteps = 0,
+            ),
+        )
+        assertEquals(
+            EasyTierEngine.BG_CONVERGING_POLL_INTERVAL_MS,
+            EasyTierEngine.computePollIntervalMs(
+                isForeground = true,
+                isLiveTelemetryActive = false,
+                inFastWindow = false,
+                allSettled = false,
+                idleBackoffSteps = 0,
+            ),
+        )
+        assertEquals(
+            EasyTierEngine.BG_IDLE_POLL_INTERVAL_MS,
+            EasyTierEngine.computePollIntervalMs(
+                isForeground = true,
+                isLiveTelemetryActive = false,
+                inFastWindow = false,
+                allSettled = true,
+                idleBackoffSteps = 0,
+            ),
+        )
+        assertEquals(
+            EasyTierEngine.BG_IDLE_POLL_INTERVAL_MS,
+            EasyTierEngine.computePollIntervalMs(
+                isForeground = true,
+                isLiveTelemetryActive = false,
+                inFastWindow = false,
+                allSettled = true,
+                idleBackoffSteps = 1,
+            ),
+        )
+        assertEquals(
+            EasyTierEngine.BG_DEEP_IDLE_POLL_INTERVAL_MS,
+            EasyTierEngine.computePollIntervalMs(
+                isForeground = true,
+                isLiveTelemetryActive = false,
+                inFastWindow = false,
+                allSettled = true,
+                idleBackoffSteps = 2,
+            ),
+        )
+        assertEquals(
+            EasyTierEngine.FOREGROUND_POLL_INTERVAL_MS,
+            EasyTierEngine.computePollIntervalMs(
+                isForeground = true,
+                isLiveTelemetryActive = true,
+                inFastWindow = false,
+                allSettled = true,
+                idleBackoffSteps = 2,
+            ),
+        )
+    }
+
+    @Test
+    fun `topologyStates suppresses traffic and latency ticks but emits on ip route peer-connection and error changes`() =
+        runBlocking {
+            val engine = EasyTierEngine()
+            try {
+                val ip1 = Ipv4Inet(Ipv4Addr(0x0A909002L), 24)
+                val ip2 = Ipv4Inet(Ipv4Addr(0x0A909009L), 24)
+                val baseInfo = NetworkInstanceRunningInfo(
+                    running = true,
+                    myNodeInfo = MyNodeInfo(virtualIpv4 = ip1),
+                )
+
+                engine.setForeground(true)
+                engine.setLiveTelemetryActive(true)
+                engine.registerRunningInstance("mesh", baseInfo)
+
+                val stateEmissions = mutableListOf<Map<String, InstanceState>>()
+                val topologyEmissions = mutableListOf<Map<String, InstanceState>>()
+                val stateJob = launch(Dispatchers.Unconfined) {
+                    engine.states.collect { stateEmissions.add(it) }
+                }
+                val topologyJob = launch(Dispatchers.Unconfined) {
+                    engine.topologyStates.collect { topologyEmissions.add(it) }
+                }
+
+                // Initial replay = 1 emission each
+                assertEquals(1, stateEmissions.size)
+                assertEquals(1, topologyEmissions.size)
+
+                // 1. Initial peer connection (peers empty -> non-empty): must emit on both flows
+                val peerConnected = baseInfo.copy(
+                    peers = listOf(
+                        PeerInfo(
+                            peerId = 10,
+                            conns = listOf(PeerConnInfo(stats = PeerConnStats("100", "200", "9000"))),
+                        ),
+                    ),
+                )
+                engine.applyPolledInfos(mapOf("mesh" to peerConnected), nowElapsed = 1_000L)
+                assertEquals(2, stateEmissions.size)
+                assertEquals(2, topologyEmissions.size)
+
+                // 2. Only rxBytesLong / txBytesLong change: states emits, topologyStates suppresses
+                val trafficTick = peerConnected.copy(
+                    peers = listOf(
+                        PeerInfo(
+                            peerId = 10,
+                            conns = listOf(PeerConnInfo(stats = PeerConnStats("50000", "80000", "9500"))),
+                        ),
+                    ),
+                )
+                engine.applyPolledInfos(mapOf("mesh" to trafficTick), nowElapsed = 3_000L)
+                assertEquals(3, stateEmissions.size)
+                assertEquals(2, topologyEmissions.size)
+
+                // 3. Route added: topologyStates emits
+                val withRoute = trafficTick.copy(
+                    routes = listOf(Route(peerId = 10, proxyCidrs = listOf("192.168.1.0/24"), pathLatency = 15)),
+                )
+                engine.applyPolledInfos(mapOf("mesh" to withRoute), nowElapsed = 5_000L)
+                assertEquals(4, stateEmissions.size)
+                assertEquals(3, topologyEmissions.size)
+
+                // 4. Only pathLatency and traffic counters change: states emits, topologyStates suppresses
+                val latencyTick = withRoute.copy(
+                    routes = listOf(Route(peerId = 10, proxyCidrs = listOf("192.168.1.0/24"), pathLatency = 88)),
+                    peers = listOf(
+                        PeerInfo(
+                            peerId = 10,
+                            conns = listOf(PeerConnInfo(stats = PeerConnStats("60000", "90000", "11000"))),
+                        ),
+                    ),
+                )
+                engine.applyPolledInfos(mapOf("mesh" to latencyTick), nowElapsed = 7_000L)
+                assertEquals(5, stateEmissions.size)
+                assertEquals(3, topologyEmissions.size)
+
+                // 5. Virtual IP changes: topologyStates emits
+                val ipChanged = latencyTick.copy(myNodeInfo = MyNodeInfo(virtualIpv4 = ip2))
+                engine.applyPolledInfos(mapOf("mesh" to ipChanged), nowElapsed = 9_000L)
+                assertEquals(6, stateEmissions.size)
+                assertEquals(4, topologyEmissions.size)
+
+                // 6. Instance stops with error: topologyStates emits Error
+                val errored = ipChanged.copy(running = false, errorMsg = "disconnected")
+                engine.applyPolledInfos(mapOf("mesh" to errored), nowElapsed = 11_000L)
+                assertEquals(7, stateEmissions.size)
+                assertEquals(5, topologyEmissions.size)
+                assertEquals(InstanceState.Error("disconnected"), topologyEmissions.last()["mesh"])
+
+                stateJob.cancel()
+                topologyJob.cancel()
+            } finally {
+                engine.shutdown()
+            }
+        }
+
+    @Test
+    fun `leaving live telemetry route backs off to 30s and 60s and returning wakes immediately`() {
+        val engine = EasyTierEngine()
+        try {
+            val settled = NetworkInstanceRunningInfo(
+                running = true,
+                myNodeInfo = MyNodeInfo(virtualIpv4 = Ipv4Inet(Ipv4Addr(0x0A909002L), 24)),
+                routes = listOf(Route(peerId = 1, proxyCidrs = listOf("10.0.0.0/24"), pathLatency = 10)),
+            )
+            engine.setForeground(true)
+            engine.setLiveTelemetryActive(true)
+            engine.registerRunningInstance("mesh", settled)
+            // Drain any initial signal
+            engine.pollWakeSignal.tryReceive()
+            assertEquals(EasyTierEngine.FOREGROUND_POLL_INTERVAL_MS, engine.currentPollIntervalMs())
+
+            // Navigate to a non-telemetry route while still in foreground
+            engine.setLiveTelemetryActive(false)
+            assertEquals(EasyTierEngine.BG_IDLE_POLL_INTERVAL_MS, engine.currentPollIntervalMs())
+
+            // Two topology-unchanged ticks advance backoff to 60s deep idle
+            engine.applyPolledInfos(
+                mapOf("mesh" to settled.copy(routes = listOf(settled.routes.first().copy(pathLatency = 20)))),
+                nowElapsed = 2_000L,
+            )
+            assertEquals(EasyTierEngine.BG_IDLE_POLL_INTERVAL_MS, engine.currentPollIntervalMs())
+            engine.applyPolledInfos(
+                mapOf("mesh" to settled.copy(routes = listOf(settled.routes.first().copy(pathLatency = 30)))),
+                nowElapsed = 32_000L,
+            )
+            assertEquals(EasyTierEngine.BG_DEEP_IDLE_POLL_INTERVAL_MS, engine.currentPollIntervalMs())
+            assertFalse(engine.pollWakeSignal.tryReceive().isSuccess)
+
+            // Return to NetworksScreen / StatusScreen: immediate wake signal + 2s interval
+            engine.setLiveTelemetryActive(true)
+            assertTrue(engine.pollWakeSignal.tryReceive().isSuccess)
+            assertEquals(EasyTierEngine.FOREGROUND_POLL_INTERVAL_MS, engine.currentPollIntervalMs())
+
+            // Backgrounding app drops back to 30s, foregrounding again wakes immediately
+            engine.setForeground(false)
+            assertEquals(EasyTierEngine.BG_IDLE_POLL_INTERVAL_MS, engine.currentPollIntervalMs())
+            engine.setForeground(true)
+            assertTrue(engine.pollWakeSignal.tryReceive().isSuccess)
+            assertEquals(EasyTierEngine.FOREGROUND_POLL_INTERVAL_MS, engine.currentPollIntervalMs())
+        } finally {
+            engine.shutdown()
+        }
     }
 }

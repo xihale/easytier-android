@@ -154,25 +154,27 @@ internal fun computeSleepDecision(
     }
 }
 
+internal interface ScreenSleepController {
+    val isStarted: Boolean
+    val screenInteractive: Boolean
+    fun start()
+    fun stop()
+    fun currentSnapshot(): ScreenSleepSnapshot
+    fun refresh(): ScreenSleepSnapshot
+}
+
 /**
  * 亮屏、充电与时间变更监听器。
  *
  * 动态注册系统受保护广播（`ACTION_SCREEN_ON` 无法静态注册），
  * 为 [VpnController] 提供休眠唤醒与时段/充电重评信号。
  */
-internal interface ScreenSleepMonitorPort {
-    val isStarted: Boolean
-    val screenInteractive: Boolean
-    fun currentSnapshot(): ScreenSleepSnapshot
-    fun refresh(): ScreenSleepSnapshot
-    fun start()
-    fun stop()
-}
+internal typealias ScreenSleepMonitorPort = ScreenSleepController
 
 internal class ScreenSleepMonitor(
     context: Context,
     private val onStateChanged: (state: ScreenSleepSnapshot) -> Unit,
-) : ScreenSleepMonitorPort {
+) : ScreenSleepController {
     private val appContext = context.applicationContext
     private val powerManager = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
 

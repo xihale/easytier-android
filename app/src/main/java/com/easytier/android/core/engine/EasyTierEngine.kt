@@ -99,16 +99,30 @@ class EasyTierEngine internal constructor(
     private val _states = MutableStateFlow<Map<String, InstanceState>>(emptyMap())
     val states: StateFlow<Map<String, InstanceState>> = _states.asStateFlow()
 
+    private val _topologyStates = MutableStateFlow<Map<String, InstanceState>>(emptyMap())
+
+    /**
+     * 拓扑与生命周期状态流：仅在实例启停、异常、核心拓扑（虚拟 IP/路由）或节点连接状态变化时发射，
+     * 屏蔽纯字节计数与延迟抖动，供 VpnController 与 ClashHelpScreen 等低频拓扑消费方订阅。
+     */
+    val topologyStates: StateFlow<Map<String, InstanceState>> = _topologyStates.asStateFlow()
+
     private val eventsBuffer = ArrayDeque<EngineEvent>(MAX_EVENTS)
     private val _events = MutableStateFlow<List<EngineEvent>>(emptyList())
     val events: StateFlow<List<EngineEvent>> = _events.asStateFlow()
 
     private var pollJob: Job? = null
     private val runningInstances = ConcurrentHashMap.newKeySet<String>()
-    private val pollWakeSignal = Channel<Unit>(Channel.CONFLATED)
+    internal val pollWakeSignal = Channel<Unit>(Channel.CONFLATED)
 
     @Volatile
     private var isForeground: Boolean = false
+
+    @Volatile
+    private var isLiveTelemetryRoute: Boolean = false
+
+    private val isLiveTelemetryEffective: Boolean
+        get() = isForeground && isLiveTelemetryRoute
 
     @Volatile
     private var fastBootstrapUntilMs: Long = 0L
@@ -129,14 +143,31 @@ class EasyTierEngine internal constructor(
 
     /**
      * 更新应用前后台可见性（由 Application ActivityLifecycleCallbacks 驱动）。
-     * 切回前台且存在运行实例时，立即唤醒一次无延迟采样。
+     * 仅当应用前台可见且处于实时遥测页面时，才启用 2s 轮询并立即唤醒一次无延迟采样。
      */
     fun setForeground(foreground: Boolean) {
-        val prev = isForeground
+        val prevForeground = isForeground
+        val prevLive = isLiveTelemetryEffective
         isForeground = foreground
-        if (foreground && !prev) {
-            idleBackoffSteps = 0
+        if (foreground && !prevForeground) {
             markTrafficActiveNow()
+        }
+        onLiveTelemetryTransition(prevLive)
+    }
+
+    /**
+     * 更新当前导航路由是否需要 2s 实时遥测（仅 NetworksScreen / StatusScreen 为 true）。
+     * 切回实时遥测页面且应用位于前台时，重置退避并立即唤醒一次采样。
+     */
+    fun setLiveTelemetryActive(active: Boolean) {
+        val prevLive = isLiveTelemetryEffective
+        isLiveTelemetryRoute = active
+        onLiveTelemetryTransition(prevLive)
+    }
+
+    private fun onLiveTelemetryTransition(prevLive: Boolean) {
+        if (!prevLive && isLiveTelemetryEffective) {
+            idleBackoffSteps = 0
             if (runningInstances.isNotEmpty()) {
                 wakePoll()
             }
@@ -185,6 +216,7 @@ class EasyTierEngine internal constructor(
                     emitEvent("启动实例 $name")
                 }
                 _states.value = _states.value + startingUpdates
+                _topologyStates.value = _topologyStates.value + startingUpdates
 
                 // 清理核心中遗留的孤儿实例：此前启动失败的实例仍注册在核心里，
                 // 不清理的话重试会报 "instance already exists"。只保留我们仍在管理的实例。
@@ -218,6 +250,7 @@ class EasyTierEngine internal constructor(
                     results[name] = result
                 }
                 _states.value = _states.value + finalUpdates
+                _topologyStates.value = _topologyStates.value + finalUpdates
 
                 if (startedAny) {
                     idleBackoffSteps = 0
@@ -240,7 +273,7 @@ class EasyTierEngine internal constructor(
             runCatching { syncCoreInstances(keep) }.onSuccess {
                 coreSynced = true
                 runningInstances.remove(networkName)
-                _states.value = _states.value + (networkName to InstanceState.Stopped)
+                updateInstanceState(networkName, InstanceState.Stopped)
                 emitEvent("实例 $networkName 已停止")
                 if (runningInstances.isEmpty()) stopPolling()
             }.onFailure {
@@ -261,10 +294,13 @@ class EasyTierEngine internal constructor(
                     coreSynced = true
                     runningInstances.removeAll(targets)
                     val updated = _states.value.toMutableMap()
+                    val updatedTopology = _topologyStates.value.toMutableMap()
                     for (name in targets) {
                         updated[name] = InstanceState.Stopped
+                        updatedTopology[name] = InstanceState.Stopped
                     }
                     _states.value = updated
+                    _topologyStates.value = updatedTopology
                     for (name in targets) {
                         emitEvent("实例 $name 已停止")
                     }
@@ -288,7 +324,7 @@ class EasyTierEngine internal constructor(
                     runCatching { Log.w(TAG, "停止失败实例 $networkName 异常: ${it.message}") }
                 }
             runningInstances.remove(networkName)
-            _states.value = _states.value + (networkName to InstanceState.Error(message))
+            updateInstanceState(networkName, InstanceState.Error(message))
             emitEvent("实例 $networkName 连接失败: $message")
             if (runningInstances.isEmpty()) stopPolling()
         }
@@ -310,12 +346,26 @@ class EasyTierEngine internal constructor(
                 coreSynced = true
                 runningInstances.clear()
                 _states.value = _states.value.mapValues { InstanceState.Stopped as InstanceState }
+                _topologyStates.value = _topologyStates.value.mapValues { InstanceState.Stopped as InstanceState }
                 emitEvent("全部实例已停止")
                 stopPolling()
             }.onFailure {
                 coreSynced = false
             }
         }
+    }
+
+    private fun updateInstanceState(name: String, state: InstanceState) {
+        _states.value = _states.value + (name to state)
+        _topologyStates.value = _topologyStates.value + (name to state)
+    }
+
+    internal fun registerRunningInstance(
+        name: String,
+        info: NetworkInstanceRunningInfo = NetworkInstanceRunningInfo(),
+    ) {
+        runningInstances.add(name)
+        updateInstanceState(name, InstanceState.Running(info))
     }
 
     /** 取消引擎内部协程作用域，供宿主销毁时清理资源。 */
@@ -354,7 +404,7 @@ class EasyTierEngine internal constructor(
         fastBootstrapUntilMs = 0L
     }
 
-    private fun currentPollIntervalMs(): Long {
+    internal fun currentPollIntervalMs(): Long {
         val nowElapsed = currentElapsedMs()
         val inFastWindow = nowElapsed in 1 until fastBootstrapUntilMs
         val currentMap = _states.value
@@ -367,6 +417,7 @@ class EasyTierEngine internal constructor(
         }
         return computePollIntervalMs(
             isForeground = isForeground,
+            isLiveTelemetryActive = isLiveTelemetryRoute,
             inFastWindow = inFastWindow,
             allSettled = allSettled,
             idleBackoffSteps = idleBackoffSteps,
@@ -382,13 +433,25 @@ class EasyTierEngine internal constructor(
             runCatching { Log.w(TAG, "运行信息解析失败: ${it.message}") }
         }.getOrNull() ?: return
 
+        applyPolledInfos(parsed.map)
+    }
+
+    internal fun applyPolledInfos(
+        infos: Map<String, NetworkInstanceRunningInfo>,
+        nowElapsed: Long = currentElapsedMs(),
+    ) {
+        if (runningInstances.isEmpty()) return
+
+        val liveTelemetry = isLiveTelemetryEffective
         val oldStates = _states.value
+        val oldTopologyStates = _topologyStates.value
         var newStates: MutableMap<String, InstanceState>? = null
+        var newTopologyStates: MutableMap<String, InstanceState>? = null
         var topologyChanged = false
         var totalBytes = 0L
         var peerCount = 0
 
-        for ((name, info) in parsed.map) {
+        for ((name, info) in infos) {
             if (name !in runningInstances) continue
             val nextState = if (info.running) {
                 for (peer in info.peers) {
@@ -406,11 +469,14 @@ class EasyTierEngine internal constructor(
                 runningInstances.remove(name)
                 InstanceState.Error(info.errorMsg ?: notRunningMessage)
             }
-            val prevState = oldStates[name]
-            if (!isSameTopologyState(prevState, nextState)) {
+            val prevTopologyState = oldTopologyStates[name]
+            if (!isSameTopologyState(prevTopologyState, nextState)) {
                 topologyChanged = true
+                if (newTopologyStates == null) newTopologyStates = oldTopologyStates.toMutableMap()
+                newTopologyStates[name] = nextState
             }
-            if (isForeground && prevState != nextState) {
+            val prevState = oldStates[name]
+            if (liveTelemetry && prevState != nextState) {
                 if (newStates == null) newStates = oldStates.toMutableMap()
                 newStates[name] = nextState
             }
@@ -418,7 +484,6 @@ class EasyTierEngine internal constructor(
         if (runningInstances.isEmpty()) {
             stopPolling()
         } else {
-            val nowElapsed = currentElapsedMs()
             val prev = lastTotalTrafficBytes
             val prevAt = lastTrafficSampleAtMs
             when {
@@ -439,18 +504,22 @@ class EasyTierEngine internal constructor(
             }
         }
 
-        if (isForeground) {
+        if (newTopologyStates != null) {
+            _topologyStates.value = newTopologyStates
+        }
+
+        if (liveTelemetry) {
             idleBackoffSteps = 0
             if (newStates != null) {
                 _states.value = newStates
             }
         } else {
-            // 后台待机态：仅在运行状态、虚拟 IP 或路由网段等核心拓扑真正变化时才发射 StateFlow，
+            // 非实时遥测态（后台/息屏或非遥测页面）：仅在运行状态、虚拟 IP、路由网段或节点连接态变化时发射 StateFlow，
             // 屏蔽纯 rxBytes/txBytes/latency 计数器跳动引起的无效锁竞争与重组唤醒。
             if (topologyChanged) {
                 idleBackoffSteps = 0
                 val bgStates = oldStates.toMutableMap()
-                for ((name, info) in parsed.map) {
+                for ((name, info) in infos) {
                     if (info.running) {
                         if (name in runningInstances) {
                             bgStates[name] = InstanceState.Running(info)
@@ -543,9 +612,10 @@ class EasyTierEngine internal constructor(
             inFastWindow: Boolean,
             allSettled: Boolean,
             idleBackoffSteps: Int,
+            isLiveTelemetryActive: Boolean = true,
         ): Long = when {
             inFastWindow && !allSettled -> FAST_POLL_INTERVAL_MS
-            isForeground -> FOREGROUND_POLL_INTERVAL_MS
+            isForeground && isLiveTelemetryActive -> FOREGROUND_POLL_INTERVAL_MS
             !allSettled -> when {
                 idleBackoffSteps < MAX_BG_CONVERGING_STEPS -> BG_CONVERGING_POLL_INTERVAL_MS
                 idleBackoffSteps < MAX_BG_CONVERGING_STEPS + 2 -> BG_IDLE_POLL_INTERVAL_MS
@@ -586,6 +656,8 @@ class EasyTierEngine internal constructor(
                         a.errorMsg == b.errorMsg &&
                         a.devName == b.devName &&
                         a.myNodeInfo?.virtualIpv4 == b.myNodeInfo?.virtualIpv4 &&
+                        (a.peers.isNotEmpty() || a.routes.isNotEmpty()) ==
+                        (b.peers.isNotEmpty() || b.routes.isNotEmpty()) &&
                         a.routes.size == b.routes.size &&
                         hasSameRouteTopology(a, b)
                 }

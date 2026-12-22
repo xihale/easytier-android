@@ -66,8 +66,6 @@ import com.easytier.android.EasyTierApp
 import com.easytier.android.R
 import com.easytier.android.core.clash.ClashRouteGenerator
 import com.easytier.android.core.engine.InstanceState
-import com.easytier.android.data.model.NetworkConfig
-import com.easytier.android.data.model.NetworkingMethod
 import com.easytier.android.ui.components.AppSnackbarHost
 import com.easytier.android.ui.components.PillBadge
 import com.easytier.android.ui.icons.AppIcons
@@ -127,7 +125,7 @@ fun ClashHelpScreen(onBack: () -> Unit) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             combine(
                 container.settingsRepository.settings,
-                container.engine.states,
+                container.engine.topologyStates,
                 container.networksRepository.networks,
             ) { settings, states, networks ->
                 val running = states.values
@@ -136,7 +134,7 @@ fun ClashHelpScreen(onBack: () -> Unit) {
                 val saved = networks.map { it.config }
                 val cidrs = ClashRouteGenerator.collectCidrs(running, saved)
                 val zones = ClashRouteGenerator.collectDnsZones(saved)
-                val direct = buildDirectRules(saved)
+                val direct = ClashRouteGenerator.buildDirectRules(saved)
                 ClashInputs(
                     socks5Enabled = settings.enableSocks5,
                     socks5Port = settings.socks5Port,
@@ -503,37 +501,6 @@ private fun ClashActionRow(
         trailing()
     }
 }
-
-/** 从已保存网络配置提取全部底层端点 host，生成 DIRECT 规则（IP → IP-CIDR，域名 → DOMAIN）。 */
-private fun buildDirectRules(saved: List<NetworkConfig>): String {
-    val hosts = sortedSetOf<String>()
-    saved.forEach { config ->
-        val urls = buildList {
-            when (config.networkingMethod) {
-                NetworkingMethod.Manual -> addAll(config.peerUrls)
-                NetworkingMethod.PublicServer -> config.publicServerUrl?.let { add(it) }
-                NetworkingMethod.Standalone -> Unit
-            }
-        }
-        urls.forEach { url -> extractHost(url)?.let { hosts.add(it) } }
-    }
-    if (hosts.isEmpty()) return ""
-    return hosts.joinToString("\n") { host ->
-        if (ClashRouteGenerator.parseIpv4(host) != null) {
-            "IP-CIDR,$host/32,DIRECT,no-resolve"
-        } else {
-            "DOMAIN,$host,DIRECT"
-        }
-    }
-}
-
-/** 从 scheme://host:port/path 提取 host；跳过通配监听地址与 IPv6 字面量。 */
-private fun extractHost(url: String): String? = runCatching {
-    val raw = url.trim().substringBefore('#')
-    val hostPort = raw.substringAfter("://", raw).substringBefore('/')
-    val host = hostPort.substringBeforeLast(':')
-    host.takeIf { it.isNotEmpty() && it != "0.0.0.0" && !it.contains(':') }
-}.getOrNull()
 
 /**
  * 柔和语法高亮代码面板：顶栏标题 + primary 色「复制」文字按钮 + surfaceContainerLow 12dp 代码区。
