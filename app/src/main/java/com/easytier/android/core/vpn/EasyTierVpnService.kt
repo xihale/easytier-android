@@ -413,9 +413,7 @@ class EasyTierVpnService : VpnService() {
             val retryIntent = PendingIntent.getActivity(
                 this,
                 2,
-                Intent(this, MainActivity::class.java)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    .putExtra(MainActivity.EXTRA_REQUEST_VPN_AND_START, true),
+                VpnGrantTrampolineActivity.createIntent(this),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
             manager.notify(

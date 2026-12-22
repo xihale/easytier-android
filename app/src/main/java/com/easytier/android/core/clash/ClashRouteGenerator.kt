@@ -4,6 +4,7 @@ import com.easytier.android.core.toml.TomlGenerator
 import com.easytier.android.core.vpn.TunRoutePlanner
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.NetworkInstanceRunningInfo
+import com.easytier.android.data.model.NetworkingMethod
 
 /**
  * Clash 路由片段生成器：把 EasyTier 虚拟网的网段导流到本机 SOCKS5 监听端口。
@@ -115,6 +116,79 @@ object ClashRouteGenerator {
             dnsZones.forEach { appendLine("  - DOMAIN-SUFFIX,$it,$PROXY_NAME") }
             cidrs.forEach { appendLine("  - IP-CIDR,$it,$PROXY_NAME,no-resolve") }
         }.trimEnd()
+    }
+
+    /** 从已保存网络配置提取全部底层端点 host，生成 DIRECT 规则（IP → IP-CIDR，域名 → DOMAIN）。 */
+    @JvmStatic
+    fun buildDirectRules(saved: List<NetworkConfig>): String {
+        val hosts = sortedSetOf<String>()
+        saved.forEach { config ->
+            val urls = buildList {
+                when (config.networkingMethod) {
+                    NetworkingMethod.Manual -> addAll(config.peerUrls)
+                    NetworkingMethod.PublicServer -> config.publicServerUrl?.let { add(it) }
+                    NetworkingMethod.Standalone -> Unit
+                }
+            }
+            urls.forEach { url -> extractHost(url)?.let { hosts.add(it) } }
+        }
+        if (hosts.isEmpty()) return ""
+        return hosts.joinToString("\n") { host ->
+            if (parseIpv4(host) != null) {
+                "IP-CIDR,$host/32,DIRECT,no-resolve"
+            } else {
+                "DOMAIN,$host,DIRECT"
+            }
+        }
+    }
+
+    /**
+     * 从 scheme://[userinfo@]host[:port][/path] 提取并严格校验 host：
+     * 仅接受合法 IPv4（跳过通配地址 0.0.0.0）或 ASCII RFC 1123 域名，
+     * 拒绝控制字符、换行、逗号、空白、IPv6 字面量及 YAML 语法字符。
+     */
+    @JvmStatic
+    fun extractHost(url: String): String? {
+        if (url.any { it == '\r' || it == '\n' || it.code < 0x20 || it.code == 0x7F }) return null
+        val raw = url.trim().substringBefore('#')
+        if (raw.isEmpty()) return null
+        val authority = raw.substringAfter("://", raw)
+            .substringBefore('/')
+            .substringBefore('?')
+        val hostPort = authority.substringAfterLast('@')
+        if (hostPort.isEmpty()) return null
+        val colonIdx = hostPort.lastIndexOf(':')
+        val host = if (colonIdx >= 0) {
+            val portStr = hostPort.substring(colonIdx + 1)
+            if (portStr.isEmpty() || !portStr.all { it in '0'..'9' }) return null
+            val port = portStr.toIntOrNull()
+            if (port == null || port !in 1..65535) return null
+            hostPort.substring(0, colonIdx)
+        } else {
+            hostPort
+        }
+        if (host.isEmpty() || host.any { it.isWhitespace() }) return null
+        val ipv4 = parseIpv4(host)
+        if (ipv4 != null) {
+            return if (ipv4 == 0L) null else host
+        }
+        return host.takeIf(::isValidRfc1123Hostname)
+    }
+
+    private fun isValidRfc1123Hostname(host: String): Boolean {
+        if (host.isEmpty() || host.length > 253) return false
+        if (host.startsWith('.') || host.endsWith('.')) return false
+        val labels = host.split('.')
+        for (label in labels) {
+            if (label.isEmpty() || label.length > 63) return false
+            if (label.first() == '-' || label.last() == '-') return false
+            for (ch in label) {
+                val valid = (ch in 'a'..'z') || (ch in 'A'..'Z') || (ch in '0'..'9') || ch == '-'
+                if (!valid) return false
+            }
+        }
+        if (labels.last().all { it in '0'..'9' }) return false
+        return true
     }
 
     /** 点分十进制 → 无符号 32 位（Long 承载）；非法返回 null。 */

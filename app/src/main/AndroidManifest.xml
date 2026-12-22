@@ -42,6 +42,14 @@
             </intent-filter>
         </activity>
 
+        <!-- 仅内部组件（磁贴 / VPN 失败通知）可用的透明授权跳板，禁止外部应用拉起 -->
+        <activity
+            android:name=".core.vpn.VpnGrantTrampolineActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.EasyTier.Trampoline" />
+
         <service
             android:name=".core.vpn.EasyTierVpnService"
             android:exported="false"
