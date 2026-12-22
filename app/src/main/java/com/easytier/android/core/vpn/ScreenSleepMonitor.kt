@@ -4,11 +4,21 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.database.ContentObserver
 import android.os.BatteryManager
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
+import android.provider.Settings
 import android.util.Log
 import java.util.Calendar
 import java.util.TimeZone
+
+internal data class ScreenSleepSnapshot(
+    val screenInteractive: Boolean,
+    val isCharging: Boolean,
+    val isWirelessDebugging: Boolean,
+)
 
 internal sealed interface SleepDecision {
     data object Awake : SleepDecision
@@ -86,15 +96,27 @@ private fun nextOccurrenceMillis(
  * 纯函数：评估「息屏状态下无流量休眠 + 可选生效时段」的下一步决策。
  *
  * 规则：
- * 1. 服务未运行、未开启无流量休眠、当前亮屏，或启用了「充电时不休眠」且正在充电 → [SleepDecision.Awake]；
+ * 1. 服务未运行、未开启无流量休眠、当前亮屏、启用了「充电时不休眠」且正在充电，
+ *    或启用了「无线调试时不休眠」且检测到无线调试已开启 → [SleepDecision.Awake]；
  * 2. 若启用了生效时段且当前不在该时段内 → [SleepDecision.Awake]；
  * 3. 若无有效流量时长已达到阈值 → [SleepDecision.SleepNow]；否则返回剩余等待时间 [SleepDecision.SleepAfter]。
  */
+internal fun isKeepAwakeHeld(
+    keepAwakeWhileCharging: Boolean,
+    isCharging: Boolean,
+    keepAwakeOnWirelessDebugging: Boolean,
+    isWirelessDebugging: Boolean,
+): Boolean =
+    (keepAwakeWhileCharging && isCharging) ||
+        (keepAwakeOnWirelessDebugging && isWirelessDebugging)
+
 internal fun computeSleepDecision(
     serviceRunning: Boolean,
     screenInteractive: Boolean,
     keepAwakeWhileCharging: Boolean,
     isCharging: Boolean,
+    keepAwakeOnWirelessDebugging: Boolean = true,
+    isWirelessDebugging: Boolean = false,
     idleSleepMinutes: Int,
     lastActiveTrafficAtMs: Long,
     nowElapsedMs: Long,
@@ -104,7 +126,16 @@ internal fun computeSleepDecision(
     minuteOfDay: Int,
 ): SleepDecision {
     if (!serviceRunning || idleSleepMinutes <= 0 || screenInteractive) return SleepDecision.Awake
-    if (keepAwakeWhileCharging && isCharging) return SleepDecision.Awake
+    if (
+        isKeepAwakeHeld(
+            keepAwakeWhileCharging = keepAwakeWhileCharging,
+            isCharging = isCharging,
+            keepAwakeOnWirelessDebugging = keepAwakeOnWirelessDebugging,
+            isWirelessDebugging = isWirelessDebugging,
+        )
+    ) {
+        return SleepDecision.Awake
+    }
 
     if (sleepScheduleEnabled &&
         !isInSleepSchedule(minuteOfDay, sleepScheduleStartMinutes, sleepScheduleEndMinutes)
@@ -131,13 +162,16 @@ internal fun computeSleepDecision(
  */
 internal class ScreenSleepMonitor(
     context: Context,
-    private val onStateChanged: (screenInteractive: Boolean, isCharging: Boolean) -> Unit,
+    private val onStateChanged: (state: ScreenSleepSnapshot) -> Unit,
 ) {
     private val appContext = context.applicationContext
     private val powerManager = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
 
     @Volatile
     private var registered = false
+
+    @Volatile
+    private var observerRegistered = false
 
     @Volatile
     var screenInteractive: Boolean = queryScreenInteractive()
@@ -147,28 +181,48 @@ internal class ScreenSleepMonitor(
     var isCharging: Boolean = queryCharging()
         private set
 
+    @Volatile
+    var isWirelessDebugging: Boolean = queryWirelessDebugging()
+        private set
+
+    private fun currentSnapshot() = ScreenSleepSnapshot(
+        screenInteractive = screenInteractive,
+        isCharging = isCharging,
+        isWirelessDebugging = isWirelessDebugging,
+    )
+
+    private val wirelessDebuggingObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        override fun onChange(selfChange: Boolean) {
+            val enabled = queryWirelessDebugging()
+            if (enabled != isWirelessDebugging) {
+                isWirelessDebugging = enabled
+                onStateChanged(currentSnapshot())
+            }
+        }
+    }
+
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> {
                     screenInteractive = false
-                    onStateChanged(false, isCharging)
+                    onStateChanged(currentSnapshot())
                 }
                 Intent.ACTION_SCREEN_ON -> {
                     screenInteractive = true
-                    onStateChanged(true, isCharging)
+                    onStateChanged(currentSnapshot())
                 }
                 Intent.ACTION_POWER_CONNECTED -> {
                     isCharging = true
-                    onStateChanged(screenInteractive, true)
+                    onStateChanged(currentSnapshot())
                 }
                 Intent.ACTION_POWER_DISCONNECTED -> {
                     isCharging = false
-                    onStateChanged(screenInteractive, false)
+                    onStateChanged(currentSnapshot())
                 }
                 Intent.ACTION_TIME_CHANGED,
                 Intent.ACTION_TIMEZONE_CHANGED,
-                -> onStateChanged(screenInteractive, isCharging)
+                -> onStateChanged(currentSnapshot())
             }
         }
     }
@@ -176,8 +230,7 @@ internal class ScreenSleepMonitor(
     /** 开始监听（幂等）。 */
     fun start() {
         if (registered) return
-        screenInteractive = queryScreenInteractive()
-        isCharging = queryCharging()
+        refresh()
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_OFF)
             addAction(Intent.ACTION_SCREEN_ON)
@@ -192,24 +245,49 @@ internal class ScreenSleepMonitor(
         }.onFailure {
             Log.w(TAG, "注册亮屏/充电/时间广播监听失败: ${it.message}")
         }
+        if (!observerRegistered) {
+            runCatching {
+                val uri = Settings.Global.getUriFor(ADB_WIFI_ENABLED)
+                if (uri != null) {
+                    appContext.contentResolver.registerContentObserver(
+                        uri,
+                        false,
+                        wirelessDebuggingObserver,
+                    )
+                    observerRegistered = true
+                }
+            }.onFailure {
+                Log.w(TAG, "注册无线调试状态监听失败: ${it.message}")
+            }
+        }
     }
 
     /** 停止监听（幂等）。 */
     fun stop() {
-        if (!registered) return
-        registered = false
-        runCatching {
-            appContext.unregisterReceiver(receiver)
-        }.onFailure {
-            Log.w(TAG, "注销亮屏/充电/时间广播监听失败: ${it.message}")
+        if (registered) {
+            registered = false
+            runCatching {
+                appContext.unregisterReceiver(receiver)
+            }.onFailure {
+                Log.w(TAG, "注销亮屏/充电/时间广播监听失败: ${it.message}")
+            }
+        }
+        if (observerRegistered) {
+            observerRegistered = false
+            runCatching {
+                appContext.contentResolver.unregisterContentObserver(wirelessDebuggingObserver)
+            }.onFailure {
+                Log.w(TAG, "注销无线调试状态监听失败: ${it.message}")
+            }
         }
     }
 
     /** 主动刷新当前状态快照。 */
-    fun refresh(): Pair<Boolean, Boolean> {
+    fun refresh(): ScreenSleepSnapshot {
         screenInteractive = queryScreenInteractive()
         isCharging = queryCharging()
-        return screenInteractive to isCharging
+        isWirelessDebugging = queryWirelessDebugging()
+        return currentSnapshot()
     }
 
     private fun queryScreenInteractive(): Boolean =
@@ -225,7 +303,12 @@ internal class ScreenSleepMonitor(
             plugged != 0
     }.getOrDefault(false)
 
+    private fun queryWirelessDebugging(): Boolean = runCatching {
+        Settings.Global.getInt(appContext.contentResolver, ADB_WIFI_ENABLED, 0) == 1
+    }.getOrDefault(false)
+
     companion object {
         private const val TAG = "ScreenSleepMonitor"
+        internal const val ADB_WIFI_ENABLED = "adb_wifi_enabled"
     }
 }

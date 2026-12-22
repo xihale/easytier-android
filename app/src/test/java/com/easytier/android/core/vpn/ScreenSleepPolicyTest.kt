@@ -150,6 +150,68 @@ class ScreenSleepPolicyTest {
             ),
         )
 
+        // Wireless debugging overrides when keepAwakeOnWirelessDebugging is true
+        assertEquals(
+            SleepDecision.Awake,
+            computeSleepDecision(
+                serviceRunning = true,
+                screenInteractive = false,
+                keepAwakeWhileCharging = false,
+                isCharging = false,
+                keepAwakeOnWirelessDebugging = true,
+                isWirelessDebugging = true,
+                idleSleepMinutes = 1,
+                lastActiveTrafficAtMs = 1_000L,
+                nowElapsedMs = 999_999L,
+                sleepScheduleEnabled = false,
+                sleepScheduleStartMinutes = 23 * 60,
+                sleepScheduleEndMinutes = 7 * 60,
+                minuteOfDay = 12 * 60,
+            ),
+        )
+
+        // Wireless debugging ignored when keepAwakeOnWirelessDebugging is false
+        assertEquals(
+            SleepDecision.SleepNow,
+            computeSleepDecision(
+                serviceRunning = true,
+                screenInteractive = false,
+                keepAwakeWhileCharging = false,
+                isCharging = false,
+                keepAwakeOnWirelessDebugging = false,
+                isWirelessDebugging = true,
+                idleSleepMinutes = 1,
+                lastActiveTrafficAtMs = 1_000L,
+                nowElapsedMs = 999_999L,
+                sleepScheduleEnabled = false,
+                sleepScheduleStartMinutes = 23 * 60,
+                sleepScheduleEndMinutes = 7 * 60,
+                minuteOfDay = 12 * 60,
+            ),
+        )
+
+        // After keep-awake connection ends at T=20min, refreshing baseline waits full 10min instead of sleeping immediately
+        val disconnectedAtMs = 1_000L + 20 * 60_000L
+        val refreshedBaseline = maxOf(1_000L, disconnectedAtMs)
+        assertEquals(
+            SleepDecision.SleepAfter(10 * 60_000L),
+            computeSleepDecision(
+                serviceRunning = true,
+                screenInteractive = false,
+                keepAwakeWhileCharging = true,
+                isCharging = false,
+                keepAwakeOnWirelessDebugging = true,
+                isWirelessDebugging = false,
+                idleSleepMinutes = 10,
+                lastActiveTrafficAtMs = refreshedBaseline,
+                nowElapsedMs = disconnectedAtMs,
+                sleepScheduleEnabled = false,
+                sleepScheduleStartMinutes = 23 * 60,
+                sleepScheduleEndMinutes = 7 * 60,
+                minuteOfDay = 12 * 60,
+            ),
+        )
+
         // Disabled (0 min) -> Awake
         assertEquals(
             SleepDecision.Awake,

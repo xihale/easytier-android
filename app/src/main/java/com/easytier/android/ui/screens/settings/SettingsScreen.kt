@@ -141,6 +141,9 @@ class SettingsViewModel : ViewModel() {
     fun setKeepAwakeWhileCharging(enabled: Boolean) =
         launchIO { repo.setKeepAwakeWhileCharging(enabled) }
 
+    fun setKeepAwakeOnWirelessDebugging(enabled: Boolean) =
+        launchIO { repo.setKeepAwakeOnWirelessDebugging(enabled) }
+
     fun setSocks5(enabled: Boolean, port: Int) = launchIO { repo.setSocks5(enabled, port) }
 
     fun setDnsServers(servers: List<String>) = launchIO { repo.setDnsServers(servers) }
@@ -287,7 +290,7 @@ private val APP_SETTINGS_META = listOf(
         AppSettingId.Sleep,
         AppSettingSection.General,
         R.string.settings_sleep_entry,
-        listOf("sleep", "idle", "screen", "schedule", "night", "bedtime", "battery", "power", "休眠", "省电", "息屏", "空闲", "定时", "睡觉", "夜间"),
+        listOf("sleep", "idle", "screen", "schedule", "night", "bedtime", "battery", "power", "adb", "debug", "wireless", "休眠", "省电", "息屏", "空闲", "定时", "睡觉", "夜间", "无线调试", "调试"),
     ),
     AppSettingMeta(
         AppSettingId.Theme,

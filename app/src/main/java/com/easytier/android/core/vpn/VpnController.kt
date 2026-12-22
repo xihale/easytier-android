@@ -107,24 +107,29 @@ class VpnController(
     @Volatile
     private var autoRecoverMode = false
 
-    /** 息屏延迟休眠定时任务与休眠前网络快照。 */
+    /** 息屏延迟休眠定时任务、保持唤醒状态与休眠前网络快照。 */
     private var sleepJob: Job? = null
     private val sleepingNetworks = ConcurrentHashMap<String, SavedNetwork>()
+    @Volatile
+    private var keepAwakeHoldActive = false
+    @Volatile
+    private var keepAwakeReleasedAtMs = 0L
 
     private data class ScreenSleepOptions(
-        val idleSleepMinutes: Int = 0,
+        val idleSleepMinutes: Int = 10,
         val scheduleEnabled: Boolean = false,
         val scheduleStartMinutes: Int = 23 * 60,
         val scheduleEndMinutes: Int = 7 * 60,
         val keepAwakeWhileCharging: Boolean = true,
+        val keepAwakeOnWirelessDebugging: Boolean = true,
     )
 
     @Volatile
     private var sleepOptions = ScreenSleepOptions()
 
-    /** 亮屏、充电与时间状态监听（用于按设置自动暂停/恢复核心以降低待机耗电）。 */
-    private val screenSleepMonitor = ScreenSleepMonitor(context) { interactive, _ ->
-        if (interactive && _sleeping.value) {
+    /** 亮屏、充电、无线调试与时间状态监听（用于按设置自动暂停/恢复核心以降低待机耗电）。 */
+    private val screenSleepMonitor = ScreenSleepMonitor(context) { state ->
+        if (state.screenInteractive && _sleeping.value) {
             sleepJob?.cancel()
             sleepJob = null
             scope.launch { exitSleep() }
@@ -215,6 +220,7 @@ class VpnController(
                         scheduleStartMinutes = it.sleepScheduleStartMinutes,
                         scheduleEndMinutes = it.sleepScheduleEndMinutes,
                         keepAwakeWhileCharging = it.keepAwakeWhileCharging,
+                        keepAwakeOnWirelessDebugging = it.keepAwakeOnWirelessDebugging,
                     )
                 }
                 .distinctUntilChanged()
@@ -796,6 +802,8 @@ class VpnController(
         sleepJob = null
         sleepScheduleJob?.cancel()
         sleepScheduleJob = null
+        keepAwakeHoldActive = false
+        keepAwakeReleasedAtMs = 0L
         sleepingNetworks.clear()
         screenSleepMonitor.stop()
         offlineAlertJob?.cancel()
@@ -815,19 +823,35 @@ class VpnController(
 
     private fun evaluateScreenSleepState() {
         val opts = sleepOptions
-        val (interactive, charging) = screenSleepMonitor.refresh()
+        val state = screenSleepMonitor.refresh()
         val nowElapsed = runCatching { SystemClock.elapsedRealtime() }.getOrDefault(0L)
         val nowMillis = System.currentTimeMillis()
+        val heldByConnection = isKeepAwakeHeld(
+            keepAwakeWhileCharging = opts.keepAwakeWhileCharging,
+            isCharging = state.isCharging,
+            keepAwakeOnWirelessDebugging = opts.keepAwakeOnWirelessDebugging,
+            isWirelessDebugging = state.isWirelessDebugging,
+        )
+        if (heldByConnection) {
+            keepAwakeHoldActive = true
+        } else if (keepAwakeHoldActive) {
+            // 连接（充电/无线调试）断开时刷新倒计时起点，等到无连接满 idleSleepMinutes 后再休眠
+            keepAwakeHoldActive = false
+            keepAwakeReleasedAtMs = nowElapsed
+        }
+        val effectiveLastActiveAtMs = maxOf(engine.lastActiveTrafficAtMs.value, keepAwakeReleasedAtMs)
 
         scheduleNextBoundaryCheck(opts, nowMillis)
 
         val decision = computeSleepDecision(
             serviceRunning = _serviceRunning.value,
-            screenInteractive = interactive,
+            screenInteractive = state.screenInteractive,
             keepAwakeWhileCharging = opts.keepAwakeWhileCharging,
-            isCharging = charging,
+            isCharging = state.isCharging,
+            keepAwakeOnWirelessDebugging = opts.keepAwakeOnWirelessDebugging,
+            isWirelessDebugging = state.isWirelessDebugging,
             idleSleepMinutes = opts.idleSleepMinutes,
-            lastActiveTrafficAtMs = engine.lastActiveTrafficAtMs.value,
+            lastActiveTrafficAtMs = effectiveLastActiveAtMs,
             nowElapsedMs = nowElapsed,
             sleepScheduleEnabled = opts.scheduleEnabled,
             sleepScheduleStartMinutes = opts.scheduleStartMinutes,
@@ -881,16 +905,43 @@ class VpnController(
         startMutex.withLock {
             if (!_serviceRunning.value || _sleeping.value) return@withLock
             val opts = sleepOptions
-            val (interactive, charging) = screenSleepMonitor.refresh()
-            if (opts.idleSleepMinutes <= 0 || interactive) return@withLock
-            if (opts.keepAwakeWhileCharging && charging) return@withLock
-            if (opts.scheduleEnabled &&
-                !isInSleepSchedule(
-                    currentMinuteOfDay(System.currentTimeMillis()),
-                    opts.scheduleStartMinutes,
-                    opts.scheduleEndMinutes,
-                )
-            ) {
+            val state = screenSleepMonitor.refresh()
+            val heldByConnection = isKeepAwakeHeld(
+                keepAwakeWhileCharging = opts.keepAwakeWhileCharging,
+                isCharging = state.isCharging,
+                keepAwakeOnWirelessDebugging = opts.keepAwakeOnWirelessDebugging,
+                isWirelessDebugging = state.isWirelessDebugging,
+            )
+            if (opts.idleSleepMinutes <= 0 || state.screenInteractive) return@withLock
+            if (heldByConnection) {
+                keepAwakeHoldActive = true
+                return@withLock
+            }
+            val nowElapsed = runCatching { SystemClock.elapsedRealtime() }.getOrDefault(0L)
+            if (keepAwakeHoldActive) {
+                keepAwakeHoldActive = false
+                keepAwakeReleasedAtMs = nowElapsed
+                scope.launch { evaluateScreenSleepState() }
+                return@withLock
+            }
+            val effectiveLastActiveAtMs = maxOf(engine.lastActiveTrafficAtMs.value, keepAwakeReleasedAtMs)
+            val decision = computeSleepDecision(
+                serviceRunning = _serviceRunning.value,
+                screenInteractive = state.screenInteractive,
+                keepAwakeWhileCharging = opts.keepAwakeWhileCharging,
+                isCharging = state.isCharging,
+                keepAwakeOnWirelessDebugging = opts.keepAwakeOnWirelessDebugging,
+                isWirelessDebugging = state.isWirelessDebugging,
+                idleSleepMinutes = opts.idleSleepMinutes,
+                lastActiveTrafficAtMs = effectiveLastActiveAtMs,
+                nowElapsedMs = nowElapsed,
+                sleepScheduleEnabled = opts.scheduleEnabled,
+                sleepScheduleStartMinutes = opts.scheduleStartMinutes,
+                sleepScheduleEndMinutes = opts.scheduleEndMinutes,
+                minuteOfDay = currentMinuteOfDay(System.currentTimeMillis()),
+            )
+            if (decision != SleepDecision.SleepNow) {
+                scope.launch { evaluateScreenSleepState() }
                 return@withLock
             }
             Log.i(TAG, "进入无流量休眠：暂停核心实例与网络监听，保留轻量前台通知等待唤醒")

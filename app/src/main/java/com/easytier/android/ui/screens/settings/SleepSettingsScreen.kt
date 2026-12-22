@@ -124,6 +124,13 @@ fun SleepSettingsScreen(onBack: () -> Unit) {
                                 checked = s.keepAwakeWhileCharging,
                                 onCheckedChange = { vm.setKeepAwakeWhileCharging(it) },
                             )
+                            CardDivider()
+                            SwitchRow(
+                                title = stringResource(R.string.settings_keep_awake_wireless_debug),
+                                subtitle = stringResource(R.string.settings_keep_awake_wireless_debug_subtitle),
+                                checked = s.keepAwakeOnWirelessDebugging,
+                                onCheckedChange = { vm.setKeepAwakeOnWirelessDebugging(it) },
+                            )
                         }
                     }
                 }
