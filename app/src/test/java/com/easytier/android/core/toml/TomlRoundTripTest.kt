@@ -1,5 +1,6 @@
 package com.easytier.android.core.toml
 
+import com.easytier.android.core.vpn.PortAvoidance
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.NetworkingMethod
 import org.junit.Assert.assertEquals
@@ -39,7 +40,8 @@ class TomlRoundTripTest {
             NetworkConfig(networkName = "n", enableSocks5 = true, socks5Port = 1080),
         )
         // 核心只认顶层键 socks5_proxy（toml.rs Config），不是 [flags]
-        assertTrue(toml.contains("socks5_proxy = \"socks5://0.0.0.0:1080\""))
+        assertTrue(toml.contains("socks5_proxy = \"socks5://127.0.0.1:1080\""))
+        assertFalse(toml.contains("socks5://0.0.0.0:"))
         assertFalse(toml.contains("enable_socks5"))
         assertFalse(toml.contains("socks5_port"))
         // 顶层键必须在第一个 [table] 头之前
@@ -325,6 +327,42 @@ class TomlRoundTripTest {
         assertEquals("ext", parsed.networkName)
         assertEquals(true, parsed.enableSocks5)
         assertEquals(7890, parsed.socks5Port)
+    }
+
+    @Test
+    fun `importing socks5 proxy regenerates loopback 127_0_0_1 address`() {
+        for (inputProxy in listOf("socks5://0.0.0.0:7890", "socks5://127.0.0.1:7890")) {
+            val parsed = TomlImporter.parse(
+                """
+                instance_name = "ext"
+                dhcp = true
+                listeners = ["tcp://0.0.0.0:11010"]
+                socks5_proxy = "$inputProxy"
+                [network_identity]
+                network_name = "ext"
+                """.trimIndent(),
+            ).getOrThrow()
+            assertEquals(true, parsed.enableSocks5)
+            assertEquals(7890, parsed.socks5Port)
+
+            val regenerated = TomlGenerator.generate(parsed, includeInstanceId = false)
+            assertTrue(regenerated.contains("socks5_proxy = \"socks5://127.0.0.1:7890\""))
+            assertFalse(regenerated.contains("socks5://0.0.0.0:"))
+        }
+    }
+
+    @Test
+    fun `port avoidance pipeline emits loopback socks5 proxy`() {
+        val finalConfig = PortAvoidance.resolve(
+            config = NetworkConfig(networkName = "office"),
+            runningConfigs = emptyList(),
+            selfName = "office",
+            socks5Enabled = true,
+            requestedSocks5Port = 1080,
+        )
+        val toml = TomlGenerator.generate(finalConfig, includeInstanceId = false)
+        assertTrue(toml.contains("socks5_proxy = \"socks5://127.0.0.1:1080\""))
+        assertFalse(toml.contains("socks5://0.0.0.0:"))
     }
 
     @Test
