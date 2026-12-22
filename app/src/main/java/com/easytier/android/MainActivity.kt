@@ -255,6 +255,7 @@ private fun EasyTierAppNavHost(container: AppContainer) {
                     onCreateNetwork = { navController.navigate("editor/new") },
                     onEditNetwork = { id -> navController.navigate("editor/$id") },
                     onOpenStatus = { navController.navigateTopLevel("status") },
+                    onOpenTomlIo = { navController.navigate("toml_io?mode=import") },
                 )
             }
             composable("status") {
