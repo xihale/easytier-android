@@ -1,9 +1,12 @@
 package com.easytier.android.core.toml
 
+import com.easytier.android.core.clash.ClashRouteGenerator
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.NetworkingMethod
 import com.easytier.android.data.model.PortForwardEntry
 import org.tomlj.Toml
+import org.tomlj.TomlParseResult
+import org.tomlj.TomlTable
 
 /**
  * EasyTier TOML -> NetworkConfig 解析器（导入配置用）。
@@ -37,9 +40,13 @@ object TomlImporter {
         val proxyNetworks = toml.getArray("proxy_network")?.let { arr ->
             buildList(arr.size()) {
                 for (i in 0 until arr.size()) {
-                    val t = arr.get(i) as? org.tomlj.TomlTable ?: continue
-                    val cidr = t.getString("cidr") ?: continue
-                    val mapped = t.getString("mapped_cidr")
+                    val t = arr.get(i) as? TomlTable ?: continue
+                    val cidr = t.getString("cidr")?.trim() ?: continue
+                    if (cidr.isEmpty() || hasDisallowedStructuredChars(cidr) || cidr.contains("->")) continue
+                    val mapped = t.getString("mapped_cidr")?.trim()
+                    if (mapped != null && (mapped.isEmpty() || hasDisallowedStructuredChars(mapped) || mapped.contains("->"))) {
+                        continue
+                    }
                     add(if (mapped != null) "$cidr->$mapped" else cidr)
                 }
             }
@@ -48,18 +55,29 @@ object TomlImporter {
         val portForwards = toml.getArray("port_forward")?.let { arr ->
             buildList(arr.size()) {
                 for (i in 0 until arr.size()) {
-                    val t = arr.get(i) as? org.tomlj.TomlTable ?: continue
-                    val bind = t.getString("bind_addr") ?: continue
-                    val dst = t.getString("dst_addr") ?: continue
+                    val t = arr.get(i) as? TomlTable ?: continue
+                    val bind = t.getString("bind_addr")?.trim() ?: continue
+                    val dst = t.getString("dst_addr")?.trim() ?: continue
+                    val proto = (t.getString("proto") ?: "tcp").trim()
                     val (bindIp, bindPort) = parseAddr(bind)
                     val (dstIp, dstPort) = parseAddr(dst)
+                    if (
+                        bindIp.isEmpty() ||
+                        dstIp.isEmpty() ||
+                        proto.isEmpty() ||
+                        hasDisallowedStructuredChars(bindIp) ||
+                        hasDisallowedStructuredChars(dstIp) ||
+                        hasDisallowedStructuredChars(proto)
+                    ) {
+                        continue
+                    }
                     add(
                         PortForwardEntry(
                             bindIp = bindIp,
                             bindPort = bindPort,
                             dstIp = dstIp,
                             dstPort = dstPort,
-                            proto = t.getString("proto") ?: "tcp",
+                            proto = proto,
                         ),
                     )
                 }
@@ -68,7 +86,11 @@ object TomlImporter {
 
         val vpnPortal = toml.getTable("vpn_portal_config")
         val socks5Proxy = toml.getString("socks5_proxy")
-        val clientCidr = vpnPortal?.getString("client_cidr")
+        val clientCidr = vpnPortal?.getString("client_cidr")?.trim()
+        val vpnPortalClientAddr = clientCidr?.substringBefore('/')?.trim()
+            ?.takeIf { it.isNotEmpty() && !hasDisallowedStructuredChars(it) }
+            ?: "10.126.126.0"
+        val vpnPortalClientLen = clientCidr?.substringAfterLast('/')?.trim()?.toIntOrNull() ?: 24
 
         // 推断 networking method
         val networkingMethod = when {
@@ -144,30 +166,45 @@ object TomlImporter {
             enableVpnPortal = vpnPortal != null,
             vpnPortalListenPort = vpnPortal?.getString("wireguard_listen")
                 ?.substringAfterLast(':')?.toIntOrNull() ?: 11010,
-            vpnPortalClientNetworkAddr = clientCidr?.substringBefore('/') ?: "10.126.126.0",
-            vpnPortalClientNetworkLen = clientCidr?.substringAfterLast('/')?.toIntOrNull() ?: 24,
+            vpnPortalClientNetworkAddr = vpnPortalClientAddr,
+            vpnPortalClientNetworkLen = vpnPortalClientLen,
             portForwards = portForwards,
-            acl = extractAclToml(tomlString), // 原样保留 [acl] 段，生成器会原样回写
+            acl = extractAclToml(toml), // 通过 AST 提取并安全重序列化 [acl] 表
         )
     }
 
-    private val ACL_REGEX = Regex("(?ms)^[ \\t]*\\[acl\\].*?(?=^[ \\t]*\\[|\\z)")
-
-    /** 提取 TOML 中的 [acl] 段原文（供重新导出保留）。容忍行首缩进，截取到下一个表头或文末。 */
+    /** 通过 TOML AST 提取并安全重序列化 [acl] 表（忽略字符串内伪造的 [acl] 与兄弟表）。 */
     fun extractAclToml(tomlString: String): String? {
-        val match = ACL_REGEX.find(tomlString.trim())
-        return match?.value?.trim()?.takeIf { it.isNotBlank() }
+        val parsed = Toml.parse(tomlString)
+        if (parsed.hasErrors()) return null
+        return extractAclToml(parsed)
     }
+
+    internal fun extractAclToml(toml: TomlParseResult): String? {
+        val aclTable = toml.get(listOf("acl")) as? TomlTable ?: return null
+        return TomlGenerator.serializeTable("acl", aclTable)
+    }
+
+    private fun hasDisallowedStructuredChars(value: String): Boolean =
+        value.any { ch ->
+            val code = ch.code
+            code <= 0x1F || code == 0x7F || ch == '"' || ch == '\'' || ch == '\\' || ch.isWhitespace()
+        }
 
     private fun parseCidr(ipv4: String?): Pair<String?, Int> {
         if (ipv4 == null) return null to 24
         val parts = ipv4.split('/')
-        return parts[0] to (parts.getOrNull(1)?.toIntOrNull() ?: 24)
+        if (parts.size > 2) return null to 24
+        val ip = parts[0].trim()
+        if (ip.isEmpty() || hasDisallowedStructuredChars(ip)) return null to 24
+        val lenPart = parts.getOrNull(1)?.trim()
+        if (lenPart != null && hasDisallowedStructuredChars(lenPart)) return null to 24
+        return ip to (lenPart?.toIntOrNull() ?: 24)
     }
 
     private fun parseAddr(addr: String): Pair<String, Int> {
-        val ip = addr.substringBeforeLast(':')
-        val port = addr.substringAfterLast(':').toIntOrNull() ?: 0
+        val ip = addr.substringBeforeLast(':').trim()
+        val port = addr.substringAfterLast(':').trim().toIntOrNull() ?: 0
         return ip to port
     }
 
@@ -181,8 +218,8 @@ object TomlImporter {
      * 公共服务器域名时才推断为公服模式，其余一律保留为手动节点。
      */
     private fun isPublicServerUrl(url: String): Boolean {
-        val host = url.substringAfter("://", "").substringBefore('/')
-            .substringAfterLast('@').substringBeforeLast(':').lowercase()
+        if (!url.contains("://")) return false
+        val host = ClashRouteGenerator.extractHost(url)?.lowercase() ?: return false
         return PUBLIC_SERVER_HOSTS.any { host == it || host.endsWith(".$it") }
     }
 }

@@ -9,7 +9,9 @@ import android.os.Looper
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
@@ -64,22 +66,25 @@ sealed interface ApkDownloadState {
  * - 复用同版本缓存前同样重新校验完整性与签名，并自动清理旧版本或未通过校验的残留缓存。
  */
 class ApkUpdater internal constructor(
-    private val appContext: Context?,
+    private val cacheDirProvider: () -> File,
     private val scope: CoroutineScope,
+    private val isMainThreadCheck: () -> Boolean = {
+        runCatching { Looper.myLooper() == Looper.getMainLooper() }.getOrDefault(false)
+    },
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val onDiskProbe: () -> Unit = {},
+    private val appContext: Context? = null,
     private val connectionFactory: (URL) -> HttpURLConnection = { it.openConnection() as HttpURLConnection },
     private val apkVerifier: (Context?, File) -> Unit = { ctx, file ->
         ApkVerifier.verifyApk(requireNotNull(ctx) { "Context is required for APK verification" }, file)
     },
-    private val cacheDirProvider: () -> File = {
-        requireNotNull(appContext) { "Context is required for cacheDir" }.cacheDir
-    },
 ) {
     constructor(appContext: Context, scope: CoroutineScope) : this(
-        appContext = appContext,
+        cacheDirProvider = { appContext.cacheDir },
         scope = scope,
+        appContext = appContext,
         connectionFactory = { it.openConnection() as HttpURLConnection },
         apkVerifier = { ctx, file -> ApkVerifier.verifyApk(requireNotNull(ctx), file) },
-        cacheDirProvider = { appContext.cacheDir },
     )
 
     private val _state = MutableStateFlow<ApkDownloadState>(ApkDownloadState.Idle)
@@ -92,14 +97,72 @@ class ApkUpdater internal constructor(
         val file: File,
     )
 
+    private data class ProbeKey(
+        val version: String,
+        val expectedSize: Long,
+        val expectedSha256: String?,
+    )
+
     @Volatile
     private var downloadJob: Job? = null
 
     @Volatile
     private var cachedApkRef: CachedApk? = null
 
-    private fun isMainThread(): Boolean =
-        runCatching { Looper.myLooper() == Looper.getMainLooper() }.getOrDefault(false)
+    private val probeLock = Any()
+    private var probeJob: Job? = null
+    private var probeKey: ProbeKey? = null
+
+    private fun isMainThread(): Boolean = isMainThreadCheck()
+
+    internal fun setStateForTest(state: ApkDownloadState) {
+        _state.value = state
+    }
+
+    private fun clearProbeTracking() {
+        val active: Job?
+        synchronized(probeLock) {
+            active = probeJob
+            probeJob = null
+            probeKey = null
+        }
+        active?.cancel()
+    }
+
+    private fun launchMainThreadProbe(version: String, expectedSize: Long, expectedSha256: String?) {
+        val key = ProbeKey(version, expectedSize, expectedSha256)
+        var previousJob: Job? = null
+        val newJob: Job
+        synchronized(probeLock) {
+            val active = probeJob
+            if (probeKey == key && active != null && !active.isCompleted && !active.isCancelled) {
+                return
+            }
+            if (probeKey != key) {
+                previousJob = active
+            }
+            probeKey = key
+            var jobRef: Job? = null
+            newJob = scope.launch(ioDispatcher, start = CoroutineStart.LAZY) {
+                try {
+                    cachedApkOnDisk(version, expectedSize, expectedSha256)?.let { file ->
+                        cachedApkRef = CachedApk(version, file.length(), expectedSha256, file)
+                    }
+                } finally {
+                    synchronized(probeLock) {
+                        if (probeJob === jobRef) {
+                            probeJob = null
+                            probeKey = null
+                        }
+                    }
+                }
+            }
+            jobRef = newJob
+            probeJob = newJob
+        }
+        previousJob?.cancel()
+        newJob.start()
+    }
 
     private fun monotonicMillis(): Long =
         runCatching { SystemClock.elapsedRealtime() }.getOrElse { System.currentTimeMillis() }
@@ -119,6 +182,7 @@ class ApkUpdater internal constructor(
         expectedSize: Long = 0L,
         expectedSha256: String? = null,
     ): File? {
+        onDiskProbe()
         val file = targetApkFile(version, createDir = false)
         if (!file.isFile) return null
         val size = file.length()
@@ -163,12 +227,12 @@ class ApkUpdater internal constructor(
         ) {
             return cached.file
         }
+        val current = _state.value
+        if (current is ApkDownloadState.Downloading && current.version == version) {
+            return null
+        }
         if (isMainThread()) {
-            scope.launch(Dispatchers.IO) {
-                cachedApkOnDisk(version, expectedSize, normalizedExpectedSha256)?.let { file ->
-                    cachedApkRef = CachedApk(version, file.length(), normalizedExpectedSha256, file)
-                }
-            }
+            launchMainThreadProbe(version, expectedSize, normalizedExpectedSha256)
             return null
         }
         return cachedApkOnDisk(version, expectedSize, normalizedExpectedSha256)?.also { file ->
@@ -184,8 +248,9 @@ class ApkUpdater internal constructor(
             return
         }
 
+        clearProbeTracking()
         val prev = downloadJob
-        downloadJob = scope.launch(Dispatchers.IO) {
+        downloadJob = scope.launch(ioDispatcher) {
             prev?.cancelAndJoin()
 
             var part: File? = null
@@ -256,10 +321,11 @@ class ApkUpdater internal constructor(
 
     /** 取消当前下载并异步清理临时文件。 */
     fun cancel() {
+        clearProbeTracking()
         val prev = downloadJob
         downloadJob = null
         _state.value = ApkDownloadState.Idle
-        scope.launch(Dispatchers.IO) {
+        scope.launch(ioDispatcher) {
             prev?.cancelAndJoin()
             updatesDir(create = false)
                 .listFiles { f -> f.name.endsWith(".part") }

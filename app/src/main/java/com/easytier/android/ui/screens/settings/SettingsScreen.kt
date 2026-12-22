@@ -52,6 +52,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -98,6 +99,7 @@ import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.util.BackgroundPermission
 import com.easytier.android.util.Format
 import java.io.File
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -107,6 +109,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private val WHITESPACE_REGEX = Regex("\\s+")
 
@@ -356,7 +359,6 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
     var updateDialogInfo by remember { mutableStateOf<ReleaseInfo?>(null) }
     val checkState by vm.updateCheckResult.collectAsStateWithLifecycle()
-    val downloadState by vm.apkDownloadState.collectAsStateWithLifecycle()
     var pendingInstallFile by remember { mutableStateOf<File?>(null) }
     var autoInstalledVersion by remember { mutableStateOf<String?>(null) }
 
@@ -764,19 +766,6 @@ fun SettingsScreen(
                             enter = expandVertically(tween(220, easing = FastOutSlowInEasing)) + fadeIn(tween(180)),
                             exit = shrinkVertically(tween(180, easing = FastOutSlowInEasing)) + fadeOut(tween(120)),
                         ) {
-                            val pendingBadgeText = when (val ds = downloadState) {
-                                is ApkDownloadState.Downloading if ds.version == s.pendingUpdateVersion -> {
-                                    val pct = ds.progress?.let { (it * 100).toInt() }
-                                    if (pct != null) {
-                                        stringResource(R.string.update_badge_downloading, pct)
-                                    } else {
-                                        Format.bytes(ds.downloadedBytes)
-                                    }
-                                }
-                                is ApkDownloadState.Ready if ds.version == s.pendingUpdateVersion ->
-                                    stringResource(R.string.update_badge_ready)
-                                else -> stringResource(R.string.settings_new_badge)
-                            }
                             SettingRow(
                                 title = stringResource(R.string.update_new_version_title, s.pendingUpdateVersion),
                                 icon = AppIcons.Download,
@@ -792,10 +781,9 @@ fun SettingsScreen(
                                     )
                                 },
                                 trailing = {
-                                    PillBadge(
-                                        text = pendingBadgeText,
-                                        containerColor = MaterialTheme.colorScheme.errorContainer,
-                                        labelColor = MaterialTheme.colorScheme.onErrorContainer,
+                                    PendingUpdateBadge(
+                                        downloadStateFlow = vm.apkDownloadState,
+                                        pendingVersion = s.pendingUpdateVersion,
                                     )
                                 },
                             )
@@ -895,20 +883,29 @@ fun SettingsScreen(
             onDismiss = { showUpdateIntervalDialog = false },
         )
     }
-    LaunchedEffect(downloadState) {
-        val ready = downloadState as? ApkDownloadState.Ready ?: return@LaunchedEffect
-        if (autoInstalledVersion != ready.version) {
-            autoInstalledVersion = ready.version
-            launchInstall(ready.file)
+    LaunchedEffect(vm) {
+        vm.apkDownloadState.collect { state ->
+            val ready = state as? ApkDownloadState.Ready ?: return@collect
+            if (autoInstalledVersion != ready.version) {
+                autoInstalledVersion = ready.version
+                launchInstall(ready.file)
+            }
         }
     }
     updateDialogInfo?.let { info ->
-        val cachedFile = remember(info.version, info.apkSize, info.apkSha256, downloadState) {
-            vm.cachedApk(info.version, info.apkSize, info.apkSha256)
+        val cachedFile by produceState<File?>(
+            initialValue = null,
+            key1 = info.version,
+            key2 = info.apkSize,
+            key3 = info.apkSha256,
+        ) {
+            value = withContext(Dispatchers.IO) {
+                vm.cachedApk(info.version, info.apkSize, info.apkSha256)
+            }
         }
         InAppUpdateDialog(
             info = info,
-            downloadState = downloadState,
+            downloadStateFlow = vm.apkDownloadState,
             cachedApk = cachedFile,
             onStartDownload = {
                 autoInstalledVersion = null
@@ -930,9 +927,35 @@ fun SettingsScreen(
 }
 
 @Composable
+private fun PendingUpdateBadge(
+    downloadStateFlow: StateFlow<ApkDownloadState>,
+    pendingVersion: String,
+) {
+    val downloadState by downloadStateFlow.collectAsStateWithLifecycle()
+    val pendingBadgeText = when (val ds = downloadState) {
+        is ApkDownloadState.Downloading if ds.version == pendingVersion -> {
+            val pct = ds.progress?.let { (it * 100).toInt() }
+            if (pct != null) {
+                stringResource(R.string.update_badge_downloading, pct)
+            } else {
+                Format.bytes(ds.downloadedBytes)
+            }
+        }
+        is ApkDownloadState.Ready if ds.version == pendingVersion ->
+            stringResource(R.string.update_badge_ready)
+        else -> stringResource(R.string.settings_new_badge)
+    }
+    PillBadge(
+        text = pendingBadgeText,
+        containerColor = MaterialTheme.colorScheme.errorContainer,
+        labelColor = MaterialTheme.colorScheme.onErrorContainer,
+    )
+}
+
+@Composable
 private fun InAppUpdateDialog(
     info: ReleaseInfo,
-    downloadState: ApkDownloadState,
+    downloadStateFlow: StateFlow<ApkDownloadState>,
     cachedApk: File?,
     onStartDownload: () -> Unit,
     onCancelDownload: () -> Unit,
@@ -940,6 +963,7 @@ private fun InAppUpdateDialog(
     onOpenBrowser: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val downloadState by downloadStateFlow.collectAsStateWithLifecycle()
     val activeDownload = (downloadState as? ApkDownloadState.Downloading)
         ?.takeIf { it.version == info.version }
     val readyFile = (downloadState as? ApkDownloadState.Ready)

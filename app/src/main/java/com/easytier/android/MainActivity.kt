@@ -1,13 +1,9 @@
 package com.easytier.android
 
-import android.app.Activity
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
-import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
-import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -64,20 +60,11 @@ import com.easytier.android.ui.screens.status.StatusScreen
 import com.easytier.android.ui.screens.toml.TomlIoMode
 import com.easytier.android.ui.screens.toml.TomlIoScreen
 import com.easytier.android.ui.theme.EasyTierTheme
-import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
-
-    /** 授权框结果：通过则自动启动服务（磁贴/失败通知转来的场景）。 */
-    private val vpnGrantLauncher = registerForActivityResult(
-        ActivityResultContracts.StartActivityForResult(),
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) startServiceAfterVpnGrant()
-    }
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -86,7 +73,6 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        handleVpnIntent(intent)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ContextCompat.checkSelfPermission(this, android.Manifest.permission.POST_NOTIFICATIONS)
                 != PackageManager.PERMISSION_GRANTED
@@ -120,40 +106,6 @@ class MainActivity : ComponentActivity() {
                 EasyTierAppNavHost(container)
             }
         }
-    }
-
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        handleVpnIntent(intent)
-    }
-
-    /**
-     * 磁贴点击 / 失败通知无法弹系统 VPN 授权框，转由应用内申请；
-     * 已授权或授权通过后自动启动服务，补上「被其他 VPN 抢占后从磁贴重开」的场景。
-     */
-    private fun handleVpnIntent(intent: Intent?) {
-        if (intent?.getBooleanExtra(EXTRA_REQUEST_VPN_AND_START, false) != true) return
-        val prepare = VpnService.prepare(this)
-        if (prepare != null) vpnGrantLauncher.launch(prepare) else startServiceAfterVpnGrant()
-    }
-
-    private fun startServiceAfterVpnGrant() {
-        lifecycleScope.launch {
-            val container = (application as EasyTierApp).container
-            val enabled = container.networksRepository.networks.first().filter { it.enabled }
-            container.vpnController.startService(enabled).onFailure { err ->
-                Toast.makeText(
-                    this@MainActivity,
-                    err.message ?: getString(R.string.editor_err_start_failed),
-                    Toast.LENGTH_LONG,
-                ).show()
-            }
-        }
-    }
-
-    companion object {
-        /** 携带此 extra 打开应用：申请 VPN 授权，通过后自动启动服务。 */
-        const val EXTRA_REQUEST_VPN_AND_START = "easytier.extra.REQUEST_VPN_AND_START"
     }
 }
 
