@@ -17,7 +17,6 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -42,7 +41,6 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -152,7 +150,7 @@ fun rememberHaptics(): AppHaptics {
     return remember(view) { AppHaptics(view) }
 }
 
-/** 统一卡片外观：扁平（无阴影）+ 极细描边 + surfaceContainerLowest 默认底色。 */
+/** 统一卡片外观：扁平纯净（无阴影、无描边），16dp 圆角，靠与画布的明度差自然分层。 */
 @Composable
 fun AppCard(
     modifier: Modifier = Modifier,
@@ -161,7 +159,6 @@ fun AppCard(
     content: @Composable () -> Unit,
 ) {
     val colors = CardDefaults.cardColors(containerColor = containerColor)
-    // 扁平化：全部交互态 elevation 归零，仅靠细描边分层
     val elevation = CardDefaults.cardElevation(
         defaultElevation = 0.dp,
         pressedElevation = 0.dp,
@@ -170,7 +167,6 @@ fun AppCard(
         draggedElevation = 0.dp,
         disabledElevation = 0.dp,
     )
-    val border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
     if (onClick != null) {
         Card(
             onClick = onClick,
@@ -178,7 +174,6 @@ fun AppCard(
             shape = MaterialTheme.shapes.large,
             colors = colors,
             elevation = elevation,
-            border = border,
         ) {
             content()
         }
@@ -188,10 +183,32 @@ fun AppCard(
             shape = MaterialTheme.shapes.large,
             colors = colors,
             elevation = elevation,
-            border = border,
         ) {
             content()
         }
+    }
+}
+
+/** 零分割线分组容器：纯净 surface 底色、16dp 圆角、无阴影、无描边，依靠留白分层。 */
+@Composable
+fun GroupedSection(
+    modifier: Modifier = Modifier,
+    containerColor: Color = MaterialTheme.colorScheme.surface,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+        color = containerColor,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 4.dp),
+            content = content,
+        )
     }
 }
 
@@ -316,18 +333,21 @@ fun PillBadge(
     }
 }
 
-/** 分组标题（中性色小号，中文不拉开字距）。可选 trailing 与标题同行居中对齐。 */
+/** 分组标题（13sp Medium，中性色，轻字距）。可选 trailing 与标题同行居中对齐。 */
 @Composable
 fun SectionHeader(
     title: String,
     modifier: Modifier = Modifier,
     trailing: (@Composable RowScope.() -> Unit)? = null,
 ) {
+    val titleStyle = MaterialTheme.typography.bodySmall.copy(
+        fontWeight = FontWeight.Medium,
+        letterSpacing = 0.2.sp,
+    )
     if (trailing == null) {
         Text(
             title,
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.Medium,
+            style = titleStyle,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = modifier.padding(top = 20.dp, bottom = 8.dp),
         )
@@ -338,8 +358,7 @@ fun SectionHeader(
         ) {
             Text(
                 title,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.Medium,
+                style = titleStyle,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.weight(1f))
@@ -429,8 +448,14 @@ fun InfoRow(
         )
         Text(
             value,
-            style = MaterialTheme.typography.bodyMedium,
-            fontFamily = if (monospace) FontFamily.Monospace else null,
+            style = if (monospace) {
+                MaterialTheme.typography.bodyMedium.copy(
+                    fontFamily = FontFamily.Monospace,
+                    fontFeatureSettings = "tnum",
+                )
+            } else {
+                MaterialTheme.typography.bodyMedium
+            },
             fontWeight = FontWeight.Medium,
             textAlign = TextAlign.End,
             modifier = Modifier.weight(1f),
@@ -438,7 +463,7 @@ fun InfoRow(
     }
 }
 
-/** 速率/流量展示（上/下行，颜色与流量图曲线一致）。数值用等宽字体。 */
+/** 速率/流量展示（上/下行，颜色与流量图曲线一致）。数值用等宽 tnum 字体防止抖动。 */
 @Composable
 fun RateRow(
     icon: ImageVector,
@@ -449,8 +474,10 @@ fun RateRow(
         Icon(icon, null, tint = tint, modifier = Modifier.size(16.dp))
         Text(
             rateText,
-            style = MaterialTheme.typography.labelLarge,
-            fontFamily = FontFamily.Monospace,
+            style = MaterialTheme.typography.labelLarge.copy(
+                fontFamily = FontFamily.Monospace,
+                fontFeatureSettings = "tnum",
+            ),
             modifier = Modifier.padding(start = 4.dp),
         )
     }
@@ -465,13 +492,10 @@ fun stateAccent(state: InstanceState?): Color = when (state) {
     null, InstanceState.Stopped -> MaterialTheme.colorScheme.outline
 }
 
-/** 卡片内部行间分隔线：统一留出 16dp 水平边距与半透明轮廓色。 */
+/** 零分割线间距占位：保持调用方签名兼容，移除生硬的水平分割线。 */
 @Composable
 fun CardDivider(modifier: Modifier = Modifier) {
-    HorizontalDivider(
-        modifier = modifier.padding(horizontal = 16.dp),
-        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-    )
+    Spacer(modifier = modifier.height(4.dp))
 }
 
 /**
@@ -618,8 +642,7 @@ fun CollapsibleCardSection(
                 enter = expandVertically(tween(220, easing = FastOutSlowInEasing)) + fadeIn(tween(180)),
                 exit = shrinkVertically(tween(180, easing = FastOutSlowInEasing)) + fadeOut(tween(120)),
             ) {
-                Column(Modifier.padding(bottom = 4.dp)) {
-                    CardDivider()
+                Column(Modifier.padding(bottom = 8.dp)) {
                     content()
                 }
             }

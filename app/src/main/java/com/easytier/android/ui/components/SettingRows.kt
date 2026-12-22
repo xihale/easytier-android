@@ -1,15 +1,12 @@
 package com.easytier.android.ui.components
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
@@ -17,14 +14,15 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
 /**
- * 设置行（图标 + 标题 + 副标题 + 右侧内容/开关）。
- * 镜像设计稿 Settings 页与 Advanced 页的行样式。
+ * 设置行（干净 20dp 单色线性图标 + 标题 + 副标题 + 右侧内容/开关）。
+ * 移除彩色方块底图标，依靠 14dp 充足垂直留白与克制排版建立秩序。
  */
 @Composable
 fun SettingRow(
@@ -32,42 +30,45 @@ fun SettingRow(
     modifier: Modifier = Modifier,
     subtitle: String? = null,
     icon: ImageVector? = null,
+    iconTint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     clickRole: Role? = null,
     trailing: @Composable () -> Unit = {},
     onClick: (() -> Unit)? = null,
 ) {
     val rowModifier = if (onClick != null) {
-        Modifier.fillMaxWidth().then(modifier).clickable(role = clickRole, onClick = onClick)
-            .padding(vertical = 12.dp, horizontal = 16.dp)
+        Modifier
+            .fillMaxWidth()
+            .then(modifier)
+            .clickable(role = clickRole, onClick = onClick)
+            .padding(vertical = 14.dp, horizontal = 16.dp)
     } else {
-        Modifier.fillMaxWidth().then(modifier).padding(vertical = 12.dp, horizontal = 16.dp)
+        Modifier
+            .fillMaxWidth()
+            .then(modifier)
+            .padding(vertical = 14.dp, horizontal = 16.dp)
     }
     Row(
         rowModifier,
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        // 图标放 36dp 圆角容器（primary 低透明底），统一视觉重量
         if (icon != null) {
-            Box(
-                Modifier
-                    .size(36.dp)
-                    .background(
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.09f),
-                        RoundedCornerShape(12.dp),
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    icon,
-                    null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
+            Icon(
+                icon,
+                null,
+                tint = iconTint,
+                modifier = Modifier.size(20.dp),
+            )
         }
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                title,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
             if (subtitle != null) {
                 Text(
                     subtitle,
