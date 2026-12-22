@@ -22,21 +22,20 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHostState
@@ -47,9 +46,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -60,39 +58,41 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import com.easytier.android.R
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.easytier.android.AppContainer
+import com.easytier.android.R
 import com.easytier.android.core.engine.InstanceState
 import com.easytier.android.data.model.NetworkingMethod
 import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.data.store.NetworksRepository
-import com.easytier.android.ui.components.AppCard
 import com.easytier.android.ui.components.AppSnackbarHost
 import com.easytier.android.ui.components.EmptyState
+import com.easytier.android.ui.components.GroupedSection
 import com.easytier.android.ui.components.SectionHeader
 import com.easytier.android.ui.components.ServiceHeroCard
 import com.easytier.android.ui.components.TomlImportDialog
 import com.easytier.android.ui.components.rememberHaptics
 import com.easytier.android.ui.components.rememberWithVpnPermission
-import com.easytier.android.ui.components.stateAccent
 import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.ui.theme.LocalStatusColors
 import com.easytier.android.util.Format
 import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -139,8 +139,8 @@ class NetworksViewModel(val container: AppContainer) : ViewModel() {
 }
 
 /**
- * 网络（首页）：服务级 Hero 开关（引擎 + TUN）+ 勾选式网络列表。
- * 勾选 = 服务启动时加入；右滑卡片编辑，左滑删除（露出色块 + icon）。
+ * 网络（首页）：Calm Instrument 分组清单。
+ * 顶栏大标题「网络」+「导入/导出」入口 + 扁平服务面板 + 单一零分割线网络分组列表。
  */
 @Composable
 fun NetworksScreen(
@@ -148,6 +148,7 @@ fun NetworksScreen(
     onCreateNetwork: () -> Unit,
     onEditNetwork: (String) -> Unit,
     onOpenStatus: () -> Unit,
+    onOpenTomlIo: (() -> Unit)? = null,
 ) {
     val vm: NetworksViewModel = viewModel { NetworksViewModel(container) }
     val networks by vm.networks.collectAsStateWithLifecycle()
@@ -157,12 +158,6 @@ fun NetworksScreen(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val haptics = rememberHaptics()
-    val listState = rememberLazyListState()
-    val fabExpanded by remember {
-        derivedStateOf {
-            listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset < 40
-        }
-    }
     var pendingDelete by remember { mutableStateOf<SavedNetwork?>(null) }
     var showImportDialog by remember { mutableStateOf(false) }
 
@@ -170,6 +165,14 @@ fun NetworksScreen(
 
     fun showSnack(message: String) {
         scope.launch { snackbar.showSnackbar(message) }
+    }
+
+    val openTomlIoOrFallback = {
+        if (onOpenTomlIo != null) {
+            onOpenTomlIo()
+        } else {
+            showImportDialog = true
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -230,11 +233,35 @@ fun NetworksScreen(
 
     Box(Modifier.fillMaxSize()) {
         LazyColumn(
-            Modifier.fillMaxSize(),
-            state = listState,
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 120.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 104.dp),
         ) {
+            item(key = "page_header") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp, bottom = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = stringResource(R.string.nav_networks),
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    TextButton(
+                        onClick = openTomlIoOrFallback,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            text = "导入/导出",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+            }
+
             item(key = "hero") {
                 val requiresNetwork = remember(networks) {
                     networks.any { it.enabled && it.config.networkingMethod != NetworkingMethod.Standalone }
@@ -274,23 +301,20 @@ fun NetworksScreen(
                     },
                     onClick = onOpenStatus,
                 )
+                Spacer(Modifier.height(20.dp))
             }
 
             item(key = "header") {
-                SectionHeader(stringResource(R.string.networks_mine)) {
-                    TextButton(onClick = {
-                        showImportDialog = true
-                    }) {
-                        Icon(AppIcons.Upload, null, Modifier.size(16.dp))
-                        Text(stringResource(R.string.common_import), Modifier.padding(start = 4.dp))
-                    }
-                }
+                SectionHeader(stringResource(R.string.networks_mine))
+                Spacer(Modifier.height(8.dp))
             }
+
             if (networks.isEmpty()) {
                 item(key = "empty") {
-                    // 空状态直接裸排在页面上（不再包 AppCard），视觉更轻盈
                     Column(
-                        Modifier.fillMaxWidth().padding(vertical = 24.dp),
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 28.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         EmptyState(
@@ -299,25 +323,32 @@ fun NetworksScreen(
                             hint = stringResource(R.string.networks_empty_hint),
                         )
                         Spacer(Modifier.height(12.dp))
-                        TextButton(onClick = {
-                            showImportDialog = true
-                        }) {
+                        TextButton(onClick = openTomlIoOrFallback) {
                             Icon(AppIcons.Upload, null, Modifier.size(18.dp))
-                            Text(stringResource(R.string.networks_import_toml), Modifier.padding(start = 6.dp))
+                            Text(
+                                text = stringResource(R.string.networks_import_toml),
+                                modifier = Modifier.padding(start = 6.dp),
+                            )
                         }
                     }
                 }
-            }
-            items(networks, key = { it.id }, contentType = { "network" }) { network ->
-                // animateItem：增删/重排平滑过渡，而非瞬间跳位
-                Box(Modifier.animateItem()) {
-                    NetworkCard(
-                        network = network,
-                        state = states[network.config.networkName],
-                        onToggleEnabled = { on -> vm.setEnabled(network, on) },
-                        onEdit = { onEditNetwork(network.id) },
-                        onDelete = { pendingDelete = network },
-                    )
+            } else {
+                item(key = "networks_group") {
+                    GroupedSection(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    ) {
+                        networks.forEach { network ->
+                            key(network.id) {
+                                NetworkRow(
+                                    network = network,
+                                    state = states[network.config.networkName],
+                                    onToggleEnabled = { on -> vm.setEnabled(network, on) },
+                                    onEdit = { onEditNetwork(network.id) },
+                                    onDelete = { pendingDelete = network },
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -326,39 +357,66 @@ fun NetworksScreen(
         pendingDelete?.let { target ->
             AlertDialog(
                 onDismissRequest = { pendingDelete = null },
-                title = { Text(stringResource(R.string.networks_delete_title)) },
-                text = { Text(stringResource(R.string.networks_delete_message, target.config.networkName)) },
+                shape = MaterialTheme.shapes.large,
+                containerColor = MaterialTheme.colorScheme.surface,
+                tonalElevation = 0.dp,
+                title = {
+                    Text(
+                        text = stringResource(R.string.networks_delete_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                },
+                text = {
+                    Text(
+                        text = stringResource(R.string.networks_delete_message, target.config.networkName),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                },
                 confirmButton = {
-                    TextButton(onClick = {
-                        pendingDelete = null
-                        vm.delete(target)
-                        showSnack(context.getString(R.string.networks_deleted, target.config.networkName))
-                    }) {
+                    TextButton(
+                        onClick = {
+                            pendingDelete = null
+                            vm.delete(target)
+                            showSnack(context.getString(R.string.networks_deleted, target.config.networkName))
+                        },
+                    ) {
                         Text(
-                            stringResource(R.string.common_delete),
+                            text = stringResource(R.string.common_delete),
                             color = MaterialTheme.colorScheme.error,
                         )
                     }
                 },
                 dismissButton = {
-                    TextButton(onClick = { pendingDelete = null }) { Text(stringResource(R.string.common_cancel)) }
+                    TextButton(onClick = { pendingDelete = null }) {
+                        Text(
+                            text = stringResource(R.string.common_cancel),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 },
             )
         }
 
-        // 真悬浮 FAB：叠在列表上方，下滑自动收起文案为圆形图标，回顶展开
-        ExtendedFloatingActionButton(
-            onClick = {
-                onCreateNetwork()
-            },
-            expanded = fabExpanded,
-            icon = { Icon(Icons.Filled.Add, null) },
-            text = { Text(stringResource(R.string.networks_new)) },
-            shape = RoundedCornerShape(16.dp),
-            modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
-        )
+        // 唯一悬浮元素：56dp 圆形 primary FAB
+        FloatingActionButton(
+            onClick = onCreateNetwork,
+            shape = CircleShape,
+            containerColor = MaterialTheme.colorScheme.primary,
+            contentColor = MaterialTheme.colorScheme.onPrimary,
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(16.dp)
+                .size(56.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Add,
+                contentDescription = stringResource(R.string.networks_new),
+            )
+        }
 
-        // 首页直接导入为新建网络；同名网络会被引擎视为同一实例，拒绝重复导入
+        // 首页直接导入为新建网络（onOpenTomlIo 未接入时的回退弹窗）
         if (showImportDialog) {
             TomlImportDialog(
                 initialText = "",
@@ -383,55 +441,73 @@ fun NetworksScreen(
 }
 
 /**
- * 网络卡片：自绘 RoundCheckbox 勾选（服务启动时加入）+ 状态色图标 + 名称。
- * 右滑露出编辑 icon 并进入编辑页；左滑露出删除 icon 并删除。
+ * 分组网络行：Things 3 圆形勾选框 + 名称与等宽状态/IP 副标题 + 轻巧右箭头。
+ * 右滑编辑，左滑删除；无背景方块图标，无行间分割线。
  */
 @Composable
-private fun NetworkCard(
+private fun NetworkRow(
     network: SavedNetwork,
     state: InstanceState?,
     onToggleEnabled: (Boolean) -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
 ) {
+    val statusColors = LocalStatusColors.current
     val isConnecting = state is InstanceState.Running &&
         network.config.networkingMethod != NetworkingMethod.Standalone &&
         state.info.peers.isEmpty() &&
         state.info.routes.isEmpty() &&
         state.info.myNodeInfo?.virtualIpv4 == null
-    val rawAccent = if (isConnecting) LocalStatusColors.current.warning else stateAccent(state)
-    val accent by animateColorAsState(
-        targetValue = rawAccent,
-        animationSpec = tween(durationMillis = 250),
-        label = "networkCardAccent",
-    )
     val haptics = rememberHaptics()
-    // semantics/customActions 与图标 contentDescription 处非 Composable 实参位置的闭包需提前解析
     val editAction = stringResource(R.string.networks_a11y_edit)
     val deleteAction = stringResource(R.string.networks_a11y_delete)
     val swipeEditLabel = stringResource(R.string.networks_a11y_swipe_edit)
     val swipeDeleteLabel = stringResource(R.string.networks_a11y_swipe_delete)
-    val (subtitle, rawSubtitleColor) = when {
-        isConnecting -> stringResource(R.string.state_connecting) to rawAccent
-        state is InstanceState.Running -> (
-            state.info.myNodeInfo?.virtualIpv4?.toIpString()
-                ?.let { stringResource(R.string.networks_state_running_ip, it) }
-                ?: stringResource(R.string.networks_state_running)
-            ) to rawAccent
-        state is InstanceState.Starting -> stringResource(R.string.state_starting) to rawAccent
-        state is InstanceState.Error -> state.message to rawAccent
-        else -> stringResource(network.config.networkingMethod.labelRes) to
-            MaterialTheme.colorScheme.onSurfaceVariant
+
+    val runningIp = (state as? InstanceState.Running)?.info?.myNodeInfo?.virtualIpv4?.toIpString()
+    val runningIpText = runningIp?.let { stringResource(R.string.networks_state_running_ip, it) }
+    val rawSubtitleColor = when {
+        isConnecting -> statusColors.warning
+        state is InstanceState.Running -> statusColors.success
+        state is InstanceState.Starting -> statusColors.warning
+        state is InstanceState.Error -> MaterialTheme.colorScheme.error
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     val subtitleColor by animateColorAsState(
         targetValue = rawSubtitleColor,
         animationSpec = tween(durationMillis = 250),
-        label = "networkCardSubtitleColor",
+        label = "networkRowSubtitleColor",
     )
+    val subtitleAnnotated = when {
+        isConnecting -> buildAnnotatedString { append(stringResource(R.string.state_connecting)) }
+        state is InstanceState.Running && runningIp != null && runningIpText != null -> {
+            buildAnnotatedString {
+                val ipStart = runningIpText.indexOf(runningIp)
+                if (ipStart >= 0) {
+                    append(runningIpText.substring(0, ipStart))
+                    withStyle(
+                        SpanStyle(
+                            fontFamily = FontFamily.Monospace,
+                            fontFeatureSettings = "tnum",
+                        ),
+                    ) {
+                        append(runningIp)
+                    }
+                    append(runningIpText.substring(ipStart + runningIp.length))
+                } else {
+                    append(runningIpText)
+                }
+            }
+        }
+        state is InstanceState.Running -> buildAnnotatedString { append(stringResource(R.string.networks_state_running)) }
+        state is InstanceState.Starting -> buildAnnotatedString { append(stringResource(R.string.state_starting)) }
+        state is InstanceState.Error -> buildAnnotatedString { append(state.message) }
+        else -> buildAnnotatedString { append(stringResource(network.config.networkingMethod.labelRes)) }
+    }
 
     val currentOnEdit by rememberUpdatedState(onEdit)
     val currentOnDelete by rememberUpdatedState(onDelete)
-    // 确认阈值即触发动作；返回 false 表示不停留在 dismissed，松手自动回弹（带动画/支持 fling）
+    // 确认阈值即触发动作；返回 false 表示不停留在 dismissed，松手自动回弹
     val dismissState = rememberSwipeToDismissBoxState(
         confirmValueChange = { v ->
             when (v) {
@@ -441,7 +517,6 @@ private fun NetworkCard(
             }
         },
     )
-    // 越过阈值（targetValue 离开 Settled）时轻震，提示动作已就绪
     LaunchedEffect(dismissState) {
         snapshotFlow { dismissState.targetValue }
             .filter { it != SwipeToDismissBoxValue.Settled }
@@ -449,9 +524,8 @@ private fun NetworkCard(
     }
 
     Box(
-        Modifier
+        modifier = Modifier
             .fillMaxWidth()
-            // TalkBack 用户无法滑动，提供自定义操作直达编辑/删除
             .semantics {
                 customActions = listOf(
                     CustomAccessibilityAction(editAction) { onEdit(); true },
@@ -478,9 +552,9 @@ private fun NetworkCard(
                     SwipeToDismissBoxValue.Settled -> Color.Transparent
                 }
                 Box(
-                    Modifier
+                    modifier = Modifier
                         .fillMaxSize()
-                        .background(bgColor, MaterialTheme.shapes.large)
+                        .background(bgColor)
                         .padding(horizontal = 22.dp),
                     contentAlignment = when (direction) {
                         SwipeToDismissBoxValue.StartToEnd -> Alignment.CenterStart
@@ -490,14 +564,14 @@ private fun NetworkCard(
                 ) {
                     when (direction) {
                         SwipeToDismissBoxValue.StartToEnd -> Icon(
-                            Icons.Filled.Edit,
-                            swipeEditLabel,
+                            imageVector = Icons.Filled.Edit,
+                            contentDescription = swipeEditLabel,
                             tint = MaterialTheme.colorScheme.onPrimaryContainer,
                             modifier = Modifier.scale(iconScale),
                         )
                         SwipeToDismissBoxValue.EndToStart -> Icon(
-                            Icons.Filled.Delete,
-                            swipeDeleteLabel,
+                            imageVector = Icons.Filled.Delete,
+                            contentDescription = swipeDeleteLabel,
                             tint = MaterialTheme.colorScheme.onErrorContainer,
                             modifier = Modifier.scale(iconScale),
                         )
@@ -506,57 +580,54 @@ private fun NetworkCard(
                 }
             },
         ) {
-            AppCard {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                            onEdit()
-                        }
-                        .padding(horizontal = 8.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceContainerLowest)
+                    .clickable(onClick = onEdit)
+                    .heightIn(min = 68.dp)
+                    .padding(start = 6.dp, end = 14.dp, top = 12.dp, bottom = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RoundCheckbox(
+                    checked = network.enabled,
+                    onCheckedChange = onToggleEnabled,
+                )
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(start = 6.dp, end = 8.dp),
                 ) {
-                    RoundCheckbox(
-                        checked = network.enabled,
-                        onCheckedChange = onToggleEnabled,
+                    Text(
+                        text = network.config.networkName,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                    Icon(
-                        AppIcons.Work,
-                        null,
-                        tint = accent,
-                        modifier = Modifier
-                            .padding(start = 4.dp)
-                            .size(42.dp)
-                            .background(accent.copy(alpha = 0.10f), RoundedCornerShape(13.dp))
-                            .padding(11.dp),
+                    Text(
+                        text = subtitleAnnotated,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = subtitleColor,
+                        maxLines = if (state is InstanceState.Error) 2 else 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 2.dp),
                     )
-                    Column(Modifier.weight(1f).padding(start = 14.dp)) {
-                        Text(
-                            network.config.networkName,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            subtitle,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = subtitleColor,
-                            maxLines = if (state is InstanceState.Error) 2 else 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(top = 2.dp),
-                        )
-                    }
                 }
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                    modifier = Modifier.size(20.dp),
+                )
             }
         }
     }
 }
 
 /**
- * 自绘圆形勾选框（替代 M3 Checkbox）：22dp 圆。
- * 未选：2dp outline 描边透明底；选中：primary 实心 + 白色 14dp 对勾，颜色与缩放弹性过渡。
- * 外层保留最小交互尺寸与 Checkbox 语义角色，触控热区与 TalkBack 行为不变。
+ * 自绘圆形勾选框（Things 3 风格）：22dp 圆，48dp 触控热区。
+ * 未选：1.5dp outline 描边透明底；选中：primary 实心 + 白色 14dp 对勾，弹性缩放反馈。
  */
 @Composable
 private fun RoundCheckbox(
@@ -575,7 +646,6 @@ private fun RoundCheckbox(
         animationSpec = tween(durationMillis = 150),
         label = "roundCheckboxStroke",
     )
-    // 新版 foundation 已移除 minimumInteractiveComponentSize：显式 48dp 触控热区（与原 M3 Checkbox 一致）
     Box(
         modifier
             .size(48.dp)
@@ -599,15 +669,15 @@ private fun RoundCheckbox(
             Modifier
                 .size(22.dp)
                 .background(fillColor, CircleShape)
-                .border(2.dp, strokeColor, CircleShape),
+                .border(1.5.dp, strokeColor, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
             AnimatedVisibility(
                 visible = checked,
                 enter = scaleIn(
                     spring(
-                        dampingRatio = Spring.DampingRatioMediumBouncy,
-                        stiffness = Spring.StiffnessMedium,
+                        dampingRatio = 0.65f,
+                        stiffness = 500f,
                     ),
                 ) + fadeIn(tween(120)),
                 exit = scaleOut(tween(110)) + fadeOut(tween(90)),
@@ -622,4 +692,3 @@ private fun RoundCheckbox(
         }
     }
 }
-
