@@ -5,12 +5,15 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
+import android.os.Looper
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -65,23 +68,59 @@ class ApkUpdater(
     private val _state = MutableStateFlow<ApkDownloadState>(ApkDownloadState.Idle)
     val state: StateFlow<ApkDownloadState> = _state.asStateFlow()
 
+    private data class CachedApk(
+        val version: String,
+        val size: Long,
+        val file: File,
+    )
+
     @Volatile
     private var downloadJob: Job? = null
 
-    private fun updatesDir(): File =
-        File(appContext.cacheDir, UPDATES_DIR_NAME).apply { mkdirs() }
+    @Volatile
+    private var cachedApkRef: CachedApk? = null
 
-    private fun targetApkFile(version: String): File {
-        val safe = version.replace(Regex("[^A-Za-z0-9._-]"), "_")
-        return File(updatesDir(), "easytier-v$safe.apk")
+    private fun isMainThread(): Boolean =
+        runCatching { Looper.myLooper() == Looper.getMainLooper() }.getOrDefault(false)
+
+    private fun updatesDir(create: Boolean = true): File =
+        File(appContext.cacheDir, UPDATES_DIR_NAME).apply {
+            if (create) mkdirs()
+        }
+
+    private fun targetApkFile(version: String, createDir: Boolean = true): File {
+        val safe = version.replace(SAFE_VERSION_REGEX, "_")
+        return File(updatesDir(create = createDir), "easytier-v$safe.apk")
     }
 
-    /** 检查是否已有同版本已下载好的完整 APK 缓存。 */
-    fun cachedApk(version: String, expectedSize: Long = 0L): File? {
-        val file = targetApkFile(version)
-        if (!file.isFile || file.length() <= 0L) return null
-        if (expectedSize > 0L && file.length() != expectedSize) return null
+    private fun cachedApkOnDisk(version: String, expectedSize: Long = 0L): File? {
+        val file = targetApkFile(version, createDir = false)
+        if (!file.isFile) return null
+        val size = file.length()
+        if (size <= 0L) return null
+        if (expectedSize > 0L && size != expectedSize) return null
         return file
+    }
+
+    /** 检查是否已有同版本已下载好的完整 APK 缓存（主线程不执行同步磁盘 IO）。 */
+    fun cachedApk(version: String, expectedSize: Long = 0L): File? {
+        val cached = cachedApkRef
+        if (cached != null && cached.version == version &&
+            (expectedSize <= 0L || cached.size == expectedSize)
+        ) {
+            return cached.file
+        }
+        if (isMainThread()) {
+            scope.launch(Dispatchers.IO) {
+                cachedApkOnDisk(version, expectedSize)?.let { file ->
+                    cachedApkRef = CachedApk(version, file.length(), file)
+                }
+            }
+            return null
+        }
+        return cachedApkOnDisk(version, expectedSize)?.also { file ->
+            cachedApkRef = CachedApk(version, file.length(), file)
+        }
     }
 
     /** 开始应用内下载指定版本 APK；若正在下载同版本则忽略重复调用。 */
@@ -92,14 +131,17 @@ class ApkUpdater(
             return
         }
 
-        // 已缓存完整包直接就绪，无需重复下载
-        cachedApk(info.version, info.apkSize)?.let { existing ->
-            _state.value = ApkDownloadState.Ready(info.version, existing)
-            return
-        }
-
-        downloadJob?.cancel()
+        val prev = downloadJob
         downloadJob = scope.launch(Dispatchers.IO) {
+            prev?.cancelAndJoin()
+
+            // 已缓存完整包直接就绪，无需重复下载
+            cachedApkOnDisk(info.version, info.apkSize)?.let { existing ->
+                cachedApkRef = CachedApk(info.version, existing.length(), existing)
+                _state.value = ApkDownloadState.Ready(info.version, existing)
+                return@launch
+            }
+
             val target = targetApkFile(info.version)
             val part = File(target.parentFile, "${target.name}.part")
             cleanupOldFiles(keepName = target.name)
@@ -129,6 +171,7 @@ class ApkUpdater(
                     part.copyTo(target, overwrite = true)
                     part.delete()
                 }
+                cachedApkRef = CachedApk(info.version, target.length(), target)
                 _state.value = ApkDownloadState.Ready(info.version, target)
             } catch (e: CancellationException) {
                 part.delete()
@@ -146,17 +189,26 @@ class ApkUpdater(
         }
     }
 
-    /** 取消当前下载并清理临时文件。 */
+    /** 取消当前下载并异步清理临时文件。 */
     fun cancel() {
-        downloadJob?.cancel()
+        val prev = downloadJob
         downloadJob = null
-        updatesDir().listFiles { f -> f.name.endsWith(".part") }?.forEach { it.delete() }
         _state.value = ApkDownloadState.Idle
+        scope.launch(Dispatchers.IO) {
+            prev?.cancelAndJoin()
+            updatesDir(create = false)
+                .listFiles { f -> f.name.endsWith(".part") }
+                ?.forEach { it.delete() }
+        }
     }
 
     /** 清理非当前版本的历史缓存文件。 */
     private fun cleanupOldFiles(keepName: String) {
-        updatesDir().listFiles()?.forEach { f ->
+        val cached = cachedApkRef
+        if (cached != null && cached.file.name != keepName) {
+            cachedApkRef = null
+        }
+        updatesDir(create = false).listFiles()?.forEach { f ->
             if (f.name != keepName) {
                 runCatching { f.delete() }
             }
@@ -209,11 +261,11 @@ class ApkUpdater(
 
             var downloaded = 0L
             var lastEmitAt = 0L
-            val buf = ByteArray(16 * 1024)
+            val buf = ByteArray(DOWNLOAD_BUFFER_SIZE)
             activeConn.inputStream.use { input ->
                 FileOutputStream(dest).use { output ->
                     while (true) {
-                        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                        currentCoroutineContext().ensureActive()
                         val read = input.read(buf)
                         if (read < 0) break
                         output.write(buf, 0, read)
@@ -240,7 +292,9 @@ class ApkUpdater(
         private const val UPDATES_DIR_NAME = "updates"
         private const val MAX_REDIRECTS = 5
         private const val PROGRESS_THROTTLE_MS = 100L
+        private const val DOWNLOAD_BUFFER_SIZE = 64 * 1024
         private val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
+        private val SAFE_VERSION_REGEX = Regex("[^A-Za-z0-9._-]")
 
         /** Android 8.0+ 是否已授予本应用「安装未知应用」权限。 */
         fun canInstallPackages(context: Context): Boolean =

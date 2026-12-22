@@ -12,6 +12,8 @@ import com.easytier.android.R
 object DnsServers {
 
     val SCHEMES = setOf("udp", "tcp", "tls", "https")
+    private val IPV6_HOST_REGEX = Regex("[0-9A-Fa-f:.]+")
+    private val DOMAIN_HOST_REGEX = Regex("[A-Za-z0-9.-]+")
 
     /** 单个默认上游示例（输入框占位用）。 */
     const val DEFAULT_SERVER = "tls://dns.alidns.com"
@@ -40,7 +42,7 @@ object DnsServers {
             authority.substringBeforeLast(':').ifEmpty { return false }
         }
         // 域名不含下划线（与 DNS 主机名规则一致）；IPv6 允许冒号与十六进制
-        if (!host.matches(Regex(if (isV6) "[0-9A-Fa-f:.]+" else "[A-Za-z0-9.-]+"))) return false
+        if (!host.matches(if (isV6) IPV6_HOST_REGEX else DOMAIN_HOST_REGEX)) return false
         val portPart = if (authority.startsWith("[")) {
             authority.substringAfter(']', "").takeIf { it.startsWith(":") }?.substring(1)
         } else if (authority.contains(':')) {

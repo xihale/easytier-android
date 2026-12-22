@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.shareIn
@@ -132,6 +133,7 @@ class SettingsRepository(
                 bootPrefs.edit().putString("theme_mode", snapshot.themeMode).apply()
             }
         }
+        .flowOn(Dispatchers.IO)
         .shareIn(scope, SharingStarted.Eagerly, replay = 1)
 
     /**
@@ -208,5 +210,29 @@ class SettingsRepository(
         it.remove(Keys.PENDING_NOTES)
         it.remove(Keys.PENDING_APK_URL)
         it.remove(Keys.PENDING_APK_SIZE)
+    }
+
+    suspend fun recordUpdateCheck(
+        checkedAt: Long,
+        pendingUpdate: ReleaseInfo? = null,
+        clearPending: Boolean = false,
+    ) = context.settingsDataStore.edit {
+        it[Keys.LAST_UPDATE_CHECK] = checkedAt
+        when {
+            pendingUpdate != null -> {
+                it[Keys.PENDING_VERSION] = pendingUpdate.version
+                it[Keys.PENDING_URL] = pendingUpdate.url
+                it[Keys.PENDING_NOTES] = pendingUpdate.notes ?: ""
+                it[Keys.PENDING_APK_URL] = pendingUpdate.apkUrl ?: ""
+                it[Keys.PENDING_APK_SIZE] = pendingUpdate.apkSize
+            }
+            clearPending -> {
+                it.remove(Keys.PENDING_VERSION)
+                it.remove(Keys.PENDING_URL)
+                it.remove(Keys.PENDING_NOTES)
+                it.remove(Keys.PENDING_APK_URL)
+                it.remove(Keys.PENDING_APK_SIZE)
+            }
+        }
     }
 }

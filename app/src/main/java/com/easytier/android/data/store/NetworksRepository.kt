@@ -82,10 +82,12 @@ class NetworksRepository(
     companion object {
         private const val TAG = "NetworksRepository"
 
-        fun newNetwork(config: NetworkConfig = NetworkConfig()): SavedNetwork =
-            SavedNetwork(
-                id = config.instanceId ?: java.util.UUID.randomUUID().toString(),
-                config = config.copy(instanceId = config.instanceId ?: java.util.UUID.randomUUID().toString()),
+        fun newNetwork(config: NetworkConfig = NetworkConfig()): SavedNetwork {
+            val id = config.instanceId ?: java.util.UUID.randomUUID().toString()
+            return SavedNetwork(
+                id = id,
+                config = if (config.instanceId == null) config.copy(instanceId = id) else config,
             )
+        }
     }
 }

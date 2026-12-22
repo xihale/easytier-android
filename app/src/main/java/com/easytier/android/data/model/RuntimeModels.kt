@@ -35,7 +35,8 @@ fun isLocalAddress(ip: String): Boolean {
         v.startsWith("192.168.") -> true
         v.startsWith("169.254.") || isIpv6LinkLocal(v) -> true
         v.startsWith("172.") -> {
-            val second = v.split('.').getOrNull(1)?.toIntOrNull() ?: 0
+            val secondEnd = v.indexOf('.', startIndex = 4)
+            val second = (if (secondEnd > 4) v.substring(4, secondEnd) else v.substring(4)).toIntOrNull() ?: 0
             second in 16..31
         }
         v.startsWith("fc") || v.startsWith("fd") -> true // IPv6 ULA
@@ -274,4 +275,4 @@ fun publicListenerUrl(url: String): String? {
 }
 
 fun MyNodeInfo.publicListeners(): List<String> =
-    listeners.map { it.url }.mapNotNull(::publicListenerUrl)
+    listeners.mapNotNull { publicListenerUrl(it.url) }

@@ -40,12 +40,17 @@ object ClashRouteGenerator {
             }
             raw.addAll(config.proxyCidrs)
         }
-        return raw.mapNotNull(::normalizeCidr).distinct().sortedWith(
-            compareBy(
-                { parseIpv4(it.substringBefore('/')) ?: Long.MAX_VALUE },
-                { it.substringAfter('/').toIntOrNull() ?: 0 },
-            ),
-        )
+        return raw.mapNotNull(::normalizeCidr)
+            .distinct()
+            .map { cidr ->
+                Triple(
+                    cidr,
+                    parseIpv4(cidr.substringBefore('/')) ?: Long.MAX_VALUE,
+                    cidr.substringAfter('/').toIntOrNull() ?: 0,
+                )
+            }
+            .sortedWith(compareBy({ it.second }, { it.third }))
+            .map { it.first }
     }
 
     /**

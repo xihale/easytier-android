@@ -16,7 +16,6 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /** 应用级依赖容器。 */
@@ -74,9 +73,8 @@ class EasyTierApp : Application() {
 
         registerForegroundVisibilityCallbacks()
 
-        // 异步预热设置快照与静默自动更新检查，不阻塞冷启动主线程
+        // 异步执行静默自动更新检查，不阻塞冷启动主线程
         applicationScope.launch(Dispatchers.IO) {
-            runCatching { container.settingsRepository.settings.first() }
             runCatching { container.updateChecker.maybeAutoCheck() }
         }
         // 后台线程执行桌面图标深浅色兜底同步，避免主线程同步 PackageManager IPC

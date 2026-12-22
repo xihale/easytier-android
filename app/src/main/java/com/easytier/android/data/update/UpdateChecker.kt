@@ -9,7 +9,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
@@ -51,11 +53,17 @@ class UpdateChecker(
 
         val result = checkNow()
         val now = System.currentTimeMillis()
-        settingsRepository.setLastUpdateCheckAt(now)
         when (result) {
-            is UpdateCheckResult.Newer -> settingsRepository.setPendingUpdate(result.info)
-            is UpdateCheckResult.UpToDate -> settingsRepository.clearPendingUpdate()
-            UpdateCheckResult.Error, UpdateCheckResult.Checking, UpdateCheckResult.Idle -> Unit
+            is UpdateCheckResult.Newer -> settingsRepository.recordUpdateCheck(
+                checkedAt = now,
+                pendingUpdate = result.info,
+            )
+            is UpdateCheckResult.UpToDate -> settingsRepository.recordUpdateCheck(
+                checkedAt = now,
+                clearPending = true,
+            )
+            UpdateCheckResult.Error, UpdateCheckResult.Checking, UpdateCheckResult.Idle ->
+                settingsRepository.recordUpdateCheck(checkedAt = now)
         }
     }
 
@@ -106,11 +114,30 @@ class UpdateChecker(
             conn.setRequestProperty("Accept", "application/vnd.github+json")
             conn.setRequestProperty("User-Agent", "easytier-android")
             // 非 2xx 时 errorStream 里的内容不是 release JSON，读 inputStream 只会再抛
-            if (conn.responseCode !in 200..299) throw IOException("HTTP ${conn.responseCode}")
-            conn.inputStream.use { it.readBytes().decodeToString() }
+            if (conn.responseCode !in 200..299) {
+                runCatching { conn.errorStream?.close() }
+                throw IOException("HTTP ${conn.responseCode}")
+            }
+            conn.inputStream.use { readUtf8Limited(it, MAX_RESPONSE_BYTES) }
         } finally {
             conn?.disconnect()
         }
+    }
+
+    private fun readUtf8Limited(input: InputStream, maxBytes: Int): String {
+        val buffer = ByteArray(8 * 1024)
+        val out = ByteArrayOutputStream()
+        var total = 0
+        while (true) {
+            val read = input.read(buffer)
+            if (read < 0) break
+            total += read
+            if (total > maxBytes) {
+                throw IOException("Response exceeds $maxBytes bytes")
+            }
+            out.write(buffer, 0, read)
+        }
+        return out.toString(Charsets.UTF_8.name())
     }
 
     /** 自动检查频率选项键值。 */
@@ -123,6 +150,7 @@ class UpdateChecker(
 
     private companion object {
         const val REPO = "xihale/easytier-android"
+        const val MAX_RESPONSE_BYTES = 256 * 1024
         val json = Json { ignoreUnknownKeys = true; isLenient = true }
     }
 }
