@@ -58,10 +58,9 @@ import com.easytier.android.core.toml.TomlGenerator
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.NetworkingMethod
 import com.easytier.android.data.model.PortForwardEntry
-import com.easytier.android.ui.components.AppCard
-import com.easytier.android.ui.components.CardDivider
 import com.easytier.android.ui.components.CollapsibleCardSection
 import com.easytier.android.ui.components.EmptyState
+import com.easytier.android.ui.components.GroupedSection
 import com.easytier.android.ui.components.IntField
 import com.easytier.android.ui.components.LongField
 import com.easytier.android.ui.components.PillBadge
@@ -87,7 +86,7 @@ internal fun BasicTab(config: NetworkConfig, update: ((NetworkConfig) -> Network
         stringResource(R.string.editor_section_basic),
         modifier = Modifier.padding(horizontal = 4.dp),
     )
-    AppCard {
+    GroupedSection {
         Column(Modifier.padding(vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             NetworkNameField(config, update)
             NetworkSecretField(config, update)
@@ -98,9 +97,9 @@ internal fun BasicTab(config: NetworkConfig, update: ((NetworkConfig) -> Network
         stringResource(R.string.editor_section_address),
         modifier = Modifier.padding(horizontal = 4.dp),
     )
-    AppCard {
+    GroupedSection {
         Column(Modifier.padding(vertical = 4.dp)) {
-            DhcpControl(config, update, showDividerWhenExpanded = true)
+            DhcpControl(config, update, showDividerWhenExpanded = false)
         }
     }
 
@@ -108,7 +107,7 @@ internal fun BasicTab(config: NetworkConfig, update: ((NetworkConfig) -> Network
         stringResource(R.string.editor_section_networking),
         modifier = Modifier.padding(horizontal = 4.dp),
     )
-    AppCard {
+    GroupedSection {
         Column(Modifier.padding(vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             NetworkingMethodControl(config, update)
             AnimatedContent(
@@ -137,7 +136,7 @@ internal fun BasicTab(config: NetworkConfig, update: ((NetworkConfig) -> Network
         stringResource(R.string.editor_section_runtime),
         modifier = Modifier.padding(horizontal = 4.dp),
     )
-    AppCard {
+    GroupedSection {
         Column(Modifier.padding(vertical = 4.dp)) {
             ExitNodeSwitch(config, update)
         }
@@ -156,7 +155,7 @@ internal fun AdvancedTab(config: NetworkConfig, update: ((NetworkConfig) -> Netw
         stringResource(R.string.editor_section_details),
         modifier = Modifier.padding(horizontal = 4.dp),
     )
-    AppCard {
+    GroupedSection {
         Column(Modifier.padding(vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             HostnameField(config, update)
             DevNameField(config, update)
@@ -166,7 +165,7 @@ internal fun AdvancedTab(config: NetworkConfig, update: ((NetworkConfig) -> Netw
     }
 
     Spacer(Modifier.height(12.dp))
-    AppCard {
+    GroupedSection {
         Column(Modifier.padding(vertical = 4.dp)) {
             MagicDnsControl(config, update)
         }
@@ -176,16 +175,12 @@ internal fun AdvancedTab(config: NetworkConfig, update: ((NetworkConfig) -> Netw
         stringResource(R.string.editor_section_common_flags),
         modifier = Modifier.padding(horizontal = 4.dp),
     )
-    AppCard {
+    GroupedSection {
         Column(Modifier.padding(vertical = 4.dp)) {
             LatencyFirstSwitch(config, update)
-            CardDivider()
             PrivateModeSwitch(config, update)
-            CardDivider()
             DisableIpv6Switch(config, update)
-            CardDivider()
             MultiThreadSwitch(config, update)
-            CardDivider()
             NoTunSwitch(config, update)
         }
     }
@@ -198,23 +193,14 @@ internal fun AdvancedTab(config: NetworkConfig, update: ((NetworkConfig) -> Netw
         modifiedCount = countModifiedP2pFlags(config),
     ) {
         DisableP2pSwitch(config, update)
-        CardDivider()
         P2pOnlySwitch(config, update)
-        CardDivider()
         LazyP2pSwitch(config, update)
-        CardDivider()
         NeedP2pSwitch(config, update)
-        CardDivider()
         DisableUdpHolePunchingSwitch(config, update)
-        CardDivider()
         DisableTcpHolePunchingSwitch(config, update)
-        CardDivider()
         DisableSymHolePunchingSwitch(config, update)
-        CardDivider()
         DisableUpnpSwitch(config, update)
-        CardDivider()
         DisableRelayDataSwitch(config, update)
-        CardDivider()
         RelayAllPeerRpcSwitch(config, update)
     }
 
@@ -226,15 +212,10 @@ internal fun AdvancedTab(config: NetworkConfig, update: ((NetworkConfig) -> Netw
         modifiedCount = countModifiedTransportFlags(config),
     ) {
         KcpProxySwitch(config, update)
-        CardDivider()
         DisableKcpInputSwitch(config, update)
-        CardDivider()
         QuicProxySwitch(config, update)
-        CardDivider()
         DisableQuicInputSwitch(config, update)
-        CardDivider()
         SmoltcpSwitch(config, update)
-        CardDivider()
         UdpBroadcastRelaySwitch(config, update)
     }
 
@@ -246,9 +227,7 @@ internal fun AdvancedTab(config: NetworkConfig, update: ((NetworkConfig) -> Netw
         modifiedCount = countModifiedSecurityFlags(config),
     ) {
         DisableEncryptionSwitch(config, update)
-        CardDivider()
         BindDeviceSwitch(config, update)
-        CardDivider()
         ProxyForwardBySystemSwitch(config, update)
     }
 
@@ -256,16 +235,12 @@ internal fun AdvancedTab(config: NetworkConfig, update: ((NetworkConfig) -> Netw
         stringResource(R.string.editor_section_routes),
         modifier = Modifier.padding(horizontal = 4.dp),
     )
-    AppCard {
-        Column(Modifier.padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    GroupedSection {
+        Column(Modifier.padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             ProxyCidrsField(config, update)
-            CardDivider()
             ManualRoutesControl(config, update)
-            CardDivider()
             RelayWhitelistControl(config, update)
-            CardDivider()
             ExitNodesField(config, update)
-            CardDivider()
             RecvBpsLimitField(config, update)
         }
     }
@@ -354,14 +329,9 @@ internal fun EditorSearchResults(
             if (category == EditorCategory.PortForward) {
                 PortForwardsControl(config, update)
             } else {
-                AppCard {
-                    Column(Modifier.padding(vertical = 8.dp)) {
-                        metas.forEachIndexed { idx, meta ->
-                            if (idx > 0) {
-                                Spacer(Modifier.height(6.dp))
-                                CardDivider()
-                                Spacer(Modifier.height(6.dp))
-                            }
+                GroupedSection {
+                    Column(Modifier.padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        metas.forEach { meta ->
                             RenderSearchSettingItem(meta.id, config, update)
                         }
                     }
@@ -503,9 +473,9 @@ private fun DhcpControl(
     ) {
         Column {
             if (showDividerWhenExpanded) {
-                CardDivider()
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(8.dp))
             }
+            Spacer(Modifier.height(4.dp))
             VirtualIpv4Fields(config, update)
             Spacer(Modifier.height(12.dp))
         }
@@ -524,7 +494,10 @@ private fun VirtualIpv4Fields(config: NetworkConfig, update: ((NetworkConfig) ->
             onValueChange = { v -> update { it.copy(virtualIpv4 = v) } },
             label = { Text(stringResource(R.string.editor_virtual_ipv4)) },
             placeholder = { Text("10.126.126.1") },
-            textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace),
+            textStyle = MaterialTheme.typography.bodyLarge.copy(
+                fontFamily = FontFamily.Monospace,
+                fontFeatureSettings = "tnum",
+            ),
             singleLine = true,
             modifier = Modifier.weight(2f),
         )
@@ -562,7 +535,10 @@ private fun PublicServerField(config: NetworkConfig, update: ((NetworkConfig) ->
             onValueChange = { v -> update { it.copy(publicServerUrl = v) } },
             label = { Text(stringResource(R.string.editor_public_server_url)) },
             placeholder = { Text(OFFICIAL_PUBLIC_SERVER) },
-            textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace),
+            textStyle = MaterialTheme.typography.bodyLarge.copy(
+                fontFamily = FontFamily.Monospace,
+                fontFeatureSettings = "tnum",
+            ),
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
@@ -665,8 +641,7 @@ private fun MagicDnsControl(config: NetworkConfig, update: ((NetworkConfig) -> N
         exit = shrinkVertically(tween(180, easing = FastOutSlowInEasing)) + fadeOut(tween(120)),
     ) {
         Column {
-            CardDivider()
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(8.dp))
             DnsZoneField(config, update)
             Spacer(Modifier.height(12.dp))
         }
@@ -977,7 +952,7 @@ private fun RecvBpsLimitField(config: NetworkConfig, update: ((NetworkConfig) ->
 private fun PortForwardsControl(config: NetworkConfig, update: ((NetworkConfig) -> NetworkConfig) -> Unit) {
     Column(Modifier.animateContentSize(animationSpec = tween(durationMillis = 200))) {
         if (config.portForwards.isEmpty()) {
-            AppCard {
+            GroupedSection {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1042,7 +1017,7 @@ private fun PortForwardEditor(
     val bindPortLabel = stringResource(R.string.editor_pf_bind_port)
     val dstPortLabel = stringResource(R.string.editor_pf_dst_port)
     val dstPreview = "${pf.dstIp.ifBlank { "?" }}:${pf.dstPort}"
-    AppCard {
+    GroupedSection {
         Column(Modifier.padding(16.dp)) {
             Row(
                 Modifier.fillMaxWidth(),
@@ -1056,9 +1031,11 @@ private fun PortForwardEditor(
                 )
                 Text(
                     "${pf.bindIp}:${pf.bindPort} → $dstPreview",
-                    style = MaterialTheme.typography.titleSmall,
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontFamily = FontFamily.Monospace,
+                        fontFeatureSettings = "tnum",
+                    ),
                     fontWeight = FontWeight.Medium,
-                    fontFamily = FontFamily.Monospace,
                     modifier = Modifier.weight(1f),
                 )
                 IconButton(onClick = onDelete, modifier = Modifier.size(40.dp)) {
@@ -1071,7 +1048,10 @@ private fun PortForwardEditor(
                     value = pf.bindIp,
                     onValueChange = { v -> onChange(pf.copy(bindIp = v)) },
                     label = { Text(stringResource(R.string.editor_pf_bind_ip)) },
-                    textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace),
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(
+                        fontFamily = FontFamily.Monospace,
+                        fontFeatureSettings = "tnum",
+                    ),
                     singleLine = true,
                     modifier = Modifier.weight(2f),
                 )
@@ -1090,7 +1070,10 @@ private fun PortForwardEditor(
                     value = pf.dstIp,
                     onValueChange = { v -> onChange(pf.copy(dstIp = v)) },
                     label = { Text(stringResource(R.string.editor_pf_dst_ip)) },
-                    textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace),
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(
+                        fontFamily = FontFamily.Monospace,
+                        fontFeatureSettings = "tnum",
+                    ),
                     singleLine = true,
                     modifier = Modifier.weight(2f),
                 )

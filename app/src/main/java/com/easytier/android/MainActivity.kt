@@ -28,22 +28,29 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
+import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import com.easytier.android.data.store.NetworksRepository
 import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.ui.nav.TopDestination
 import com.easytier.android.ui.screens.editor.NetworkEditorScreen
@@ -53,6 +60,8 @@ import com.easytier.android.ui.screens.settings.DnsSettingsScreen
 import com.easytier.android.ui.screens.settings.SleepSettingsScreen
 import com.easytier.android.ui.screens.settings.SettingsScreen
 import com.easytier.android.ui.screens.status.StatusScreen
+import com.easytier.android.ui.screens.toml.TomlIoMode
+import com.easytier.android.ui.screens.toml.TomlIoScreen
 import com.easytier.android.ui.theme.EasyTierTheme
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.flow.first
@@ -148,6 +157,7 @@ private fun EasyTierAppNavHost(container: AppContainer) {
     val navController: NavHostController = rememberNavController()
     val backStack by navController.currentBackStackEntryAsState()
     val currentRoute = backStack?.destination?.route
+    val scope = rememberCoroutineScope()
 
     Scaffold(
         bottomBar = {
@@ -159,7 +169,17 @@ private fun EasyTierAppNavHost(container: AppContainer) {
                 exit = fadeOut(tween(160, easing = FastOutSlowInEasing)) +
                     slideOutVertically(tween(160, easing = FastOutSlowInEasing)) { it / 2 },
             ) {
-                NavigationBar {
+                NavigationBar(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    tonalElevation = 0.dp,
+                ) {
+                    val itemColors = NavigationBarItemDefaults.colors(
+                        selectedIconColor = MaterialTheme.colorScheme.primary,
+                        selectedTextColor = MaterialTheme.colorScheme.primary,
+                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
+                    )
                     TopDestination.entries.forEach { dest ->
                         val route = dest.name.lowercase()
                         NavigationBarItem(
@@ -167,6 +187,7 @@ private fun EasyTierAppNavHost(container: AppContainer) {
                             onClick = {
                                 navController.navigateTopLevel(route)
                             },
+                            colors = itemColors,
                             icon = {
                                 Icon(
                                     when (dest) {
@@ -244,6 +265,7 @@ private fun EasyTierAppNavHost(container: AppContainer) {
                     onOpenDns = { navController.navigate("settings/dns") },
                     onOpenClashHelp = { navController.navigate("settings/clash") },
                     onOpenSleep = { navController.navigate("settings/sleep") },
+                    onOpenTomlIo = { navController.navigate("toml_io?mode=import") },
                 )
             }
             composable("settings/dns") {
@@ -255,6 +277,37 @@ private fun EasyTierAppNavHost(container: AppContainer) {
             composable("settings/sleep") {
                 SleepSettingsScreen(onBack = { navController.popBackStack() })
             }
+            composable(
+                route = "toml_io?mode={mode}&networkId={networkId}",
+                arguments = listOf(
+                    navArgument("mode") {
+                        type = NavType.StringType
+                        defaultValue = "import"
+                    },
+                    navArgument("networkId") {
+                        type = NavType.StringType
+                        nullable = true
+                        defaultValue = null
+                    },
+                ),
+            ) { entry ->
+                val modeArg = entry.arguments?.getString("mode")
+                val networkIdArg = entry.arguments?.getString("networkId")
+                val networks by container.networksRepository.networks
+                    .collectAsStateWithLifecycle(initialValue = emptyList())
+                TomlIoScreen(
+                    networks = networks,
+                    initialMode = if (modeArg == "export") TomlIoMode.Export else TomlIoMode.Import,
+                    initialNetworkId = networkIdArg,
+                    onBack = { navController.popBackStack() },
+                    onImported = { cfg ->
+                        scope.launch {
+                            container.networksRepository.save(NetworksRepository.newNetwork(cfg))
+                            navController.popBackStack()
+                        }
+                    },
+                )
+            }
             composable("editor/{networkId}") { entry ->
                 // "new" 是新建哨兵值，转成 null；否则 get("new") 查不到导致空渲染（黑屏）
                 val id = entry.arguments?.getString("networkId")?.takeIf { it != "new" }
@@ -263,6 +316,9 @@ private fun EasyTierAppNavHost(container: AppContainer) {
                     networkId = id,
                     onSaved = { _ -> navController.popBackStack() },
                     onBack = { navController.popBackStack() },
+                    onOpenExportToml = { exportId ->
+                        navController.navigate("toml_io?mode=export&networkId=$exportId")
+                    },
                 )
             }
         }

@@ -25,15 +25,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -43,6 +39,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRowDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -55,8 +52,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
@@ -191,6 +190,7 @@ fun NetworkEditorScreen(
     networkId: String?,
     onBack: () -> Unit,
     onSaved: (String) -> Unit = { _ -> onBack() },
+    onOpenExportToml: ((String) -> Unit)? = null,
 ) {
     val vm: EditorViewModel = viewModel { EditorViewModel(container) }
     val network by vm.network.collectAsStateWithLifecycle()
@@ -219,8 +219,6 @@ fun NetworkEditorScreen(
     val pfScroll = rememberScrollState()
     var searchActive by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
-    var showOverflowMenu by remember { mutableStateOf(false) }
-    var showImportDialog by remember { mutableStateOf(false) }
     var showExportDialog by remember { mutableStateOf(false) }
     var showDiscardDialog by remember { mutableStateOf(false) }
 
@@ -328,32 +326,34 @@ fun NetworkEditorScreen(
                         }
                         if (network != null && !notFound) {
                             IconButton(onClick = { searchActive = true }) {
-                                Icon(Icons.Filled.Search, stringResource(R.string.common_search))
-                            }
-                        }
-                        Box {
-                            IconButton(onClick = { showOverflowMenu = true }) {
-                                Icon(Icons.Filled.MoreVert, stringResource(R.string.common_more))
-                            }
-                            DropdownMenu(
-                                expanded = showOverflowMenu,
-                                onDismissRequest = { showOverflowMenu = false },
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.editor_import_toml)) },
-                                    leadingIcon = { Icon(AppIcons.Upload, null) },
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        showImportDialog = true
-                                    },
+                                Icon(
+                                    Icons.Filled.Search,
+                                    stringResource(R.string.common_search),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.editor_export_toml)) },
-                                    leadingIcon = { Icon(AppIcons.Download, null) },
-                                    onClick = {
-                                        showOverflowMenu = false
+                            }
+                            IconButton(
+                                onClick = {
+                                    val currentId = network?.id
+                                    if (onOpenExportToml != null && currentId != null) {
+                                        onOpenExportToml(currentId)
+                                    } else {
                                         showExportDialog = true
-                                    },
+                                    }
+                                },
+                            ) {
+                                Icon(
+                                    AppIcons.Download,
+                                    stringResource(R.string.editor_export_toml),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                            TextButton(onClick = ::saveOnly) {
+                                Text(
+                                    text = stringResource(R.string.editor_save),
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.SemiBold,
                                 )
                             }
                         }
@@ -373,7 +373,18 @@ fun NetworkEditorScreen(
 
             if (!showSearchResults) {
                 val pfCount = saved?.config?.portForwards?.size ?: 0
-                PrimaryTabRow(selectedTabIndex = pagerState.currentPage) {
+                PrimaryTabRow(
+                    selectedTabIndex = pagerState.currentPage,
+                    containerColor = Color.Transparent,
+                    contentColor = MaterialTheme.colorScheme.primary,
+                    divider = {},
+                    indicator = {
+                        TabRowDefaults.PrimaryIndicator(
+                            modifier = Modifier.tabIndicatorOffset(pagerState.currentPage, matchContentSize = true),
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    },
+                ) {
                     listOf(
                         stringResource(R.string.editor_tab_basic),
                         stringResource(R.string.editor_tab_advanced),
@@ -388,6 +399,8 @@ fun NetworkEditorScreen(
                             onClick = {
                                 scope.launch { pagerState.animateScrollToPage(i) }
                             },
+                            selectedContentColor = MaterialTheme.colorScheme.primary,
+                            unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                             text = {
                                 Text(
                                     text = title,
@@ -478,39 +491,37 @@ fun NetworkEditorScreen(
                         }
                     }
 
-                    Surface(color = MaterialTheme.colorScheme.surface) {
-                        Column {
-                            HorizontalDivider(
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
-                            )
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                        tonalElevation = 0.dp,
+                    ) {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            OutlinedButton(
+                                onClick = ::saveOnly,
+                                modifier = Modifier.weight(1f),
                             ) {
-                                OutlinedButton(
-                                    onClick = ::saveOnly,
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    Icon(AppIcons.Save, null, Modifier.size(18.dp))
-                                    Text(stringResource(R.string.editor_save), Modifier.padding(start = 6.dp))
-                                }
-                                Button(
-                                    onClick = saveAndEnableWithPermission,
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    Icon(Icons.Filled.PlayArrow, null, Modifier.size(18.dp))
-                                    Text(
-                                        text = if (saved.enabled && serviceRunning) {
-                                            stringResource(R.string.editor_save_and_apply)
-                                        } else {
-                                            stringResource(R.string.editor_save_and_enable)
-                                        },
-                                        Modifier.padding(start = 6.dp),
-                                    )
-                                }
+                                Icon(AppIcons.Save, null, Modifier.size(18.dp))
+                                Text(stringResource(R.string.editor_save), Modifier.padding(start = 6.dp))
+                            }
+                            Button(
+                                onClick = saveAndEnableWithPermission,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Filled.PlayArrow, null, Modifier.size(18.dp))
+                                Text(
+                                    text = if (saved.enabled && serviceRunning) {
+                                        stringResource(R.string.editor_save_and_apply)
+                                    } else {
+                                        stringResource(R.string.editor_save_and_enable)
+                                    },
+                                    Modifier.padding(start = 6.dp),
+                                )
                             }
                         }
                     }
@@ -530,19 +541,6 @@ fun NetworkEditorScreen(
                 onBack()
             },
             onDismiss = { showDiscardDialog = false },
-        )
-    }
-    if (showImportDialog) {
-        TomlImportDialog(
-            initialText = "",
-            onDismiss = { showImportDialog = false },
-            onImported = { cfg ->
-                vm.update { cfg }
-                showImportDialog = false
-                scope.launch {
-                    snackbar.showSnackbar(context.getString(R.string.editor_imported_snack, cfg.networkName))
-                }
-            },
         )
     }
     if (showExportDialog) {

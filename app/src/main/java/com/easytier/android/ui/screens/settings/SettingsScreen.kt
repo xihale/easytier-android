@@ -82,11 +82,10 @@ import com.easytier.android.data.update.ApkDownloadState
 import com.easytier.android.data.update.ApkUpdater
 import com.easytier.android.data.update.ReleaseInfo
 import com.easytier.android.data.update.UpdateCheckResult
-import com.easytier.android.ui.components.AppCard
 import com.easytier.android.ui.components.AppSnackbarHost
-import com.easytier.android.ui.components.CardDivider
 import com.easytier.android.ui.components.ChoiceRow
 import com.easytier.android.ui.components.EmptyState
+import com.easytier.android.ui.components.GroupedSection
 import com.easytier.android.ui.components.InlineSearchBar
 import com.easytier.android.ui.components.OssLicensesDialog
 import com.easytier.android.ui.components.PillBadge
@@ -233,6 +232,7 @@ private enum class AppSettingId {
     Socks5Port,
     DnsUpstream,
     ClashHelp,
+    TomlIo,
     AutoStart,
     Sleep,
     Theme,
@@ -279,6 +279,12 @@ private val APP_SETTINGS_META = listOf(
         AppSettingSection.Connection,
         R.string.settings_clash_help,
         listOf("clash", "mihomo", "覆写", "override", "分流", "回环"),
+    ),
+    AppSettingMeta(
+        AppSettingId.TomlIo,
+        AppSettingSection.Connection,
+        R.string.editor_import_toml,
+        listOf("toml", "import", "export", "config", "导入", "导出", "配置", "备份"),
     ),
     AppSettingMeta(
         AppSettingId.AutoStart,
@@ -329,6 +335,7 @@ fun SettingsScreen(
     onOpenDns: () -> Unit = {},
     onOpenClashHelp: () -> Unit = {},
     onOpenSleep: () -> Unit = {},
+    onOpenTomlIo: () -> Unit = {},
 ) {
     val vm: SettingsViewModel = viewModel()
     val settings by vm.settings.collectAsStateWithLifecycle()
@@ -465,6 +472,7 @@ fun SettingsScreen(
                     AppSettingId.Socks5Port -> s.socks5Port.toString()
                     AppSettingId.DnsUpstream -> "$dnsSummary ${s.dnsServers.joinToString(" ")}"
                     AppSettingId.ClashHelp -> clashSubtitle
+                    AppSettingId.TomlIo -> "配置导入与导出 toml"
                     AppSettingId.AutoStart -> bootSubtitle
                     AppSettingId.Sleep -> sleepEntrySubtitle
                     AppSettingId.Theme -> themeLabel
@@ -503,17 +511,22 @@ fun SettingsScreen(
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .padding(start = 20.dp, end = 8.dp, top = 12.dp, bottom = 4.dp),
+                            .padding(start = 20.dp, end = 8.dp, top = 16.dp, bottom = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
                             text = stringResource(R.string.settings_title),
-                            style = MaterialTheme.typography.headlineSmall,
-                            fontWeight = FontWeight.SemiBold,
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.weight(1f),
                         )
                         IconButton(onClick = { searchActive = true }) {
-                            Icon(Icons.Filled.Search, stringResource(R.string.common_search))
+                            Icon(
+                                Icons.Filled.Search,
+                                stringResource(R.string.common_search),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
                     }
                 }
@@ -550,8 +563,10 @@ fun SettingsScreen(
                     trailing = {
                         Text(
                             s.socks5Port.toString(),
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontFamily = FontFamily.Monospace,
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontFamily = FontFamily.Monospace,
+                                fontFeatureSettings = "tnum",
+                            ),
                             fontWeight = FontWeight.Medium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -569,6 +584,13 @@ fun SettingsScreen(
                     subtitle = clashSubtitle,
                     icon = AppIcons.Description,
                     onClick = onOpenClashHelp,
+                    trailing = { Chevron() },
+                )
+                AppSettingId.TomlIo -> SettingRow(
+                    title = "配置导入与导出",
+                    subtitle = "导入或导出 TOML 配置文件",
+                    icon = AppIcons.Upload,
+                    onClick = onOpenTomlIo,
                     trailing = { Chevron() },
                 )
                 AppSettingId.AutoStart -> SwitchRow(
@@ -669,12 +691,9 @@ fun SettingsScreen(
                             title = stringResource(section.titleRes),
                             modifier = Modifier.padding(horizontal = 4.dp),
                         )
-                        AppCard {
-                            Column {
-                                items.forEachIndexed { index, meta ->
-                                    if (index > 0) CardDivider()
-                                    RenderSettingRow(meta.id)
-                                }
+                        GroupedSection {
+                            items.forEach { meta ->
+                                RenderSettingRow(meta.id)
                             }
                         }
                     }
@@ -683,102 +702,80 @@ fun SettingsScreen(
                         title = stringResource(R.string.settings_section_connection),
                         modifier = Modifier.padding(horizontal = 4.dp),
                     )
-                    AppCard {
-                        Column {
-                            RenderSettingRow(AppSettingId.VpnMode)
-                            CardDivider()
-                            RenderSettingRow(AppSettingId.Socks5Toggle)
-                            AnimatedVisibility(
-                                visible = s.enableSocks5,
-                                enter = expandVertically(tween(220, easing = FastOutSlowInEasing)) + fadeIn(tween(180)),
-                                exit = shrinkVertically(tween(180, easing = FastOutSlowInEasing)) + fadeOut(tween(120)),
-                            ) {
-                                Column {
-                                    CardDivider()
-                                    RenderSettingRow(AppSettingId.Socks5Port)
-                                }
-                            }
-                            CardDivider()
-                            RenderSettingRow(AppSettingId.DnsUpstream)
-                            CardDivider()
-                            RenderSettingRow(AppSettingId.ClashHelp)
+                    GroupedSection {
+                        RenderSettingRow(AppSettingId.VpnMode)
+                        RenderSettingRow(AppSettingId.Socks5Toggle)
+                        AnimatedVisibility(
+                            visible = s.enableSocks5,
+                            enter = expandVertically(tween(220, easing = FastOutSlowInEasing)) + fadeIn(tween(180)),
+                            exit = shrinkVertically(tween(180, easing = FastOutSlowInEasing)) + fadeOut(tween(120)),
+                        ) {
+                            RenderSettingRow(AppSettingId.Socks5Port)
                         }
+                        RenderSettingRow(AppSettingId.DnsUpstream)
+                        RenderSettingRow(AppSettingId.ClashHelp)
+                        RenderSettingRow(AppSettingId.TomlIo)
                     }
 
                     SectionHeader(
                         title = stringResource(R.string.settings_section_general),
                         modifier = Modifier.padding(horizontal = 4.dp),
                     )
-                    AppCard {
-                        Column {
-                            RenderSettingRow(AppSettingId.AutoStart)
-                            CardDivider()
-                            RenderSettingRow(AppSettingId.Sleep)
-                            CardDivider()
-                            RenderSettingRow(AppSettingId.Theme)
-                        }
+                    GroupedSection {
+                        RenderSettingRow(AppSettingId.AutoStart)
+                        RenderSettingRow(AppSettingId.Sleep)
+                        RenderSettingRow(AppSettingId.Theme)
                     }
 
                     SectionHeader(
                         title = stringResource(R.string.settings_section_about),
                         modifier = Modifier.padding(horizontal = 4.dp),
                     )
-                    AppCard {
-                        Column {
-                            AboutHeader(s.themeMode)
-                            CardDivider()
-                            Column {
-                                AnimatedVisibility(
-                                    visible = s.pendingUpdateVersion.isNotEmpty(),
-                                    enter = expandVertically(tween(220, easing = FastOutSlowInEasing)) + fadeIn(tween(180)),
-                                    exit = shrinkVertically(tween(180, easing = FastOutSlowInEasing)) + fadeOut(tween(120)),
-                                ) {
-                                    Column {
-                                        val pendingBadgeText = when (val ds = downloadState) {
-                                            is ApkDownloadState.Downloading if ds.version == s.pendingUpdateVersion -> {
-                                                val pct = ds.progress?.let { (it * 100).toInt() }
-                                                if (pct != null) {
-                                                    stringResource(R.string.update_badge_downloading, pct)
-                                                } else {
-                                                    Format.bytes(ds.downloadedBytes)
-                                                }
-                                            }
-                                            is ApkDownloadState.Ready if ds.version == s.pendingUpdateVersion ->
-                                                stringResource(R.string.update_badge_ready)
-                                            else -> stringResource(R.string.settings_new_badge)
-                                        }
-                                        SettingRow(
-                                            title = stringResource(R.string.update_new_version_title, s.pendingUpdateVersion),
-                                            icon = AppIcons.Download,
-                                            onClick = {
-                                                updateDialogInfo = ReleaseInfo(
-                                                    version = s.pendingUpdateVersion,
-                                                    url = s.pendingUpdateUrl,
-                                                    notes = s.pendingUpdateNotes.ifBlank { null },
-                                                    apkUrl = s.pendingUpdateApkUrl.ifBlank { null },
-                                                    apkSize = s.pendingUpdateApkSize,
-                                                )
-                                            },
-                                            trailing = {
-                                                PillBadge(
-                                                    text = pendingBadgeText,
-                                                    containerColor = MaterialTheme.colorScheme.errorContainer,
-                                                    labelColor = MaterialTheme.colorScheme.onErrorContainer,
-                                                )
-                                            },
-                                        )
-                                        CardDivider()
+                    GroupedSection {
+                        AboutHeader(s.themeMode)
+                        AnimatedVisibility(
+                            visible = s.pendingUpdateVersion.isNotEmpty(),
+                            enter = expandVertically(tween(220, easing = FastOutSlowInEasing)) + fadeIn(tween(180)),
+                            exit = shrinkVertically(tween(180, easing = FastOutSlowInEasing)) + fadeOut(tween(120)),
+                        ) {
+                            val pendingBadgeText = when (val ds = downloadState) {
+                                is ApkDownloadState.Downloading if ds.version == s.pendingUpdateVersion -> {
+                                    val pct = ds.progress?.let { (it * 100).toInt() }
+                                    if (pct != null) {
+                                        stringResource(R.string.update_badge_downloading, pct)
+                                    } else {
+                                        Format.bytes(ds.downloadedBytes)
                                     }
                                 }
-                                RenderSettingRow(AppSettingId.CheckUpdate)
-                                CardDivider()
-                                RenderSettingRow(AppSettingId.AutoCheckInterval)
-                                CardDivider()
-                                RenderSettingRow(AppSettingId.ProjectHome)
-                                CardDivider()
-                                RenderSettingRow(AppSettingId.Licenses)
+                                is ApkDownloadState.Ready if ds.version == s.pendingUpdateVersion ->
+                                    stringResource(R.string.update_badge_ready)
+                                else -> stringResource(R.string.settings_new_badge)
                             }
+                            SettingRow(
+                                title = stringResource(R.string.update_new_version_title, s.pendingUpdateVersion),
+                                icon = AppIcons.Download,
+                                onClick = {
+                                    updateDialogInfo = ReleaseInfo(
+                                        version = s.pendingUpdateVersion,
+                                        url = s.pendingUpdateUrl,
+                                        notes = s.pendingUpdateNotes.ifBlank { null },
+                                        apkUrl = s.pendingUpdateApkUrl.ifBlank { null },
+                                        apkSize = s.pendingUpdateApkSize,
+                                    )
+                                },
+                                trailing = {
+                                    PillBadge(
+                                        text = pendingBadgeText,
+                                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                                        labelColor = MaterialTheme.colorScheme.onErrorContainer,
+                                    )
+                                },
+                            )
                         }
+                        RenderSettingRow(AppSettingId.CheckUpdate)
+                        RenderSettingRow(AppSettingId.AutoCheckInterval)
+                        RenderSettingRow(AppSettingId.ProjectHome)
+                        RenderSettingRow(AppSettingId.Licenses)
                     }
                 }
                 Spacer(Modifier.height(32.dp))
@@ -801,6 +798,9 @@ fun SettingsScreen(
     if (showBatteryDialog) {
         AlertDialog(
             onDismissRequest = { showBatteryDialog = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+            tonalElevation = 0.dp,
+            shape = MaterialTheme.shapes.large,
             title = { Text(stringResource(R.string.settings_battery_title)) },
             text = { Text(stringResource(R.string.settings_battery_body)) },
             confirmButton = {
@@ -922,6 +922,9 @@ private fun InAppUpdateDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+        tonalElevation = 0.dp,
+        shape = MaterialTheme.shapes.large,
         title = { Text(stringResource(R.string.update_new_version_title, info.version)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1111,6 +1114,9 @@ private fun ChoiceDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+        tonalElevation = 0.dp,
+        shape = MaterialTheme.shapes.large,
         title = { Text(title) },
         text = {
             Column {
