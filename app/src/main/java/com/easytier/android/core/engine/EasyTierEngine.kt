@@ -12,6 +12,7 @@ import com.easytier.android.data.model.RuntimeJson
 import com.easytier.android.data.model.SavedNetwork
 import com.easytier.jni.EasyTierJNI
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -42,6 +43,24 @@ data class EngineEvent(
     val message: String,
 )
 
+/** 原生 JNI 桥接接口（供 JVM 单元测试注入计数桩，生产默认直连 [EasyTierJNI]）。 */
+internal interface NativeEngineBridge {
+    fun runNetworkInstance(config: String): Int
+    fun retainNetworkInstance(instanceNames: Array<String>?): Int
+    fun stopAllInstances(): Int = retainNetworkInstance(null)
+    fun collectNetworkInfos(maxLength: Int): String?
+    fun getLastError(): String?
+}
+
+internal object JniNativeEngineBridge : NativeEngineBridge {
+    override fun runNetworkInstance(config: String): Int = EasyTierJNI.runNetworkInstance(config)
+    override fun retainNetworkInstance(instanceNames: Array<String>?): Int =
+        EasyTierJNI.retainNetworkInstance(instanceNames)
+    override fun stopAllInstances(): Int = EasyTierJNI.stopAllInstances()
+    override fun collectNetworkInfos(maxLength: Int): String? = EasyTierJNI.collectNetworkInfos(maxLength)
+    override fun getLastError(): String? = EasyTierJNI.getLastError()
+}
+
 /**
  * EasyTier 引擎：管理网络实例生命周期，自适应低功耗轮询运行状态。
  *
@@ -51,14 +70,31 @@ data class EngineEvent(
  * - 后台/息屏待机期：自动退避至 30s → 60s 低频巡检，且仅在拓扑/IP/运行态变化时发射状态，
  *   避免流量计数器跳动在后台持续唤醒下游收集器与 CPU。
  */
-class EasyTierEngine(private val appContext: Context? = null) {
+class EasyTierEngine internal constructor(
+    private val appContext: Context? = null,
+    private val nativeBridge: NativeEngineBridge = JniNativeEngineBridge,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val onPollWake: () -> Unit = {},
+    private val clockMs: () -> Long = { runCatching { SystemClock.elapsedRealtime() }.getOrDefault(0L) },
+) {
+    constructor(appContext: Context? = null) : this(
+        appContext = appContext,
+        nativeBridge = JniNativeEngineBridge,
+    )
 
     /** 展示给用户的兜底错误文案（网络卡副标题/状态页提示），随应用语言本地化。 */
     private val notRunningMessage: String
         get() = appContext?.getString(R.string.engine_not_running) ?: "Instance not running"
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
     private val mutex = Mutex()
+
+    /**
+     * 核心实例集合是否与 [runningInstances] 已同步（无启动失败/异常退出的孤儿实例残留）。
+     * 批量停止后立即接续 [startBatch] 时可跳过冗余的 `retainNetworkInstance` JNI 调用。
+     */
+    @Volatile
+    private var coreSynced: Boolean = false
 
     private val _states = MutableStateFlow<Map<String, InstanceState>>(emptyMap())
     val states: StateFlow<Map<String, InstanceState>> = _states.asStateFlow()
@@ -102,7 +138,7 @@ class EasyTierEngine(private val appContext: Context? = null) {
             idleBackoffSteps = 0
             markTrafficActiveNow()
             if (runningInstances.isNotEmpty()) {
-                pollWakeSignal.trySend(Unit)
+                wakePoll()
             }
         }
     }
@@ -112,7 +148,12 @@ class EasyTierEngine(private val appContext: Context? = null) {
         if (runningInstances.isEmpty()) return
         idleBackoffSteps = 0
         markFastBootstrap(NETWORK_HANDOFF_WINDOW_MS)
+        wakePoll()
+    }
+
+    private fun wakePoll() {
         pollWakeSignal.trySend(Unit)
+        onPollWake()
     }
 
     /** 重置空闲流量计时基准（服务启动/唤醒/回到前台时调用）。 */
@@ -120,66 +161,132 @@ class EasyTierEngine(private val appContext: Context? = null) {
         _lastActiveTrafficAtMs.value = nowElapsedMs
     }
 
-    private fun currentElapsedMs(): Long =
-        runCatching { SystemClock.elapsedRealtime() }.getOrDefault(0L)
+    private fun currentElapsedMs(): Long = clockMs()
 
-    /** 启动网络实例。 */
-    suspend fun start(network: SavedNetwork, toml: String): Result<Unit> = mutex.withLock {
-        withContext(Dispatchers.IO) {
-            val name = network.config.networkName
-            runCatching {
-                _states.value = _states.value + (name to InstanceState.Starting)
-                emitEvent("启动实例 $name")
+    /** 启动单个网络实例。 */
+    suspend fun start(network: SavedNetwork, toml: String): Result<Unit> =
+        startBatch(listOf(network to toml)).getValue(network.config.networkName)
+
+    /**
+     * 批量启动网络实例：单次持锁，必要时仅在循环前同步一次核心实例集，
+     * 串行调用 `runNetworkInstance` 并合并状态发射、轮询启动与单次唤醒信号。
+     */
+    suspend fun startBatch(
+        entries: List<Pair<SavedNetwork, String>>,
+    ): Map<String, Result<Unit>> {
+        if (entries.isEmpty()) return emptyMap()
+        return mutex.withLock {
+            withContext(ioDispatcher) {
+                val results = LinkedHashMap<String, Result<Unit>>(entries.size)
+                val startingUpdates = LinkedHashMap<String, InstanceState>(entries.size)
+                for ((network, _) in entries) {
+                    val name = network.config.networkName
+                    startingUpdates[name] = InstanceState.Starting
+                    emitEvent("启动实例 $name")
+                }
+                _states.value = _states.value + startingUpdates
 
                 // 清理核心中遗留的孤儿实例：此前启动失败的实例仍注册在核心里，
                 // 不清理的话重试会报 "instance already exists"。只保留我们仍在管理的实例。
-                runCatching { syncCoreInstances(runningInstances) }
-
-                val rc = EasyTierJNI.runNetworkInstance(toml)
-                if (rc != 0) {
-                    val err = EasyTierJNI.getLastError() ?: "unknown error (rc=$rc)"
-                    throw IllegalStateException(err)
+                if (!coreSynced) {
+                    runCatching { syncCoreInstances(runningInstances) }
+                        .onSuccess { coreSynced = true }
                 }
-                runningInstances.add(name)
-                _states.value = _states.value + (name to InstanceState.Running(NetworkInstanceRunningInfo()))
-                emitEvent("实例 $name 已启动")
-                idleBackoffSteps = 0
-                lastTotalTrafficBytes = -1L
-                lastTrafficSampleAtMs = 0L
-                markTrafficActiveNow()
-                markFastBootstrap(FAST_BOOTSTRAP_WINDOW_MS)
-                startPolling()
-                pollWakeSignal.trySend(Unit)
-                Unit
-            }.onFailure { err ->
-                val msg = err.message ?: "start failed"
-                _states.value = _states.value + (name to InstanceState.Error(msg))
-                emitEvent("实例 $name 启动失败: $msg")
+
+                var startedAny = false
+                val finalUpdates = LinkedHashMap<String, InstanceState>(entries.size)
+                for ((network, toml) in entries) {
+                    val name = network.config.networkName
+                    val result = runCatching {
+                        val rc = nativeBridge.runNetworkInstance(toml)
+                        if (rc != 0) {
+                            val err = nativeBridge.getLastError() ?: "unknown error (rc=$rc)"
+                            throw IllegalStateException(err)
+                        }
+                        runningInstances.add(name)
+                        startedAny = true
+                        Unit
+                    }.onSuccess {
+                        finalUpdates[name] = InstanceState.Running(NetworkInstanceRunningInfo())
+                        emitEvent("实例 $name 已启动")
+                    }.onFailure { err ->
+                        coreSynced = false
+                        val msg = err.message ?: "start failed"
+                        finalUpdates[name] = InstanceState.Error(msg)
+                        emitEvent("实例 $name 启动失败: $msg")
+                    }
+                    results[name] = result
+                }
+                _states.value = _states.value + finalUpdates
+
+                if (startedAny) {
+                    idleBackoffSteps = 0
+                    lastTotalTrafficBytes = -1L
+                    lastTrafficSampleAtMs = 0L
+                    markTrafficActiveNow()
+                    markFastBootstrap(FAST_BOOTSTRAP_WINDOW_MS)
+                    startPolling()
+                    wakePoll()
+                }
+                results
             }
         }
     }
 
     /** 停止指定实例（保留其他运行中实例）。 */
     suspend fun stop(networkName: String) = mutex.withLock {
-        withContext(Dispatchers.IO) {
+        withContext(ioDispatcher) {
             val keep = runningInstances.toMutableSet().apply { remove(networkName) }
             runCatching { syncCoreInstances(keep) }.onSuccess {
+                coreSynced = true
                 runningInstances.remove(networkName)
                 _states.value = _states.value + (networkName to InstanceState.Stopped)
                 emitEvent("实例 $networkName 已停止")
                 if (runningInstances.isEmpty()) stopPolling()
             }.onFailure {
+                coreSynced = false
                 emitEvent("停止 $networkName 失败: ${it.message}")
+            }
+        }
+    }
+
+    /** 批量停止指定实例集（单次 `retainNetworkInstance` JNI 调用）。 */
+    suspend fun stopMany(networkNames: Collection<String>) {
+        if (networkNames.isEmpty()) return
+        val targets = networkNames.toSet()
+        mutex.withLock {
+            withContext(ioDispatcher) {
+                val keep = runningInstances.toMutableSet().apply { removeAll(targets) }
+                runCatching { syncCoreInstances(keep) }.onSuccess {
+                    coreSynced = true
+                    runningInstances.removeAll(targets)
+                    val updated = _states.value.toMutableMap()
+                    for (name in targets) {
+                        updated[name] = InstanceState.Stopped
+                    }
+                    _states.value = updated
+                    for (name in targets) {
+                        emitEvent("实例 $name 已停止")
+                    }
+                    if (runningInstances.isEmpty()) stopPolling()
+                }.onFailure {
+                    coreSynced = false
+                    emitEvent("批量停止 ${targets.joinToString(", ")} 失败: ${it.message}")
+                }
             }
         }
     }
 
     /** 将指定实例标记为失败并从核心停止（用于连接超时/无网络等控制器侧判定）。 */
     suspend fun failInstance(networkName: String, message: String) = mutex.withLock {
-        withContext(Dispatchers.IO) {
+        withContext(ioDispatcher) {
             val keep = runningInstances.toMutableSet().apply { remove(networkName) }
             runCatching { syncCoreInstances(keep) }
-                .onFailure { Log.w(TAG, "停止失败实例 $networkName 异常: ${it.message}") }
+                .onSuccess { coreSynced = true }
+                .onFailure {
+                    coreSynced = false
+                    runCatching { Log.w(TAG, "停止失败实例 $networkName 异常: ${it.message}") }
+                }
             runningInstances.remove(networkName)
             _states.value = _states.value + (networkName to InstanceState.Error(message))
             emitEvent("实例 $networkName 连接失败: $message")
@@ -189,20 +296,24 @@ class EasyTierEngine(private val appContext: Context? = null) {
 
     private fun syncCoreInstances(keep: Set<String>) {
         if (keep.isEmpty()) {
-            EasyTierJNI.stopAllInstances()
+            nativeBridge.stopAllInstances()
         } else {
-            EasyTierJNI.retainNetworkInstance(keep.toTypedArray())
+            nativeBridge.retainNetworkInstance(keep.toTypedArray())
         }
     }
 
-    /** 停止全部。 */
-    suspend fun stopAll() = mutex.withLock {
-        withContext(Dispatchers.IO) {
-            runCatching { EasyTierJNI.stopAllInstances() }.onSuccess {
+    /** 停止全部；可选在 [mutex] 内通过 [shouldProceed] 校验生命周期纪元，避免过期清理误杀新启动实例。 */
+    suspend fun stopAll(shouldProceed: () -> Boolean = { true }) = mutex.withLock {
+        withContext(ioDispatcher) {
+            if (!shouldProceed()) return@withContext
+            runCatching { nativeBridge.stopAllInstances() }.onSuccess {
+                coreSynced = true
                 runningInstances.clear()
                 _states.value = _states.value.mapValues { InstanceState.Stopped as InstanceState }
                 emitEvent("全部实例已停止")
                 stopPolling()
+            }.onFailure {
+                coreSynced = false
             }
         }
     }
@@ -214,7 +325,7 @@ class EasyTierEngine(private val appContext: Context? = null) {
     }
 
     private fun markFastBootstrap(durationMs: Long) {
-        val target = runCatching { SystemClock.elapsedRealtime() }.getOrDefault(0L) + durationMs
+        val target = currentElapsedMs() + durationMs
         if (target > fastBootstrapUntilMs) {
             fastBootstrapUntilMs = target
         }
@@ -244,7 +355,7 @@ class EasyTierEngine(private val appContext: Context? = null) {
     }
 
     private fun currentPollIntervalMs(): Long {
-        val nowElapsed = runCatching { SystemClock.elapsedRealtime() }.getOrDefault(0L)
+        val nowElapsed = currentElapsedMs()
         val inFastWindow = nowElapsed in 1 until fastBootstrapUntilMs
         val currentMap = _states.value
         val allSettled = runningInstances.all { name ->
@@ -264,11 +375,11 @@ class EasyTierEngine(private val appContext: Context? = null) {
 
     private fun pollOnce() {
         if (runningInstances.isEmpty()) return
-        val raw = EasyTierJNI.collectNetworkInfos(MAX_INSTANCES) ?: return
+        val raw = nativeBridge.collectNetworkInfos(MAX_INSTANCES) ?: return
         val parsed = runCatching {
             RuntimeJson.json.decodeFromString<NetworkInstanceRunningInfoMap>(raw)
         }.onFailure {
-            Log.w(TAG, "运行信息解析失败: ${it.message}")
+            runCatching { Log.w(TAG, "运行信息解析失败: ${it.message}") }
         }.getOrNull() ?: return
 
         val oldStates = _states.value
@@ -291,6 +402,7 @@ class EasyTierEngine(private val appContext: Context? = null) {
                 }
                 InstanceState.Running(info)
             } else {
+                coreSynced = false
                 runningInstances.remove(name)
                 InstanceState.Error(info.errorMsg ?: notRunningMessage)
             }

@@ -30,11 +30,20 @@ import kotlinx.coroutines.launch
  *    现改为仅在存在物理 Wi-Fi 且处于「启动 / 切网 / 回到前台」脉冲窗口（45s）内持锁，
  *    完成局域网 UDP 发现与 UPnP 映射后自动释放，恢复芯片级深度休眠。
  */
+internal interface ConnectivityMonitorPort {
+    val hasPhysicalNetwork: StateFlow<Boolean>
+    fun querySnapshot(): NetworkConnectivityMonitor.ConnectivitySnapshot
+    fun start()
+    fun stop()
+    fun triggerDiscoveryBurst()
+    fun cancelDiscoveryBurst()
+}
+
 internal class NetworkConnectivityMonitor(
     context: Context,
     private val scope: CoroutineScope,
     private val onPhysicalNetworkChanged: () -> Unit,
-) {
+) : ConnectivityMonitorPort {
     private val appContext = context.applicationContext
     private val connectivityManager =
         appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
@@ -56,7 +65,7 @@ internal class NetworkConnectivityMonitor(
 
     private val activeNetworks = ConcurrentHashMap<Network, PhysicalNetState>()
     private val _hasPhysicalNetwork = MutableStateFlow(querySystemConnectivity().hasPhysicalNetwork)
-    val hasPhysicalNetwork: StateFlow<Boolean> = _hasPhysicalNetwork.asStateFlow()
+    override val hasPhysicalNetwork: StateFlow<Boolean> = _hasPhysicalNetwork.asStateFlow()
 
     @Volatile
     private var monitoring = false
@@ -131,7 +140,7 @@ internal class NetworkConnectivityMonitor(
     }
 
     /** 查询当前物理网络与互联网连通性快照（即使未开启监听也可调用）。 */
-    fun querySnapshot(): ConnectivitySnapshot {
+    override fun querySnapshot(): ConnectivitySnapshot {
         if (monitoring) {
             val values = activeNetworks.values
             return ConnectivitySnapshot(
@@ -143,7 +152,7 @@ internal class NetworkConnectivityMonitor(
     }
 
     /** 开启物理网络监听并触发首轮局域网发现窗口（幂等）。 */
-    fun start() {
+    override fun start() {
         synchronized(lockGuard) {
             if (monitoring) {
                 triggerDiscoveryBurst()
@@ -165,7 +174,7 @@ internal class NetworkConnectivityMonitor(
     }
 
     /** 停止物理网络监听并立即释放全部锁与定时协程。 */
-    fun stop() {
+    override fun stop() {
         synchronized(lockGuard) {
             if (!monitoring) return
             monitoring = false
@@ -184,7 +193,7 @@ internal class NetworkConnectivityMonitor(
      * 按需申请一段短暂的 Wi-Fi 组播窗口（用于局域网对等节点 UDP 广播发现与 UPnP SSDP）。
      * 窗口到期后自动释放，避免常驻破坏 Wi-Fi 省电休眠。
      */
-    fun triggerDiscoveryBurst() {
+    override fun triggerDiscoveryBurst() {
         if (!monitoring) return
         if (!isScreenInteractive()) {
             Log.d(TAG, "屏幕已关闭，跳过 Wi-Fi 组播发现脉冲窗口")
@@ -203,7 +212,7 @@ internal class NetworkConnectivityMonitor(
     }
 
     /** 息屏时立即结束尚未到期的 Wi-Fi 组播发现脉冲，尽快恢复 802.11 硬件省电过滤。 */
-    fun cancelDiscoveryBurst() {
+    override fun cancelDiscoveryBurst() {
         synchronized(lockGuard) {
             multicastBurstJob?.cancel()
             multicastBurstJob = null
