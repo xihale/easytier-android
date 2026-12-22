@@ -30,18 +30,100 @@ import kotlinx.coroutines.launch
  *    现改为仅在存在物理 Wi-Fi 且处于「启动 / 切网 / 回到前台」脉冲窗口（45s）内持锁，
  *    完成局域网 UDP 发现与 UPnP 映射后自动释放，恢复芯片级深度休眠。
  */
-internal class NetworkConnectivityMonitor(
-    context: Context,
+internal class NetworkConnectivityMonitor internal constructor(
     private val scope: CoroutineScope,
     private val onPhysicalNetworkChanged: () -> Unit,
+    private val bridge: SystemBridge,
 ) {
-    private val appContext = context.applicationContext
-    private val connectivityManager =
-        appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-    private val wifiManager =
-        appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-    private val powerManager =
-        appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+    constructor(
+        context: Context,
+        scope: CoroutineScope,
+        onPhysicalNetworkChanged: () -> Unit,
+    ) : this(
+        scope = scope,
+        onPhysicalNetworkChanged = onPhysicalNetworkChanged,
+        bridge = AndroidSystemBridge(context.applicationContext),
+    )
+
+    internal interface MulticastLockHandle {
+        val isHeld: Boolean
+        fun acquire()
+        fun release()
+    }
+
+    internal interface SystemBridge {
+        fun querySystemConnectivity(): ConnectivitySnapshot
+        fun registerNetworkCallback(callback: ConnectivityManager.NetworkCallback)
+        fun unregisterNetworkCallback(callback: ConnectivityManager.NetworkCallback)
+        fun isScreenInteractive(): Boolean
+        fun createMulticastLock(): MulticastLockHandle?
+    }
+
+    private class AndroidSystemBridge(appContext: Context) : SystemBridge {
+        private val connectivityManager =
+            appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        private val wifiManager =
+            appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        private val powerManager =
+            appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+
+        override fun querySystemConnectivity(): ConnectivitySnapshot {
+            val cm = connectivityManager ?: return ConnectivitySnapshot(
+                hasPhysicalNetwork = true,
+                hasValidatedInternet = true,
+            )
+            return runCatching {
+                val active = cm.activeNetwork ?: return ConnectivitySnapshot(
+                    hasPhysicalNetwork = false,
+                    hasValidatedInternet = false,
+                )
+                val caps = cm.getNetworkCapabilities(active) ?: return ConnectivitySnapshot(
+                    hasPhysicalNetwork = false,
+                    hasValidatedInternet = false,
+                )
+                val hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                val hasValidated = hasInternet &&
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                ConnectivitySnapshot(
+                    hasPhysicalNetwork = hasInternet,
+                    hasValidatedInternet = hasValidated,
+                )
+            }.getOrElse {
+                ConnectivitySnapshot(hasPhysicalNetwork = true, hasValidatedInternet = true)
+            }
+        }
+
+        override fun registerNetworkCallback(callback: ConnectivityManager.NetworkCallback) {
+            val cm = connectivityManager ?: return
+            val request = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                .build()
+            runCatching { cm.registerNetworkCallback(request, callback) }
+                .onFailure { Log.w(TAG, "注册物理网络监听失败: ${it.message}") }
+        }
+
+        override fun unregisterNetworkCallback(callback: ConnectivityManager.NetworkCallback) {
+            runCatching { connectivityManager?.unregisterNetworkCallback(callback) }
+        }
+
+        override fun isScreenInteractive(): Boolean =
+            runCatching { powerManager?.isInteractive ?: true }.getOrDefault(true)
+
+        override fun createMulticastLock(): MulticastLockHandle? {
+            val wifi = wifiManager ?: return null
+            return runCatching {
+                val lock = wifi.createMulticastLock("easytier_discovery").apply {
+                    setReferenceCounted(false)
+                }
+                object : MulticastLockHandle {
+                    override val isHeld: Boolean get() = lock.isHeld
+                    override fun acquire() = lock.acquire()
+                    override fun release() = lock.release()
+                }
+            }.onFailure { Log.w(TAG, "创建 multicast lock 失败: ${it.message}") }.getOrNull()
+        }
+    }
 
     internal data class ConnectivitySnapshot(
         val hasPhysicalNetwork: Boolean,
@@ -54,17 +136,31 @@ internal class NetworkConnectivityMonitor(
         val linkHash: Int = 0,
     )
 
-    private val activeNetworks = ConcurrentHashMap<Network, PhysicalNetState>()
-    private val _hasPhysicalNetwork = MutableStateFlow(querySystemConnectivity().hasPhysicalNetwork)
+    private val activeNetworks = ConcurrentHashMap<Any, PhysicalNetState>()
+    private val _hasPhysicalNetwork = MutableStateFlow(true)
     val hasPhysicalNetwork: StateFlow<Boolean> = _hasPhysicalNetwork.asStateFlow()
 
     @Volatile
     private var monitoring = false
 
+    internal val isMonitoring: Boolean
+        get() = monitoring
+
     private var debounceJob: Job? = null
     private var multicastBurstJob: Job? = null
-    private var multicastLock: WifiManager.MulticastLock? = null
-    private val lockGuard = Any()
+    private var multicastLock: MulticastLockHandle? = null
+    internal val lockGuard = Any()
+
+    init {
+        scope.launch {
+            if (!monitoring) {
+                val hasPhysical = querySystemConnectivity().hasPhysicalNetwork
+                if (!monitoring) {
+                    _hasPhysicalNetwork.value = hasPhysical
+                }
+            }
+        }
+    }
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
@@ -130,9 +226,14 @@ internal class NetworkConnectivityMonitor(
         }
     }
 
+    internal fun putActiveNetworkForTest(key: Any, isWifi: Boolean, isValidated: Boolean = true) {
+        activeNetworks[key] = PhysicalNetState(isWifi = isWifi, isValidated = isValidated)
+        syncPhysicalNetworkFlag()
+    }
+
     /** 查询当前物理网络与互联网连通性快照（即使未开启监听也可调用）。 */
     fun querySnapshot(): ConnectivitySnapshot {
-        if (monitoring) {
+        if (monitoring && activeNetworks.isNotEmpty()) {
             val values = activeNetworks.values
             return ConnectivitySnapshot(
                 hasPhysicalNetwork = values.isNotEmpty(),
@@ -144,21 +245,20 @@ internal class NetworkConnectivityMonitor(
 
     /** 开启物理网络监听并触发首轮局域网发现窗口（幂等）。 */
     fun start() {
-        synchronized(lockGuard) {
+        val shouldRegister = synchronized(lockGuard) {
             if (monitoring) {
-                triggerDiscoveryBurst()
-                return
+                false
+            } else {
+                monitoring = true
+                activeNetworks.clear()
+                true
             }
-            monitoring = true
-            activeNetworks.clear()
-            val cm = connectivityManager
-            if (cm != null) {
-                val request = NetworkRequest.Builder()
-                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                    .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-                    .build()
-                runCatching { cm.registerNetworkCallback(request, networkCallback) }
-                    .onFailure { Log.w(TAG, "注册物理网络监听失败: ${it.message}") }
+        }
+        if (shouldRegister) {
+            bridge.registerNetworkCallback(networkCallback)
+            if (!monitoring) {
+                bridge.unregisterNetworkCallback(networkCallback)
+                return
             }
         }
         triggerDiscoveryBurst()
@@ -166,16 +266,24 @@ internal class NetworkConnectivityMonitor(
 
     /** 停止物理网络监听并立即释放全部锁与定时协程。 */
     fun stop() {
-        synchronized(lockGuard) {
-            if (!monitoring) return
-            monitoring = false
-            debounceJob?.cancel()
-            debounceJob = null
-            multicastBurstJob?.cancel()
-            multicastBurstJob = null
-            activeNetworks.clear()
-            runCatching { connectivityManager?.unregisterNetworkCallback(networkCallback) }
-            _hasPhysicalNetwork.value = querySystemConnectivity().hasPhysicalNetwork
+        val wasMonitoring = synchronized(lockGuard) {
+            if (!monitoring) {
+                false
+            } else {
+                monitoring = false
+                debounceJob?.cancel()
+                debounceJob = null
+                multicastBurstJob?.cancel()
+                multicastBurstJob = null
+                activeNetworks.clear()
+                true
+            }
+        }
+        if (!wasMonitoring) return
+        bridge.unregisterNetworkCallback(networkCallback)
+        val hasPhysical = querySystemConnectivity().hasPhysicalNetwork
+        if (!monitoring) {
+            _hasPhysicalNetwork.value = hasPhysical
         }
         releaseMulticastLock()
     }
@@ -190,16 +298,16 @@ internal class NetworkConnectivityMonitor(
             Log.d(TAG, "屏幕已关闭，跳过 Wi-Fi 组播发现脉冲窗口")
             return
         }
-        synchronized(lockGuard) {
-            if (!monitoring) return
-            if (!hasActiveWifi()) return
-            acquireMulticastLockLocked()
+        val lock = synchronized(lockGuard) {
+            if (!monitoring || !hasActiveWifi()) return
             multicastBurstJob?.cancel()
             multicastBurstJob = scope.launch {
                 delay(DISCOVERY_BURST_MS)
                 releaseMulticastLock()
             }
-        }
+            getOrCreateMulticastLockLocked()
+        } ?: return
+        acquireMulticastLock(lock)
     }
 
     /** 息屏时立即结束尚未到期的 Wi-Fi 组播发现脉冲，尽快恢复 802.11 硬件省电过滤。 */
@@ -232,58 +340,37 @@ internal class NetworkConnectivityMonitor(
         _hasPhysicalNetwork.value = activeNetworks.isNotEmpty()
     }
 
-    private fun querySystemConnectivity(): ConnectivitySnapshot {
-        val cm = connectivityManager ?: return ConnectivitySnapshot(
-            hasPhysicalNetwork = true,
-            hasValidatedInternet = true,
-        )
-        return runCatching {
-            val active = cm.activeNetwork ?: return ConnectivitySnapshot(
-                hasPhysicalNetwork = false,
-                hasValidatedInternet = false,
-            )
-            val caps = cm.getNetworkCapabilities(active) ?: return ConnectivitySnapshot(
-                hasPhysicalNetwork = false,
-                hasValidatedInternet = false,
-            )
-            val hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            val hasValidated = hasInternet &&
-                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-            ConnectivitySnapshot(
-                hasPhysicalNetwork = hasInternet,
-                hasValidatedInternet = hasValidated,
-            )
-        }.getOrElse {
-            ConnectivitySnapshot(hasPhysicalNetwork = true, hasValidatedInternet = true)
-        }
-    }
+    private fun querySystemConnectivity(): ConnectivitySnapshot =
+        bridge.querySystemConnectivity()
 
     private fun hasActiveWifi(): Boolean = activeNetworks.values.any { it.isWifi }
 
-    private fun isScreenInteractive(): Boolean =
-        runCatching { powerManager?.isInteractive ?: true }.getOrDefault(true)
+    private fun isScreenInteractive(): Boolean = bridge.isScreenInteractive()
 
-    private fun acquireMulticastLockLocked() {
-        if (multicastLock?.isHeld == true) return
-        val wifi = wifiManager ?: return
+    private fun getOrCreateMulticastLockLocked(): MulticastLockHandle? {
+        multicastLock?.let { return it }
+        return bridge.createMulticastLock()?.also { multicastLock = it }
+    }
+
+    private fun acquireMulticastLock(lock: MulticastLockHandle) {
+        if (!monitoring) return
         runCatching {
-            val lock = (multicastLock ?: wifi.createMulticastLock("easytier_discovery").apply {
-                setReferenceCounted(false)
-                multicastLock = this
-            })
-            lock.acquire()
-            Log.d(TAG, "已开启 Wi-Fi 组播发现脉冲窗口 (${DISCOVERY_BURST_MS / 1000}s)")
+            if (!lock.isHeld) {
+                lock.acquire()
+                Log.d(TAG, "已开启 Wi-Fi 组播发现脉冲窗口 (${DISCOVERY_BURST_MS / 1000}s)")
+            }
         }.onFailure { Log.w(TAG, "获取 multicast lock 失败: ${it.message}") }
+        if (!monitoring) {
+            releaseMulticastLock()
+        }
     }
 
     private fun releaseMulticastLock() {
-        synchronized(lockGuard) {
-            val lock = multicastLock ?: return
-            runCatching {
-                if (lock.isHeld) {
-                    lock.release()
-                    Log.d(TAG, "Wi-Fi 组播发现窗口结束，已释放锁进入省电模式")
-                }
+        val lock = synchronized(lockGuard) { multicastLock } ?: return
+        runCatching {
+            if (lock.isHeld) {
+                lock.release()
+                Log.d(TAG, "Wi-Fi 组播发现窗口结束，已释放锁进入省电模式")
             }
         }
     }

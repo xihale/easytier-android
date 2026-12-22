@@ -19,9 +19,12 @@ import com.easytier.android.data.model.NetworkingMethod
 import com.easytier.android.data.model.Route
 import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.data.model.isLocalAddress
+import com.easytier.android.data.store.AppSettings
 import com.easytier.android.data.store.NetworksRepository
 import com.easytier.android.data.store.SettingsRepository
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -30,6 +33,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -41,6 +45,20 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
+internal interface VpnServiceActions {
+    fun startVpn(context: Context, spec: TunSpec)
+    fun stopTun(context: Context)
+    fun startForeground(context: Context, text: String)
+    fun stopForeground(context: Context)
+}
+
+private object DefaultVpnServiceActions : VpnServiceActions {
+    override fun startVpn(context: Context, spec: TunSpec) = EasyTierVpnService.start(context, spec)
+    override fun stopTun(context: Context) = EasyTierVpnService.stopTun(context)
+    override fun startForeground(context: Context, text: String) = EasyTierForegroundService.start(context, text)
+    override fun stopForeground(context: Context) = EasyTierForegroundService.stop(context)
+}
+
 /**
  * 网络 / 服务编排器。
  *
@@ -51,16 +69,41 @@ import kotlinx.coroutines.sync.withLock
  * - 勾选/取消勾选时同步引擎：服务运行中勾选则启动该实例，取消则停止该实例。
  */
 @OptIn(FlowPreview::class)
-class VpnController(
+class VpnController internal constructor(
     private val context: Context,
     private val engine: EasyTierEngine,
-    private val settingsRepository: SettingsRepository,
-    private val networksRepository: NetworksRepository,
+    private val settingsFlow: Flow<AppSettings>,
+    private val networksFlow: Flow<List<SavedNetwork>>,
+    private val setServiceDesiredRunning: suspend (Boolean) -> Unit,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val connectivityBridge: NetworkConnectivityMonitor.SystemBridge? = null,
+    private val sleepMonitorFactory: ((Context, (ScreenSleepSnapshot) -> Unit) -> ScreenSleepController) =
+        { ctx, onChanged -> ScreenSleepMonitor(ctx, onChanged) },
+    private val serviceActions: VpnServiceActions = DefaultVpnServiceActions,
+    private val startEngineInstance: suspend (SavedNetwork, String) -> Result<Unit> = { net, toml ->
+        engine.start(net, toml)
+    },
+    private val stopEngineInstance: suspend (String) -> Unit = { name -> engine.stop(name) },
+    private val stopAllEngineInstances: suspend () -> Unit = { engine.stopAll() },
+    private val stringProvider: (Int) -> String = { resId -> context.getString(resId) },
 ) {
+    constructor(
+        context: Context,
+        engine: EasyTierEngine,
+        settingsRepository: SettingsRepository,
+        networksRepository: NetworksRepository,
+    ) : this(
+        context = context,
+        engine = engine,
+        settingsFlow = settingsRepository.settings,
+        networksFlow = networksRepository.networks,
+        setServiceDesiredRunning = { desired -> settingsRepository.setServiceDesiredRunning(desired) },
+    )
+
     private val exceptionHandler = CoroutineExceptionHandler { _, throwable ->
         Log.e(TAG, "VpnController 后台协程异常", throwable)
     }
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + exceptionHandler)
+    private val scope = CoroutineScope(SupervisorJob() + ioDispatcher + exceptionHandler)
 
     private val _serviceRunning = MutableStateFlow(false)
 
@@ -131,7 +174,7 @@ class VpnController(
     private var sleepOptions = ScreenSleepOptions()
 
     /** 亮屏、充电、无线调试与时间状态监听（用于按设置自动暂停/恢复核心以降低待机耗电）。 */
-    private val screenSleepMonitor = ScreenSleepMonitor(context) { state ->
+    private val screenSleepMonitor: ScreenSleepController = sleepMonitorFactory(context) { state ->
         if (!state.screenInteractive) {
             connectivityMonitor.cancelDiscoveryBurst()
         }
@@ -147,16 +190,27 @@ class VpnController(
     /** 串行化启动与 TUN 建立：避免并发读到彼此注册前的旧快照。 */
     private val startMutex = Mutex()
 
+    /** 单调递增的生命周期代数令牌：防止快速开关时旧停止协程撕毁新启动或已取消启动继续注册监听。 */
+    private val lifecycleGeneration = AtomicLong(0L)
+
     /** 设置页「启动 VPN」开关缓存：关闭时不建立/保持 TUN，仅跑引擎。 */
     @Volatile
     private var vpnEnabled = true
 
     /** 物理网络切换感知与低功耗 Wi-Fi 组播脉冲调度。 */
-    private val connectivityMonitor = NetworkConnectivityMonitor(
-        context = context,
-        scope = scope,
-        onPhysicalNetworkChanged = { engine.onPhysicalNetworkChanged() },
-    )
+    internal val connectivityMonitor = if (connectivityBridge != null) {
+        NetworkConnectivityMonitor(
+            scope = scope,
+            onPhysicalNetworkChanged = { engine.onPhysicalNetworkChanged() },
+            bridge = connectivityBridge,
+        )
+    } else {
+        NetworkConnectivityMonitor(
+            context = context,
+            scope = scope,
+            onPhysicalNetworkChanged = { engine.onPhysicalNetworkChanged() },
+        )
+    }
 
     /** 当前物理底层网络是否可用（用于 UI 离线状态提示，避免假阳性显示正常）。 */
     val isNetworkAvailable: StateFlow<Boolean> = connectivityMonitor.hasPhysicalNetwork
@@ -180,7 +234,11 @@ class VpnController(
             sleepJob = null
             scope.launch { exitSleep() }
         } else {
-            connectivityMonitor.triggerDiscoveryBurst()
+            scope.launch {
+                if (_serviceRunning.value && !_sleeping.value) {
+                    connectivityMonitor.triggerDiscoveryBurst()
+                }
+            }
         }
     }
 
@@ -190,7 +248,7 @@ class VpnController(
             var prevSleepOptions: ScreenSleepOptions? = null
             var prevGlobalNetOptions: GlobalNetOptions? = null
             var globalNetReloadJob: Job? = null
-            settingsRepository.settings.collect { settings ->
+            settingsFlow.collect { settings ->
                 // VPN 开关变化实时生效：关闭即拆 TUN；开启且服务运行中则补建
                 val enabled = settings.enableVpn
                 if (enabled != prevVpnEnabled) {
@@ -200,21 +258,21 @@ class VpnController(
                         if (_sleeping.value) return@withLock
                         if (!enabled) {
                             establishedTunSpecs.clear()
-                            EasyTierVpnService.stopTun(context)
+                            serviceActions.stopTun(context)
                             if (_serviceRunning.value) {
-                                EasyTierForegroundService.start(context, noTunText(runningConfigs.keys))
+                                serviceActions.startForeground(context, noTunText(runningConfigs.keys))
                             }
                         } else if (_serviceRunning.value) {
                             engine.states.value.forEach { (name, state) ->
                                 (state as? InstanceState.Running)?.info?.let { reconcileTunLocked(name, it) }
                             }
                             if (establishedTunSpecs.isEmpty() && runningConfigs.isNotEmpty()) {
-                                EasyTierForegroundService.start(
+                                serviceActions.startForeground(
                                     context,
-                                    context.getString(R.string.vpn_state_starting),
+                                    stringProvider(R.string.vpn_state_starting),
                                 )
                             } else if (establishedTunSpecs.isNotEmpty()) {
-                                EasyTierForegroundService.stop(context)
+                                serviceActions.stopForeground(context)
                             }
                         }
                     }
@@ -286,7 +344,7 @@ class VpnController(
                             !connectivityMonitor.hasPhysicalNetwork.value &&
                             requiresPhysicalNetworkConfigs(runningConfigs.values)
                         ) {
-                            emitServiceError(context.getString(R.string.error_network_lost))
+                            emitServiceError(stringProvider(R.string.error_network_lost))
                         }
                     }
                 } else if (online) {
@@ -339,7 +397,7 @@ class VpnController(
                             }
                         }
                         if (runningConfigs.isEmpty() && !autoRecoverMode) {
-                            stopServiceResourcesLocked(clearDesiredRunning = true)
+                            teardownServiceResourcesLocked(clearDesiredRunning = true)
                             return@withLock
                         }
                     }
@@ -454,8 +512,8 @@ class VpnController(
         if (establishedTunSpecs[name] == planned) return
         establishedTunSpecs[name] = planned
         runCatching {
-            EasyTierVpnService.start(context, planned)
-            EasyTierForegroundService.stop(context)
+            serviceActions.startVpn(context, planned)
+            serviceActions.stopForeground(context)
         }.onFailure { err ->
             establishedTunSpecs.remove(name)
             Log.e(TAG, "VPN 服务启动失败", err)
@@ -490,7 +548,7 @@ class VpnController(
 
     /** 实际启动逻辑，调用方需持有 [startMutex]。 */
     private suspend fun startNetworkLocked(network: SavedNetwork) {
-        val settings = settingsRepository.settings.first()
+        val settings = settingsFlow.first()
         // 应用层设置覆盖网络配置里的同名项（编辑器已不再暴露 SOCKS5）；
         // DNS 上游与 SOCKS5 同为全局设置，注入全部网络
         val config = network.config.copy(
@@ -513,11 +571,11 @@ class VpnController(
             runningConfigs[name] != finalConfig
         val alreadyRunning = engine.states.value[name] is InstanceState.Running
         if (alreadyRunning && configChanged) {
-            engine.stop(name)
+            stopEngineInstance(name)
         }
         runningNetworks[name] = network
         if (!alreadyRunning || configChanged) {
-            engine.start(effective, TomlGenerator.generate(finalConfig))
+            startEngineInstance(effective, TomlGenerator.generate(finalConfig))
                 .onFailure { err ->
                     runningNetworks.remove(name)
                     Log.e(TAG, "实例启动失败: ${err.message}")
@@ -525,7 +583,7 @@ class VpnController(
                         context.getString(
                             R.string.error_instance_start_failed,
                             name,
-                            err.message ?: context.getString(R.string.vpn_alert_unknown),
+                            err.message ?: stringProvider(R.string.vpn_alert_unknown),
                         ),
                     )
                     return
@@ -535,7 +593,7 @@ class VpnController(
             scheduleConnectWatchdog(name, finalConfig)
             connectivityMonitor.triggerDiscoveryBurst()
             if (!vpnEnabled && _serviceRunning.value) {
-                EasyTierForegroundService.start(context, noTunText(runningConfigs.keys))
+                serviceActions.startForeground(context, noTunText(runningConfigs.keys))
             }
         }
     }
@@ -569,7 +627,7 @@ class VpnController(
                     engine.failInstance(name, message)
                     emitServiceError(message)
                     if (runningConfigs.isEmpty()) {
-                        stopServiceResourcesLocked(clearDesiredRunning = true)
+                        teardownServiceResourcesLocked(clearDesiredRunning = true)
                     }
                 } else {
                     val network = runningNetworks[name] ?: return@withLock
@@ -595,9 +653,9 @@ class VpnController(
     private suspend fun stopNetworkLocked(network: SavedNetwork) {
         val name = network.config.networkName
         clearInstanceLocked(name)
-        engine.stop(name)
+        stopEngineInstance(name)
         if (!vpnEnabled && _serviceRunning.value && runningConfigs.isNotEmpty()) {
-            EasyTierForegroundService.start(context, noTunText(runningConfigs.keys))
+            serviceActions.startForeground(context, noTunText(runningConfigs.keys))
         }
     }
 
@@ -629,14 +687,14 @@ class VpnController(
     fun startService(enabledNetworks: List<SavedNetwork>): Result<Unit> {
         if (enabledNetworks.isEmpty()) {
             return Result.failure(
-                IllegalStateException(context.getString(R.string.error_no_enabled_networks)),
+                IllegalStateException(stringProvider(R.string.error_no_enabled_networks)),
             )
         }
         if (requiresPhysicalNetwork(enabledNetworks) &&
-            !connectivityMonitor.querySnapshot().hasPhysicalNetwork
+            !connectivityMonitor.hasPhysicalNetwork.value
         ) {
             return Result.failure(
-                IllegalStateException(context.getString(R.string.error_no_network)),
+                IllegalStateException(stringProvider(R.string.error_no_network)),
             )
         }
         startServiceAsync(enabledNetworks, notifyBackgroundError = true, persistentMode = false)
@@ -649,6 +707,7 @@ class VpnController(
         persistentMode: Boolean,
     ): Job? {
         if (enabledNetworks.isEmpty()) return null
+        val generation = lifecycleGeneration.incrementAndGet()
         notifyBackgroundErrors = notifyBackgroundError
         autoRecoverMode = persistentMode
         sleepJob?.cancel()
@@ -659,23 +718,28 @@ class VpnController(
         sleepingNetworks.clear()
         _serviceRunning.value = true
         engine.markTrafficActiveNow()
-        screenSleepMonitor.start()
-        connectivityMonitor.start()
-        evaluateScreenSleepState()
         return scope.launch {
-            runCatching { settingsRepository.setServiceDesiredRunning(true) }
             startMutex.withLock {
-                if (!_serviceRunning.value) return@withLock
-                if (persistentMode && requiresPhysicalNetwork(enabledNetworks) &&
-                    !connectivityMonitor.querySnapshot().hasPhysicalNetwork
-                ) {
+                if (!_serviceRunning.value || lifecycleGeneration.get() != generation) return@withLock
+                val requiresPhysical = requiresPhysicalNetwork(enabledNetworks)
+                val snapshot = if (requiresPhysical) connectivityMonitor.querySnapshot() else null
+                if (!persistentMode && snapshot != null && !snapshot.hasPhysicalNetwork) {
+                    emitServiceError(stringProvider(R.string.error_no_network))
+                    teardownServiceResourcesLocked(clearDesiredRunning = true)
+                    return@withLock
+                }
+                runCatching { setServiceDesiredRunning(true) }
+                screenSleepMonitor.start()
+                connectivityMonitor.start()
+                evaluateScreenSleepState()
+                if (persistentMode && snapshot != null && !snapshot.hasPhysicalNetwork) {
                     if (vpnEnabled) {
-                        EasyTierForegroundService.start(
+                        serviceActions.startForeground(
                             context,
-                            context.getString(R.string.vpn_state_starting),
+                            stringProvider(R.string.vpn_state_starting),
                         )
                     } else {
-                        EasyTierForegroundService.start(
+                        serviceActions.startForeground(
                             context,
                             noTunText(enabledNetworks.map { it.config.networkName }),
                         )
@@ -697,7 +761,7 @@ class VpnController(
         val keep = enabledNetworks.map { it.config.networkName }.toSet()
         runningConfigs.keys.filter { it !in keep }.forEach { name ->
             clearInstanceLocked(name)
-            engine.stop(name)
+            stopEngineInstance(name)
         }
         enabledNetworks.forEach { network ->
             startNetworkLocked(network)
@@ -706,11 +770,11 @@ class VpnController(
             }
         }
         if (runningConfigs.isEmpty() && !persistentMode) {
-            stopServiceResourcesLocked(clearDesiredRunning = true)
+            teardownServiceResourcesLocked(clearDesiredRunning = true)
             return
         }
         if (!vpnEnabled) {
-            EasyTierForegroundService.start(
+            serviceActions.startForeground(
                 context,
                 noTunText(enabledNetworks.map { it.config.networkName }),
             )
@@ -721,9 +785,9 @@ class VpnController(
                 (state as? InstanceState.Running)?.info?.let { reconcileTunLocked(name, it) }
             }
             if (establishedTunSpecs.isEmpty() && (runningConfigs.isNotEmpty() || persistentMode)) {
-                EasyTierForegroundService.start(
+                serviceActions.startForeground(
                     context,
-                    context.getString(R.string.vpn_state_starting),
+                    stringProvider(R.string.vpn_state_starting),
                 )
             }
         }
@@ -737,10 +801,10 @@ class VpnController(
             startMutex.withLock {
                 if (!_serviceRunning.value || !autoRecoverMode) return@withLock
                 val latestEnabled = runCatching {
-                    networksRepository.networks.first().filter { it.enabled }
+                    networksFlow.first().filter { it.enabled }
                 }.getOrDefault(enabledNetworks)
                 if (latestEnabled.isEmpty()) {
-                    stopServiceResourcesLocked(clearDesiredRunning = true)
+                    teardownServiceResourcesLocked(clearDesiredRunning = true)
                     return@withLock
                 }
                 startEnabledNetworksLocked(latestEnabled, persistentMode = true)
@@ -769,14 +833,14 @@ class VpnController(
             }
             if (!_serviceRunning.value || !autoRecoverMode) return@launch
             val latest = runCatching {
-                networksRepository.networks.first().firstOrNull { it.id == network.id && it.enabled }
+                networksFlow.first().firstOrNull { it.id == network.id && it.enabled }
             }.getOrNull() ?: return@launch
             startMutex.withLock {
                 if (!_serviceRunning.value || !autoRecoverMode) return@withLock
                 recoveryJobs.remove(name)
                 if (stopEngineFirst) {
                     clearInstanceLocked(name, keepRecoveryState = true)
-                    engine.stop(name)
+                    stopEngineInstance(name)
                 }
                 startNetworkLocked(latest)
                 if (runningConfigs[name] == null) {
@@ -792,8 +856,8 @@ class VpnController(
      */
     suspend fun recoverFromSystemRestart(isAlwaysOnVpn: Boolean): Boolean {
         if (_serviceRunning.value) return true
-        val settings = runCatching { settingsRepository.settings.first() }.getOrNull() ?: return false
-        val enabled = runCatching { networksRepository.networks.first().filter { it.enabled } }
+        val settings = runCatching { settingsFlow.first() }.getOrNull() ?: return false
+        val enabled = runCatching { networksFlow.first().filter { it.enabled } }
             .getOrDefault(emptyList())
         val hasVpnPermission = !settings.enableVpn || needsPermission() == null
         val shouldRecover = shouldRecoverOnSystemRestart(
@@ -821,15 +885,7 @@ class VpnController(
 
     /** 停止服务（引擎 + TUN 全停）。 */
     fun stopService() {
-        stopServiceResourcesLocked(clearDesiredRunning = true)
-        scope.launch {
-            startMutex.withLock {
-                clearAllInstancesLocked()
-            }
-            EasyTierVpnService.stopTun(context)
-            EasyTierForegroundService.stop(context)
-            engine.stopAll()
-        }
+        requestStopServiceAsync(clearDesiredRunning = true)
     }
 
     /** 开机自启用：直接启动服务（引擎 + 勾选网络）。 */
@@ -848,30 +904,37 @@ class VpnController(
             persistentMode = true,
         )
             ?: return Result.failure(
-                IllegalStateException(context.getString(R.string.error_no_enabled_networks)),
+                IllegalStateException(stringProvider(R.string.error_no_enabled_networks)),
             )
         job.join()
         return if (_serviceRunning.value) {
             Result.success(Unit)
         } else {
-            Result.failure(IllegalStateException(context.getString(R.string.editor_err_start_failed)))
+            Result.failure(IllegalStateException(stringProvider(R.string.editor_err_start_failed)))
         }
     }
 
     /** 外部停止（通知栏「停止」/ VPN 被系统撤销 / TUN 建立失败）：停服务并停全部网络。 */
     fun onStoppedExternally() {
-        stopServiceResourcesLocked(clearDesiredRunning = true)
-        scope.launch {
+        requestStopServiceAsync(clearDesiredRunning = true)
+    }
+
+    private fun requestStopServiceAsync(clearDesiredRunning: Boolean): Job {
+        val generation = lifecycleGeneration.incrementAndGet()
+        resetServiceStateInMemory()
+        return scope.launch {
             startMutex.withLock {
-                clearAllInstancesLocked()
+                if (lifecycleGeneration.get() != generation) return@withLock
+                teardownServiceResourcesLocked(
+                    clearDesiredRunning = clearDesiredRunning,
+                    stopEngine = true,
+                )
             }
-            EasyTierVpnService.stopTun(context)
-            EasyTierForegroundService.stop(context)
-            engine.stopAll()
         }
     }
 
-    private fun stopServiceResourcesLocked(clearDesiredRunning: Boolean = false) {
+    /** 纯内存状态重置：无任何 Binder IPC，可在主线程同步调用以立即更新 UI 状态。 */
+    private fun resetServiceStateInMemory() {
         _serviceRunning.value = false
         _sleeping.value = false
         autoRecoverMode = false
@@ -879,25 +942,37 @@ class VpnController(
         sleepJob = null
         sleepScheduleJob?.cancel()
         sleepScheduleJob = null
+        sleepScheduleDeadlineMs = 0L
+        sleepScheduleKey = null
         keepAwakeHoldActive = false
         keepAwakeReleasedAtMs = 0L
         sleepingNetworks.clear()
-        screenSleepMonitor.stop()
         offlineWaitJob?.cancel()
         offlineWaitJob = null
         offlineAlertJob?.cancel()
         offlineAlertJob = null
-        offlineWaitJob?.cancel()
-        offlineWaitJob = null
         recoveryJobs.values.forEach { it.cancel() }
         recoveryJobs.clear()
         recoveryAttempts.clear()
-        if (clearDesiredRunning) {
-            scope.launch { runCatching { settingsRepository.setServiceDesiredRunning(false) } }
-        }
+    }
+
+    /** 在 IO 协程与 [startMutex] 保护下停止监听、服务与引擎资源（每项仅执行一次）。 */
+    private suspend fun teardownServiceResourcesLocked(
+        clearDesiredRunning: Boolean = false,
+        stopEngine: Boolean = false,
+    ) {
+        resetServiceStateInMemory()
+        clearAllInstancesLocked()
+        screenSleepMonitor.stop()
         connectivityMonitor.stop()
-        EasyTierVpnService.stopTun(context)
-        EasyTierForegroundService.stop(context)
+        if (clearDesiredRunning) {
+            runCatching { setServiceDesiredRunning(false) }
+        }
+        serviceActions.stopTun(context)
+        serviceActions.stopForeground(context)
+        if (stopEngine) {
+            stopAllEngineInstances()
+        }
     }
 
     private fun evaluateScreenSleepState() {
@@ -1073,12 +1148,12 @@ class VpnController(
             offlineWaitJob = null
             clearAllInstancesLocked()
             connectivityMonitor.stop()
-            EasyTierVpnService.stopTun(context)
-            EasyTierForegroundService.start(
+            serviceActions.stopTun(context)
+            serviceActions.startForeground(
                 context,
-                context.getString(currentSleepNotificationTextRes()),
+                stringProvider(currentSleepNotificationTextRes()),
             )
-            engine.stopAll()
+            stopAllEngineInstances()
         }
     }
 
@@ -1094,19 +1169,19 @@ class VpnController(
             sleepingNetworks.clear()
             connectivityMonitor.start()
             val latestEnabled = runCatching {
-                networksRepository.networks.first().filter { it.enabled }
+                networksFlow.first().filter { it.enabled }
             }.getOrDefault(fallback).ifEmpty { fallback }
             if (latestEnabled.isEmpty()) {
-                stopServiceResourcesLocked(clearDesiredRunning = true)
+                teardownServiceResourcesLocked(clearDesiredRunning = true)
                 return@withLock
             }
             if (requiresPhysicalNetwork(latestEnabled) &&
                 !connectivityMonitor.querySnapshot().hasPhysicalNetwork
             ) {
-                EasyTierForegroundService.start(
+                serviceActions.startForeground(
                     context,
                     if (vpnEnabled) {
-                        context.getString(R.string.vpn_state_starting)
+                        stringProvider(R.string.vpn_state_starting)
                     } else {
                         noTunText(latestEnabled.map { it.config.networkName })
                     },
@@ -1140,27 +1215,8 @@ class VpnController(
     }
 
     fun shutdown() {
-        _serviceRunning.value = false
-        _sleeping.value = false
-        sleepJob?.cancel()
-        sleepJob = null
-        sleepScheduleJob?.cancel()
-        sleepScheduleJob = null
-        sleepingNetworks.clear()
-        screenSleepMonitor.stop()
-        offlineWaitJob?.cancel()
-        offlineWaitJob = null
-        offlineAlertJob?.cancel()
-        offlineAlertJob = null
-        connectivityMonitor.stop()
-        scope.launch {
-            startMutex.withLock {
-                clearAllInstancesLocked()
-            }
-            EasyTierVpnService.stopTun(context)
-            EasyTierForegroundService.stop(context)
-            engine.stopAll()
-        }.invokeOnCompletion { scope.cancel() }
+        requestStopServiceAsync(clearDesiredRunning = false)
+            .invokeOnCompletion { scope.cancel() }
     }
 
     /** 无 TUN 模式的前台通知文案（随应用语言本地化）。 */
