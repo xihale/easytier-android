@@ -121,6 +121,10 @@ android {
         buildConfig = true
     }
 
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+    }
+
     androidResources {
         localeFilters += listOf("en", "zh-rCN")
     }
@@ -191,5 +195,10 @@ dependencies {
     // 仅引入实际用到的扩展图标（core 集缺少这些）
     implementation("androidx.compose.material:material-icons-core")
 
+    testImplementation(composeBom)
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
+    testImplementation("androidx.compose.ui:ui-test-junit4")
+    testImplementation("org.robolectric:robolectric:4.14.1")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
 }

@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -43,18 +44,20 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.res.stringResource
@@ -70,12 +73,14 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.easytier.android.AppContainer
 import com.easytier.android.R
 import com.easytier.android.core.engine.InstanceState
 import com.easytier.android.data.model.LatencyTier
 import com.easytier.android.data.model.NetworkInstanceRunningInfo
+import com.easytier.android.data.model.PeerLatencyBadge
 import com.easytier.android.data.model.PeerRoutePair
 import com.easytier.android.data.model.peerLatencyBadge
 import com.easytier.android.data.model.peerRoutePairs
@@ -84,7 +89,6 @@ import com.easytier.android.data.model.publicListeners
 import com.easytier.android.ui.components.AppCard
 import com.easytier.android.ui.components.AppSnackbarHost
 import com.easytier.android.ui.components.EmptyState
-import com.easytier.android.ui.components.GroupedSection
 import com.easytier.android.ui.components.InfoRow
 import com.easytier.android.ui.components.PillBadge
 import com.easytier.android.ui.components.RateChart
@@ -94,19 +98,168 @@ import com.easytier.android.ui.components.StatusDot
 import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.ui.theme.LocalStatusColors
 import com.easytier.android.util.Format
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.mapLatest
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
-/** 状态页 ViewModel：汇总全部运行中实例的流量。 */
-class StatusViewModel(val container: AppContainer) : ViewModel() {
+/** 不可变对等节点行展示模型：仅包含 PeerRow 渲染所需的稳定基础类型，便于 Compose 跳过未变化行的重组。 */
+@Immutable
+data class PeerRowUiModel(
+    val key: String,
+    val network: String,
+    val peerId: Long,
+    val hostname: String,
+    val ip: String?,
+    val isDirect: Boolean,
+    val isPublicServer: Boolean,
+    val cost: Long,
+    val protoLabel: String?,
+    val latencyBadge: PeerLatencyBadge,
+    val showNetworkName: Boolean,
+)
+
+/** 状态页不可变聚合快照：在后台线程完成排序、投影与流量汇总，主线程零推导开销。 */
+@Immutable
+data class StatusUiState(
+    val running: List<Pair<String, NetworkInstanceRunningInfo>> = emptyList(),
+    val peers: List<PeerRowUiModel> = emptyList(),
+    val hasDirectPeer: Boolean = false,
+    val rxTotal: Long = 0L,
+    val txTotal: Long = 0L,
+    val isStarting: Boolean = false,
+    val errorMessage: String? = null,
+)
+
+/** 节点详情弹窗按需解析结果：仅在用户点击打开弹窗时构建，轮询期间不分配 hostname 映射表。 */
+internal data class PeerDetailData(
+    val network: String,
+    val pair: PeerRoutePair,
+    val hostnames: Map<Long, String>,
+)
+
+internal fun projectStatusUiState(states: Map<String, InstanceState>): StatusUiState {
+    val running = states.entries
+        .mapNotNull { (name, state) -> (state as? InstanceState.Running)?.let { name to it.info } }
+        .sortedBy { it.first }
+    if (running.isEmpty()) {
+        val isStarting = states.values.any { it is InstanceState.Starting }
+        val errorMessage = states.values.filterIsInstance<InstanceState.Error>().firstOrNull()?.message
+        return StatusUiState(
+            isStarting = isStarting,
+            errorMessage = errorMessage,
+        )
+    }
+    val multi = running.size > 1
+    var hasDirectPeer = false
+    var rxTotal = 0L
+    var txTotal = 0L
+    val peers = ArrayList<PeerRowUiModel>()
+    for ((network, info) in running) {
+        for (peer in info.peers) {
+            for (conn in peer.conns) {
+                val stats = conn.stats
+                if (stats != null) {
+                    rxTotal += stats.rxBytesLong
+                    txTotal += stats.txBytesLong
+                }
+            }
+        }
+        for (pair in info.peerRoutePairs()) {
+            val route = pair.route
+            val isDirect = route.isDirect
+            if (isDirect) hasDirectPeer = true
+            val conn = pair.defaultConn
+            peers.add(
+                PeerRowUiModel(
+                    key = "$network-${route.peerId}",
+                    network = network,
+                    peerId = route.peerId,
+                    hostname = route.hostname.takeIf { it.isNotBlank() } ?: "peer-${route.peerId}",
+                    ip = route.ipv4Addr?.toIpString(),
+                    isDirect = isDirect,
+                    isPublicServer = route.isPublicServer,
+                    cost = route.cost,
+                    protoLabel = conn?.tunnel?.protoLabel,
+                    latencyBadge = peerLatencyBadge(conn?.stats?.latencyMs, route.pathLatency),
+                    showNetworkName = multi,
+                ),
+            )
+        }
+    }
+    return StatusUiState(
+        running = running,
+        peers = peers,
+        hasDirectPeer = hasDirectPeer,
+        rxTotal = rxTotal,
+        txTotal = txTotal,
+    )
+}
+
+internal fun resolvePeerDetail(
+    running: List<Pair<String, NetworkInstanceRunningInfo>>,
+    network: String,
+    peerId: Long,
+): PeerDetailData? {
+    val info = running.firstOrNull { it.first == network }?.second ?: return null
+    val route = info.routes.firstOrNull { it.peerId == peerId } ?: return null
+    val peer = info.peers.firstOrNull { it.peerId == peerId }
+    val hostnames = info.routes.associate { r ->
+        r.peerId to (r.hostname.takeIf { it.isNotBlank() } ?: "peer-${r.peerId}")
+    }
+    return PeerDetailData(
+        network = network,
+        pair = PeerRoutePair(route = route, peer = peer),
+        hostnames = hostnames,
+    )
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+internal fun projectStatusUiStateFlow(
+    states: StateFlow<Map<String, InstanceState>>,
+    scope: CoroutineScope,
+    dispatcher: CoroutineDispatcher = Dispatchers.Default,
+): StateFlow<StatusUiState> = states
+    .mapLatest { stateMap -> projectStatusUiState(stateMap) }
+    .flowOn(dispatcher)
+    .stateIn(
+        scope = scope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = StatusUiState(),
+    )
+
+/** 测试用重组观察点：生产环境恒为 null，无运行时订阅开销。 */
+internal val LocalPeerRowCompositionObserver = staticCompositionLocalOf<((String) -> Unit)?> { null }
+
+private val PeerRowShapeSingle = RoundedCornerShape(16.dp)
+private val PeerRowShapeTop = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
+private val PeerRowShapeBottom = RoundedCornerShape(bottomStart = 16.dp, bottomEnd = 16.dp)
+
+/** 状态页 ViewModel：汇总全部运行中实例的流量并在后台线程投影不可变 UI 状态。 */
+class StatusViewModel(
+    val container: AppContainer,
+    projectionDispatcher: CoroutineDispatcher = Dispatchers.Default,
+) : ViewModel() {
 
     val states = container.engine.states
     val serviceRunning = container.vpnController.serviceRunning
     val isNetworkAvailable = container.vpnController.isNetworkAvailable
     val serviceErrors = container.vpnController.serviceErrors
+
+    val uiState: StateFlow<StatusUiState> = projectStatusUiStateFlow(
+        states = states,
+        scope = viewModelScope,
+        dispatcher = projectionDispatcher,
+    )
 
     private val rxHistoryDeque = ArrayDeque<Long>(HISTORY_LEN)
     private val txHistoryDeque = ArrayDeque<Long>(HISTORY_LEN)
@@ -157,33 +310,17 @@ class StatusViewModel(val container: AppContainer) : ViewModel() {
     }
 }
 
-private data class TaggedPeer(
-    val network: String,
-    val pair: PeerRoutePair,
-)
-
 /** 状态页：Calm Instrument 风格，汇总全部运行中网络的本机信息 / 流量 / 对等节点。 */
 @Composable
 fun StatusScreen(
     container: AppContainer,
 ) {
     val vm: StatusViewModel = viewModel { StatusViewModel(container) }
-    val states by vm.states.collectAsStateWithLifecycle()
+    val uiState by vm.uiState.collectAsStateWithLifecycle()
     val serviceRunning by vm.serviceRunning.collectAsStateWithLifecycle()
     val isNetworkAvailable by vm.isNetworkAvailable.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
-    val scope = rememberCoroutineScope()
-    val clipboard = LocalClipboardManager.current
-    val copiedLabel = stringResource(R.string.common_copied)
-    val copyIpToClipboard: (String) -> Unit = remember(clipboard, copiedLabel) {
-        { ip ->
-            clipboard.setText(AnnotatedString(ip))
-            scope.launch { snackbarHostState.showSnackbar(copiedLabel) }
-        }
-    }
-
-    var selectedPeer by remember { mutableStateOf<TaggedPeer?>(null) }
 
     LaunchedEffect(Unit) {
         vm.serviceErrors.collect { message ->
@@ -201,130 +338,181 @@ fun StatusScreen(
         }
     }
 
-    val running = remember(states) {
-        states.entries
-            .mapNotNull { (name, state) -> (state as? InstanceState.Running)?.let { name to it.info } }
-            .sortedBy { it.first }
-    }
-    val multi = running.size > 1
-    val taggedPeers = remember(running) {
-        running.flatMap { (name, info) ->
-            info.peerRoutePairs().map { TaggedPeer(name, it) }
-        }
-    }
-    val hasDirectPeer = remember(taggedPeers) {
-        taggedPeers.any { it.pair.route.isDirect }
-    }
-    val hostnameByPeer = remember(running) {
-        running.associate { (name, info) ->
-            name to info.routes.associate { r ->
-                r.peerId to (r.hostname.takeIf { it.isNotBlank() } ?: "peer-${r.peerId}")
-            }
-        }
-    }
-    val rxTotal = remember(running) {
-        running.sumOf { (_, info) ->
-            info.peers.sumOf { p -> p.conns.sumOf { c -> c.stats?.rxBytesLong ?: 0L } }
-        }
-    }
-    val txTotal = remember(running) {
-        running.sumOf { (_, info) ->
-            info.peers.sumOf { p -> p.conns.sumOf { c -> c.stats?.txBytesLong ?: 0L } }
+    StatusScreenContent(
+        uiState = uiState,
+        serviceRunning = serviceRunning,
+        isNetworkAvailable = isNetworkAvailable,
+        rxRateHistory = vm.rxRateHistory,
+        txRateHistory = vm.txRateHistory,
+        snackbarHostState = snackbarHostState,
+    )
+}
+
+@Composable
+internal fun StatusScreenContent(
+    uiState: StatusUiState,
+    serviceRunning: Boolean,
+    isNetworkAvailable: Boolean,
+    rxRateHistory: StateFlow<List<Long>>,
+    txRateHistory: StateFlow<List<Long>>,
+    snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
+) {
+    val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboardManager.current
+    val copiedLabel = stringResource(R.string.common_copied)
+    val copyIpToClipboard: (String) -> Unit = remember(clipboard, copiedLabel) {
+        { ip ->
+            clipboard.setText(AnnotatedString(ip))
+            scope.launch { snackbarHostState.showSnackbar(copiedLabel) }
         }
     }
 
+    var selectedPeerKey by remember { mutableStateOf<Pair<String, Long>?>(null) }
+
     Box(Modifier.fillMaxSize()) {
-        if (running.isEmpty()) {
-            val starting = states.values.any { it is InstanceState.Starting }
-            val error = states.values.filterIsInstance<InstanceState.Error>().firstOrNull()
-            val offlineEmpty = error == null && !starting && serviceRunning && !isNetworkAvailable
+        if (uiState.running.isEmpty()) {
+            val starting = uiState.isStarting
+            val errorMessage = uiState.errorMessage
+            val offlineEmpty = errorMessage == null && !starting && serviceRunning && !isNetworkAvailable
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 EmptyState(
                     icon = AppIcons.CloudOff,
                     title = when {
-                        error != null -> stringResource(R.string.status_empty_error)
+                        errorMessage != null -> stringResource(R.string.status_empty_error)
                         offlineEmpty -> stringResource(R.string.status_empty_offline)
                         starting -> stringResource(R.string.state_starting)
                         else -> stringResource(R.string.status_empty_none)
                     },
                     hint = when {
-                        error != null -> error.message
+                        errorMessage != null -> errorMessage
                         offlineEmpty -> stringResource(R.string.status_empty_offline_hint)
                         else -> stringResource(R.string.status_empty_hint)
                     },
                 )
             }
         } else {
-            SharedPulseProvider(enabled = hasDirectPeer && selectedPeer == null) {
+            SharedPulseProvider(enabled = uiState.hasDirectPeer && selectedPeerKey == null) {
                 LazyColumn(
                     Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 28.dp),
-                    verticalArrangement = Arrangement.spacedBy(20.dp),
                 ) {
                     if (serviceRunning && !isNetworkAvailable) {
-                        item(key = "offline_banner") {
-                            AppCard {
-                                Row(
-                                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    Icon(
-                                        AppIcons.CloudOff,
-                                        contentDescription = null,
-                                        tint = LocalStatusColors.current.warning,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                    Text(
-                                        stringResource(R.string.status_offline_banner),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = LocalStatusColors.current.warning,
-                                    )
+                        item(key = "offline_banner", contentType = "offline_banner") {
+                            Box(Modifier.padding(bottom = 20.dp)) {
+                                AppCard {
+                                    Row(
+                                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Icon(
+                                            AppIcons.CloudOff,
+                                            contentDescription = null,
+                                            tint = LocalStatusColors.current.warning,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Text(
+                                            stringResource(R.string.status_offline_banner),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = LocalStatusColors.current.warning,
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
 
-                    item(key = "local_node") {
-                        NodeInfoCard(running, onCopyIp = copyIpToClipboard)
+                    item(key = "local_node", contentType = "local_node") {
+                        Box(Modifier.padding(bottom = 20.dp)) {
+                            NodeInfoCard(uiState.running, onCopyIp = copyIpToClipboard)
+                        }
                     }
 
-                    item(key = "traffic") {
-                        TrafficCard(
-                            rxRateHistory = vm.rxRateHistory,
-                            txRateHistory = vm.txRateHistory,
-                            rxTotal = rxTotal,
-                            txTotal = txTotal,
+                    item(key = "traffic", contentType = "traffic") {
+                        Box(Modifier.padding(bottom = 20.dp)) {
+                            TrafficCard(
+                                rxRateHistory = rxRateHistory,
+                                txRateHistory = txRateHistory,
+                                rxTotal = uiState.rxTotal,
+                                txTotal = uiState.txTotal,
+                            )
+                        }
+                    }
+
+                    item(key = "peers_header", contentType = "peers_header") {
+                        SectionHeader(
+                            stringResource(R.string.status_peers_header, uiState.peers.size),
+                            modifier = Modifier.padding(top = 0.dp, bottom = 8.dp),
                         )
                     }
 
-                    item(key = "peers_section") {
-                        Column(Modifier.fillMaxWidth()) {
-                            SectionHeader(
-                                stringResource(R.string.status_peers_header, taggedPeers.size),
-                                modifier = Modifier.padding(top = 0.dp, bottom = 8.dp),
-                            )
-                            GroupedSection(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest) {
-                                if (taggedPeers.isEmpty()) {
+                    if (uiState.peers.isEmpty()) {
+                        item(key = "peers_empty", contentType = "peers_empty") {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = PeerRowShapeSingle,
+                                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                                tonalElevation = 0.dp,
+                                shadowElevation = 0.dp,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 4.dp),
+                                ) {
                                     Text(
                                         stringResource(R.string.status_peers_empty),
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 20.dp),
                                     )
-                                } else {
-                                    taggedPeers.forEach { tagged ->
-                                        key("${tagged.network}-${tagged.pair.route.peerId}") {
-                                            PeerRow(
-                                                pair = tagged.pair,
-                                                networkName = if (multi) tagged.network else null,
-                                                onClick = { selectedPeer = tagged },
-                                                onLongClick = {
-                                                    tagged.pair.route.ipv4Addr?.toIpString()?.let(copyIpToClipboard)
-                                                },
-                                            )
-                                        }
-                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        val lastIndex = uiState.peers.lastIndex
+                        itemsIndexed(
+                            items = uiState.peers,
+                            key = { _, peer -> peer.key },
+                            contentType = { _, _ -> "peer_row" },
+                        ) { index, peer ->
+                            val isFirst = index == 0
+                            val isLast = index == lastIndex
+                            val shape = when {
+                                isFirst && isLast -> PeerRowShapeSingle
+                                isFirst -> PeerRowShapeTop
+                                isLast -> PeerRowShapeBottom
+                                else -> RectangleShape
+                            }
+                            val onPeerClick = remember(peer.network, peer.peerId) {
+                                { selectedPeerKey = peer.network to peer.peerId }
+                            }
+                            val onPeerLongClick = remember(peer.ip, copyIpToClipboard) {
+                                {
+                                    peer.ip?.let(copyIpToClipboard)
+                                    Unit
+                                }
+                            }
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = shape,
+                                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                                tonalElevation = 0.dp,
+                                shadowElevation = 0.dp,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(
+                                            top = if (isFirst) 4.dp else 0.dp,
+                                            bottom = if (isLast) 4.dp else 0.dp,
+                                        ),
+                                ) {
+                                    PeerRow(
+                                        peer = peer,
+                                        onClick = onPeerClick,
+                                        onLongClick = onPeerLongClick,
+                                    )
                                 }
                             }
                         }
@@ -338,13 +526,19 @@ fun StatusScreen(
             modifier = Modifier.align(Alignment.BottomCenter),
         )
 
-        selectedPeer?.let { peer ->
-            PeerDetailDialog(
-                tagged = peer,
-                hostnames = hostnameByPeer[peer.network].orEmpty(),
-                onCopyIp = copyIpToClipboard,
-                onDismiss = { selectedPeer = null },
-            )
+        selectedPeerKey?.let { (network, peerId) ->
+            val detail = remember(uiState.running, network, peerId) {
+                resolvePeerDetail(uiState.running, network, peerId)
+            }
+            if (detail != null) {
+                PeerDetailDialog(
+                    network = detail.network,
+                    pair = detail.pair,
+                    hostnames = detail.hostnames,
+                    onCopyIp = copyIpToClipboard,
+                    onDismiss = { selectedPeerKey = null },
+                )
+            }
         }
     }
 }
@@ -695,32 +889,28 @@ private fun TrafficStat(
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun PeerRow(
-    pair: PeerRoutePair,
-    networkName: String? = null,
+internal fun PeerRow(
+    peer: PeerRowUiModel,
     onClick: () -> Unit = {},
     onLongClick: () -> Unit = {},
 ) {
+    LocalPeerRowCompositionObserver.current?.invoke(peer.key)
     val statusColors = LocalStatusColors.current
-    val route = pair.route
-    val conn = pair.defaultConn
-    val connLatencyRaw = conn?.stats?.latencyMs
-    val isDirect = route.isDirect
-    val hostname = route.hostname.takeIf { it.isNotBlank() } ?: "peer-${route.peerId}"
-    val ip = route.ipv4Addr?.toIpString() ?: "--"
-    val proto = conn?.tunnel?.protoLabel
+    val isDirect = peer.isDirect
+    val ip = peer.ip ?: "--"
+    val proto = peer.protoLabel
     val connectingLabel = stringResource(R.string.status_peer_connecting)
     val latencyFmt = stringResource(R.string.status_peer_latency)
     val viewPeerLabel = stringResource(R.string.status_a11y_view_peer)
     val copyIpLabel = stringResource(R.string.common_copy_ip)
     val routeTypeLabel = when {
-        route.isPublicServer -> stringResource(R.string.method_public_server)
+        peer.isPublicServer -> stringResource(R.string.method_public_server)
         isDirect && proto != null -> stringResource(R.string.status_cost_p2p_proto, proto)
         isDirect -> stringResource(R.string.status_cost_p2p)
-        else -> "Relay (${route.cost})"
+        else -> "Relay (${peer.cost})"
     }
 
-    val badge = peerLatencyBadge(connLatencyRaw, route.pathLatency)
+    val badge = peer.latencyBadge
     val latencyText = if (badge.connecting) {
         connectingLabel
     } else {
@@ -747,7 +937,7 @@ private fun PeerRow(
     )
 
     val dotColor = when {
-        route.isPublicServer -> MaterialTheme.colorScheme.primary
+        peer.isPublicServer -> MaterialTheme.colorScheme.primary
         isDirect -> statusColors.success
         else -> statusColors.warning
     }
@@ -773,17 +963,17 @@ private fun PeerRow(
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    hostname,
+                    peer.hostname,
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
-                if (networkName != null) {
+                if (peer.showNetworkName) {
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        networkName,
+                        peer.network,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -914,14 +1104,15 @@ private fun HeroMetricColumn(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PeerDetailDialog(
-    tagged: TaggedPeer,
+    network: String,
+    pair: PeerRoutePair,
     hostnames: Map<Long, String>,
     onCopyIp: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val statusColors = LocalStatusColors.current
-    val route = tagged.pair.route
-    val conn = tagged.pair.defaultConn
+    val route = pair.route
+    val conn = pair.defaultConn
     val stats = conn?.stats
     val hostname = route.hostname.takeIf { it.isNotBlank() } ?: "peer-${route.peerId}"
     val ip = route.ipv4Addr?.toIpString()
@@ -1164,7 +1355,7 @@ private fun PeerDetailDialog(
                     route.stunInfo?.let {
                         SheetKeyValueRow(natTypeLabel, stringResource(it.udpNatType.labelRes), monospace = false)
                     }
-                    SheetKeyValueRow("所属网络", tagged.network, monospace = false)
+                    SheetKeyValueRow("所属网络", network, monospace = false)
                 }
             }
         }
