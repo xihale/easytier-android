@@ -26,8 +26,10 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
@@ -40,6 +42,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
@@ -48,7 +51,6 @@ import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -59,6 +61,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -78,13 +81,9 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.easytier.android.AppContainer
 import com.easytier.android.R
-import com.easytier.android.core.engine.InstanceState
-import com.easytier.android.data.model.NetworkingMethod
 import com.easytier.android.data.model.SavedNetwork
-import com.easytier.android.data.store.NetworksRepository
 import com.easytier.android.ui.components.AppSnackbarHost
 import com.easytier.android.ui.components.EmptyState
-import com.easytier.android.ui.components.GroupedSection
 import com.easytier.android.ui.components.SectionHeader
 import com.easytier.android.ui.components.ServiceHeroCard
 import com.easytier.android.ui.components.rememberHaptics
@@ -92,20 +91,46 @@ import com.easytier.android.ui.components.rememberWithVpnPermission
 import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.ui.theme.LocalStatusColors
 import com.easytier.android.util.Format
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
-/** 首页 ViewModel：网络列表 + 运行状态 + 服务开关状态。 */
+private val GroupSingleShape = RoundedCornerShape(16.dp)
+private val GroupFirstShape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
+private val GroupLastShape = RoundedCornerShape(bottomStart = 16.dp, bottomEnd = 16.dp)
+
+/** 首页 ViewModel：网络列表 + 投影状态 + 服务开关状态。 */
 class NetworksViewModel(val container: AppContainer) : ViewModel() {
 
     val networks = container.networksRepository.networks
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val states = container.engine.states
+    /** Hero 卡片聚合指标（后台线程计算，仅汇总结果变化时发射）。 */
+    val heroSummary: StateFlow<NetworksHeroSummary> = combine(
+        networks,
+        container.engine.states,
+        ::computeNetworksHeroSummary,
+    )
+        .flowOn(Dispatchers.Default)
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), NetworksHeroSummary())
+
+    /** 按 network.id 投影的行级状态（稳态流量跳动时不发射，避免列表行无效重组）。 */
+    val rowStatuses: StateFlow<Map<String, NetworkRowStatus>> = combine(
+        networks,
+        container.engine.states,
+        ::projectNetworkRowStatuses,
+    )
+        .flowOn(Dispatchers.Default)
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
     /** 服务（引擎 + TUN）开关状态。 */
     val serviceRunning = container.vpnController.serviceRunning
@@ -153,15 +178,12 @@ fun NetworksScreen(
 ) {
     val vm: NetworksViewModel = viewModel { NetworksViewModel(container) }
     val networks by vm.networks.collectAsStateWithLifecycle()
-    val states by vm.states.collectAsStateWithLifecycle()
-    val serviceRunning by vm.serviceRunning.collectAsStateWithLifecycle()
+    val rowStatuses by vm.rowStatuses.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val haptics = rememberHaptics()
     var pendingDelete by remember { mutableStateOf<SavedNetwork?>(null) }
-
-    val isNetworkAvailable by vm.isNetworkAvailable.collectAsStateWithLifecycle()
 
     fun showSnack(message: String) {
         scope.launch { snackbar.showSnackbar(message) }
@@ -192,85 +214,16 @@ fun NetworksScreen(
         }
     }
 
-    // ---- 服务级聚合状态 ----
-    val activeCount = remember(states) {
-        states.values.count { it is InstanceState.Running || it is InstanceState.Starting }
-    }
-    val enabledCount = remember(networks) {
-        networks.count { it.enabled }
-    }
-    val runningInfos = remember(states, networks) {
-        networks.mapNotNull { n ->
-            (states[n.config.networkName] as? InstanceState.Running)?.let { n to it.info }
-        }
-    }
-    val rxTotal = remember(runningInfos) {
-        runningInfos.sumOf { (_, info) ->
-            info.peers.sumOf { p -> p.conns.sumOf { c -> c.stats?.rxBytesLong ?: 0L } }
-        }
-    }
-    val txTotal = remember(runningInfos) {
-        runningInfos.sumOf { (_, info) ->
-            info.peers.sumOf { p -> p.conns.sumOf { c -> c.stats?.txBytesLong ?: 0L } }
-        }
-    }
-    val nodeCount = remember(runningInfos) {
-        if (runningInfos.isEmpty()) {
-            0
-        } else {
-            val seen = HashSet<Long>()
-            for ((_, info) in runningInfos) {
-                for (peer in info.peers) {
-                    seen.add(peer.peerId)
-                }
-            }
-            seen.size + 1 // 含本机节点，对齐官方客户端口径
-        }
-    }
-
     Box(Modifier.fillMaxSize()) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
         ) {
             item(key = "hero") {
-                val requiresNetwork = remember(networks) {
-                    networks.any { it.enabled && it.config.networkingMethod != NetworkingMethod.Standalone }
-                }
-                val offlineWarning = serviceRunning && !isNetworkAvailable && requiresNetwork
-                ServiceHeroCard(
-                    running = serviceRunning,
-                    statusText = when {
-                        !serviceRunning && enabledCount == 0 ->
-                            stringResource(R.string.networks_hero_not_running_no_selection)
-                        !serviceRunning ->
-                            stringResource(R.string.networks_hero_not_running, enabledCount)
-                        offlineWarning ->
-                            stringResource(R.string.networks_hero_offline)
-                        else ->
-                            stringResource(R.string.networks_hero_running, activeCount, networks.size)
-                    },
-                    headline = when {
-                        runningInfos.isEmpty() -> null
-                        runningInfos.size == 1 ->
-                            runningInfos[0].second.myNodeInfo?.virtualIpv4?.toIpString()
-                        else -> stringResource(R.string.networks_hero_multi_running, runningInfos.size)
-                    },
-                    // 箭头方向由 Hero 卡内图标表达，字符串不再带 ↑/↓ 前缀避免双重箭头
-                    stats = if (!serviceRunning || runningInfos.isEmpty()) emptyList() else buildList {
-                        add(stringResource(R.string.networks_hero_nodes, nodeCount))
-                        add(Format.bytes(txTotal))
-                        add(Format.bytes(rxTotal))
-                    },
-                    offlineWarning = offlineWarning,
-                    onToggle = { on ->
-                        if (on) {
-                            startServiceWithPermission()
-                        } else {
-                            vm.stopService()
-                        }
-                    },
-                    onClick = onOpenStatus,
+                NetworksHeroItem(
+                    vm = vm,
+                    onStartService = startServiceWithPermission,
+                    onOpenStatus = onOpenStatus,
                 )
                 Spacer(Modifier.height(20.dp))
             }
@@ -315,20 +268,51 @@ fun NetworksScreen(
                     }
                 }
             } else {
-                item(key = "networks_group") {
-                    GroupedSection(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                itemsIndexed(
+                    items = networks,
+                    key = { _, network -> network.id },
+                    contentType = { _, _ -> "network_row" },
+                ) { index, network ->
+                    val isFirst = index == 0
+                    val isLast = index == networks.lastIndex
+                    val shape = when {
+                        isFirst && isLast -> GroupSingleShape
+                        isFirst -> GroupFirstShape
+                        isLast -> GroupLastShape
+                        else -> RectangleShape
+                    }
+                    val currentNetwork by rememberUpdatedState(network)
+                    val onToggleEnabled: (Boolean) -> Unit = remember(network.id, vm) {
+                        { on -> vm.setEnabled(currentNetwork, on) }
+                    }
+                    val onEdit = remember(network.id, onEditNetwork) {
+                        { onEditNetwork(network.id) }
+                    }
+                    val onDelete = remember(network.id) {
+                        { pendingDelete = currentNetwork }
+                    }
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = shape,
+                        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                        tonalElevation = 0.dp,
+                        shadowElevation = 0.dp,
                     ) {
-                        networks.forEach { network ->
-                            key(network.id) {
-                                NetworkRow(
-                                    network = network,
-                                    state = states[network.config.networkName],
-                                    onToggleEnabled = { on -> vm.setEnabled(network, on) },
-                                    onEdit = { onEditNetwork(network.id) },
-                                    onDelete = { pendingDelete = network },
-                                )
-                            }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(
+                                    top = if (isFirst) 4.dp else 0.dp,
+                                    bottom = if (isLast) 4.dp else 0.dp,
+                                ),
+                        ) {
+                            NetworkRow(
+                                network = network,
+                                status = rowStatuses[network.id] ?: NetworkRowStatus.Stopped,
+                                onToggleEnabled = onToggleEnabled,
+                                onEdit = onEdit,
+                                onDelete = onDelete,
+                            )
                         }
                     }
                 }
@@ -403,53 +387,97 @@ fun NetworksScreen(
 }
 
 /**
+ * 独立作用域的 Hero 卡片容器：局部收集 heroSummary / serviceRunning / isNetworkAvailable，
+ * 使 2 秒流量计数更新仅重组 ServiceHeroCard 而不波及下方列表。
+ */
+@Composable
+private fun NetworksHeroItem(
+    vm: NetworksViewModel,
+    onStartService: () -> Unit,
+    onOpenStatus: () -> Unit,
+) {
+    val summary by vm.heroSummary.collectAsStateWithLifecycle()
+    val serviceRunning by vm.serviceRunning.collectAsStateWithLifecycle()
+    val isNetworkAvailable by vm.isNetworkAvailable.collectAsStateWithLifecycle()
+    val offlineWarning = serviceRunning && !isNetworkAvailable && summary.requiresNetwork
+
+    ServiceHeroCard(
+        running = serviceRunning,
+        statusText = when {
+            !serviceRunning && summary.enabledCount == 0 ->
+                stringResource(R.string.networks_hero_not_running_no_selection)
+            !serviceRunning ->
+                stringResource(R.string.networks_hero_not_running, summary.enabledCount)
+            offlineWarning ->
+                stringResource(R.string.networks_hero_offline)
+            else ->
+                stringResource(R.string.networks_hero_running, summary.activeCount, summary.totalCount)
+        },
+        headline = when {
+            summary.runningCount == 0 -> null
+            summary.runningCount == 1 -> summary.singleRunningIp
+            else -> stringResource(R.string.networks_hero_multi_running, summary.runningCount)
+        },
+        // 箭头方向由 Hero 卡内图标表达，字符串不再带 ↑/↓ 前缀避免双重箭头
+        stats = if (!serviceRunning || summary.runningCount == 0) emptyList() else buildList {
+            add(stringResource(R.string.networks_hero_nodes, summary.nodeCount))
+            add(Format.bytes(summary.txTotal))
+            add(Format.bytes(summary.rxTotal))
+        },
+        offlineWarning = offlineWarning,
+        onToggle = { on ->
+            if (on) {
+                onStartService()
+            } else {
+                vm.stopService()
+            }
+        },
+        onClick = onOpenStatus,
+    )
+}
+
+/**
  * 分组网络行：Things 3 圆形勾选框 + 名称与等宽状态/IP 副标题 + 轻巧右箭头。
  * 右滑编辑，左滑删除；无背景方块图标，无行间分割线。
  */
 @Composable
 private fun NetworkRow(
     network: SavedNetwork,
-    state: InstanceState?,
+    status: NetworkRowStatus,
     onToggleEnabled: (Boolean) -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
 ) {
     val statusColors = LocalStatusColors.current
-    val isConnecting = state is InstanceState.Running &&
-        network.config.networkingMethod != NetworkingMethod.Standalone &&
-        state.info.peers.isEmpty() &&
-        state.info.routes.isEmpty() &&
-        state.info.myNodeInfo?.virtualIpv4 == null
     val haptics = rememberHaptics()
     val editAction = stringResource(R.string.networks_a11y_edit)
     val deleteAction = stringResource(R.string.networks_a11y_delete)
     val swipeEditLabel = stringResource(R.string.networks_a11y_swipe_edit)
     val swipeDeleteLabel = stringResource(R.string.networks_a11y_swipe_delete)
 
-    val runningIp = (state as? InstanceState.Running)?.info?.myNodeInfo?.virtualIpv4?.toIpString()
+    val runningIp = (status as? NetworkRowStatus.Running)?.virtualIp
     val runningIpText = runningIp?.let { stringResource(R.string.networks_state_running_ip, it) }
-    val rawSubtitleColor = when {
-        isConnecting -> statusColors.warning
-        state is InstanceState.Running -> statusColors.success
-        state is InstanceState.Starting -> statusColors.warning
-        state is InstanceState.Error -> MaterialTheme.colorScheme.error
-        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    val rawSubtitleColor = when (status) {
+        NetworkRowStatus.Connecting -> statusColors.warning
+        is NetworkRowStatus.Running -> statusColors.success
+        NetworkRowStatus.Starting -> statusColors.warning
+        is NetworkRowStatus.Error -> MaterialTheme.colorScheme.error
+        NetworkRowStatus.Stopped -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     val subtitleColor by animateColorAsState(
         targetValue = rawSubtitleColor,
         animationSpec = tween(durationMillis = 250),
         label = "networkRowSubtitleColor",
     )
-    val subtitleFallback = when {
-        isConnecting -> stringResource(R.string.state_connecting)
-        state is InstanceState.Running -> stringResource(R.string.networks_state_running)
-        state is InstanceState.Starting -> stringResource(R.string.state_starting)
-        state is InstanceState.Error -> state.message
-        else -> stringResource(network.config.networkingMethod.labelRes)
+    val subtitleFallback = when (status) {
+        NetworkRowStatus.Connecting -> stringResource(R.string.state_connecting)
+        is NetworkRowStatus.Running -> stringResource(R.string.networks_state_running)
+        NetworkRowStatus.Starting -> stringResource(R.string.state_starting)
+        is NetworkRowStatus.Error -> status.message
+        NetworkRowStatus.Stopped -> stringResource(network.config.networkingMethod.labelRes)
     }
-    val isRunning = state is InstanceState.Running
-    val subtitleAnnotated = remember(isConnecting, isRunning, runningIp, runningIpText, subtitleFallback) {
-        if (!isConnecting && isRunning && runningIp != null && runningIpText != null) {
+    val subtitleAnnotated = remember(runningIp, runningIpText, subtitleFallback) {
+        if (runningIp != null && runningIpText != null) {
             buildAnnotatedString {
                 val ipStart = runningIpText.indexOf(runningIp)
                 if (ipStart >= 0) {
@@ -582,7 +610,7 @@ private fun NetworkRow(
                         text = subtitleAnnotated,
                         style = MaterialTheme.typography.bodySmall,
                         color = subtitleColor,
-                        maxLines = if (state is InstanceState.Error) 2 else 1,
+                        maxLines = if (status is NetworkRowStatus.Error) 2 else 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(top = 2.dp),
                     )
