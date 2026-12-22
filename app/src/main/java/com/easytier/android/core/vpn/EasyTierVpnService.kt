@@ -236,7 +236,15 @@ class EasyTierVpnService : VpnService() {
             .onFailure { Log.e(TAG, "无法排除自身应用出 VPN，打洞会走隧道", it) }
 
         spec.routes.forEach { rawCidr ->
-            val normalized = ClashRouteGenerator.normalizeCidr(rawCidr) ?: rawCidr
+            val normalized = ClashRouteGenerator.normalizeCidr(rawCidr)
+            if (normalized == null) {
+                Log.w(TAG, "跳过无效路由: $rawCidr")
+                return@forEach
+            }
+            if (TunRoutePlanner.isReservedNonRoutableCidr(normalized)) {
+                Log.w(TAG, "跳过保留或不可路由网段: $normalized")
+                return@forEach
+            }
             runCatching {
                 val (routeIp, routePrefix) = splitCidr(normalized, 24)
                 builder.addRoute(routeIp, routePrefix)

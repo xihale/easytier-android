@@ -164,6 +164,41 @@ class ClashRouteGeneratorTest {
     }
 
     @Test
+    fun `collectCidrs drops default split-default and reserved remote peer proxyCidrs`() {
+        val info = NetworkInstanceRunningInfo(
+            myNodeInfo = MyNodeInfo(virtualIpv4 = inet(ip("10.144.144.2"), 24)),
+            routes = listOf(
+                Route(
+                    peerId = 2,
+                    ipv4Addr = inet(ip("10.144.144.5"), 24),
+                    proxyCidrs = listOf(
+                        "0.0.0.0/0",
+                        "0.0.0.0/1",
+                        "128.0.0.0/1",
+                        "0.0.0.0/8",
+                        "127.0.0.0/8",
+                        "127.0.0.1/32",
+                        "169.254.0.0/16",
+                        "224.0.0.0/4",
+                        "240.0.0.0/4",
+                        "192.168.1.0/24->0.0.0.0/0",
+                        "192.168.1.0/24->10.20.30.7/24",
+                        "192.168.50.0/24",
+                    ),
+                ),
+            ),
+        )
+        val cidrs = ClashRouteGenerator.collectCidrs(
+            running = listOf(info),
+            saved = listOf(NetworkConfig(networkName = "shared-mesh")),
+        )
+        assertEquals(
+            listOf("10.20.30.0/24", "10.144.144.0/24", "192.168.50.0/24"),
+            cidrs,
+        )
+    }
+
+    @Test
     fun `buildDirectRules emits IP-CIDR and DOMAIN rules for valid peers`() {
         val saved = listOf(
             NetworkConfig(

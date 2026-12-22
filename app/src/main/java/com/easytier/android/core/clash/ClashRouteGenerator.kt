@@ -1,6 +1,7 @@
 package com.easytier.android.core.clash
 
 import com.easytier.android.core.toml.TomlGenerator
+import com.easytier.android.core.vpn.TunRoutePlanner
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.NetworkInstanceRunningInfo
 import com.easytier.android.data.model.NetworkingMethod
@@ -30,8 +31,21 @@ object ClashRouteGenerator {
         running.forEach { info ->
             info.myNodeInfo?.virtualIpv4?.toCidrString()?.let { raw.add(it) }
             info.routes.forEach { route ->
-                route.ipv4Addr?.toCidrString()?.let { raw.add(it) }
-                raw.addAll(route.proxyCidrs)
+                route.ipv4Addr?.toCidrString()?.let { peerCidr ->
+                    val normalizedPeer = normalizeCidr(peerCidr)
+                    if (normalizedPeer != null &&
+                        TunRoutePlanner.isSafePeerProxyCidr(normalizedPeer, allowDefaultRoute = false)
+                    ) {
+                        raw.add(normalizedPeer)
+                    }
+                }
+                route.proxyCidrs.forEach { proxy ->
+                    val target = TunRoutePlanner.extractTargetCidr(proxy)
+                    val normalized = normalizeCidr(target) ?: return@forEach
+                    if (TunRoutePlanner.isSafePeerProxyCidr(normalized, allowDefaultRoute = false)) {
+                        raw.add(normalized)
+                    }
+                }
             }
         }
         saved.forEach { config ->
