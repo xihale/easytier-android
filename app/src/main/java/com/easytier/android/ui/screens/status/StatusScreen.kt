@@ -1,5 +1,6 @@
 package com.easytier.android.ui.screens.status
 
+import android.content.ClipData
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -59,9 +60,9 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -358,12 +359,14 @@ internal fun StatusScreenContent(
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
 ) {
     val scope = rememberCoroutineScope()
-    val clipboard = LocalClipboardManager.current
+    val clipboard = LocalClipboard.current
     val copiedLabel = stringResource(R.string.common_copied)
-    val copyIpToClipboard: (String) -> Unit = remember(clipboard, copiedLabel) {
+    val copyIpToClipboard: (String) -> Unit = remember(clipboard, copiedLabel, scope, snackbarHostState) {
         { ip ->
-            clipboard.setText(AnnotatedString(ip))
-            scope.launch { snackbarHostState.showSnackbar(copiedLabel) }
+            scope.launch {
+                clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("ip", ip)))
+                snackbarHostState.showSnackbar(copiedLabel)
+            }
         }
     }
 
