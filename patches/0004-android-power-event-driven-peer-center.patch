@@ -1,0 +1,1105 @@
+diff --git a/easytier-core/src/peers/context.rs b/easytier-core/src/peers/context.rs
+index a259730..4ba1a24 100644
+--- a/easytier-core/src/peers/context.rs
++++ b/easytier-core/src/peers/context.rs
+@@ -51,14 +51,14 @@ pub(crate) enum PeerEvent {
+ 
+ #[derive(Debug, Clone, PartialEq, Eq)]
+ #[allow(clippy::enum_variant_names)]
+-pub(crate) enum PeerContextEvent {
++pub enum PeerContextEvent {
+     PeerAdded(PeerId),
+     PeerRemoved(PeerId),
+     PeerConnAdded,
+     PeerConnRemoved,
+ }
+ 
+-pub(crate) type PeerContextEventSubscriber = tokio::sync::broadcast::Receiver<PeerContextEvent>;
++pub type PeerContextEventSubscriber = tokio::sync::broadcast::Receiver<PeerContextEvent>;
+ 
+ /// Normalized product and host inputs used to derive one peer runtime version.
+ ///
+diff --git a/easytier-core/src/peers/peer_center/instance.rs b/easytier-core/src/peers/peer_center/instance.rs
+index 2e8525d..fcbc36d 100644
+--- a/easytier-core/src/peers/peer_center/instance.rs
++++ b/easytier-core/src/peers/peer_center/instance.rs
+@@ -1,19 +1,26 @@
+ use std::{
+     collections::BTreeSet,
+-    sync::{Arc, Weak},
+-    time::{Duration, Instant},
++    sync::{
++        Arc, RwLock, Weak,
++        atomic::{AtomicBool, AtomicU32, Ordering},
++    },
++    time::Duration,
+ };
+ 
+ use crossbeam::atomic::AtomicCell;
+ use futures::Future;
+-use std::sync::RwLock;
+-use tokio::sync::Mutex;
++use tokio::sync::{
++    Mutex,
++    broadcast::error::{RecvError, TryRecvError},
++};
+ use tokio::task::JoinSet;
+ use tracing::Instrument;
+ 
+ use crate::{
+     config::PeerId,
++    foundation::time::Instant,
+     peers::{
++        context::PeerContextEventSubscriber,
+         peer_rpc::PeerRpcManager,
+         route::{RouteCostCalculator, RouteCostCalculatorInterface},
+     },
+@@ -30,6 +37,62 @@ use crate::{
+ 
+ use super::{Digest, Error, server::PeerCenterServer};
+ 
++#[derive(Clone, Copy, Debug)]
++struct PeerCenterTimingConfig {
++    no_center_peer_sleep: Duration,
++    wake_on_peer_events: bool,
++    global_info_base_interval: Duration,
++    global_info_max_interval: Duration,
++    global_info_error_retry: Duration,
++    digest_reset_threshold: Duration,
++    report_heartbeat_interval: Duration,
++    report_poll_interval: Duration,
++    report_error_retry: Duration,
++}
++
++impl PeerCenterTimingConfig {
++    #[cfg(any(target_os = "android", test))]
++    const fn android() -> Self {
++        Self {
++            no_center_peer_sleep: Duration::from_secs(10),
++            wake_on_peer_events: true,
++            global_info_base_interval: Duration::from_secs(15),
++            global_info_max_interval: Duration::from_secs(120),
++            global_info_error_retry: Duration::from_secs(10),
++            digest_reset_threshold: Duration::from_secs(300),
++            report_heartbeat_interval: Duration::from_secs(120),
++            report_poll_interval: Duration::from_secs(120),
++            report_error_retry: Duration::from_secs(5),
++        }
++    }
++
++    #[cfg(any(not(target_os = "android"), test))]
++    const fn standard() -> Self {
++        Self {
++            no_center_peer_sleep: Duration::from_secs(1),
++            wake_on_peer_events: false,
++            global_info_base_interval: Duration::from_secs(15),
++            global_info_max_interval: Duration::from_secs(15),
++            global_info_error_retry: Duration::from_secs(10),
++            digest_reset_threshold: Duration::from_secs(120),
++            report_heartbeat_interval: Duration::from_secs(60),
++            report_poll_interval: Duration::from_secs(5),
++            report_error_retry: Duration::from_secs(5),
++        }
++    }
++
++    const fn for_target() -> Self {
++        #[cfg(target_os = "android")]
++        {
++            Self::android()
++        }
++        #[cfg(not(target_os = "android"))]
++        {
++            Self::standard()
++        }
++    }
++}
++
+ #[async_trait::async_trait]
+ #[auto_impl::auto_impl(&, Arc, Box)]
+ pub trait PeerCenterPeerManagerTrait: Send + Sync + 'static {
+@@ -38,6 +101,9 @@ pub trait PeerCenterPeerManagerTrait: Send + Sync + 'static {
+     fn network_name(&self) -> String;
+     fn get_rpc_mgr(&self) -> Weak<PeerRpcManager>;
+     async fn list_routes(&self) -> Vec<CoreRoute>;
++    fn subscribe_peer_events(&self) -> Option<PeerContextEventSubscriber> {
++        None
++    }
+ }
+ 
+ struct PeerCenterBase {
+@@ -45,14 +111,61 @@ struct PeerCenterBase {
+     my_peer_id: PeerId,
+     tasks: Mutex<JoinSet<()>>,
+     lock: Arc<Mutex<()>>,
++    timing: PeerCenterTimingConfig,
+ }
+ 
+ struct PeridicJobCtx<T> {
+     my_peer_id: PeerId,
+     center_peer: AtomicCell<PeerId>,
++    woken_by_peer_event: AtomicBool,
+     job_ctx: T,
+ }
+ 
++fn drain_queued_peer_events(peer_event_receiver: &mut Option<PeerContextEventSubscriber>) {
++    let Some(receiver) = peer_event_receiver.as_mut() else {
++        return;
++    };
++    loop {
++        match receiver.try_recv() {
++            Ok(_) | Err(TryRecvError::Lagged(_)) => continue,
++            Err(TryRecvError::Empty) => break,
++            Err(TryRecvError::Closed) => {
++                *peer_event_receiver = None;
++                break;
++            }
++        }
++    }
++}
++
++async fn sleep_or_peer_event(
++    duration: Duration,
++    peer_event_receiver: &mut Option<PeerContextEventSubscriber>,
++) -> bool {
++    let sleep = crate::foundation::time::sleep(duration);
++    tokio::pin!(sleep);
++    loop {
++        let Some(receiver) = peer_event_receiver.as_mut() else {
++            sleep.await;
++            return false;
++        };
++        tokio::select! {
++            _ = &mut sleep => {
++                return false;
++            }
++            ev = receiver.recv() => {
++                match ev {
++                    Ok(_) | Err(RecvError::Lagged(_)) => {
++                        return true;
++                    }
++                    Err(RecvError::Closed) => {
++                        *peer_event_receiver = None;
++                    }
++                }
++            }
++        }
++    }
++}
++
+ impl PeerCenterBase {
+     pub async fn init(&self) -> Result<(), Error> {
+         let Some(rpc_mgr) = self.peer_mgr.get_rpc_mgr().upgrade() else {
+@@ -101,17 +214,29 @@ impl PeerCenterBase {
+         let my_peer_id = self.my_peer_id;
+         let peer_mgr = self.peer_mgr.clone();
+         let lock = self.lock.clone();
++        let timing = self.timing;
+         self.tasks.lock().await.spawn(
+             async move {
+                 let ctx = Arc::new(PeridicJobCtx {
+                     my_peer_id,
+                     center_peer: AtomicCell::new(PeerId::default()),
++                    woken_by_peer_event: AtomicBool::new(false),
+                     job_ctx,
+                 });
++                let mut peer_event_receiver = if timing.wake_on_peer_events {
++                    peer_mgr.subscribe_peer_events()
++                } else {
++                    None
++                };
+                 loop {
++                    drain_queued_peer_events(&mut peer_event_receiver);
+                     let Some(center_peer) = Self::select_center_peer(&peer_mgr).await else {
+-                        tracing::trace!("no center peer found, sleep 1 second");
+-                        crate::foundation::time::sleep(Duration::from_secs(1)).await;
++                        tracing::trace!(
++                            sleep_secs = timing.no_center_peer_sleep.as_secs(),
++                            "no center peer found, waiting for peer event or fallback timer"
++                        );
++                        sleep_or_peer_event(timing.no_center_peer_sleep, &mut peer_event_receiver)
++                            .await;
+                         continue;
+                     };
+                     let Some(rpc_mgr) = peer_mgr.get_rpc_mgr().upgrade() else {
+@@ -139,8 +264,12 @@ impl PeerCenterBase {
+                     };
+ 
+                     if sleep_time_ms > 0 {
+-                        crate::foundation::time::sleep(Duration::from_millis(sleep_time_ms as u64))
+-                            .await;
++                        let woken = sleep_or_peer_event(
++                            Duration::from_millis(sleep_time_ms as u64),
++                            &mut peer_event_receiver,
++                        )
++                        .await;
++                        ctx.woken_by_peer_event.store(woken, Ordering::Release);
+                     }
+                 }
+             }
+@@ -148,13 +277,17 @@ impl PeerCenterBase {
+         );
+     }
+ 
+-    pub fn new(peer_mgr: Arc<dyn PeerCenterPeerManagerTrait>) -> Self {
++    pub fn new(
++        peer_mgr: Arc<dyn PeerCenterPeerManagerTrait>,
++        timing: PeerCenterTimingConfig,
++    ) -> Self {
+         let my_peer_id = peer_mgr.my_peer_id();
+         PeerCenterBase {
+             peer_mgr,
+             my_peer_id,
+             tasks: Mutex::new(JoinSet::new()),
+             lock: Arc::new(Mutex::new(())),
++            timing,
+         }
+     }
+ 
+@@ -203,16 +336,25 @@ pub struct PeerCenterInstance {
+     global_peer_map: Arc<RwLock<GlobalPeerMap>>,
+     global_peer_map_digest: Arc<AtomicCell<Digest>>,
+     global_peer_map_update_time: Arc<AtomicCell<Instant>>,
++    timing: PeerCenterTimingConfig,
+ }
+ 
+ impl PeerCenterInstance {
+     pub fn new(peer_mgr: Arc<dyn PeerCenterPeerManagerTrait>) -> Self {
++        Self::new_with_timing_config(peer_mgr, PeerCenterTimingConfig::for_target())
++    }
++
++    fn new_with_timing_config(
++        peer_mgr: Arc<dyn PeerCenterPeerManagerTrait>,
++        timing: PeerCenterTimingConfig,
++    ) -> Self {
+         PeerCenterInstance {
+             peer_mgr: peer_mgr.clone(),
+-            client: Arc::new(PeerCenterBase::new(peer_mgr.clone())),
++            client: Arc::new(PeerCenterBase::new(peer_mgr.clone(), timing)),
+             global_peer_map: Arc::new(RwLock::new(GlobalPeerMap::default())),
+             global_peer_map_digest: Arc::new(AtomicCell::new(Digest::default())),
+             global_peer_map_update_time: Arc::new(AtomicCell::new(Instant::now())),
++            timing,
+         }
+     }
+ 
+@@ -238,32 +380,44 @@ impl PeerCenterInstance {
+             global_peer_map: Arc<RwLock<GlobalPeerMap>>,
+             global_peer_map_digest: Arc<AtomicCell<Digest>>,
+             global_peer_map_update_time: Arc<AtomicCell<Instant>>,
++            current_poll_interval_ms: AtomicU32,
++            last_center_peer: AtomicCell<PeerId>,
++            timing: PeerCenterTimingConfig,
+         }
+ 
++        let base_interval_ms = self.timing.global_info_base_interval.as_millis() as u32;
+         let ctx = Arc::new(Ctx {
+             global_peer_map: self.global_peer_map.clone(),
+             global_peer_map_digest: self.global_peer_map_digest.clone(),
+             global_peer_map_update_time: self.global_peer_map_update_time.clone(),
++            current_poll_interval_ms: AtomicU32::new(base_interval_ms),
++            last_center_peer: AtomicCell::new(PeerId::default()),
++            timing: self.timing,
+         });
+ 
+         self.client
+             .init_periodic_job(ctx, |client, ctx| async move {
+-                if ctx
+-                    .job_ctx
+-                    .global_peer_map_update_time
+-                    .load()
+-                    .elapsed()
+-                    .as_secs()
+-                    > 120
++                let job_ctx = &ctx.job_ctx;
++                let timing = job_ctx.timing;
++                let base_interval_ms = timing.global_info_base_interval.as_millis() as u32;
++                let max_interval_ms = timing.global_info_max_interval.as_millis() as u32;
++                let woken_by_event = ctx.woken_by_peer_event.swap(false, Ordering::AcqRel);
++                let center_peer = ctx.center_peer.load();
++                let center_peer_changed = center_peer != job_ctx.last_center_peer.load();
++                job_ctx.last_center_peer.store(center_peer);
++
++                let previous_digest = job_ctx.global_peer_map_digest.load();
++                if job_ctx.global_peer_map_update_time.load().elapsed()
++                    > timing.digest_reset_threshold
+                 {
+-                    ctx.job_ctx.global_peer_map_digest.store(Digest::default());
++                    job_ctx.global_peer_map_digest.store(Digest::default());
+                 }
+ 
+                 let ret = client
+                     .get_global_peer_map(
+                         BaseController::default(),
+                         GetGlobalPeerMapRequest {
+-                            digest: ctx.job_ctx.global_peer_map_digest.load(),
++                            digest: job_ctx.global_peer_map_digest.load(),
+                         },
+                     )
+                     .await;
+@@ -273,12 +427,28 @@ impl PeerCenterInstance {
+                         "get global info from center server got error result: {:?}",
+                         ret
+                     );
+-                    return Ok(10000);
++                    return Ok(timing.global_info_error_retry.as_millis() as u32);
++                };
++
++                let next_unchanged_interval = || {
++                    if woken_by_event || center_peer_changed {
++                        job_ctx
++                            .current_poll_interval_ms
++                            .store(base_interval_ms, Ordering::Release);
++                        base_interval_ms
++                    } else {
++                        let cur = job_ctx.current_poll_interval_ms.load(Ordering::Acquire);
++                        let next = cur.saturating_mul(2).min(max_interval_ms);
++                        job_ctx
++                            .current_poll_interval_ms
++                            .store(next, Ordering::Release);
++                        next
++                    }
+                 };
+ 
+                 if resp == GetGlobalPeerMapResponse::default() {
+                     // digest match, no need to update
+-                    return Ok(15000);
++                    return Ok(next_unchanged_interval());
+                 }
+ 
+                 tracing::info!(
+@@ -287,17 +457,21 @@ impl PeerCenterInstance {
+                     resp.digest
+                 );
+ 
+-                *ctx.job_ctx.global_peer_map.write().unwrap() = GlobalPeerMap {
++                let new_digest = resp.digest.unwrap_or_default();
++                *job_ctx.global_peer_map.write().unwrap() = GlobalPeerMap {
+                     map: resp.global_peer_map,
+                 };
+-                ctx.job_ctx
+-                    .global_peer_map_digest
+-                    .store(resp.digest.unwrap_or_default());
+-                ctx.job_ctx
+-                    .global_peer_map_update_time
+-                    .store(Instant::now());
+-
+-                Ok(15000)
++                job_ctx.global_peer_map_digest.store(new_digest);
++                job_ctx.global_peer_map_update_time.store(Instant::now());
++
++                if previous_digest != Digest::default() && new_digest == previous_digest {
++                    return Ok(next_unchanged_interval());
++                }
++
++                job_ctx
++                    .current_poll_interval_ms
++                    .store(base_interval_ms, Ordering::Release);
++                Ok(base_interval_ms)
+             })
+             .await;
+     }
+@@ -309,12 +483,14 @@ impl PeerCenterInstance {
+ 
+             last_center_peer: AtomicCell<PeerId>,
+             last_report_time: AtomicCell<Instant>,
++            timing: PeerCenterTimingConfig,
+         }
+         let ctx = Arc::new(Ctx {
+             peer_mgr: self.peer_mgr.clone(),
+             last_report_peers: Mutex::new(BTreeSet::new()),
+             last_center_peer: AtomicCell::new(PeerId::default()),
+             last_report_time: AtomicCell::new(Instant::now()),
++            timing: self.timing,
+         });
+ 
+         self.client
+@@ -323,16 +499,24 @@ impl PeerCenterInstance {
+                 let peers = ctx.job_ctx.peer_mgr.list_peers().await;
+                 let peer_list = peers.direct_peers.keys().copied().collect();
+                 let job_ctx = &ctx.job_ctx;
++                let timing = job_ctx.timing;
++                ctx.woken_by_peer_event.store(false, Ordering::Release);
+ 
+                 // only report when:
+                 // 1. center peer changed
+-                // 2. last report time is more than 60 seconds
++                // 2. last report time reached the heartbeat interval
+                 // 3. peers changed
+-                if ctx.center_peer.load() == ctx.job_ctx.last_center_peer.load()
+-                    && job_ctx.last_report_time.load().elapsed().as_secs() < 60
++                let elapsed = job_ctx.last_report_time.load().elapsed();
++                if ctx.center_peer.load() == job_ctx.last_center_peer.load()
++                    && elapsed < timing.report_heartbeat_interval
+                     && *job_ctx.last_report_peers.lock().await == peer_list
+                 {
+-                    return Ok(5000);
++                    if timing.wake_on_peer_events {
++                        let remaining = timing.report_heartbeat_interval.saturating_sub(elapsed);
++                        let sleep_ms = remaining.as_millis().clamp(1, u32::MAX as u128) as u32;
++                        return Ok(sleep_ms);
++                    }
++                    return Ok(timing.report_poll_interval.as_millis() as u32);
+                 }
+ 
+                 let ret = client
+@@ -346,14 +530,14 @@ impl PeerCenterInstance {
+                     .await;
+ 
+                 if ret.is_ok() {
+-                    ctx.job_ctx.last_center_peer.store(ctx.center_peer.load());
+-                    *ctx.job_ctx.last_report_peers.lock().await = peer_list;
+-                    ctx.job_ctx.last_report_time.store(Instant::now());
++                    job_ctx.last_center_peer.store(ctx.center_peer.load());
++                    *job_ctx.last_report_peers.lock().await = peer_list;
++                    job_ctx.last_report_time.store(Instant::now());
++                    Ok(timing.report_poll_interval.as_millis() as u32)
+                 } else {
+                     tracing::error!("report peers to center server got error result: {:?}", ret);
++                    Ok(timing.report_error_retry.as_millis() as u32)
+                 }
+-
+-                Ok(5000)
+             })
+             .await;
+     }
+@@ -412,9 +596,575 @@ impl PeerCenterInstance {
+             global_peer_map: self.global_peer_map.clone(),
+             global_peer_map_clone: GlobalPeerMap::default(),
+             last_update_time: AtomicCell::new(
+-                self.global_peer_map_update_time.load() - Duration::from_secs(1),
++                self.global_peer_map_update_time
++                    .load()
++                    .checked_sub(Duration::from_secs(1))
++                    .unwrap_or_else(|| self.global_peer_map_update_time.load()),
+             ),
+             global_peer_map_update_time: self.global_peer_map_update_time.clone(),
+         })
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::{
++        packet::ZCPacket,
++        peers::{context::PeerContextEvent, peer_rpc::PeerRpcManagerTransport},
++        proto::peer_rpc::DirectConnectedPeerInfo,
++    };
++
++    struct ChannelPeerRpcTransport {
++        my_peer_id: PeerId,
++        tx: tokio::sync::mpsc::UnboundedSender<ZCPacket>,
++        rx: Mutex<tokio::sync::mpsc::UnboundedReceiver<ZCPacket>>,
++    }
++
++    #[async_trait::async_trait]
++    impl PeerRpcManagerTransport for ChannelPeerRpcTransport {
++        fn my_peer_id(&self) -> PeerId {
++            self.my_peer_id
++        }
++
++        async fn send(&self, msg: ZCPacket, _dst_peer_id: PeerId) -> anyhow::Result<()> {
++            self.tx
++                .send(msg)
++                .map_err(|_| anyhow::anyhow!("peer rpc channel closed"))
++        }
++
++        async fn recv(&self) -> anyhow::Result<ZCPacket> {
++            self.rx
++                .lock()
++                .await
++                .recv()
++                .await
++                .ok_or_else(|| anyhow::anyhow!("peer rpc channel closed"))
++        }
++    }
++
++    #[derive(Clone)]
++    struct RecordingPeerCenterServer {
++        inner: PeerCenterServer,
++        get_global_map_calls: Arc<std::sync::Mutex<Vec<(Instant, Digest)>>>,
++        report_peers_calls: Arc<std::sync::Mutex<Vec<(Instant, ReportPeersRequest)>>>,
++    }
++
++    impl RecordingPeerCenterServer {
++        fn new() -> Self {
++            Self {
++                inner: PeerCenterServer::new(),
++                get_global_map_calls: Arc::new(std::sync::Mutex::new(Vec::new())),
++                report_peers_calls: Arc::new(std::sync::Mutex::new(Vec::new())),
++            }
++        }
++
++        fn get_global_map_count(&self) -> usize {
++            self.get_global_map_calls.lock().unwrap().len()
++        }
++
++        fn report_peers_count(&self) -> usize {
++            self.report_peers_calls.lock().unwrap().len()
++        }
++
++        fn last_get_global_map_digest(&self) -> Option<Digest> {
++            self.get_global_map_calls
++                .lock()
++                .unwrap()
++                .last()
++                .map(|(_, d)| *d)
++        }
++
++        fn last_report_peers(&self) -> Option<ReportPeersRequest> {
++            self.report_peers_calls
++                .lock()
++                .unwrap()
++                .last()
++                .map(|(_, req)| req.clone())
++        }
++    }
++
++    #[async_trait::async_trait]
++    impl PeerCenterRpc for RecordingPeerCenterServer {
++        type Controller = BaseController;
++
++        async fn report_peers(
++            &self,
++            ctrl: BaseController,
++            req: ReportPeersRequest,
++        ) -> Result<ReportPeersResponse, rpc_types::error::Error> {
++            self.report_peers_calls
++                .lock()
++                .unwrap()
++                .push((Instant::now(), req.clone()));
++            self.inner.report_peers(ctrl, req).await
++        }
++
++        async fn get_global_peer_map(
++            &self,
++            ctrl: BaseController,
++            req: GetGlobalPeerMapRequest,
++        ) -> Result<GetGlobalPeerMapResponse, rpc_types::error::Error> {
++            self.get_global_map_calls
++                .lock()
++                .unwrap()
++                .push((Instant::now(), req.digest));
++            self.inner.get_global_peer_map(ctrl, req).await
++        }
++    }
++
++    struct MockPeerManager {
++        my_peer_id: PeerId,
++        network_name: String,
++        rpc_mgr: Arc<PeerRpcManager>,
++        routes: RwLock<Vec<CoreRoute>>,
++        peers: RwLock<PeerInfoForGlobalMap>,
++        list_peers_calls: AtomicU32,
++        list_routes_calls: AtomicU32,
++        event_tx: tokio::sync::broadcast::Sender<PeerContextEvent>,
++    }
++
++    impl MockPeerManager {
++        fn set_routes(&self, routes: Vec<CoreRoute>) {
++            *self.routes.write().unwrap() = routes;
++        }
++
++        fn set_direct_peer(&self, peer_id: PeerId, latency_ms: i32) {
++            self.peers
++                .write()
++                .unwrap()
++                .direct_peers
++                .insert(peer_id, DirectConnectedPeerInfo { latency_ms });
++        }
++
++        fn emit_event(&self, event: PeerContextEvent) {
++            let _ = self.event_tx.send(event);
++        }
++    }
++
++    #[async_trait::async_trait]
++    impl PeerCenterPeerManagerTrait for MockPeerManager {
++        async fn list_peers(&self) -> PeerInfoForGlobalMap {
++            self.list_peers_calls.fetch_add(1, Ordering::Relaxed);
++            self.peers.read().unwrap().clone()
++        }
++
++        fn my_peer_id(&self) -> PeerId {
++            self.my_peer_id
++        }
++
++        fn network_name(&self) -> String {
++            self.network_name.clone()
++        }
++
++        fn get_rpc_mgr(&self) -> Weak<PeerRpcManager> {
++            Arc::downgrade(&self.rpc_mgr)
++        }
++
++        async fn list_routes(&self) -> Vec<CoreRoute> {
++            self.list_routes_calls.fetch_add(1, Ordering::Relaxed);
++            self.routes.read().unwrap().clone()
++        }
++
++        fn subscribe_peer_events(&self) -> Option<PeerContextEventSubscriber> {
++            Some(self.event_tx.subscribe())
++        }
++    }
++
++    struct TestPeerCenterEnv {
++        instance: PeerCenterInstance,
++        peer_mgr: Arc<MockPeerManager>,
++        server: RecordingPeerCenterServer,
++        client_rpc_mgr: Arc<PeerRpcManager>,
++        server_rpc_mgr: Arc<PeerRpcManager>,
++    }
++
++    impl TestPeerCenterEnv {
++        async fn new(initial_routes: Vec<CoreRoute>, timing: PeerCenterTimingConfig) -> Self {
++            let (c2s_tx, c2s_rx) = tokio::sync::mpsc::unbounded_channel();
++            let (s2c_tx, s2c_rx) = tokio::sync::mpsc::unbounded_channel();
++
++            let client_rpc_mgr = Arc::new(PeerRpcManager::new(ChannelPeerRpcTransport {
++                my_peer_id: 2,
++                tx: c2s_tx,
++                rx: Mutex::new(s2c_rx),
++            }));
++            let server_rpc_mgr = Arc::new(PeerRpcManager::new(ChannelPeerRpcTransport {
++                my_peer_id: 1,
++                tx: s2c_tx,
++                rx: Mutex::new(c2s_rx),
++            }));
++
++            let server = RecordingPeerCenterServer::new();
++            server_rpc_mgr
++                .rpc_server()
++                .registry()
++                .register(PeerCenterRpcServer::new(server.clone()), "test-net");
++            client_rpc_mgr.run();
++            server_rpc_mgr.run();
++
++            let (event_tx, _) = tokio::sync::broadcast::channel(32);
++            let mut initial_peers = PeerInfoForGlobalMap::default();
++            initial_peers
++                .direct_peers
++                .insert(1, DirectConnectedPeerInfo { latency_ms: 10 });
++
++            let peer_mgr = Arc::new(MockPeerManager {
++                my_peer_id: 2,
++                network_name: "test-net".to_string(),
++                rpc_mgr: client_rpc_mgr.clone(),
++                routes: RwLock::new(initial_routes),
++                peers: RwLock::new(initial_peers),
++                list_peers_calls: AtomicU32::new(0),
++                list_routes_calls: AtomicU32::new(0),
++                event_tx,
++            });
++
++            let instance = PeerCenterInstance::new_with_timing_config(peer_mgr.clone(), timing);
++            Self {
++                instance,
++                peer_mgr,
++                server,
++                client_rpc_mgr,
++                server_rpc_mgr,
++            }
++        }
++
++        async fn stop(self) {
++            self.instance.stop().await;
++            self.client_rpc_mgr.stop().await;
++            self.server_rpc_mgr.stop().await;
++        }
++    }
++
++    async fn wait_for_count(
++        mut count_fn: impl FnMut() -> usize,
++        expected: usize,
++        timeout: Duration,
++    ) {
++        let deadline = Instant::now() + timeout;
++        while count_fn() < expected {
++            assert!(
++                Instant::now() < deadline,
++                "timed out waiting for count {} (current: {})",
++                expected,
++                count_fn()
++            );
++            tokio::time::sleep(Duration::from_millis(5)).await;
++        }
++    }
++
++    fn center_route(peer_id: PeerId) -> CoreRoute {
++        CoreRoute {
++            peer_id,
++            ..Default::default()
++        }
++    }
++
++    #[test]
++    fn android_and_standard_timing_configs_match_expected_bounds() {
++        let android = PeerCenterTimingConfig::android();
++        assert_eq!(android.no_center_peer_sleep, Duration::from_secs(10));
++        assert!(android.wake_on_peer_events);
++        assert_eq!(android.global_info_base_interval, Duration::from_secs(15));
++        assert_eq!(android.global_info_max_interval, Duration::from_secs(120));
++        assert_eq!(android.digest_reset_threshold, Duration::from_secs(300));
++        assert!(android.digest_reset_threshold > android.global_info_max_interval);
++        assert_eq!(android.report_heartbeat_interval, Duration::from_secs(120));
++        assert_eq!(android.report_poll_interval, Duration::from_secs(120));
++        assert!(
++            android.report_heartbeat_interval < Duration::from_secs(180),
++            "Android report heartbeat must stay strictly below PeerCenterServer's 180s eviction TTL"
++        );
++
++        let standard = PeerCenterTimingConfig::standard();
++        assert_eq!(standard.no_center_peer_sleep, Duration::from_secs(1));
++        assert!(!standard.wake_on_peer_events);
++        assert_eq!(standard.global_info_base_interval, Duration::from_secs(15));
++        assert_eq!(standard.global_info_max_interval, Duration::from_secs(15));
++        assert_eq!(standard.digest_reset_threshold, Duration::from_secs(120));
++        assert_eq!(standard.report_heartbeat_interval, Duration::from_secs(60));
++        assert_eq!(standard.report_poll_interval, Duration::from_secs(5));
++    }
++
++    #[tokio::test]
++    async fn android_global_map_poll_backs_off_and_resets_on_event_or_digest_change() {
++        // Fast-scaled Android timing: 15s->40ms, 30s->80ms, 60s->160ms, 120s->320ms, 300s->800ms.
++        let timing = PeerCenterTimingConfig {
++            no_center_peer_sleep: Duration::from_millis(100),
++            wake_on_peer_events: true,
++            global_info_base_interval: Duration::from_millis(40),
++            global_info_max_interval: Duration::from_millis(320),
++            global_info_error_retry: Duration::from_millis(40),
++            digest_reset_threshold: Duration::from_millis(800),
++            report_heartbeat_interval: Duration::from_secs(60),
++            report_poll_interval: Duration::from_secs(60),
++            report_error_retry: Duration::from_millis(40),
++        };
++        let env = TestPeerCenterEnv::new(vec![center_route(1)], timing).await;
++
++        // Pre-populate server so initial get_global_peer_map gets a non-zero digest.
++        let mut seed_peers = PeerInfoForGlobalMap::default();
++        seed_peers
++            .direct_peers
++            .insert(2, DirectConnectedPeerInfo { latency_ms: 8 });
++        env.server
++            .inner
++            .report_peers(
++                BaseController::default(),
++                ReportPeersRequest {
++                    my_peer_id: 1,
++                    peer_infos: Some(seed_peers),
++                },
++            )
++            .await
++            .unwrap();
++
++        env.instance.client.init().await.unwrap();
++        env.instance.init_get_global_info_job().await;
++        wait_for_count(
++            || env.server.get_global_map_count(),
++            1,
++            Duration::from_secs(2),
++        )
++        .await;
++        assert_eq!(env.server.last_get_global_map_digest(), Some(0));
++
++        // Wait for backoff progression: 40ms (call 2), +80ms (call 3), +160ms (call 4), +320ms (call 5).
++        wait_for_count(
++            || env.server.get_global_map_count(),
++            5,
++            Duration::from_secs(2),
++        )
++        .await;
++
++        let calls = env.server.get_global_map_calls.lock().unwrap().clone();
++        let cached_digest = calls[1].1;
++        assert_ne!(cached_digest, 0);
++        // Digest must remain cached while below digest_reset_threshold.
++        assert_eq!(calls[4].1, cached_digest);
++
++        let gap_1 = calls[1].0.duration_since(calls[0].0);
++        let gap_2 = calls[2].0.duration_since(calls[1].0);
++        let gap_3 = calls[3].0.duration_since(calls[2].0);
++        let gap_4 = calls[4].0.duration_since(calls[3].0);
++        assert!(gap_2 > gap_1, "expected backoff gap_2 ({gap_2:?}) > gap_1 ({gap_1:?})");
++        assert!(gap_3 > gap_2, "expected backoff gap_3 ({gap_3:?}) > gap_2 ({gap_2:?})");
++        assert!(gap_4 > gap_3, "expected backoff gap_4 ({gap_4:?}) > gap_3 ({gap_3:?})");
++        assert!(
++            gap_4 >= Duration::from_millis(250),
++            "expected capped idle backoff near 320ms, got {gap_4:?}"
++        );
++
++        // Emit a topology event while sleeping at the 320ms cap -> wakes immediately and resets to 40ms.
++        let count_before_event = env.server.get_global_map_count();
++        let event_time = Instant::now();
++        env.peer_mgr.emit_event(PeerContextEvent::PeerAdded(3));
++        wait_for_count(
++            || env.server.get_global_map_count(),
++            count_before_event + 1,
++            Duration::from_millis(150),
++        )
++        .await;
++        let wake_latency = event_time.elapsed();
++        assert!(
++            wake_latency < Duration::from_millis(150),
++            "PeerContextEvent must wake get_global_peer_map immediately, took {wake_latency:?}"
++        );
++
++        // Next poll after event-reset runs at the base 40ms cadence (well below the 320ms cap).
++        let after_event_time = Instant::now();
++        wait_for_count(
++            || env.server.get_global_map_count(),
++            count_before_event + 2,
++            Duration::from_millis(150),
++        )
++        .await;
++        let reset_gap = after_event_time.elapsed();
++        assert!(
++            reset_gap < Duration::from_millis(150),
++            "event wakeup must reset backoff to base interval, took {reset_gap:?}"
++        );
++
++        // Now change the server digest and verify the updated response resets backoff to base 40ms.
++        let mut updated_peers = PeerInfoForGlobalMap::default();
++        updated_peers
++            .direct_peers
++            .insert(3, DirectConnectedPeerInfo { latency_ms: 42 });
++        env.server
++            .inner
++            .report_peers(
++                BaseController::default(),
++                ReportPeersRequest {
++                    my_peer_id: 1,
++                    peer_infos: Some(updated_peers),
++                },
++            )
++            .await
++            .unwrap();
++
++        let count_before_digest_change = env.server.get_global_map_count();
++        wait_for_count(
++            || env.server.get_global_map_count(),
++            count_before_digest_change + 1,
++            Duration::from_secs(1),
++        )
++        .await;
++        let after_digest_change = Instant::now();
++        wait_for_count(
++            || env.server.get_global_map_count(),
++            count_before_digest_change + 2,
++            Duration::from_millis(150),
++        )
++        .await;
++        assert!(
++            after_digest_change.elapsed() < Duration::from_millis(150),
++            "digest change must reset backoff to base interval"
++        );
++
++        env.stop().await;
++    }
++
++    #[tokio::test]
++    async fn android_report_peers_is_event_driven_and_refreshes_on_heartbeat() {
++        // Fast-scaled Android timing: 120s heartbeat -> 250ms.
++        let timing = PeerCenterTimingConfig {
++            no_center_peer_sleep: Duration::from_millis(100),
++            wake_on_peer_events: true,
++            global_info_base_interval: Duration::from_secs(60),
++            global_info_max_interval: Duration::from_secs(60),
++            global_info_error_retry: Duration::from_secs(60),
++            digest_reset_threshold: Duration::from_secs(300),
++            report_heartbeat_interval: Duration::from_millis(250),
++            report_poll_interval: Duration::from_millis(250),
++            report_error_retry: Duration::from_millis(40),
++        };
++        let env = TestPeerCenterEnv::new(vec![center_route(1)], timing).await;
++        env.instance.init().await;
++
++        wait_for_count(
++            || env.server.report_peers_count(),
++            1,
++            Duration::from_secs(2),
++        )
++        .await;
++        let initial_list_peers_calls = env.peer_mgr.list_peers_calls.load(Ordering::Relaxed);
++
++        // Sleep 150ms (< 250ms heartbeat): must NOT poll list_peers or send report_peers.
++        tokio::time::sleep(Duration::from_millis(150)).await;
++        assert_eq!(
++            env.peer_mgr.list_peers_calls.load(Ordering::Relaxed),
++            initial_list_peers_calls,
++            "idle Android report_peers job must not poll list_peers while sleeping"
++        );
++        assert_eq!(env.server.report_peers_count(), 1);
++
++        // Wait for the 250ms heartbeat to refresh the server entry before eviction.
++        wait_for_count(
++            || env.server.report_peers_count(),
++            2,
++            Duration::from_secs(1),
++        )
++        .await;
++        let map = env
++            .server
++            .inner
++            .get_global_peer_map(
++                BaseController::default(),
++                GetGlobalPeerMapRequest { digest: 0 },
++            )
++            .await
++            .unwrap();
++        assert!(map.global_peer_map.contains_key(&2));
++
++        // Immediately after heartbeat, add a direct peer and emit PeerContextEvent -> wakes immediately.
++        let event_time = Instant::now();
++        env.peer_mgr.set_direct_peer(3, 15);
++        env.peer_mgr.emit_event(PeerContextEvent::PeerAdded(3));
++        wait_for_count(
++            || env.server.report_peers_count(),
++            3,
++            Duration::from_millis(120),
++        )
++        .await;
++        let wake_latency = event_time.elapsed();
++        assert!(
++            wake_latency < Duration::from_millis(120),
++            "PeerContextEvent must wake init_report_peers_job immediately, took {wake_latency:?}"
++        );
++        let last_req = env.server.last_report_peers().unwrap();
++        assert!(
++            last_req
++                .peer_infos
++                .unwrap()
++                .direct_peers
++                .contains_key(&3)
++        );
++
++        env.stop().await;
++    }
++
++    #[tokio::test]
++    async fn android_no_center_peer_waits_for_event_or_fallback_timer() {
++        // Fast-scaled Android timing: 10s fallback -> 250ms.
++        let timing = PeerCenterTimingConfig {
++            no_center_peer_sleep: Duration::from_millis(250),
++            wake_on_peer_events: true,
++            global_info_base_interval: Duration::from_secs(60),
++            global_info_max_interval: Duration::from_secs(60),
++            global_info_error_retry: Duration::from_secs(60),
++            digest_reset_threshold: Duration::from_secs(300),
++            report_heartbeat_interval: Duration::from_secs(60),
++            report_poll_interval: Duration::from_secs(60),
++            report_error_retry: Duration::from_millis(40),
++        };
++        let env = TestPeerCenterEnv::new(Vec::new(), timing).await;
++        env.instance.init().await;
++
++        wait_for_count(
++            || env.peer_mgr.list_routes_calls.load(Ordering::Relaxed) as usize,
++            2,
++            Duration::from_secs(1),
++        )
++        .await;
++        let initial_route_checks = env.peer_mgr.list_routes_calls.load(Ordering::Relaxed);
++        assert_eq!(env.server.get_global_map_count(), 0);
++        assert_eq!(env.server.report_peers_count(), 0);
++
++        // Sleep 120ms (< 250ms fallback): no tight spin should happen.
++        tokio::time::sleep(Duration::from_millis(120)).await;
++        assert_eq!(
++            env.peer_mgr.list_routes_calls.load(Ordering::Relaxed),
++            initial_route_checks,
++            "no-center-peer wait must not spin tightly on Android"
++        );
++
++        // Wait for the 250ms fallback timer to fire once for both jobs.
++        wait_for_count(
++            || env.peer_mgr.list_routes_calls.load(Ordering::Relaxed) as usize,
++            initial_route_checks as usize + 2,
++            Duration::from_secs(1),
++        )
++        .await;
++
++        // Now add a center peer and emit PeerContextEvent -> wakes immediately without waiting 250ms.
++        let event_time = Instant::now();
++        env.peer_mgr.set_routes(vec![center_route(1)]);
++        env.peer_mgr.emit_event(PeerContextEvent::PeerAdded(1));
++        wait_for_count(
++            || env.server.report_peers_count(),
++            1,
++            Duration::from_millis(120),
++        )
++        .await;
++        wait_for_count(
++            || env.server.get_global_map_count(),
++            1,
++            Duration::from_millis(120),
++        )
++        .await;
++        assert!(event_time.elapsed() < Duration::from_millis(120));
++
++        env.stop().await;
++    }
++}
+diff --git a/easytier-core/src/peers/peer_center/server.rs b/easytier-core/src/peers/peer_center/server.rs
+index e91f933..64a31e5 100644
+--- a/easytier-core/src/peers/peer_center/server.rs
++++ b/easytier-core/src/peers/peer_center/server.rs
+@@ -50,7 +50,14 @@ impl PeerCenterServer {
+         let mut tasks = JoinSet::new();
+         tasks.spawn(async move {
+             loop {
+-                crate::foundation::time::sleep(std::time::Duration::from_secs(10)).await;
++                #[cfg(target_os = "android")]
++                const CLEANUP_INTERVAL_SECS: u64 = 60;
++                #[cfg(not(target_os = "android"))]
++                const CLEANUP_INTERVAL_SECS: u64 = 10;
++                crate::foundation::time::sleep(std::time::Duration::from_secs(
++                    CLEANUP_INTERVAL_SECS,
++                ))
++                .await;
+                 let Some(data) = weak_data.upgrade() else {
+                     break;
+                 };
+@@ -65,8 +72,14 @@ impl PeerCenterServer {
+     }
+ 
+     async fn clean_outdated_peer_data(data: &PeerCenterServerData) {
++        if data.state.read().peer_infos.is_empty() {
++            return;
++        }
+         let mut state = data.state.write();
+         let previous_len = state.peer_infos.len();
++        if previous_len == 0 {
++            return;
++        }
+         state
+             .peer_infos
+             .retain(|_, entry| entry.update_time.elapsed() < std::time::Duration::from_secs(180));
+@@ -381,4 +394,13 @@ mod tests {
+         );
+         assert!(!updated.global_peer_map.contains_key(&99));
+     }
++
++    #[tokio::test]
++    async fn empty_peer_infos_cleanup_is_noop() {
++        let server = PeerCenterServer::new();
++        PeerCenterServer::clean_outdated_peer_data(&server.data).await;
++        let state = server.data.state.read();
++        assert!(state.peer_infos.is_empty());
++        assert_eq!(state.digest, 0);
++    }
+ }
+diff --git a/easytier-core/src/peers/peer_manager.rs b/easytier-core/src/peers/peer_manager.rs
+index 489bc1e..6d1f1ed 100644
+--- a/easytier-core/src/peers/peer_manager.rs
++++ b/easytier-core/src/peers/peer_manager.rs
+@@ -1894,6 +1894,10 @@ impl PeerCenterPeerManagerTrait for PeerManagerCore {
+     async fn list_routes(&self) -> Vec<CoreRoute> {
+         self.get_route().list_routes().await
+     }
++
++    fn subscribe_peer_events(&self) -> Option<crate::peers::context::PeerContextEventSubscriber> {
++        self.context.subscribe_peer_events()
++    }
+ }
+ 
+ pub(crate) async fn close_peer_conn(
