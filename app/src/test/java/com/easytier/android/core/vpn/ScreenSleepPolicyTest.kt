@@ -233,6 +233,110 @@ class ScreenSleepPolicyTest {
     }
 
     @Test
+    fun computeSleepDecisionRequiresUnlockedInteractiveStateToStayAwake() {
+        // Screen on while keyguard is locked during countdown -> continues countdown (SleepAfter)
+        assertEquals(
+            SleepDecision.SleepAfter(10 * 60_000L - 30_000L),
+            computeSleepDecision(
+                serviceRunning = true,
+                screenInteractive = true,
+                userUnlocked = false,
+                keepAwakeWhileCharging = false,
+                isCharging = false,
+                idleSleepMinutes = 10,
+                lastActiveTrafficAtMs = 1_000L,
+                nowElapsedMs = 31_000L,
+                sleepScheduleEnabled = false,
+                sleepScheduleStartMinutes = 23 * 60,
+                sleepScheduleEndMinutes = 7 * 60,
+                minuteOfDay = 12 * 60,
+            ),
+        )
+
+        // Screen on while keyguard is locked after idle threshold elapsed -> SleepNow
+        assertEquals(
+            SleepDecision.SleepNow,
+            computeSleepDecision(
+                serviceRunning = true,
+                screenInteractive = true,
+                userUnlocked = false,
+                keepAwakeWhileCharging = false,
+                isCharging = false,
+                idleSleepMinutes = 10,
+                lastActiveTrafficAtMs = 1_000L,
+                nowElapsedMs = 1_000L + 10 * 60_000L,
+                sleepScheduleEnabled = false,
+                sleepScheduleStartMinutes = 23 * 60,
+                sleepScheduleEndMinutes = 7 * 60,
+                minuteOfDay = 12 * 60,
+            ),
+        )
+
+        // Screen on and unlocked (ACTION_USER_PRESENT or no keyguard) -> Awake
+        assertEquals(
+            SleepDecision.Awake,
+            computeSleepDecision(
+                serviceRunning = true,
+                screenInteractive = true,
+                userUnlocked = true,
+                keepAwakeWhileCharging = false,
+                isCharging = false,
+                idleSleepMinutes = 10,
+                lastActiveTrafficAtMs = 1_000L,
+                nowElapsedMs = 1_000L + 10 * 60_000L,
+                sleepScheduleEnabled = false,
+                sleepScheduleStartMinutes = 23 * 60,
+                sleepScheduleEndMinutes = 7 * 60,
+                minuteOfDay = 12 * 60,
+            ),
+        )
+
+        // Screen off with stale userUnlocked=true -> still evaluates sleep (not Awake)
+        assertEquals(
+            SleepDecision.SleepNow,
+            computeSleepDecision(
+                serviceRunning = true,
+                screenInteractive = false,
+                userUnlocked = true,
+                keepAwakeWhileCharging = false,
+                isCharging = false,
+                idleSleepMinutes = 10,
+                lastActiveTrafficAtMs = 1_000L,
+                nowElapsedMs = 1_000L + 10 * 60_000L,
+                sleepScheduleEnabled = false,
+                sleepScheduleStartMinutes = 23 * 60,
+                sleepScheduleEndMinutes = 7 * 60,
+                minuteOfDay = 12 * 60,
+            ),
+        )
+
+        assertTrue(
+            ScreenSleepSnapshot(
+                screenInteractive = true,
+                userUnlocked = true,
+                isCharging = false,
+                isWirelessDebugging = false,
+            ).isUserEngaged,
+        )
+        assertFalse(
+            ScreenSleepSnapshot(
+                screenInteractive = true,
+                userUnlocked = false,
+                isCharging = false,
+                isWirelessDebugging = false,
+            ).isUserEngaged,
+        )
+        assertFalse(
+            ScreenSleepSnapshot(
+                screenInteractive = false,
+                userUnlocked = true,
+                isCharging = false,
+                isWirelessDebugging = false,
+            ).isUserEngaged,
+        )
+    }
+
+    @Test
     fun sumTrafficBytesAggregatesAcrossPeersAndConns() {
         val info =
             NetworkInstanceRunningInfo(

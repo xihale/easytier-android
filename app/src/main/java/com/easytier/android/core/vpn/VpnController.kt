@@ -519,7 +519,7 @@ class VpnController internal constructor(
             if (!state.screenInteractive) {
                 connectivityMonitor.cancelDiscoveryBurst()
             }
-            if (state.screenInteractive && _isSleeping.value) {
+            if (state.isUserEngaged && _isSleeping.value) {
                 sleepJob?.cancel()
                 sleepJob = null
                 scope.launch { exitSleep() }
@@ -705,12 +705,12 @@ class VpnController internal constructor(
             }
         }
         scope.launch {
-            // 有效业务流量活动变化时，若启用了空闲休眠且当前息屏则重置/重算倒计时；亮屏时跳过避免无效 IPC
+            // 有效业务流量活动变化时，若启用了空闲休眠且当前未处于已解锁交互态则重置/重算倒计时；已解锁亮屏时跳过避免无效 IPC
             engine.lastActiveTrafficAtMs.collect {
                 if (_serviceRunning.value &&
                     !_isSleeping.value &&
                     sleepOptions.idleSleepMinutes > 0 &&
-                    !screenSleepMonitor.screenInteractive
+                    !screenSleepMonitor.isUserEngaged
                 ) {
                     evaluateScreenSleepState()
                 }
@@ -1636,6 +1636,7 @@ class VpnController internal constructor(
         computeSleepDecision(
             serviceRunning = _serviceRunning.value,
             screenInteractive = state.screenInteractive,
+            userUnlocked = state.userUnlocked,
             keepAwakeWhileCharging = opts.keepAwakeWhileCharging,
             isCharging = state.isCharging,
             keepAwakeOnWirelessDebugging = opts.keepAwakeOnWirelessDebugging,
@@ -1751,7 +1752,7 @@ class VpnController internal constructor(
                 val opts = sleepOptions
                 val state = currentScreenSleepSnapshot()
                 val heldByConnection = isKeepAwakeHeld(opts, state)
-                if (opts.idleSleepMinutes <= 0 || state.screenInteractive) return@withLock null
+                if (opts.idleSleepMinutes <= 0 || state.isUserEngaged) return@withLock null
                 if (heldByConnection) {
                     keepAwakeHoldActive = true
                     return@withLock null

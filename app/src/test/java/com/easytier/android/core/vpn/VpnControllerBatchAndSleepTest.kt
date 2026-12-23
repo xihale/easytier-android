@@ -53,6 +53,7 @@ class VpnControllerBatchAndSleepTest {
         private val _hasPhysicalNetwork = MutableStateFlow(true)
         override val hasPhysicalNetwork: StateFlow<Boolean> = _hasPhysicalNetwork.asStateFlow()
         val discoveryBurstCalls = AtomicInteger(0)
+        val cancelDiscoveryBurstCalls = AtomicInteger(0)
         val startCalls = AtomicInteger(0)
         val stopCalls = AtomicInteger(0)
 
@@ -74,17 +75,24 @@ class VpnControllerBatchAndSleepTest {
             discoveryBurstCalls.incrementAndGet()
         }
 
-        override fun cancelDiscoveryBurst() = Unit
+        override fun cancelDiscoveryBurst() {
+            cancelDiscoveryBurstCalls.incrementAndGet()
+        }
     }
 
     private class FakeScreenSleepMonitor(
         initialInteractive: Boolean = true,
+        initialUnlocked: Boolean = initialInteractive,
+        private val onStateChanged: ((ScreenSleepSnapshot) -> Unit)? = null,
     ) : ScreenSleepMonitorPort {
         @Volatile
         override var isStarted: Boolean = false
 
         @Volatile
         override var screenInteractive: Boolean = initialInteractive
+
+        @Volatile
+        override var userUnlocked: Boolean = initialUnlocked
 
         @Volatile
         var isCharging: Boolean = false
@@ -95,6 +103,7 @@ class VpnControllerBatchAndSleepTest {
         override fun currentSnapshot() =
             ScreenSleepSnapshot(
                 screenInteractive = screenInteractive,
+                userUnlocked = userUnlocked,
                 isCharging = isCharging,
                 isWirelessDebugging = isWirelessDebugging,
             )
@@ -107,6 +116,29 @@ class VpnControllerBatchAndSleepTest {
 
         override fun stop() {
             isStarted = false
+        }
+
+        fun emitScreenOn(keyguardLocked: Boolean) {
+            screenInteractive = true
+            userUnlocked = !keyguardLocked
+            onStateChanged?.invoke(currentSnapshot())
+        }
+
+        fun emitUserPresent() {
+            screenInteractive = true
+            userUnlocked = true
+            onStateChanged?.invoke(currentSnapshot())
+        }
+
+        fun emitScreenOff() {
+            screenInteractive = false
+            userUnlocked = false
+            onStateChanged?.invoke(currentSnapshot())
+        }
+
+        fun emitChargingChanged(charging: Boolean) {
+            isCharging = charging
+            onStateChanged?.invoke(currentSnapshot())
         }
     }
 
@@ -1213,6 +1245,316 @@ class VpnControllerBatchAndSleepTest {
                 assertEquals(listOf(expectedError), errors.toList())
                 assertEquals(setOf("net-1", "net-2", "net-3"), controller.runningConfigsSnapshot().keys)
                 errorJob.cancel()
+            } finally {
+                controller.shutdown()
+                engine.shutdown()
+            }
+        }
+
+    @Test
+    fun `locked screen on while sleeping does not wake VPN until user unlocks`() =
+        runBlocking {
+            val bridge = CountingNativeBridge()
+            val elapsedMs = AtomicLong(1_000L)
+            val engine =
+                EasyTierEngine(
+                    appContext = null,
+                    nativeBridge = bridge,
+                    ioDispatcher = Dispatchers.IO,
+                    clockMs = { elapsedMs.get() },
+                )
+            val settingsSource =
+                FakeSettingsSource(
+                    AppSettings(
+                        enableVpn = false,
+                        idleSleepMinutes = 1,
+                        keepAwakeWhileCharging = false,
+                        keepAwakeOnWirelessDebugging = false,
+                    ),
+                )
+            val networks = listOf(network("sleep-net"))
+            val networksSource = FakeNetworksSource(networks)
+            val platform = FakePlatformBridge(elapsedMs)
+            val connectivity = FakeConnectivityMonitor()
+            lateinit var sleepMonitor: FakeScreenSleepMonitor
+
+            val controller =
+                VpnController(
+                    engine = engine,
+                    settingsSource = settingsSource,
+                    networksSource = networksSource,
+                    platform = platform,
+                    connectivityMonitorFactory = { _, _ -> connectivity },
+                    screenSleepMonitorFactory = { onChanged ->
+                        FakeScreenSleepMonitor(
+                            initialInteractive = true,
+                            onStateChanged = onChanged,
+                        ).also { sleepMonitor = it }
+                    },
+                    dispatcher = Dispatchers.IO,
+                )
+            try {
+                delay(50L)
+                assertTrue(controller.startServiceWithNetworksAndAwait(networks).isSuccess)
+
+                // Transition into standby sleep.
+                sleepMonitor.emitScreenOff()
+                elapsedMs.set(1_000L + 120_000L)
+                controller.enterSleep()
+                assertTrue(controller.isSleeping.value)
+                assertTrue(controller.runningConfigsSnapshot().isEmpty())
+
+                val runCallsBefore = bridge.runCalls.get()
+                val connectivityStartsBefore = connectivity.startCalls.get()
+                val trafficBefore = engine.lastActiveTrafficAtMs.value
+
+                // Brief lock-screen wake (keyguard locked) must NOT wake VPN or touch traffic/connectivity.
+                elapsedMs.addAndGet(5_000L)
+                sleepMonitor.emitScreenOn(keyguardLocked = true)
+                delay(100L)
+
+                assertTrue("Controller must remain sleeping on locked screen-on", controller.isSleeping.value)
+                assertEquals(runCallsBefore, bridge.runCalls.get())
+                assertEquals(connectivityStartsBefore, connectivity.startCalls.get())
+                assertEquals(trafficBefore, engine.lastActiveTrafficAtMs.value)
+
+                // Screen turns back off without unlocking -> cancels discovery burst and stays asleep.
+                val cancelsBefore = connectivity.cancelDiscoveryBurstCalls.get()
+                sleepMonitor.emitScreenOff()
+                delay(50L)
+                assertTrue(controller.isSleeping.value)
+                assertEquals(cancelsBefore + 1, connectivity.cancelDiscoveryBurstCalls.get())
+
+                // User unlocks device (ACTION_USER_PRESENT) -> immediately exits sleep.
+                elapsedMs.addAndGet(5_000L)
+                sleepMonitor.emitUserPresent()
+                awaitCondition {
+                    !controller.isSleeping.value &&
+                        controller.runningConfigsSnapshot().keys == setOf("sleep-net")
+                }
+
+                assertFalse(controller.isSleeping.value)
+                assertEquals(connectivityStartsBefore + 1, connectivity.startCalls.get())
+                assertEquals(elapsedMs.get(), engine.lastActiveTrafficAtMs.value)
+            } finally {
+                controller.shutdown()
+                engine.shutdown()
+            }
+        }
+
+    @Test
+    fun `no-keyguard screen on wakes sleeping VPN immediately without waiting for user present`() =
+        runBlocking {
+            val bridge = CountingNativeBridge()
+            val elapsedMs = AtomicLong(1_000L)
+            val engine =
+                EasyTierEngine(
+                    appContext = null,
+                    nativeBridge = bridge,
+                    ioDispatcher = Dispatchers.IO,
+                    clockMs = { elapsedMs.get() },
+                )
+            val settingsSource =
+                FakeSettingsSource(
+                    AppSettings(
+                        enableVpn = false,
+                        idleSleepMinutes = 1,
+                        keepAwakeWhileCharging = false,
+                        keepAwakeOnWirelessDebugging = false,
+                    ),
+                )
+            val networks = listOf(network("nokeyguard-net"))
+            val networksSource = FakeNetworksSource(networks)
+            val platform = FakePlatformBridge(elapsedMs)
+            val connectivity = FakeConnectivityMonitor()
+            lateinit var sleepMonitor: FakeScreenSleepMonitor
+
+            val controller =
+                VpnController(
+                    engine = engine,
+                    settingsSource = settingsSource,
+                    networksSource = networksSource,
+                    platform = platform,
+                    connectivityMonitorFactory = { _, _ -> connectivity },
+                    screenSleepMonitorFactory = { onChanged ->
+                        FakeScreenSleepMonitor(
+                            initialInteractive = true,
+                            onStateChanged = onChanged,
+                        ).also { sleepMonitor = it }
+                    },
+                    dispatcher = Dispatchers.IO,
+                )
+            try {
+                delay(50L)
+                assertTrue(controller.startServiceWithNetworksAndAwait(networks).isSuccess)
+
+                sleepMonitor.emitScreenOff()
+                elapsedMs.set(1_000L + 120_000L)
+                controller.enterSleep()
+                assertTrue(controller.isSleeping.value)
+
+                // Device has no lock screen (keyguardLocked == false) -> ACTION_SCREEN_ON wakes immediately.
+                sleepMonitor.emitScreenOn(keyguardLocked = false)
+                awaitCondition {
+                    !controller.isSleeping.value &&
+                        controller.runningConfigsSnapshot().keys == setOf("nokeyguard-net")
+                }
+
+                assertFalse(controller.isSleeping.value)
+                assertEquals(setOf("nokeyguard-net"), controller.runningConfigsSnapshot().keys)
+            } finally {
+                controller.shutdown()
+                engine.shutdown()
+            }
+        }
+
+    @Test
+    fun `locked screen on and off during idle countdown does not cancel or reset countdown`() =
+        runBlocking {
+            val bridge = CountingNativeBridge()
+            val elapsedMs = AtomicLong(1_000L)
+            val engine =
+                EasyTierEngine(
+                    appContext = null,
+                    nativeBridge = bridge,
+                    ioDispatcher = Dispatchers.IO,
+                    clockMs = { elapsedMs.get() },
+                )
+            val settingsSource =
+                FakeSettingsSource(
+                    AppSettings(
+                        enableVpn = false,
+                        idleSleepMinutes = 1,
+                        keepAwakeWhileCharging = false,
+                        keepAwakeOnWirelessDebugging = false,
+                    ),
+                )
+            val networks = listOf(network("countdown-net"))
+            val networksSource = FakeNetworksSource(networks)
+            val platform = FakePlatformBridge(elapsedMs)
+            val connectivity = FakeConnectivityMonitor()
+            lateinit var sleepMonitor: FakeScreenSleepMonitor
+
+            val controller =
+                VpnController(
+                    engine = engine,
+                    settingsSource = settingsSource,
+                    networksSource = networksSource,
+                    platform = platform,
+                    connectivityMonitorFactory = { _, _ -> connectivity },
+                    screenSleepMonitorFactory = { onChanged ->
+                        FakeScreenSleepMonitor(
+                            initialInteractive = true,
+                            onStateChanged = onChanged,
+                        ).also { sleepMonitor = it }
+                    },
+                    dispatcher = Dispatchers.IO,
+                )
+            try {
+                delay(50L)
+                assertTrue(controller.startServiceWithNetworksAndAwait(networks).isSuccess)
+                val initialTrafficAtMs = engine.lastActiveTrafficAtMs.value
+
+                // Screen turns off and 30s of the 60s idle countdown elapse.
+                sleepMonitor.emitScreenOff()
+                elapsedMs.addAndGet(30_000L)
+
+                // Brief locked notification wake followed by screen off.
+                sleepMonitor.emitScreenOn(keyguardLocked = true)
+                delay(30L)
+                assertFalse(controller.isSleeping.value)
+                assertEquals(initialTrafficAtMs, engine.lastActiveTrafficAtMs.value)
+
+                elapsedMs.addAndGet(5_000L)
+                sleepMonitor.emitScreenOff()
+                delay(30L)
+                assertFalse(controller.isSleeping.value)
+                assertEquals(initialTrafficAtMs, engine.lastActiveTrafficAtMs.value)
+
+                // Advance only the remaining 25s (total 60s from original baseline, NOT 60s from the locked wake).
+                elapsedMs.addAndGet(25_000L)
+                controller.enterSleep()
+                assertTrue(
+                    "Idle countdown must complete without being reset by locked screen-on/off",
+                    controller.isSleeping.value,
+                )
+            } finally {
+                controller.shutdown()
+                engine.shutdown()
+            }
+        }
+
+    @Test
+    fun `onAppForeground and charging exemption wake sleeping VPN even while keyguard is locked`() =
+        runBlocking {
+            val bridge = CountingNativeBridge()
+            val elapsedMs = AtomicLong(1_000L)
+            val engine =
+                EasyTierEngine(
+                    appContext = null,
+                    nativeBridge = bridge,
+                    ioDispatcher = Dispatchers.IO,
+                    clockMs = { elapsedMs.get() },
+                )
+            val settingsSource =
+                FakeSettingsSource(
+                    AppSettings(
+                        enableVpn = false,
+                        idleSleepMinutes = 1,
+                        keepAwakeWhileCharging = true,
+                        keepAwakeOnWirelessDebugging = false,
+                    ),
+                )
+            val networks = listOf(network("bypass-net"))
+            val networksSource = FakeNetworksSource(networks)
+            val platform = FakePlatformBridge(elapsedMs)
+            val connectivity = FakeConnectivityMonitor()
+            lateinit var sleepMonitor: FakeScreenSleepMonitor
+
+            val controller =
+                VpnController(
+                    engine = engine,
+                    settingsSource = settingsSource,
+                    networksSource = networksSource,
+                    platform = platform,
+                    connectivityMonitorFactory = { _, _ -> connectivity },
+                    screenSleepMonitorFactory = { onChanged ->
+                        FakeScreenSleepMonitor(
+                            initialInteractive = true,
+                            onStateChanged = onChanged,
+                        ).also { sleepMonitor = it }
+                    },
+                    dispatcher = Dispatchers.IO,
+                )
+            try {
+                delay(50L)
+                assertTrue(controller.startServiceWithNetworksAndAwait(networks).isSuccess)
+
+                // 1. Sleep while locked, then wake via onAppForeground() bypass.
+                sleepMonitor.emitScreenOff()
+                elapsedMs.set(1_000L + 120_000L)
+                controller.enterSleep()
+                assertTrue(controller.isSleeping.value)
+
+                controller.onAppForeground()
+                awaitCondition {
+                    !controller.isSleeping.value &&
+                        controller.runningConfigsSnapshot().keys == setOf("bypass-net")
+                }
+                assertFalse(controller.isSleeping.value)
+
+                // 2. Sleep again while locked, then wake via charging exemption.
+                sleepMonitor.emitScreenOff()
+                elapsedMs.addAndGet(120_000L)
+                controller.enterSleep()
+                assertTrue(controller.isSleeping.value)
+
+                sleepMonitor.emitChargingChanged(true)
+                awaitCondition {
+                    !controller.isSleeping.value &&
+                        controller.runningConfigsSnapshot().keys == setOf("bypass-net")
+                }
+                assertFalse(controller.isSleeping.value)
             } finally {
                 controller.shutdown()
                 engine.shutdown()
