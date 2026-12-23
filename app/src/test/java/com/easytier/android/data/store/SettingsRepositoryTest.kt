@@ -1,0 +1,107 @@
+package com.easytier.android.data.store
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class SettingsRepositoryTest {
+
+    private lateinit var repoScope: CoroutineScope
+    private lateinit var repo: SettingsRepository
+
+    @Before
+    fun setUp() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        repoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        repo = SettingsRepository(context, scope = repoScope)
+        repo.setVpnEnabled(true)
+        repo.setSocks5(enabled = false, port = 1080)
+        withTimeout(5_000) {
+            repo.settings.first { it.enableVpn && !it.enableSocks5 && it.socks5Port == 1080 }
+        }
+        Unit
+    }
+
+    @After
+    fun tearDown() {
+        repoScope.cancel()
+    }
+
+    @Test
+    fun `disableVpnWithSocks5 atomically disables VPN and enables SOCKS5 in one emission`() = runBlocking {
+        val initial = withTimeout(5_000) { repo.settings.first() }
+        assertTrue(initial.enableVpn)
+        assertFalse(initial.enableSocks5)
+        assertEquals(1080, initial.socks5Port)
+
+        val emissions = mutableListOf<AppSettings>()
+        val collectJob = launch {
+            repo.settings.collect { emissions.add(it) }
+        }
+        // Wait for initial replay emission
+        withTimeout(5_000) {
+            while (emissions.isEmpty()) kotlinx.coroutines.delay(10)
+        }
+
+        repo.disableVpnWithSocks5()
+
+        withTimeout(5_000) {
+            while (emissions.size < 2) kotlinx.coroutines.delay(10)
+        }
+        collectJob.cancel()
+
+        assertEquals(2, emissions.size)
+        assertFalse(emissions[1].enableVpn)
+        assertTrue(emissions[1].enableSocks5)
+        assertEquals(1080, emissions[1].socks5Port)
+    }
+
+    @Test
+    fun `disableVpnWithSocks5 preserves custom port and allows manual SOCKS5 disable later`() = runBlocking {
+        repo.setSocks5(enabled = false, port = 2080)
+        val afterPort = withTimeout(5_000) { repo.settings.first { it.socks5Port == 2080 } }
+        assertTrue(afterPort.enableVpn)
+        assertFalse(afterPort.enableSocks5)
+
+        repo.disableVpnWithSocks5()
+        val afterDisable = withTimeout(5_000) { repo.settings.first { !it.enableVpn } }
+        assertFalse(afterDisable.enableVpn)
+        assertTrue(afterDisable.enableSocks5)
+        assertEquals(2080, afterDisable.socks5Port)
+
+        repo.setSocks5(enabled = false, port = 2080)
+        val afterManualOff = withTimeout(5_000) { repo.settings.first { !it.enableSocks5 } }
+        assertFalse(afterManualOff.enableVpn)
+        assertFalse(afterManualOff.enableSocks5)
+        assertEquals(2080, afterManualOff.socks5Port)
+    }
+
+    @Test
+    fun `setVpnEnabled true re-enables VPN without disabling SOCKS5`() = runBlocking {
+        repo.disableVpnWithSocks5()
+        withTimeout(5_000) { repo.settings.first { !it.enableVpn && it.enableSocks5 } }
+
+        repo.setVpnEnabled(true)
+        val reenabled = withTimeout(5_000) { repo.settings.first { it.enableVpn } }
+        assertTrue(reenabled.enableVpn)
+        assertTrue(reenabled.enableSocks5)
+    }
+}

@@ -1,8 +1,10 @@
 package com.easytier.android.ui.screens.settings
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.net.VpnService
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -184,6 +186,8 @@ class SettingsViewModel internal constructor(
     fun setDnsServers(servers: List<String>) = launchIO { repo.setDnsServers(servers) }
 
     fun setVpnEnabled(enabled: Boolean) = launchIO { repo.setVpnEnabled(enabled) }
+
+    fun disableVpnWithSocks5() = launchIO { repo.disableVpnWithSocks5() }
 
     fun setSplitTunnelMode(mode: SplitTunnelMode) = launchIO { repo.setSplitTunnelMode(mode) }
 
@@ -513,12 +517,64 @@ fun SettingsScreen(
     }
 
     var showBatteryDialog by remember { mutableStateOf(false) }
+
+    fun showBatteryNotWhitelistedSnackbar() {
+        scope.launch {
+            handleBatterySettingsReturn(
+                isIgnoringBatteryOptimizations = false,
+                onDisableVpnWithSocks5 = { vm.disableVpnWithSocks5() },
+                showNotWhitelistedSnackbar = {
+                    snackbar.currentSnackbarData?.dismiss()
+                    snackbar.showSnackbar(
+                        message = context.getString(R.string.settings_battery_not_whitelisted_snackbar),
+                        actionLabel = context.getString(R.string.settings_battery_continue_anyway),
+                        duration = SnackbarDuration.Long,
+                    )
+                },
+            )
+        }
+    }
+
     val batteryLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
     ) {
-        if (BackgroundPermission.isIgnoringBatteryOptimizations(context)) {
-            vm.setVpnEnabled(false)
+        val whitelisted = BackgroundPermission.isIgnoringBatteryOptimizations(context)
+        scope.launch {
+            handleBatterySettingsReturn(
+                isIgnoringBatteryOptimizations = whitelisted,
+                onDisableVpnWithSocks5 = { vm.disableVpnWithSocks5() },
+                showNotWhitelistedSnackbar = {
+                    snackbar.currentSnackbarData?.dismiss()
+                    snackbar.showSnackbar(
+                        message = context.getString(R.string.settings_battery_not_whitelisted_snackbar),
+                        actionLabel = context.getString(R.string.settings_battery_continue_anyway),
+                        duration = SnackbarDuration.Long,
+                    )
+                },
+            )
         }
+    }
+
+    var pendingVpnEnable by rememberSaveable { mutableStateOf(false) }
+
+    fun showVpnPermissionDeniedSnackbar() {
+        scope.launch {
+            snackbar.currentSnackbarData?.dismiss()
+            snackbar.showSnackbar(
+                context.getString(R.string.settings_vpn_permission_denied_snackbar),
+            )
+        }
+    }
+
+    val vpnPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        pendingVpnEnable = handleVpnPermissionResult(
+            pendingVpnEnable = pendingVpnEnable,
+            resultCode = result.resultCode,
+            onEnableVpn = { vm.setVpnEnabled(true) },
+            onPermissionDenied = ::showVpnPermissionDeniedSnackbar,
+        )
     }
 
     BackHandler(enabled = searchActive) {
@@ -539,9 +595,7 @@ fun SettingsScreen(
         ?.let { stringResource(it.second) }
         ?: stringResource(R.string.update_freq_off)
 
-    val vpnSubtitle = stringResource(
-        if (s.enableVpn) R.string.settings_vpn_mode_on_subtitle else R.string.settings_vpn_mode_off_subtitle,
-    )
+    val vpnSubtitle = vpnModeSubtitle(s)
     val splitTunnelSubtitle = when (s.splitTunnelMode) {
         SplitTunnelMode.Off -> stringResource(R.string.settings_split_tunnel_summary_off)
         SplitTunnelMode.Exclude -> stringResource(
@@ -684,11 +738,23 @@ fun SettingsScreen(
                     icon = AppIcons.Shield,
                     checked = s.enableVpn,
                     onCheckedChange = { want ->
-                        if (want || BackgroundPermission.isIgnoringBatteryOptimizations(context)) {
-                            vm.setVpnEnabled(want)
-                        } else {
-                            showBatteryDialog = true
-                        }
+                        handleVpnModeToggle(
+                            want = want,
+                            isIgnoringBatteryOptimizations = BackgroundPermission.isIgnoringBatteryOptimizations(context),
+                            prepareVpn = { VpnService.prepare(context) },
+                            onEnableVpn = { vm.setVpnEnabled(true) },
+                            onRequestVpnPermission = { prepareIntent ->
+                                pendingVpnEnable = true
+                                runCatching {
+                                    vpnPermLauncher.launch(prepareIntent)
+                                }.onFailure {
+                                    pendingVpnEnable = false
+                                    showVpnPermissionDeniedSnackbar()
+                                }
+                            },
+                            onDisableVpnWithSocks5 = { vm.disableVpnWithSocks5() },
+                            onShowBatteryDialog = { showBatteryDialog = true },
+                        )
                     },
                 )
                 AppSettingId.SplitTunnel -> SettingRow(
@@ -946,26 +1012,22 @@ fun SettingsScreen(
         OssLicensesDialog(onDismiss = { showLicenseDialog = false })
     }
     if (showBatteryDialog) {
-        AlertDialog(
-            onDismissRequest = { showBatteryDialog = false },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-            tonalElevation = 0.dp,
-            shape = MaterialTheme.shapes.large,
-            title = { Text(stringResource(R.string.settings_battery_title)) },
-            text = { Text(stringResource(R.string.settings_battery_body)) },
-            confirmButton = {
-                TextButton(onClick = {
-                    showBatteryDialog = false
-                    val intent = BackgroundPermission.requestIgnoreIntent(context)
-                        ?: BackgroundPermission.appDetailsIntent(context)
+        BatteryOptimizationDialog(
+            onTurnOn = {
+                showBatteryDialog = false
+                val intent = BackgroundPermission.requestIgnoreIntent(context)
+                    ?: BackgroundPermission.appDetailsIntent(context)
+                runCatching {
                     batteryLauncher.launch(intent)
-                }) { Text(stringResource(R.string.common_turn_on)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showBatteryDialog = false }) {
-                    Text(stringResource(R.string.common_cancel))
+                }.onFailure {
+                    showBatteryNotWhitelistedSnackbar()
                 }
             },
+            onContinueAnyway = {
+                showBatteryDialog = false
+                vm.disableVpnWithSocks5()
+            },
+            onDismiss = { showBatteryDialog = false },
         )
     }
     if (showSocks5Dialog) {
@@ -1086,6 +1148,92 @@ fun SettingsScreen(
             },
         )
     }
+}
+
+@Composable
+internal fun vpnModeSubtitle(settings: AppSettings): String = when {
+    settings.enableVpn -> stringResource(R.string.settings_vpn_mode_on_subtitle)
+    settings.enableSocks5 -> stringResource(R.string.settings_vpn_mode_off_subtitle, settings.socks5Port)
+    else -> stringResource(R.string.settings_vpn_mode_off_no_socks5_subtitle)
+}
+
+internal fun handleVpnModeToggle(
+    want: Boolean,
+    isIgnoringBatteryOptimizations: Boolean,
+    prepareVpn: () -> Intent?,
+    onEnableVpn: () -> Unit,
+    onRequestVpnPermission: (Intent) -> Unit,
+    onDisableVpnWithSocks5: () -> Unit,
+    onShowBatteryDialog: () -> Unit,
+) {
+    if (want) {
+        val prepareIntent = prepareVpn()
+        if (prepareIntent == null) {
+            onEnableVpn()
+        } else {
+            onRequestVpnPermission(prepareIntent)
+        }
+    } else if (isIgnoringBatteryOptimizations) {
+        onDisableVpnWithSocks5()
+    } else {
+        onShowBatteryDialog()
+    }
+}
+
+internal fun handleVpnPermissionResult(
+    pendingVpnEnable: Boolean,
+    resultCode: Int,
+    onEnableVpn: () -> Unit,
+    onPermissionDenied: () -> Unit,
+): Boolean {
+    if (!pendingVpnEnable) return false
+    if (resultCode == Activity.RESULT_OK) {
+        onEnableVpn()
+    } else {
+        onPermissionDenied()
+    }
+    return false
+}
+
+internal suspend fun handleBatterySettingsReturn(
+    isIgnoringBatteryOptimizations: Boolean,
+    onDisableVpnWithSocks5: () -> Unit,
+    showNotWhitelistedSnackbar: suspend () -> SnackbarResult,
+) {
+    if (isIgnoringBatteryOptimizations) {
+        onDisableVpnWithSocks5()
+    } else if (showNotWhitelistedSnackbar() == SnackbarResult.ActionPerformed) {
+        onDisableVpnWithSocks5()
+    }
+}
+
+@Composable
+internal fun BatteryOptimizationDialog(
+    onTurnOn: () -> Unit,
+    onContinueAnyway: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+        tonalElevation = 0.dp,
+        shape = MaterialTheme.shapes.large,
+        title = { Text(stringResource(R.string.settings_battery_title)) },
+        text = { Text(stringResource(R.string.settings_battery_body)) },
+        confirmButton = {
+            TextButton(onClick = onTurnOn) {
+                Text(stringResource(R.string.common_turn_on))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.common_cancel))
+            }
+            TextButton(onClick = onContinueAnyway) {
+                Text(stringResource(R.string.settings_battery_continue_anyway))
+            }
+        },
+    )
 }
 
 @Composable
