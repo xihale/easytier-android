@@ -78,6 +78,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.easytier.android.AppContainer
 import com.easytier.android.R
 import com.easytier.android.core.engine.InstanceState
+import com.easytier.android.core.vpn.ServiceLifecycleState
 import com.easytier.android.data.model.LatencyTier
 import com.easytier.android.data.model.NetworkInstanceRunningInfo
 import com.easytier.android.data.model.PeerLatencyBadge
@@ -251,6 +252,7 @@ class StatusViewModel(
 ) : ViewModel() {
 
     val states = container.engine.states
+    val lifecycleState = container.vpnController.lifecycleState
     val serviceRunning = container.vpnController.serviceRunning
     val isNetworkAvailable = container.vpnController.isNetworkAvailable
     val serviceErrors = container.vpnController.serviceErrors
@@ -317,6 +319,7 @@ fun StatusScreen(
 ) {
     val vm: StatusViewModel = viewModel { StatusViewModel(container) }
     val uiState by vm.uiState.collectAsStateWithLifecycle()
+    val lifecycleState by vm.lifecycleState.collectAsStateWithLifecycle()
     val serviceRunning by vm.serviceRunning.collectAsStateWithLifecycle()
     val isNetworkAvailable by vm.isNetworkAvailable.collectAsStateWithLifecycle()
 
@@ -345,6 +348,7 @@ fun StatusScreen(
         rxRateHistory = vm.rxRateHistory,
         txRateHistory = vm.txRateHistory,
         snackbarHostState = snackbarHostState,
+        lifecycleState = lifecycleState,
     )
 }
 
@@ -356,6 +360,11 @@ internal fun StatusScreenContent(
     rxRateHistory: StateFlow<List<Long>>,
     txRateHistory: StateFlow<List<Long>>,
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
+    lifecycleState: ServiceLifecycleState = if (serviceRunning) {
+        ServiceLifecycleState.Running
+    } else {
+        ServiceLifecycleState.Stopped
+    },
 ) {
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
@@ -369,11 +378,14 @@ internal fun StatusScreenContent(
 
     var selectedPeerKey by remember { mutableStateOf<Pair<String, Long>?>(null) }
 
+    val isOffline = lifecycleState == ServiceLifecycleState.Offline ||
+        (lifecycleState != ServiceLifecycleState.Stopped && !isNetworkAvailable)
+
     Box(Modifier.fillMaxSize()) {
         if (uiState.running.isEmpty()) {
-            val starting = uiState.isStarting
+            val starting = uiState.isStarting || lifecycleState == ServiceLifecycleState.Starting
             val errorMessage = uiState.errorMessage
-            val offlineEmpty = errorMessage == null && !starting && serviceRunning && !isNetworkAvailable
+            val offlineEmpty = errorMessage == null && !starting && isOffline
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 EmptyState(
                     icon = AppIcons.CloudOff,
@@ -396,7 +408,7 @@ internal fun StatusScreenContent(
                     Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 28.dp),
                 ) {
-                    if (serviceRunning && !isNetworkAvailable) {
+                    if (isOffline) {
                         item(key = "offline_banner", contentType = "offline_banner") {
                             Box(Modifier.padding(bottom = 20.dp)) {
                                 AppCard {

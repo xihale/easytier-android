@@ -81,6 +81,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.easytier.android.AppContainer
 import com.easytier.android.R
+import com.easytier.android.core.vpn.ServiceLifecycleState
 import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.ui.components.AppSnackbarHost
 import com.easytier.android.ui.components.EmptyState
@@ -131,6 +132,9 @@ class NetworksViewModel(val container: AppContainer) : ViewModel() {
         .flowOn(Dispatchers.Default)
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
+    /** 服务显式生命周期状态（Stopped / Starting / Running / Offline）。 */
+    val lifecycleState = container.vpnController.lifecycleState
 
     /** 服务（引擎 + TUN）开关状态。 */
     val serviceRunning = container.vpnController.serviceRunning
@@ -387,7 +391,7 @@ fun NetworksScreen(
 }
 
 /**
- * 独立作用域的 Hero 卡片容器：局部收集 heroSummary / serviceRunning / isNetworkAvailable，
+ * 独立作用域的 Hero 卡片容器：局部收集 heroSummary / lifecycleState / isNetworkAvailable，
  * 使 2 秒流量计数更新仅重组 ServiceHeroCard 而不波及下方列表。
  */
 @Composable
@@ -397,34 +401,53 @@ private fun NetworksHeroItem(
     onOpenStatus: () -> Unit,
 ) {
     val summary by vm.heroSummary.collectAsStateWithLifecycle()
-    val serviceRunning by vm.serviceRunning.collectAsStateWithLifecycle()
+    val lifecycleState by vm.lifecycleState.collectAsStateWithLifecycle()
     val isNetworkAvailable by vm.isNetworkAvailable.collectAsStateWithLifecycle()
-    val offlineWarning = serviceRunning && !isNetworkAvailable && summary.requiresNetwork
+    val effectiveState = when {
+        lifecycleState == ServiceLifecycleState.Stopped -> ServiceLifecycleState.Stopped
+        lifecycleState == ServiceLifecycleState.Offline -> ServiceLifecycleState.Offline
+        !isNetworkAvailable && summary.requiresNetwork -> ServiceLifecycleState.Offline
+        lifecycleState == ServiceLifecycleState.Running && summary.activeCount == 0 ->
+            ServiceLifecycleState.Starting
+        else -> lifecycleState
+    }
 
     ServiceHeroCard(
-        running = serviceRunning,
-        statusText = when {
-            !serviceRunning && summary.enabledCount == 0 ->
+        lifecycleState = effectiveState,
+        statusText = when (effectiveState) {
+            ServiceLifecycleState.Stopped -> if (summary.enabledCount == 0) {
                 stringResource(R.string.networks_hero_not_running_no_selection)
-            !serviceRunning ->
+            } else {
                 stringResource(R.string.networks_hero_not_running, summary.enabledCount)
-            offlineWarning ->
+            }
+            ServiceLifecycleState.Starting ->
+                stringResource(R.string.networks_hero_connecting)
+            ServiceLifecycleState.Offline ->
                 stringResource(R.string.networks_hero_offline)
-            else ->
+            ServiceLifecycleState.Running ->
                 stringResource(R.string.networks_hero_running, summary.activeCount, summary.totalCount)
         },
         headline = when {
-            summary.runningCount == 0 -> null
+            effectiveState == ServiceLifecycleState.Stopped ||
+                effectiveState == ServiceLifecycleState.Starting ||
+                summary.runningCount == 0 -> null
             summary.runningCount == 1 -> summary.singleRunningIp
             else -> stringResource(R.string.networks_hero_multi_running, summary.runningCount)
         },
         // 箭头方向由 Hero 卡内图标表达，字符串不再带 ↑/↓ 前缀避免双重箭头
-        stats = if (!serviceRunning || summary.runningCount == 0) emptyList() else buildList {
-            add(stringResource(R.string.networks_hero_nodes, summary.nodeCount))
-            add(Format.bytes(summary.txTotal))
-            add(Format.bytes(summary.rxTotal))
+        stats = if (
+            effectiveState == ServiceLifecycleState.Stopped ||
+            effectiveState == ServiceLifecycleState.Starting ||
+            summary.runningCount == 0
+        ) {
+            emptyList()
+        } else {
+            buildList {
+                add(stringResource(R.string.networks_hero_nodes, summary.nodeCount))
+                add(Format.bytes(summary.txTotal))
+                add(Format.bytes(summary.rxTotal))
+            }
         },
-        offlineWarning = offlineWarning,
         onToggle = { on ->
             if (on) {
                 onStartService()

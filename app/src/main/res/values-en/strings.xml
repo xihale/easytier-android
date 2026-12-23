@@ -46,6 +46,7 @@
     <string name="networks_new">New network</string>
     <string name="networks_hero_not_running_no_selection">Not running · No network selected</string>
     <string name="networks_hero_not_running">Not running · %1$d selected</string>
+    <string name="networks_hero_connecting">Connecting…</string>
     <string name="networks_hero_running">Running · %1$d/%2$d networks</string>
     <string name="networks_hero_offline">No network · Waiting to reconnect</string>
     <string name="networks_hero_multi_running">%1$d networks running</string>
