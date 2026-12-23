@@ -105,6 +105,11 @@
             </intent-filter>
         </receiver>
 
+        <!-- 无流量休眠与生效时段边界闹钟接收器（仅内部 AlarmManager PendingIntent 触发） -->
+        <receiver
+            android:name=".core.vpn.SleepAlarmReceiver"
+            android:exported="false" />
+
         <!-- 桌面图标深浅色刷新触发组件（无逻辑，见 LauncherIconRefresher） -->
         <receiver
             android:name=".LauncherIconRefresher"

@@ -23,8 +23,11 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Calendar
+import java.util.TimeZone
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -112,17 +115,31 @@ class VpnControllerBatchAndSleepTest {
 
     private class FakePlatformBridge(
         val elapsedMs: AtomicLong = AtomicLong(1_000L),
+        val wallClockMs: AtomicLong = AtomicLong(1_700_000_000_000L),
         var onForegroundStart: ((String) -> Unit)? = null,
     ) : VpnPlatformBridge {
         val fgStartCalls = AtomicInteger(0)
         val fgStopCalls = AtomicInteger(0)
         val fgStartTexts = CopyOnWriteArrayList<String>()
+        val vpnStartTunCalls = AtomicInteger(0)
         val vpnStopTunCalls = AtomicInteger(0)
         var simulatedFgStartDelayMs: Long = 0L
 
+        @Volatile
+        var scheduledIdleAlarmElapsedMs: Long? = null
+        val idleAlarmScheduleCalls = AtomicInteger(0)
+        val idleAlarmCancelCalls = AtomicInteger(0)
+
+        @Volatile
+        var scheduledBoundaryAlarmWallMs: Long? = null
+        val boundaryAlarmScheduleCalls = AtomicInteger(0)
+        val boundaryAlarmCancelCalls = AtomicInteger(0)
+
         override fun prepareVpn(): Intent? = null
 
-        override fun startVpnTun(spec: TunSpec) = Unit
+        override fun startVpnTun(spec: TunSpec) {
+            vpnStartTunCalls.incrementAndGet()
+        }
 
         override fun stopVpnTun() {
             vpnStopTunCalls.incrementAndGet()
@@ -148,7 +165,37 @@ class VpnControllerBatchAndSleepTest {
 
         override fun currentElapsedRealtimeMs(): Long = elapsedMs.get()
 
-        override fun currentTimeMillis(): Long = 1_700_000_000_000L
+        override fun currentTimeMillis(): Long = wallClockMs.get()
+
+        override fun scheduleIdleSleepAlarm(triggerAtElapsedMs: Long) {
+            scheduledIdleAlarmElapsedMs = triggerAtElapsedMs
+            idleAlarmScheduleCalls.incrementAndGet()
+        }
+
+        override fun cancelIdleSleepAlarm() {
+            scheduledIdleAlarmElapsedMs = null
+            idleAlarmCancelCalls.incrementAndGet()
+        }
+
+        override fun scheduleBoundaryAlarm(triggerAtWallClockMs: Long) {
+            scheduledBoundaryAlarmWallMs = triggerAtWallClockMs
+            boundaryAlarmScheduleCalls.incrementAndGet()
+        }
+
+        override fun cancelBoundaryAlarm() {
+            scheduledBoundaryAlarmWallMs = null
+            boundaryAlarmCancelCalls.incrementAndGet()
+        }
+
+        suspend fun fireIdleAlarm(controller: VpnController) {
+            scheduledIdleAlarmElapsedMs = null
+            controller.onSleepAlarmTriggered(SleepAlarmKind.Idle)
+        }
+
+        suspend fun fireBoundaryAlarm(controller: VpnController) {
+            scheduledBoundaryAlarmWallMs = null
+            controller.onSleepAlarmTriggered(SleepAlarmKind.ScheduleBoundary)
+        }
 
         override fun logD(
             tag: String,
@@ -1213,6 +1260,336 @@ class VpnControllerBatchAndSleepTest {
                 assertEquals(listOf(expectedError), errors.toList())
                 assertEquals(setOf("net-1", "net-2", "net-3"), controller.runningConfigsSnapshot().keys)
                 errorJob.cancel()
+            } finally {
+                controller.shutdown()
+                engine.shutdown()
+            }
+        }
+
+    private fun wallClockAt(
+        hour: Int,
+        minute: Int,
+        dayOffset: Int = 0,
+        zone: TimeZone = TimeZone.getDefault(),
+    ): Long =
+        Calendar
+            .getInstance(zone)
+            .apply {
+                set(2026, Calendar.JANUARY, 15 + dayOffset, hour, minute, 0)
+                set(Calendar.MILLISECOND, 0)
+            }.timeInMillis
+
+    @Test
+    fun `idle sleep schedules elapsed alarm, coalesces traffic extensions, re-arms remaining delay, and sleeps on expiry`() =
+        runBlocking {
+            val bridge = CountingNativeBridge()
+            val elapsedMs = AtomicLong(10_000L)
+            val engine =
+                EasyTierEngine(
+                    appContext = null,
+                    nativeBridge = bridge,
+                    ioDispatcher = Dispatchers.IO,
+                    clockMs = { elapsedMs.get() },
+                )
+            val settingsSource =
+                FakeSettingsSource(
+                    AppSettings(
+                        enableVpn = false,
+                        idleSleepMinutes = 5,
+                        keepAwakeWhileCharging = false,
+                        keepAwakeOnWirelessDebugging = false,
+                    ),
+                )
+            val networks = listOf(network("idle-1"))
+            val networksSource = FakeNetworksSource(networks)
+            val platform = FakePlatformBridge(elapsedMs)
+            val connectivity = FakeConnectivityMonitor()
+            val sleepMonitor = FakeScreenSleepMonitor(initialInteractive = true)
+            var onSleepMonitorChanged: ((ScreenSleepSnapshot) -> Unit)? = null
+
+            val controller =
+                VpnController(
+                    engine = engine,
+                    settingsSource = settingsSource,
+                    networksSource = networksSource,
+                    platform = platform,
+                    connectivityMonitorFactory = { _, _ -> connectivity },
+                    screenSleepMonitorFactory = { onChanged ->
+                        onSleepMonitorChanged = onChanged
+                        sleepMonitor
+                    },
+                    dispatcher = Dispatchers.IO,
+                )
+            try {
+                delay(50L)
+                assertTrue(controller.startServiceWithNetworksAndAwait(networks).isSuccess)
+                assertNull(platform.scheduledIdleAlarmElapsedMs)
+                assertEquals(0, platform.idleAlarmScheduleCalls.get())
+
+                // Turn screen off at t=10_000 (lastActiveTrafficAtMs=10_000, idle=5m=300_000ms) -> alarm at 310_000.
+                sleepMonitor.screenInteractive = false
+                onSleepMonitorChanged?.invoke(sleepMonitor.currentSnapshot())
+                assertEquals(310_000L, platform.scheduledIdleAlarmElapsedMs)
+                assertEquals(1, platform.idleAlarmScheduleCalls.get())
+
+                // Frequent traffic updates extend lastActiveTrafficAtMs while screen is off.
+                // Existing earlier alarm (310_000) must be kept with zero extra AlarmManager IPCs.
+                elapsedMs.set(50_000L)
+                engine.markTrafficActiveNow()
+                delay(40L)
+                elapsedMs.set(100_000L)
+                engine.markTrafficActiveNow()
+                delay(40L)
+                assertEquals(310_000L, platform.scheduledIdleAlarmElapsedMs)
+                assertEquals(1, platform.idleAlarmScheduleCalls.get())
+                assertFalse(controller.isSleeping.value)
+
+                // Earlier alarm fires at t=310_000, but last traffic was at t=100_000 (new deadline=400_000).
+                // Controller must stay awake and re-arm the remaining 90_000ms (deadline=400_000).
+                elapsedMs.set(310_000L)
+                platform.fireIdleAlarm(controller)
+                assertFalse(controller.isSleeping.value)
+                assertEquals(400_000L, platform.scheduledIdleAlarmElapsedMs)
+                assertEquals(2, platform.idleAlarmScheduleCalls.get())
+
+                // Re-armed alarm fires at t=400_000 with no further traffic -> enters sleep & clears alarm.
+                elapsedMs.set(400_000L)
+                platform.fireIdleAlarm(controller)
+                assertTrue(controller.isSleeping.value)
+                assertEquals(0L, controller.idleSleepAlarmDeadlineSnapshot())
+                assertNull(platform.scheduledIdleAlarmElapsedMs)
+
+                // Screen turns back on -> wakes up without leaving any idle alarm armed.
+                sleepMonitor.screenInteractive = true
+                onSleepMonitorChanged?.invoke(sleepMonitor.currentSnapshot())
+                awaitCondition { !controller.isSleeping.value }
+                assertNull(platform.scheduledIdleAlarmElapsedMs)
+            } finally {
+                controller.shutdown()
+                engine.shutdown()
+            }
+        }
+
+    @Test
+    fun `idle alarm cancels on Awake transition, reschedules when idleSleepMinutes shrinks, and cancels on stop`() =
+        runBlocking {
+            val bridge = CountingNativeBridge()
+            val elapsedMs = AtomicLong(10_000L)
+            val engine =
+                EasyTierEngine(
+                    appContext = null,
+                    nativeBridge = bridge,
+                    ioDispatcher = Dispatchers.IO,
+                    clockMs = { elapsedMs.get() },
+                )
+            val settingsSource =
+                FakeSettingsSource(
+                    AppSettings(
+                        enableVpn = false,
+                        idleSleepMinutes = 10,
+                        keepAwakeWhileCharging = false,
+                        keepAwakeOnWirelessDebugging = false,
+                    ),
+                )
+            val networks = listOf(network("cancel-1"))
+            val networksSource = FakeNetworksSource(networks)
+            val platform = FakePlatformBridge(elapsedMs)
+            val connectivity = FakeConnectivityMonitor()
+            val sleepMonitor = FakeScreenSleepMonitor(initialInteractive = true)
+            var onSleepMonitorChanged: ((ScreenSleepSnapshot) -> Unit)? = null
+
+            val controller =
+                VpnController(
+                    engine = engine,
+                    settingsSource = settingsSource,
+                    networksSource = networksSource,
+                    platform = platform,
+                    connectivityMonitorFactory = { _, _ -> connectivity },
+                    screenSleepMonitorFactory = { onChanged ->
+                        onSleepMonitorChanged = onChanged
+                        sleepMonitor
+                    },
+                    dispatcher = Dispatchers.IO,
+                )
+            try {
+                delay(50L)
+                assertTrue(controller.startServiceWithNetworksAndAwait(networks).isSuccess)
+
+                // Arm 10-minute idle alarm (10_000 + 600_000 = 610_000).
+                sleepMonitor.screenInteractive = false
+                onSleepMonitorChanged?.invoke(sleepMonitor.currentSnapshot())
+                assertEquals(610_000L, platform.scheduledIdleAlarmElapsedMs)
+
+                // Shrinking idleSleepMinutes to 2m must reschedule to the earlier deadline (130_000).
+                settingsSource.state.value = settingsSource.state.value.copy(idleSleepMinutes = 2)
+                awaitCondition { platform.scheduledIdleAlarmElapsedMs == 130_000L }
+
+                // Transitioning to Awake (screen on) cancels the idle alarm.
+                sleepMonitor.screenInteractive = true
+                onSleepMonitorChanged?.invoke(sleepMonitor.currentSnapshot())
+                assertNull(platform.scheduledIdleAlarmElapsedMs)
+                assertEquals(1, platform.idleAlarmCancelCalls.get())
+
+                // Arm again and stop service -> resetServiceStateInMemory cancels the idle alarm immediately.
+                sleepMonitor.screenInteractive = false
+                onSleepMonitorChanged?.invoke(sleepMonitor.currentSnapshot())
+                assertEquals(130_000L, platform.scheduledIdleAlarmElapsedMs)
+
+                controller.stopService()
+                assertNull(platform.scheduledIdleAlarmElapsedMs)
+                assertEquals(2, platform.idleAlarmCancelCalls.get())
+            } finally {
+                controller.shutdown()
+                engine.shutdown()
+            }
+        }
+
+    @Test
+    fun `scheduled sleep boundary alarms enter and exit sleep across overnight window and reschedule on settings or clock changes`() =
+        runBlocking {
+            val bridge = CountingNativeBridge()
+            val elapsedMs = AtomicLong(10_000L)
+            val wallClockMs = AtomicLong(wallClockAt(hour = 22, minute = 50))
+            val engine =
+                EasyTierEngine(
+                    appContext = null,
+                    nativeBridge = bridge,
+                    ioDispatcher = Dispatchers.IO,
+                    clockMs = { elapsedMs.get() },
+                )
+            val settingsSource =
+                FakeSettingsSource(
+                    AppSettings(
+                        enableVpn = false,
+                        idleSleepMinutes = 1,
+                        sleepScheduleEnabled = true,
+                        sleepScheduleStartMinutes = 23 * 60,
+                        sleepScheduleEndMinutes = 7 * 60,
+                        keepAwakeWhileCharging = false,
+                        keepAwakeOnWirelessDebugging = false,
+                    ),
+                )
+            val networks = listOf(network("sched-alarm-1"))
+            val networksSource = FakeNetworksSource(networks)
+            val platform = FakePlatformBridge(elapsedMs = elapsedMs, wallClockMs = wallClockMs)
+            val connectivity = FakeConnectivityMonitor()
+            val sleepMonitor = FakeScreenSleepMonitor(initialInteractive = false)
+            var onSleepMonitorChanged: ((ScreenSleepSnapshot) -> Unit)? = null
+
+            val controller =
+                VpnController(
+                    engine = engine,
+                    settingsSource = settingsSource,
+                    networksSource = networksSource,
+                    platform = platform,
+                    connectivityMonitorFactory = { _, _ -> connectivity },
+                    screenSleepMonitorFactory = { onChanged ->
+                        onSleepMonitorChanged = onChanged
+                        sleepMonitor
+                    },
+                    dispatcher = Dispatchers.IO,
+                )
+            try {
+                delay(50L)
+                assertTrue(controller.startServiceWithNetworksAndAwait(networks).isSuccess)
+
+                // At 22:50 (outside 23:00-07:00), controller is awake with RTC boundary alarm at 23:00.
+                val startBoundary2300 = wallClockAt(hour = 23, minute = 0)
+                assertFalse(controller.isSleeping.value)
+                assertEquals(startBoundary2300, platform.scheduledBoundaryAlarmWallMs)
+                assertNull(platform.scheduledIdleAlarmElapsedMs)
+
+                // Advance to 23:00 (after >1m idle) and fire boundary alarm -> enters sleep and schedules 07:00 next day.
+                elapsedMs.set(10_000L + 120_000L)
+                wallClockMs.set(startBoundary2300)
+                platform.fireBoundaryAlarm(controller)
+
+                val endBoundary0700 = wallClockAt(hour = 7, minute = 0, dayOffset = 1)
+                assertTrue(controller.isSleeping.value)
+                assertEquals(endBoundary0700, platform.scheduledBoundaryAlarmWallMs)
+
+                // Advance to 07:00 next day while screen stays OFF and fire boundary alarm -> exits sleep and schedules 23:00.
+                wallClockMs.set(endBoundary0700)
+                platform.fireBoundaryAlarm(controller)
+
+                val nextStartBoundary2300 = wallClockAt(hour = 23, minute = 0, dayOffset = 1)
+                assertFalse(controller.isSleeping.value)
+                assertEquals(setOf("sched-alarm-1"), controller.runningConfigsSnapshot().keys)
+                assertEquals(nextStartBoundary2300, platform.scheduledBoundaryAlarmWallMs)
+
+                // Simulate ACTION_TIME_CHANGED jumping clock forward to 23:30 next day -> reschedules boundary to 07:00 day+2.
+                wallClockMs.set(wallClockAt(hour = 23, minute = 30, dayOffset = 1))
+                onSleepMonitorChanged?.invoke(sleepMonitor.currentSnapshot())
+                assertEquals(
+                    wallClockAt(hour = 7, minute = 0, dayOffset = 2),
+                    platform.scheduledBoundaryAlarmWallMs,
+                )
+
+                // Disabling sleep schedule cancels the boundary alarm; disabling idle sleep cancels idle alarm too.
+                settingsSource.state.value =
+                    settingsSource.state.value.copy(
+                        sleepScheduleEnabled = false,
+                        idleSleepMinutes = 0,
+                    )
+                awaitCondition {
+                    platform.scheduledBoundaryAlarmWallMs == null &&
+                        platform.scheduledIdleAlarmElapsedMs == null
+                }
+                assertTrue(platform.boundaryAlarmCancelCalls.get() >= 1)
+            } finally {
+                controller.shutdown()
+                engine.shutdown()
+            }
+        }
+
+    @Test
+    fun `stale sleep alarm when service is stopped is ignored without starting services`() =
+        runBlocking {
+            val bridge = CountingNativeBridge()
+            val elapsedMs = AtomicLong(10_000L)
+            val engine =
+                EasyTierEngine(
+                    appContext = null,
+                    nativeBridge = bridge,
+                    ioDispatcher = Dispatchers.IO,
+                    clockMs = { elapsedMs.get() },
+                )
+            val settingsSource =
+                FakeSettingsSource(
+                    AppSettings(
+                        enableVpn = true,
+                        idleSleepMinutes = 1,
+                        sleepScheduleEnabled = true,
+                    ),
+                )
+            val networksSource = FakeNetworksSource(listOf(network("stale-1")))
+            val platform = FakePlatformBridge(elapsedMs)
+            val connectivity = FakeConnectivityMonitor()
+            val sleepMonitor = FakeScreenSleepMonitor(initialInteractive = false)
+
+            val controller =
+                VpnController(
+                    engine = engine,
+                    settingsSource = settingsSource,
+                    networksSource = networksSource,
+                    platform = platform,
+                    connectivityMonitorFactory = { _, _ -> connectivity },
+                    screenSleepMonitorFactory = { _ -> sleepMonitor },
+                    dispatcher = Dispatchers.IO,
+                )
+            try {
+                delay(50L)
+                assertFalse(controller.serviceRunning.value)
+
+                controller.onSleepAlarmTriggered(SleepAlarmKind.Idle)
+                controller.onSleepAlarmTriggered(SleepAlarmKind.ScheduleBoundary)
+
+                assertFalse(controller.serviceRunning.value)
+                assertFalse(controller.isSleeping.value)
+                assertEquals(0, platform.fgStartCalls.get())
+                assertEquals(0, platform.vpnStartTunCalls.get())
+                assertEquals(0, platform.idleAlarmScheduleCalls.get())
+                assertEquals(0, platform.boundaryAlarmScheduleCalls.get())
             } finally {
                 controller.shutdown()
                 engine.shutdown()

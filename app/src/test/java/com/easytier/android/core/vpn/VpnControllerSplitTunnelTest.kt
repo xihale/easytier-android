@@ -108,6 +108,14 @@ class VpnControllerSplitTunnelTest {
 
         override fun currentTimeMillis(): Long = 1_700_000_000_000L
 
+        override fun scheduleIdleSleepAlarm(triggerAtElapsedMs: Long) = Unit
+
+        override fun cancelIdleSleepAlarm() = Unit
+
+        override fun scheduleBoundaryAlarm(triggerAtWallClockMs: Long) = Unit
+
+        override fun cancelBoundaryAlarm() = Unit
+
         override fun logD(
             tag: String,
             msg: String,
