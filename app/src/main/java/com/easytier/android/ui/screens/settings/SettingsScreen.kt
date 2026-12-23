@@ -79,6 +79,7 @@ import com.easytier.android.core.vpn.BootCompletedReceiver
 import com.easytier.android.core.vpn.formatMinutesOfDay
 import com.easytier.android.data.store.AppSettings
 import com.easytier.android.data.store.SettingsRepository
+import com.easytier.android.data.store.SplitTunnelMode
 import com.easytier.android.data.update.ApkDownloadState
 import com.easytier.android.data.update.ApkUpdater
 import com.easytier.android.data.update.ReleaseInfo
@@ -154,6 +155,16 @@ class SettingsViewModel : ViewModel() {
     fun setDnsServers(servers: List<String>) = launchIO { repo.setDnsServers(servers) }
 
     fun setVpnEnabled(enabled: Boolean) = launchIO { repo.setVpnEnabled(enabled) }
+
+    fun setSplitTunnelMode(mode: SplitTunnelMode) = launchIO { repo.setSplitTunnelMode(mode) }
+
+    fun setSplitTunnelApps(packages: Set<String>) = launchIO { repo.setSplitTunnelApps(packages) }
+
+    fun toggleSplitTunnelApp(packageName: String) {
+        val current = settings.value.splitTunnelApps
+        val next = if (packageName in current) current - packageName else current + packageName
+        setSplitTunnelApps(next)
+    }
 
     fun setUpdateInterval(mode: String) = launchIO { repo.setUpdateInterval(mode) }
 
@@ -236,6 +247,7 @@ private enum class AppSettingSection(val titleRes: Int) {
 
 private enum class AppSettingId {
     VpnMode,
+    SplitTunnel,
     Socks5Toggle,
     Socks5Port,
     DnsUpstream,
@@ -263,6 +275,12 @@ private val APP_SETTINGS_META = listOf(
         AppSettingSection.Connection,
         R.string.settings_vpn_mode,
         listOf("vpn", "tun", "proxy", "代理"),
+    ),
+    AppSettingMeta(
+        AppSettingId.SplitTunnel,
+        AppSettingSection.Connection,
+        R.string.settings_split_tunnel,
+        listOf("split", "tunnel", "app", "bypass", "exclude", "include", "proxy", "分应用", "分流", "应用", "排除", "白名单", "黑名单"),
     ),
     AppSettingMeta(
         AppSettingId.Socks5Toggle,
@@ -340,6 +358,7 @@ private val APP_SETTINGS_META = listOf(
 
 @Composable
 fun SettingsScreen(
+    onOpenSplitTunnel: () -> Unit = {},
     onOpenDns: () -> Unit = {},
     onOpenClashHelp: () -> Unit = {},
     onOpenSleep: () -> Unit = {},
@@ -446,6 +465,21 @@ fun SettingsScreen(
     val vpnSubtitle = stringResource(
         if (s.enableVpn) R.string.settings_vpn_mode_on_subtitle else R.string.settings_vpn_mode_off_subtitle,
     )
+    val splitTunnelSubtitle = when (s.splitTunnelMode) {
+        SplitTunnelMode.Off -> stringResource(R.string.settings_split_tunnel_summary_off)
+        SplitTunnelMode.Exclude -> stringResource(
+            R.string.settings_split_tunnel_summary_exclude,
+            s.splitTunnelApps.size,
+        )
+        SplitTunnelMode.Include -> if (s.splitTunnelApps.isEmpty()) {
+            stringResource(R.string.settings_split_tunnel_summary_include_empty)
+        } else {
+            stringResource(
+                R.string.settings_split_tunnel_summary_include,
+                s.splitTunnelApps.size,
+            )
+        }
+    }
     val socksSubtitle = if (s.enableSocks5) {
         stringResource(R.string.settings_socks5_on_subtitle, s.socks5Port)
     } else {
@@ -479,6 +513,7 @@ fun SettingsScreen(
         s.socks5Port,
         s.dnsServers,
         vpnSubtitle,
+        splitTunnelSubtitle,
         socksSubtitle,
         dnsSummary,
         clashSubtitle,
@@ -495,6 +530,7 @@ fun SettingsScreen(
                 if (meta.id == AppSettingId.Socks5Port && !s.enableSocks5) return@filter false
                 val extra = when (meta.id) {
                     AppSettingId.VpnMode -> vpnSubtitle
+                    AppSettingId.SplitTunnel -> splitTunnelSubtitle
                     AppSettingId.Socks5Toggle -> socksSubtitle
                     AppSettingId.Socks5Port -> s.socks5Port.toString()
                     AppSettingId.DnsUpstream -> "$dnsSummary ${s.dnsServers.joinToString(" ")}"
@@ -576,6 +612,13 @@ fun SettingsScreen(
                             showBatteryDialog = true
                         }
                     },
+                )
+                AppSettingId.SplitTunnel -> SettingRow(
+                    title = stringResource(R.string.settings_split_tunnel),
+                    subtitle = splitTunnelSubtitle,
+                    icon = AppIcons.Tune,
+                    onClick = onOpenSplitTunnel,
+                    trailing = { Chevron() },
                 )
                 AppSettingId.Socks5Toggle -> SwitchRow(
                     title = stringResource(R.string.settings_socks5),
@@ -732,6 +775,7 @@ fun SettingsScreen(
                     )
                     GroupedSection {
                         RenderSettingRow(AppSettingId.VpnMode)
+                        RenderSettingRow(AppSettingId.SplitTunnel)
                         RenderSettingRow(AppSettingId.Socks5Toggle)
                         AnimatedVisibility(
                             visible = s.enableSocks5,

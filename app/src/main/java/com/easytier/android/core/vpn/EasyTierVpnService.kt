@@ -7,6 +7,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.VpnService
 import android.os.Build
@@ -19,6 +20,7 @@ import com.easytier.android.EasyTierApp
 import com.easytier.android.MainActivity
 import com.easytier.android.R
 import com.easytier.android.core.clash.ClashRouteGenerator
+import com.easytier.android.data.store.SplitTunnelMode
 import com.easytier.jni.EasyTierJNI
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -96,6 +98,13 @@ class EasyTierVpnService : VpnService() {
         val dnsZone = intent?.getStringExtra(EXTRA_DNS_ZONE)
         val mtu = intent?.getIntExtra(EXTRA_MTU, TunRoutePlanner.DEFAULT_MTU)
             ?: TunRoutePlanner.DEFAULT_MTU
+        val splitModeRaw = intent?.getStringExtra(EXTRA_SPLIT_TUNNEL_MODE)
+        val splitAppsRaw = intent?.getStringArrayListExtra(EXTRA_SPLIT_TUNNEL_APPS).orEmpty()
+        val (splitMode, splitApps) = TunRoutePlanner.normalizeSplitTunnel(
+            mode = SplitTunnelMode.fromWireValue(splitModeRaw),
+            apps = splitAppsRaw,
+            selfPackageName = packageName,
+        )
 
         if (name == null || ipv4 == null) {
             val action = intent?.action
@@ -147,6 +156,8 @@ class EasyTierVpnService : VpnService() {
             magicDns = magicDns,
             dnsZone = dnsZone,
             mtu = mtu.coerceIn(TunRoutePlanner.MIN_MTU, TunRoutePlanner.MAX_MTU),
+            splitTunnelMode = splitMode,
+            splitTunnelApps = splitApps,
         )
         // 服务已建立相同规格 TUN 且处于前台运行时，跳过重复重建与通知 IPC；冷启动仍立即调用 startForeground
         val alreadyApplied = synchronized(fdLock) {
@@ -231,9 +242,24 @@ class EasyTierVpnService : VpnService() {
             builder.setMetered(false)
         }
 
-        // 必须把自身踢出 VPN，否则 STUN / 打洞 UDP 会进 TUN，P2P 永远失败。
-        runCatching { builder.addDisallowedApplication(packageName) }
-            .onFailure { Log.e(TAG, "无法排除自身应用出 VPN，打洞会走隧道", it) }
+        // 分应用代理规则：Android VpnService.Builder 禁止混用 addAllowedApplication 与
+        // addDisallowedApplication；且必须保证自身包名始终在隧道之外，否则 STUN / 打洞 UDP 会回环。
+        applySplitTunnelRules(
+            mode = spec.splitTunnelMode,
+            apps = spec.splitTunnelApps,
+            selfPackageName = packageName,
+            addAllowed = { pkg -> builder.addAllowedApplication(pkg) },
+            addDisallowed = { pkg -> builder.addDisallowedApplication(pkg) },
+            onPackageNotFound = { pkg, err ->
+                Log.w(TAG, "跳过已卸载或不存在的应用 $pkg: ${err.message}")
+            },
+            onSelfRuleError = { err ->
+                Log.e(TAG, "无法排除自身应用出 VPN，打洞会走隧道", err)
+            },
+            onRuleError = { pkg, err ->
+                Log.w(TAG, "应用分流规则失败 $pkg: ${err.message}")
+            },
+        )
 
         spec.routes.forEach { rawCidr ->
             val normalized = ClashRouteGenerator.normalizeCidr(rawCidr)
@@ -450,6 +476,8 @@ class EasyTierVpnService : VpnService() {
         const val EXTRA_MAGIC_DNS = "magic_dns"
         const val EXTRA_DNS_ZONE = "dns_zone"
         const val EXTRA_MTU = "mtu"
+        const val EXTRA_SPLIT_TUNNEL_MODE = "split_tunnel_mode"
+        const val EXTRA_SPLIT_TUNNEL_APPS = "split_tunnel_apps"
 
         /** 核心 Magic DNS 的固定 fake IP（MAGIC_DNS_FAKE_IP），查询由 TUN 数据面拦截应答 */
         private const val MAGIC_DNS_FAKE_IP = "100.100.100.101"
@@ -490,6 +518,8 @@ class EasyTierVpnService : VpnService() {
                 magicDns = spec.magicDns,
                 dnsZone = spec.dnsZone,
                 mtu = spec.mtu,
+                splitTunnelMode = spec.splitTunnelMode,
+                splitTunnelApps = spec.splitTunnelApps,
             )
         }
 
@@ -522,6 +552,8 @@ class EasyTierVpnService : VpnService() {
             magicDns: Boolean = false,
             dnsZone: String? = null,
             mtu: Int = TunRoutePlanner.DEFAULT_MTU,
+            splitTunnelMode: SplitTunnelMode = SplitTunnelMode.Off,
+            splitTunnelApps: List<String> = emptyList(),
         ) {
             val intent = Intent(context, EasyTierVpnService::class.java)
                 .putExtra(EXTRA_INSTANCE_NAME, instanceName)
@@ -529,6 +561,8 @@ class EasyTierVpnService : VpnService() {
                 .putExtra(EXTRA_MAGIC_DNS, magicDns)
                 .putExtra(EXTRA_DNS_ZONE, dnsZone)
                 .putExtra(EXTRA_MTU, mtu)
+                .putExtra(EXTRA_SPLIT_TUNNEL_MODE, splitTunnelMode.wireValue)
+                .putStringArrayListExtra(EXTRA_SPLIT_TUNNEL_APPS, ArrayList(splitTunnelApps))
                 .putStringArrayListExtra(EXTRA_PROXY_CIDRS, ArrayList(proxyCidrs))
             synchronized(stateLock) {
                 stopRequested = false
@@ -557,6 +591,73 @@ class EasyTierVpnService : VpnService() {
             runCatching {
                 context.stopService(Intent(context, EasyTierVpnService::class.java))
             }.onFailure { Log.w(TAG, "停止 VPN 服务失败: ${it.message}") }
+        }
+
+        /**
+         * 纯逻辑分应用规则下发（无 Android Builder 硬依赖，便于单测）：
+         * - 严格互斥：白名单（Include）仅调用 [addAllowed]，黑名单（Exclude）与关闭（Off）仅调用 [addDisallowed]；
+         * - 自身包名 [selfPackageName] 永不进入 TUN（白名单中自动剔除，黑名单/关闭模式强制排除）；
+         * - 逐包捕获 [PackageManager.NameNotFoundException]，已卸载应用不会阻断 TUN 建立；
+         * - 若白名单为空或所选应用均已卸载，安全回退为仅排除自身，避免静默零应用入隧道。
+         */
+        internal fun applySplitTunnelRules(
+            mode: SplitTunnelMode,
+            apps: List<String>,
+            selfPackageName: String,
+            addAllowed: (String) -> Unit,
+            addDisallowed: (String) -> Unit,
+            onPackageNotFound: (String, PackageManager.NameNotFoundException) -> Unit = { _, _ -> },
+            onSelfRuleError: (Throwable) -> Unit = {},
+            onRuleError: (String, Throwable) -> Unit = { _, _ -> },
+        ) {
+            fun disallowSelf() {
+                runCatching { addDisallowed(selfPackageName) }
+                    .onFailure(onSelfRuleError)
+            }
+
+            when (mode) {
+                SplitTunnelMode.Off -> disallowSelf()
+                SplitTunnelMode.Exclude -> {
+                    disallowSelf()
+                    val uniqueApps = apps
+                        .asSequence()
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() && it != selfPackageName }
+                        .distinct()
+                    for (pkg in uniqueApps) {
+                        try {
+                            addDisallowed(pkg)
+                        } catch (e: PackageManager.NameNotFoundException) {
+                            onPackageNotFound(pkg, e)
+                        } catch (t: Throwable) {
+                            onRuleError(pkg, t)
+                        }
+                    }
+                }
+                SplitTunnelMode.Include -> {
+                    val uniqueApps = apps
+                        .asSequence()
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() && it != selfPackageName }
+                        .distinct()
+                        .toList()
+                    var appliedCount = 0
+                    for (pkg in uniqueApps) {
+                        try {
+                            addAllowed(pkg)
+                            appliedCount++
+                        } catch (e: PackageManager.NameNotFoundException) {
+                            onPackageNotFound(pkg, e)
+                        } catch (t: Throwable) {
+                            onRuleError(pkg, t)
+                        }
+                    }
+                    if (appliedCount == 0) {
+                        // 白名单为空或所选应用均已卸载：尚未成功调用 addAllowed，安全回退为仅排除自身
+                        disallowSelf()
+                    }
+                }
+            }
         }
 
         private fun splitCidr(cidr: String, defaultPrefix: Int): Pair<String, Int> {
