@@ -127,6 +127,15 @@
     <string name="status_rx_tx">Rx / Tx</string>
     <string name="status_loss_rate">Packet loss</string>
     <string name="status_conn_id">Connection ID</string>
+    <string name="status_exit_node">Exit node</string>
+    <string name="status_exit_node_none">None</string>
+    <string name="status_exit_node_none_subtitle">Direct internet access</string>
+    <string name="status_exit_node_picker_title">Select exit node</string>
+    <string name="status_exit_node_capable_badge">Exit node</string>
+    <string name="status_exit_node_manual_routes_notice">Manual routes are enabled for this network and override exit nodes. Disable manual routes to switch exit nodes automatically.</string>
+    <string name="status_exit_node_manual_routes_short">Overridden by manual routes</string>
+    <string name="status_exit_node_empty_peers">No live peers with a valid IPv4 address</string>
+    <string name="status_a11y_pick_exit_node">Select exit node</string>
 
     <!-- Network editor -->
     <string name="editor_new">New network</string>

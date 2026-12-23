@@ -1,5 +1,6 @@
 package com.easytier.android.ui.screens.status
 
+import android.content.Context
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -16,21 +17,32 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.unit.dp
+import androidx.test.core.app.ApplicationProvider
+import com.easytier.android.R
 import com.easytier.android.core.engine.InstanceState
 import com.easytier.android.data.model.Ipv4Addr
 import com.easytier.android.data.model.Ipv4Inet
 import com.easytier.android.data.model.MyNodeInfo
+import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.NetworkInstanceRunningInfo
 import com.easytier.android.data.model.PeerConnInfo
 import com.easytier.android.data.model.PeerConnStats
 import com.easytier.android.data.model.PeerInfo
 import com.easytier.android.data.model.PeerRoutePair
 import com.easytier.android.data.model.Route
+import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.data.model.TunnelInfo
 import com.easytier.android.data.model.peerLatencyBadge
 import com.easytier.android.data.model.peerRoutePairs
@@ -326,6 +338,111 @@ class StatusScreenComposeTest {
         assertEquals(peerCount * ticks, baselineRecomps50Ticks)
         assertEquals(ticks, postFixRecomps50Ticks)
         assertEquals(0, postFixUnchangedRecomps50Ticks)
+    }
+
+    @Test
+    fun `exit node picker opens in one tap, selects exit peer or None in second tap, and warns on manual routes`() {
+        val rxHistory = MutableStateFlow(listOf(0L))
+        val txHistory = MutableStateFlow(listOf(0L))
+        val info = NetworkInstanceRunningInfo(
+            myNodeInfo = MyNodeInfo(
+                virtualIpv4 = Ipv4Inet(address = Ipv4Addr(0x0A9000FFL), networkLength = 24),
+                hostname = "local-android",
+                peerId = 9999L,
+            ),
+            routes = listOf(
+                Route(
+                    peerId = 1L,
+                    ipv4Addr = Ipv4Inet(address = Ipv4Addr(0x0A900002L), networkLength = 24),
+                    hostname = "regular-node",
+                ),
+                Route(
+                    peerId = 2L,
+                    ipv4Addr = Ipv4Inet(address = Ipv4Addr(0x0A900005L), networkLength = 24),
+                    hostname = "exit-gateway",
+                    proxyCidrs = listOf("0.0.0.0/0"),
+                ),
+            ),
+            running = true,
+        )
+        val states = mapOf("mesh" to InstanceState.Running(info))
+        val savedNormal = SavedNetwork(id = "n1", config = NetworkConfig(networkName = "mesh"))
+        val savedManual = SavedNetwork(
+            id = "n1",
+            config = NetworkConfig(
+                networkName = "mesh",
+                enableManualRoutes = true,
+                routes = listOf("10.0.0.0/8"),
+            ),
+        )
+
+        var uiState by mutableStateOf(projectStatusUiState(states, listOf(savedNormal)))
+        val selections = mutableListOf<Pair<String, String?>>()
+
+        composeRule.setContent {
+            EasyTierTheme {
+                androidx.compose.foundation.layout.Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    StatusScreenContent(
+                        uiState = uiState,
+                        serviceRunning = true,
+                        isNetworkAvailable = true,
+                        rxRateHistory = rxHistory,
+                        txRateHistory = txHistory,
+                        onSelectExitNode = { net, ip -> selections.add(net to ip) },
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val exitNodeTitle = ctx.getString(R.string.status_exit_node)
+        val pickerTitle = ctx.getString(R.string.status_exit_node_picker_title)
+        val noneSubtitle = ctx.getString(R.string.status_exit_node_none_subtitle)
+        val manualNotice = ctx.getString(R.string.status_exit_node_manual_routes_notice)
+
+        // Tap 1: open exit-node picker sheet from summary card
+        composeRule.onNodeWithText(exitNodeTitle).performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText(pickerTitle).assertIsDisplayed()
+        composeRule.onNodeWithText(noneSubtitle).assertIsDisplayed()
+
+        // Tap 2: select exit-gateway IPv4 inside the bottom sheet -> triggers callback and dismisses sheet
+        composeRule.onNode(hasText("10.144.0.5") and hasAnyAncestor(isDialog()))
+            .assertIsEnabled()
+            .performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+
+        assertEquals(listOf("mesh" to "10.144.0.5"), selections)
+        composeRule.onNodeWithText(pickerTitle).assertDoesNotExist()
+
+        // Update state with active exit node and clear via None in two taps
+        uiState = projectStatusUiState(
+            states,
+            listOf(savedNormal.copy(config = savedNormal.config.copy(exitNodes = listOf("10.144.0.5")))),
+        )
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText(exitNodeTitle).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNode(hasText(noneSubtitle) and hasAnyAncestor(isDialog()))
+            .assertIsEnabled()
+            .performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+
+        assertEquals(listOf("mesh" to "10.144.0.5", "mesh" to null), selections)
+
+        // Manual routes override shows warning notice and disables switching
+        uiState = projectStatusUiState(states, listOf(savedManual))
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText(exitNodeTitle).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(manualNotice).assertIsDisplayed()
+        composeRule.onNode(hasText("10.144.0.5") and hasAnyAncestor(isDialog())).assertIsNotEnabled()
+        composeRule.onNode(hasText(noneSubtitle) and hasAnyAncestor(isDialog())).assertIsNotEnabled()
+        assertEquals(2, selections.size)
     }
 }
 
