@@ -1,0 +1,299 @@
+package com.easytier.android.ui
+
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.w3c.dom.Element
+import java.io.File
+import javax.xml.parsers.DocumentBuilderFactory
+
+/**
+ * Guards localization quality across Android string resources and Compose UI screens:
+ * - Exact `<string>` key parity between default (`values/strings.xml`) and English (`values-en/strings.xml`)
+ * - No CJK characters in English string resources
+ * - Matching format specifiers between default and English resources
+ * - No hardcoded CJK UI string literals in Compose files under `ui/`
+ */
+class LocalizationParityTest {
+
+    private val cjkRegex = Regex("""[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]""")
+    private val formatSpecifierRegex = Regex("""%(?:(\d+)\$)?[-#+ 0,(]*\d*(?:\.\d+)?[a-zA-Z]""")
+
+    private fun resolveAppModuleDir(): File {
+        val cwd = File(System.getProperty("user.dir") ?: ".")
+        return when {
+            File(cwd, "src/main/res/values/strings.xml").isFile -> cwd
+            File(cwd, "app/src/main/res/values/strings.xml").isFile -> File(cwd, "app")
+            else -> error("Could not locate app module directory from user.dir=${cwd.absolutePath}")
+        }
+    }
+
+    private fun parseStringResources(xmlFile: File): Pair<LinkedHashMap<String, String>, List<String>> {
+        val factory = DocumentBuilderFactory.newInstance()
+        val document = factory.newDocumentBuilder().parse(xmlFile)
+        val nodes = document.getElementsByTagName("string")
+        val map = LinkedHashMap<String, String>()
+        val duplicates = mutableListOf<String>()
+        for (i in 0 until nodes.length) {
+            val element = nodes.item(i) as? Element ?: continue
+            val name = element.getAttribute("name")
+            if (name in map) {
+                duplicates.add(name)
+            }
+            map[name] = element.textContent
+        }
+        return map to duplicates
+    }
+
+    @Test
+    fun `default and English string resources have exact key parity`() {
+        val moduleDir = resolveAppModuleDir()
+        val defaultXml = File(moduleDir, "src/main/res/values/strings.xml")
+        val englishXml = File(moduleDir, "src/main/res/values-en/strings.xml")
+
+        val (defaultStrings, defaultDups) = parseStringResources(defaultXml)
+        val (englishStrings, englishDups) = parseStringResources(englishXml)
+
+        assertTrue("Duplicate keys in values/strings.xml: $defaultDups", defaultDups.isEmpty())
+        assertTrue("Duplicate keys in values-en/strings.xml: $englishDups", englishDups.isEmpty())
+
+        val missingInEnglish = defaultStrings.keys - englishStrings.keys
+        val extraInEnglish = englishStrings.keys - defaultStrings.keys
+
+        assertTrue(
+            "Keys present in values/strings.xml but missing in values-en/strings.xml: $missingInEnglish",
+            missingInEnglish.isEmpty(),
+        )
+        assertTrue(
+            "Keys present in values-en/strings.xml but missing in values/strings.xml: $extraInEnglish",
+            extraInEnglish.isEmpty(),
+        )
+    }
+
+    @Test
+    fun `English string resources contain no CJK characters`() {
+        val moduleDir = resolveAppModuleDir()
+        val englishXml = File(moduleDir, "src/main/res/values-en/strings.xml")
+        val (englishStrings, _) = parseStringResources(englishXml)
+
+        val violations = englishStrings.entries
+            .filter { (_, value) -> cjkRegex.containsMatchIn(value) }
+            .map { (key, value) -> "$key = \"$value\"" }
+
+        assertTrue(
+            "Found CJK characters in values-en/strings.xml:\n${violations.joinToString("\n")}",
+            violations.isEmpty(),
+        )
+    }
+
+    @Test
+    fun `default and English string resources have matching format specifiers`() {
+        val moduleDir = resolveAppModuleDir()
+        val (defaultStrings, _) = parseStringResources(File(moduleDir, "src/main/res/values/strings.xml"))
+        val (englishStrings, _) = parseStringResources(File(moduleDir, "src/main/res/values-en/strings.xml"))
+
+        val mismatches = mutableListOf<String>()
+        for ((key, defaultVal) in defaultStrings) {
+            val englishVal = englishStrings[key] ?: continue
+            val defaultSpecs = extractFormatSpecifiers(defaultVal)
+            val englishSpecs = extractFormatSpecifiers(englishVal)
+            if (defaultSpecs != englishSpecs) {
+                mismatches.add("$key: default=$defaultSpecs vs en=$englishSpecs")
+            }
+        }
+
+        assertTrue(
+            "Format specifier mismatches between values/strings.xml and values-en/strings.xml:\n" +
+                mismatches.joinToString("\n"),
+            mismatches.isEmpty(),
+        )
+    }
+
+    @Test
+    fun `UI source files contain no hardcoded CJK string literals`() {
+        val moduleDir = resolveAppModuleDir()
+        val uiRoot = File(moduleDir, "src/main/java/com/easytier/android/ui")
+        assertTrue("UI source directory not found: ${uiRoot.absolutePath}", uiRoot.isDirectory)
+
+        val violations = mutableListOf<String>()
+        uiRoot.walkTopDown()
+            .filter { it.isFile && it.extension == "kt" }
+            .sortedBy { it.path }
+            .forEach { file ->
+                val relPath = file.relativeTo(moduleDir).path.replace('\\', '/')
+                // Intentional bilingual search keyword table for editor settings
+                if (relPath.endsWith("/EditorSettingRegistry.kt")) return@forEach
+
+                val raw = file.readText(Charsets.UTF_8)
+                val prepared = if (relPath.endsWith("/SettingsScreen.kt")) {
+                    blankOutAppSettingsMeta(raw)
+                } else {
+                    raw
+                }
+                val literals = extractStringLiterals(prepared)
+                for ((line, literal) in literals) {
+                    if (cjkRegex.containsMatchIn(literal)) {
+                        violations.add("$relPath:$line: $literal")
+                    }
+                }
+            }
+
+        assertTrue(
+            "Found hardcoded CJK string literals in UI source files:\n${violations.joinToString("\n")}",
+            violations.isEmpty(),
+        )
+    }
+
+    private fun extractFormatSpecifiers(value: String): Set<String> {
+        val withoutEscapedPercent = value.replace("%%", "")
+        return formatSpecifierRegex.findAll(withoutEscapedPercent)
+            .map { it.value }
+            .toSet()
+    }
+
+    /**
+     * Replaces the intentional bilingual search keyword table (`APP_SETTINGS_META`) in
+     * `SettingsScreen.kt` with spaces/newlines of identical line count so line numbers are preserved.
+     */
+    private fun blankOutAppSettingsMeta(source: String): String {
+        val marker = "private val APP_SETTINGS_META = listOf("
+        val start = source.indexOf(marker)
+        if (start < 0) return source
+
+        var depth = 0
+        var i = start + marker.length - 1 // points at '('
+        var inString = false
+        var escaped = false
+        while (i < source.length) {
+            val ch = source[i]
+            if (inString) {
+                if (escaped) {
+                    escaped = false
+                } else if (ch == '\\') {
+                    escaped = true
+                } else if (ch == '"') {
+                    inString = false
+                }
+            } else {
+                when (ch) {
+                    '"' -> inString = true
+                    '(' -> depth++
+                    ')' -> {
+                        depth--
+                        if (depth == 0) {
+                            val end = i + 1
+                            val blanked = buildString(end - start) {
+                                for (k in start until end) {
+                                    append(if (source[k] == '\n') '\n' else ' ')
+                                }
+                            }
+                            return source.substring(0, start) + blanked + source.substring(end)
+                        }
+                    }
+                }
+            }
+            i++
+        }
+        return source
+    }
+
+    /**
+     * Lexes Kotlin source code to extract string literals along with their 1-based starting line number,
+     * skipping line comments (`// ...`) and (possibly nested) block comments (`/* ... */`).
+     */
+    private fun extractStringLiterals(source: String): List<Pair<Int, String>> {
+        val results = mutableListOf<Pair<Int, String>>()
+        val n = source.length
+        var i = 0
+        var line = 1
+
+        while (i < n) {
+            val ch = source[i]
+            val next = if (i + 1 < n) source[i + 1] else '\u0000'
+
+            when {
+                // Line comment
+                ch == '/' && next == '/' -> {
+                    i += 2
+                    while (i < n && source[i] != '\n') i++
+                }
+                // Block comment (supports Kotlin nesting)
+                ch == '/' && next == '*' -> {
+                    i += 2
+                    var depth = 1
+                    while (i < n && depth > 0) {
+                        if (source[i] == '\n') {
+                            line++
+                            i++
+                        } else if (source[i] == '/' && i + 1 < n && source[i + 1] == '*') {
+                            depth++
+                            i += 2
+                        } else if (source[i] == '*' && i + 1 < n && source[i + 1] == '/') {
+                            depth--
+                            i += 2
+                        } else {
+                            i++
+                        }
+                    }
+                }
+                // Raw triple-quoted string
+                ch == '"' && i + 2 < n && source[i + 1] == '"' && source[i + 2] == '"' -> {
+                    val startLine = line
+                    val startIdx = i
+                    i += 3
+                    while (i < n) {
+                        if (source[i] == '\n') {
+                            line++
+                            i++
+                        } else if (source[i] == '"' && i + 2 < n && source[i + 1] == '"' && source[i + 2] == '"') {
+                            i += 3
+                            break
+                        } else {
+                            i++
+                        }
+                    }
+                    results.add(startLine to source.substring(startIdx, i))
+                }
+                // Standard double-quoted string
+                ch == '"' -> {
+                    val startLine = line
+                    val startIdx = i
+                    i++
+                    while (i < n) {
+                        val c = source[i]
+                        if (c == '\\') {
+                            if (i + 1 < n && source[i + 1] == '\n') line++
+                            i += 2
+                        } else if (c == '"') {
+                            i++
+                            break
+                        } else {
+                            if (c == '\n') line++
+                            i++
+                        }
+                    }
+                    results.add(startLine to source.substring(startIdx, i))
+                }
+                // Char literal
+                ch == '\'' -> {
+                    i++
+                    while (i < n) {
+                        if (source[i] == '\\') {
+                            i += 2
+                        } else if (source[i] == '\'') {
+                            i++
+                            break
+                        } else {
+                            if (source[i] == '\n') line++
+                            i++
+                        }
+                    }
+                }
+                else -> {
+                    if (ch == '\n') line++
+                    i++
+                }
+            }
+        }
+        return results
+    }
+}

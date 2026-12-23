@@ -4,6 +4,7 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -35,8 +36,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -47,20 +51,24 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.data.store.NetworksRepository
 import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.ui.nav.TopDestination
 import com.easytier.android.ui.screens.editor.NetworkEditorScreen
 import com.easytier.android.ui.screens.networks.NetworksScreen
 import com.easytier.android.ui.screens.settings.ClashHelpScreen
+import com.easytier.android.ui.screens.settings.DiagnosticLogsScreen
 import com.easytier.android.ui.screens.settings.DnsSettingsScreen
 import com.easytier.android.ui.screens.settings.SleepSettingsScreen
 import com.easytier.android.ui.screens.settings.SettingsScreen
+import com.easytier.android.ui.screens.settings.SplitTunnelSettingsScreen
 import com.easytier.android.ui.screens.status.StatusScreen
 import com.easytier.android.ui.screens.toml.TomlIoMode
 import com.easytier.android.ui.screens.toml.TomlIoScreen
 import com.easytier.android.ui.theme.EasyTierTheme
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
@@ -112,9 +120,36 @@ class MainActivity : ComponentActivity() {
 private val TOP_LEVEL_ROUTES = setOf("networks", "status", "settings")
 private val LIVE_TELEMETRY_ROUTES = setOf("networks", "status")
 
+internal class ExportDraftHolderViewModel : ViewModel() {
+    private var pendingDraft: SavedNetwork? = null
+
+    fun setPendingDraft(draft: SavedNetwork) {
+        pendingDraft = draft
+    }
+
+    fun consumePendingDraft(expectedId: String?): SavedNetwork? {
+        val draft = pendingDraft ?: return null
+        return if (expectedId != null && draft.id == expectedId) {
+            pendingDraft = null
+            draft
+        } else {
+            null
+        }
+    }
+
+    fun clearPendingDraft() {
+        pendingDraft = null
+    }
+}
+
+internal class TomlExportDraftViewModel(
+    val draft: SavedNetwork?,
+) : ViewModel()
+
 @Composable
 private fun EasyTierAppNavHost(container: AppContainer) {
     val navController: NavHostController = rememberNavController()
+    val exportDraftHolder: ExportDraftHolderViewModel = viewModel()
     val backStack by navController.currentBackStackEntryAsState()
     val currentRoute = backStack?.destination?.route
     val scope = rememberCoroutineScope()
@@ -223,15 +258,24 @@ private fun EasyTierAppNavHost(container: AppContainer) {
                 )
             }
             composable("status") {
-                StatusScreen(container = container)
+                StatusScreen(
+                    container = container,
+                    onOpenLogs = { navController.navigate("settings/logs") },
+                    onOpenNetworks = { navController.navigateTopLevel("networks") },
+                )
             }
             composable("settings") {
                 SettingsScreen(
+                    onOpenSplitTunnel = { navController.navigate("settings/split_tunnel") },
                     onOpenDns = { navController.navigate("settings/dns") },
                     onOpenClashHelp = { navController.navigate("settings/clash") },
                     onOpenSleep = { navController.navigate("settings/sleep") },
                     onOpenTomlIo = { navController.navigate("toml_io?mode=import") },
+                    onOpenLogs = { navController.navigate("settings/logs") },
                 )
+            }
+            composable("settings/split_tunnel") {
+                SplitTunnelSettingsScreen(onBack = { navController.popBackStack() })
             }
             composable("settings/dns") {
                 DnsSettingsScreen(onBack = { navController.popBackStack() })
@@ -241,6 +285,12 @@ private fun EasyTierAppNavHost(container: AppContainer) {
             }
             composable("settings/sleep") {
                 SleepSettingsScreen(onBack = { navController.popBackStack() })
+            }
+            composable("settings/logs") {
+                DiagnosticLogsScreen(
+                    container = container,
+                    onBack = { navController.popBackStack() },
+                )
             }
             composable(
                 route = "toml_io?mode={mode}&networkId={networkId}&locked={locked}",
@@ -260,20 +310,50 @@ private fun EasyTierAppNavHost(container: AppContainer) {
                     },
                 ),
             ) { entry ->
+                val context = LocalContext.current
                 val modeArg = entry.arguments?.getString("mode")
                 val networkIdArg = entry.arguments?.getString("networkId")
                 val lockedArg = entry.arguments?.getBoolean("locked") ?: false
                 val networks by container.networksRepository.networks
                     .collectAsStateWithLifecycle(initialValue = emptyList())
+                val entryDraftVm: TomlExportDraftViewModel = viewModel(viewModelStoreOwner = entry) {
+                    val draft = if (modeArg == "export") {
+                        exportDraftHolder.consumePendingDraft(networkIdArg)
+                    } else {
+                        null
+                    }
+                    TomlExportDraftViewModel(draft)
+                }
                 TomlIoScreen(
                     networks = networks,
                     initialMode = if (modeArg == "export") TomlIoMode.Export else TomlIoMode.Import,
                     initialNetworkId = networkIdArg,
                     lockMode = lockedArg,
-                    onBack = { navController.popBackStack() },
+                    draftNetwork = entryDraftVm.draft,
+                    onBack = {
+                        exportDraftHolder.clearPendingDraft()
+                        navController.popBackStack()
+                    },
                     onImported = { cfg ->
                         scope.launch {
-                            container.networksRepository.save(NetworksRepository.newNetwork(cfg))
+                            val normalizedName = cfg.networkName.trim().ifBlank { "default" }
+                            val currentNetworks = container.networksRepository.networks.first()
+                            if (currentNetworks.any { it.config.networkName.trim() == normalizedName }) {
+                                Toast.makeText(
+                                    context,
+                                    context.getString(R.string.networks_import_dup, normalizedName),
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                                return@launch
+                            }
+                            container.networksRepository.save(
+                                NetworksRepository.newNetwork(cfg.copy(networkName = normalizedName)),
+                            )
+                            Toast.makeText(
+                                context,
+                                context.getString(R.string.networks_imported, normalizedName),
+                                Toast.LENGTH_SHORT,
+                            ).show()
                             navController.popBackStack()
                         }
                     },
@@ -287,8 +367,9 @@ private fun EasyTierAppNavHost(container: AppContainer) {
                     networkId = id,
                     onSaved = { _ -> navController.popBackStack() },
                     onBack = { navController.popBackStack() },
-                    onOpenExportToml = { exportId ->
-                        navController.navigate("toml_io?mode=export&networkId=$exportId&locked=true")
+                    onOpenExportToml = { draft ->
+                        exportDraftHolder.setPendingDraft(draft)
+                        navController.navigate("toml_io?mode=export&networkId=${draft.id}&locked=true")
                     },
                 )
             }

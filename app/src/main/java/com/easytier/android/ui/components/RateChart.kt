@@ -148,3 +148,81 @@ private fun DrawScope.drawSeries(
     drawCircle(color.copy(alpha = 0.22f), radius = haloRadius, center = endCenter)
     drawCircle(color, radius = dotRadius, center = endCenter)
 }
+
+/**
+ * 紧凑单线延迟折线图（基于 RateChart 风格）：平滑三次贝塞尔曲线 + 渐变面积 + 末端锚点。
+ */
+@Composable
+fun LatencySparkline(
+    samples: List<Long>,
+    lineColor: Color,
+    modifier: Modifier = Modifier,
+    maxPoints: Int = 30,
+) {
+    val baselineColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+    val strokeWidthPx = with(LocalDensity.current) { 2.dp.toPx() }
+    val lineStroke = remember(strokeWidthPx) {
+        Stroke(width = strokeWidthPx, cap = StrokeCap.Round, join = StrokeJoin.Round)
+    }
+    val linePath = remember { Path() }
+    val areaPath = remember { Path() }
+    val areaBrush = remember(lineColor) {
+        Brush.verticalGradient(listOf(lineColor.copy(alpha = 0.18f), Color.Transparent))
+    }
+
+    val rawMax = remember(samples, maxPoints) {
+        val offset = (samples.size - maxPoints).coerceAtLeast(0)
+        var peak = 0L
+        for (i in offset until samples.size) {
+            val v = samples[i]
+            if (v > peak) peak = v
+        }
+        peak.coerceAtLeast(20L).toFloat()
+    }
+    val maxV by animateFloatAsState(
+        targetValue = rawMax,
+        animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing),
+        label = "latencySparklineMaxScale",
+    )
+
+    Canvas(
+        modifier
+            .fillMaxWidth()
+            .height(72.dp),
+    ) {
+        drawLine(
+            color = baselineColor,
+            start = Offset(0f, size.height),
+            end = Offset(size.width, size.height),
+            strokeWidth = 0.75.dp.toPx(),
+        )
+        if (samples.isEmpty()) return@Canvas
+
+        val topPad = 6.dp.toPx()
+        val usableHeight = (size.height - topPad).coerceAtLeast(1f)
+        val dotRadius = 3.dp.toPx()
+        val haloRadius = 6.dp.toPx()
+
+        if (samples.size == 1) {
+            val ratio = (samples[0].toFloat() / maxV).coerceIn(0f, 1f)
+            val center = Offset(size.width * 0.5f, size.height - ratio * usableHeight * 0.92f)
+            drawCircle(lineColor.copy(alpha = 0.22f), radius = haloRadius, center = center)
+            drawCircle(lineColor, radius = dotRadius, center = center)
+            return@Canvas
+        }
+
+        drawSeries(
+            series = samples,
+            color = lineColor,
+            brush = areaBrush,
+            maxPoints = maxPoints,
+            maxV = maxV,
+            usableHeight = usableHeight,
+            dotRadius = dotRadius,
+            haloRadius = haloRadius,
+            linePath = linePath,
+            areaPath = areaPath,
+            lineStroke = lineStroke,
+        )
+    }
+}
