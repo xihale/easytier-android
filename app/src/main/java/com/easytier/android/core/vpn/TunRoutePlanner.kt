@@ -5,6 +5,7 @@ import com.easytier.android.core.toml.TomlGenerator
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.NetworkInstanceRunningInfo
 import com.easytier.android.data.model.Route
+import com.easytier.android.data.store.SplitTunnelMode
 
 /**
  * 系统 VPN（TUN）接口目标规格。
@@ -20,6 +21,8 @@ internal data class TunSpec(
     val magicDns: Boolean,
     val dnsZone: String?,
     val mtu: Int,
+    val splitTunnelMode: SplitTunnelMode = SplitTunnelMode.Off,
+    val splitTunnelApps: List<String> = emptyList(),
 )
 
 /**
@@ -35,6 +38,9 @@ internal object TunRoutePlanner {
         instanceName: String,
         config: NetworkConfig,
         info: NetworkInstanceRunningInfo,
+        splitTunnelMode: SplitTunnelMode = SplitTunnelMode.Off,
+        splitTunnelApps: Collection<String> = emptyList(),
+        selfPackageName: String? = null,
     ): TunSpec? {
         if (config.noTun == true) return null
         val ipv4Cidr = info.myNodeInfo?.virtualIpv4?.toCidrString() ?: return null
@@ -77,6 +83,11 @@ internal object TunRoutePlanner {
         val magicDns = config.enableMagicDns
         val dnsZone = if (magicDns) TomlGenerator.effectiveDnsZone(config) else null
         val mtu = (config.mtu ?: DEFAULT_MTU).coerceIn(MIN_MTU, MAX_MTU)
+        val (effectiveSplitMode, effectiveSplitApps) = normalizeSplitTunnel(
+            mode = splitTunnelMode,
+            apps = splitTunnelApps,
+            selfPackageName = selfPackageName,
+        )
 
         return TunSpec(
             instanceName = instanceName,
@@ -85,7 +96,37 @@ internal object TunRoutePlanner {
             magicDns = magicDns,
             dnsZone = dnsZone,
             mtu = mtu,
+            splitTunnelMode = effectiveSplitMode,
+            splitTunnelApps = effectiveSplitApps,
         )
+    }
+
+    /**
+     * 规范化分应用代理配置：
+     * - 去除空白、去重、过滤自身包名并按字典序排序，保证 [TunSpec] 等值判断稳定；
+     * - [SplitTunnelMode.Off] 不携带包名列表，避免关闭状态下修改列表触发无效 TUN 重建；
+     * - [SplitTunnelMode.Include] 在有效包名列表为空时回退为 [SplitTunnelMode.Off]，
+     *   防止空白名单静默导致所有应用均不走隧道。
+     */
+    internal fun normalizeSplitTunnel(
+        mode: SplitTunnelMode,
+        apps: Collection<String>,
+        selfPackageName: String? = null,
+    ): Pair<SplitTunnelMode, List<String>> {
+        if (mode == SplitTunnelMode.Off) {
+            return SplitTunnelMode.Off to emptyList()
+        }
+        val normalizedApps = apps
+            .asSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && it != selfPackageName }
+            .distinct()
+            .sorted()
+            .toList()
+        if (mode == SplitTunnelMode.Include && normalizedApps.isEmpty()) {
+            return SplitTunnelMode.Off to emptyList()
+        }
+        return mode to normalizedApps
     }
 
     private data class Ipv4Range(val start: Long, val end: Long)
@@ -149,7 +190,7 @@ internal object TunRoutePlanner {
         }
     }
 
-    private fun matchesExitNode(route: Route, exitNodes: Set<String>): Boolean {
+    internal fun matchesExitNode(route: Route, exitNodes: Set<String>): Boolean {
         if (exitNodes.isEmpty()) return false
         val peerIp = route.ipv4Addr?.toIpString()
         if (peerIp != null && exitNodes.any { it.equals(peerIp, ignoreCase = true) }) {
@@ -164,6 +205,26 @@ internal object TunRoutePlanner {
             return true
         }
         return false
+    }
+
+    /**
+     * 判断远端对等节点是否通告了默认路由（`0.0.0.0/0`）或拆分默认路由（`0.0.0.0/1`、`128.0.0.0/1`），
+     * 复用与 [plan] 一致的 `extractTargetCidr` 与 CIDR 归一化规则。
+     */
+    internal fun isExitCapableRoute(route: Route): Boolean =
+        route.proxyCidrs.any { proxy ->
+            val target = extractTargetCidr(proxy)
+            val normalized = ClashRouteGenerator.normalizeCidr(target) ?: return@any false
+            normalized == "0.0.0.0/0" || normalized == "0.0.0.0/1" || normalized == "128.0.0.0/1"
+        }
+
+    /**
+     * 校验出口节点 IPv4 字符串是否合法且非全零地址，确保写入 `NetworkConfig.exitNodes` 后
+     * EasyTier 核心 TOML 解析 `Vec<IpAddr>` 不会失败。
+     */
+    internal fun isValidExitNodeIpv4(ip: String): Boolean {
+        val parsed = ClashRouteGenerator.parseIpv4(ip.trim()) ?: return false
+        return parsed != 0L
     }
 
     /**

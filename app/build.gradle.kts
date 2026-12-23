@@ -116,6 +116,10 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    lint {
+        abortOnError = true
+    }
+
     testOptions {
         unitTests.isReturnDefaultValues = true
     }
@@ -171,6 +175,186 @@ kotlin {
     compilerOptions {
         jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
     }
+}
+
+abstract class VerifyLocalizationTask : DefaultTask() {
+    @get:InputFile
+    abstract val defaultStringsXml: RegularFileProperty
+
+    @get:InputFile
+    abstract val englishStringsXml: RegularFileProperty
+
+    @get:InputDirectory
+    abstract val uiSourceDir: DirectoryProperty
+
+    @TaskAction
+    fun verify() {
+        val errors = mutableListOf<String>()
+
+        val zhStrings = parseStringResources(defaultStringsXml.get().asFile, errors)
+        val enStrings = parseStringResources(englishStringsXml.get().asFile, errors)
+
+        val missingInEn = (zhStrings.keys - enStrings.keys).sorted()
+        val missingInZh = (enStrings.keys - zhStrings.keys).sorted()
+        if (missingInEn.isNotEmpty()) {
+            errors += "Keys in values/strings.xml missing from values-en/strings.xml: ${missingInEn.joinToString(", ")}"
+        }
+        if (missingInZh.isNotEmpty()) {
+            errors += "Keys in values-en/strings.xml missing from values/strings.xml: ${missingInZh.joinToString(", ")}"
+        }
+
+        val formatSpecRegex = Regex("""%\d+\$[a-zA-Z]""")
+        for (key in (zhStrings.keys intersect enStrings.keys).sorted()) {
+            val zhSpecs = formatSpecRegex.findAll(zhStrings.getValue(key)).map { it.value }.sorted().toList()
+            val enSpecs = formatSpecRegex.findAll(enStrings.getValue(key)).map { it.value }.sorted().toList()
+            if (zhSpecs != enSpecs) {
+                errors += "Format specifier mismatch for '$key': values=$zhSpecs vs values-en=$enSpecs"
+            }
+        }
+
+        val uiRoot = uiSourceDir.get().asFile
+        uiRoot.walkTopDown()
+            .filter { it.isFile && it.extension == "kt" }
+            .sortedBy { it.path }
+            .forEach { file ->
+                val content = file.readText()
+                if (!content.contains("@Composable")) return@forEach
+                val findings = findHardcodedCjkLiterals(content)
+                for ((lineNum, literal) in findings) {
+                    val relPath = file.relativeTo(uiRoot.parentFile.parentFile.parentFile).path
+                    errors += "Hardcoded CJK UI literal in $relPath:$lineNum -> $literal"
+                }
+            }
+
+        if (errors.isNotEmpty()) {
+            throw GradleException(
+                "Localization verification failed (${errors.size} issue(s)):\n" +
+                    errors.joinToString("\n") { "  - $it" },
+            )
+        }
+    }
+
+    private fun parseStringResources(file: File, errors: MutableList<String>): Map<String, String> {
+        val doc = javax.xml.parsers.DocumentBuilderFactory.newInstance()
+            .newDocumentBuilder()
+            .parse(file)
+        val result = linkedMapOf<String, String>()
+        val root = doc.documentElement
+        val children = root.childNodes
+        for (i in 0 until children.length) {
+            val node = children.item(i)
+            if (node.nodeType != org.w3c.dom.Node.ELEMENT_NODE) continue
+            val elem = node as org.w3c.dom.Element
+            if (elem.tagName != "string" && elem.tagName != "string-array") continue
+            if (elem.getAttribute("translatable") == "false") continue
+            val name = elem.getAttribute("name")
+            if (name.isBlank()) continue
+            val mapKey = "${elem.tagName}:$name"
+            if (result.containsKey(mapKey)) {
+                errors += "Duplicate ${elem.tagName} key '$name' in ${file.parentFile.name}/${file.name}"
+            }
+            result[mapKey] = elem.textContent.orEmpty()
+        }
+        return result
+    }
+
+    private fun findHardcodedCjkLiterals(source: String): List<Pair<Int, String>> {
+        val findings = mutableListOf<Pair<Int, String>>()
+        val lines = source.lines()
+        val debugLogLineRegex = Regex("""^\s*(?:android\.util\.)?Log\.[vdiwe]|^\s*(?:android\.util\.)?Log\.wtf\b""")
+        var i = 0
+        var line = 1
+        var blockCommentDepth = 0
+        val n = source.length
+
+        fun isCjk(ch: Char): Boolean {
+            val code = ch.code
+            return (code in 0x4E00..0x9FFF) || (code in 0x3400..0x4DBF)
+        }
+
+        while (i < n) {
+            val c = source[i]
+            if (c == '\n') {
+                line++
+                i++
+                continue
+            }
+            if (blockCommentDepth > 0) {
+                if (c == '/' && i + 1 < n && source[i + 1] == '*') {
+                    blockCommentDepth++
+                    i += 2
+                } else if (c == '*' && i + 1 < n && source[i + 1] == '/') {
+                    blockCommentDepth--
+                    i += 2
+                } else {
+                    i++
+                }
+                continue
+            }
+            if (c == '/' && i + 1 < n && source[i + 1] == '/') {
+                while (i < n && source[i] != '\n') i++
+                continue
+            }
+            if (c == '/' && i + 1 < n && source[i + 1] == '*') {
+                blockCommentDepth = 1
+                i += 2
+                continue
+            }
+            if (c == '"') {
+                val startLine = line
+                val isRaw = i + 2 < n && source[i + 1] == '"' && source[i + 2] == '"'
+                val sb = StringBuilder()
+                if (isRaw) {
+                    i += 3
+                    while (i < n) {
+                        if (source[i] == '"' && i + 2 < n && source[i + 1] == '"' && source[i + 2] == '"') {
+                            i += 3
+                            break
+                        }
+                        if (source[i] == '\n') line++
+                        sb.append(source[i])
+                        i++
+                    }
+                } else {
+                    i++
+                    while (i < n && source[i] != '\n') {
+                        val ch = source[i]
+                        if (ch == '\\' && i + 1 < n) {
+                            sb.append(ch).append(source[i + 1])
+                            i += 2
+                            continue
+                        }
+                        if (ch == '"') {
+                            i++
+                            break
+                        }
+                        sb.append(ch)
+                        i++
+                    }
+                }
+                val literal = sb.toString()
+                val lineText = lines.getOrNull(startLine - 1).orEmpty()
+                if (literal.any(::isCjk) && !debugLogLineRegex.containsMatchIn(lineText)) {
+                    findings += startLine to "\"$literal\""
+                }
+                continue
+            }
+            i++
+        }
+        return findings
+    }
+}
+
+val verifyLocalization by tasks.registering(VerifyLocalizationTask::class) {
+    group = "verification"
+    description = "Verifies string key parity between values/strings.xml and values-en/strings.xml and checks Compose UI files for hardcoded Chinese literals."
+    defaultStringsXml.set(layout.projectDirectory.file("src/main/res/values/strings.xml"))
+    englishStringsXml.set(layout.projectDirectory.file("src/main/res/values-en/strings.xml"))
+    uiSourceDir.set(layout.projectDirectory.dir("src/main/java/com/easytier/android/ui"))
+}
+
+tasks.named("check") {
+    dependsOn(verifyLocalization)
 }
 
 dependencies {

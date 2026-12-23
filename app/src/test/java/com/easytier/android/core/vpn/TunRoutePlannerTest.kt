@@ -11,6 +11,7 @@ import com.easytier.android.data.model.PeerConnStats
 import com.easytier.android.data.model.PeerInfo
 import com.easytier.android.data.model.Route
 import com.easytier.android.data.model.RuntimeJson
+import com.easytier.android.data.store.SplitTunnelMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -281,5 +282,120 @@ class TunRoutePlannerTest {
             routes = listOf(r1, r3.copy(hostname = "peer-3"), r2),
         )
         assertFalse(snapshot.matches(cfg, changedHostname))
+
+        val changedSplitTunnel = VpnController.SplitTunnelOptions(
+            mode = SplitTunnelMode.Exclude,
+            apps = setOf("com.example.bank"),
+        )
+        assertFalse(snapshot.matches(cfg, baseInfo, changedSplitTunnel))
+    }
+
+    @Test
+    fun `TunSpec equality reflects split tunnel mode and normalized sorted package list`() {
+        val cfg = NetworkConfig(networkName = "mesh")
+        val info = NetworkInstanceRunningInfo(
+            myNodeInfo = MyNodeInfo(virtualIpv4 = inet("10.144.144.2", 24)),
+        )
+        val selfPkg = "com.easytier.android.native"
+
+        val offA = TunRoutePlanner.plan(
+            instanceName = "mesh",
+            config = cfg,
+            info = info,
+            splitTunnelMode = SplitTunnelMode.Off,
+            splitTunnelApps = listOf("com.bank.app"),
+            selfPackageName = selfPkg,
+        )!!
+        val offB = TunRoutePlanner.plan(
+            instanceName = "mesh",
+            config = cfg,
+            info = info,
+            splitTunnelMode = SplitTunnelMode.Off,
+            splitTunnelApps = emptyList(),
+            selfPackageName = selfPkg,
+        )!!
+        assertEquals(SplitTunnelMode.Off, offA.splitTunnelMode)
+        assertEquals(emptyList<String>(), offA.splitTunnelApps)
+        assertEquals(offA, offB)
+
+        val excludeUnordered = TunRoutePlanner.plan(
+            instanceName = "mesh",
+            config = cfg,
+            info = info,
+            splitTunnelMode = SplitTunnelMode.Exclude,
+            splitTunnelApps = listOf(" com.z.app ", "com.a.app", "com.z.app", selfPkg, ""),
+            selfPackageName = selfPkg,
+        )!!
+        val excludeOrdered = TunRoutePlanner.plan(
+            instanceName = "mesh",
+            config = cfg,
+            info = info,
+            splitTunnelMode = SplitTunnelMode.Exclude,
+            splitTunnelApps = listOf("com.a.app", "com.z.app"),
+            selfPackageName = selfPkg,
+        )!!
+        assertEquals(SplitTunnelMode.Exclude, excludeUnordered.splitTunnelMode)
+        assertEquals(listOf("com.a.app", "com.z.app"), excludeUnordered.splitTunnelApps)
+        assertEquals(excludeOrdered, excludeUnordered)
+        assertNotEquals(offA, excludeOrdered)
+
+        val includeSameApps = TunRoutePlanner.plan(
+            instanceName = "mesh",
+            config = cfg,
+            info = info,
+            splitTunnelMode = SplitTunnelMode.Include,
+            splitTunnelApps = listOf("com.a.app", "com.z.app"),
+            selfPackageName = selfPkg,
+        )!!
+        assertEquals(SplitTunnelMode.Include, includeSameApps.splitTunnelMode)
+        assertNotEquals(excludeOrdered, includeSameApps)
+
+        // Empty include list (or containing only self package) falls back to Off
+        val emptyInclude = TunRoutePlanner.plan(
+            instanceName = "mesh",
+            config = cfg,
+            info = info,
+            splitTunnelMode = SplitTunnelMode.Include,
+            splitTunnelApps = listOf(selfPkg, "  "),
+            selfPackageName = selfPkg,
+        )!!
+        assertEquals(SplitTunnelMode.Off, emptyInclude.splitTunnelMode)
+        assertEquals(emptyList<String>(), emptyInclude.splitTunnelApps)
+        assertEquals(offA, emptyInclude)
+    }
+
+    @Test
+    fun `isExitCapableRoute detects default and split-default proxy routes including NAT mappings`() {
+        assertTrue(TunRoutePlanner.isExitCapableRoute(Route(peerId = 1, proxyCidrs = listOf("0.0.0.0/0"))))
+        assertTrue(TunRoutePlanner.isExitCapableRoute(Route(peerId = 2, proxyCidrs = listOf("0.0.0.0/1"))))
+        assertTrue(TunRoutePlanner.isExitCapableRoute(Route(peerId = 3, proxyCidrs = listOf("128.0.0.0/1"))))
+        assertTrue(
+            TunRoutePlanner.isExitCapableRoute(
+                Route(peerId = 4, proxyCidrs = listOf("192.168.1.0/24->0.0.0.0/0")),
+            ),
+        )
+        assertTrue(
+            TunRoutePlanner.isExitCapableRoute(
+                Route(peerId = 5, proxyCidrs = listOf("10.0.0.5/0")),
+            ),
+        )
+        assertFalse(
+            TunRoutePlanner.isExitCapableRoute(
+                Route(peerId = 6, proxyCidrs = listOf("192.168.1.0/24", "10.0.0.0/8", "invalid")),
+            ),
+        )
+        assertFalse(TunRoutePlanner.isExitCapableRoute(Route(peerId = 7, proxyCidrs = emptyList())))
+    }
+
+    @Test
+    fun `isValidExitNodeIpv4 accepts valid non-zero IPv4 and rejects invalid or zero values`() {
+        assertTrue(TunRoutePlanner.isValidExitNodeIpv4("10.144.144.5"))
+        assertTrue(TunRoutePlanner.isValidExitNodeIpv4(" 192.168.1.1 "))
+        assertFalse(TunRoutePlanner.isValidExitNodeIpv4("0.0.0.0"))
+        assertFalse(TunRoutePlanner.isValidExitNodeIpv4(""))
+        assertFalse(TunRoutePlanner.isValidExitNodeIpv4("10.144.144.5/24"))
+        assertFalse(TunRoutePlanner.isValidExitNodeIpv4("exit-gw"))
+        assertFalse(TunRoutePlanner.isValidExitNodeIpv4("2001:db8::1"))
+        assertFalse(TunRoutePlanner.isValidExitNodeIpv4("256.1.1.1"))
     }
 }

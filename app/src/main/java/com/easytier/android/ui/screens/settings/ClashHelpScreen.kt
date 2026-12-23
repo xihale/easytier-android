@@ -9,11 +9,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -24,12 +24,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHostState
@@ -69,7 +67,10 @@ import com.easytier.android.R
 import com.easytier.android.core.clash.ClashRouteGenerator
 import com.easytier.android.core.engine.InstanceState
 import com.easytier.android.ui.components.AppSnackbarHost
+import com.easytier.android.ui.components.BackTopBar
+import com.easytier.android.ui.components.GroupedSection
 import com.easytier.android.ui.components.PillBadge
+import com.easytier.android.ui.components.SettingsSectionLabel
 import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.ui.theme.LocalStatusColors
 import com.easytier.android.util.BackgroundPermission
@@ -169,26 +170,10 @@ fun ClashHelpScreen(onBack: () -> Unit) {
         snackbarHost = { AppSnackbarHost(snackbar) },
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 4.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(onClick = onBack) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = stringResource(R.string.common_back),
-                        tint = MaterialTheme.colorScheme.onSurface,
-                    )
-                }
-                Text(
-                    stringResource(R.string.clash_help_title),
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f),
-                )
-            }
+            BackTopBar(
+                title = stringResource(R.string.clash_help_title),
+                onBack = onBack,
+            )
         },
     ) { padding ->
         Column(
@@ -241,8 +226,11 @@ fun ClashHelpScreen(onBack: () -> Unit) {
 
             // --- 1. 路由覆写 ---
             Spacer(Modifier.height(20.dp))
-            ClashSectionLabel(stringResource(R.string.clash_help_section_import))
-            ClashGroupCard {
+            SettingsSectionLabel(stringResource(R.string.clash_help_section_import))
+            GroupedSection(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                contentPadding = PaddingValues(0.dp),
+            ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -268,8 +256,11 @@ fun ClashHelpScreen(onBack: () -> Unit) {
 
             // --- 2. 防止回环 ---
             Spacer(Modifier.height(24.dp))
-            ClashSectionLabel(stringResource(R.string.clash_help_section_loop))
-            ClashGroupCard {
+            SettingsSectionLabel(stringResource(R.string.clash_help_section_loop))
+            GroupedSection(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                contentPadding = PaddingValues(0.dp),
+            ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -341,8 +332,11 @@ fun ClashHelpScreen(onBack: () -> Unit) {
 
             // --- 3. 后台常驻 ---
             Spacer(Modifier.height(24.dp))
-            ClashSectionLabel(stringResource(R.string.clash_help_section_background))
-            ClashGroupCard {
+            SettingsSectionLabel(stringResource(R.string.clash_help_section_background))
+            GroupedSection(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                contentPadding = PaddingValues(0.dp),
+            ) {
                 val requestWhitelist: () -> Unit = {
                     val intent = BackgroundPermission.requestIgnoreIntent(context)
                         ?: BackgroundPermission.appDetailsIntent(context)
@@ -367,8 +361,8 @@ fun ClashHelpScreen(onBack: () -> Unit) {
                             } else {
                                 FilledTonalButton(
                                     onClick = requestWhitelist,
-                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                                    modifier = Modifier.height(34.dp),
+                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                                    modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
                                 ) {
                                     Text(
                                         stringResource(R.string.common_turn_on),
@@ -399,8 +393,11 @@ fun ClashHelpScreen(onBack: () -> Unit) {
 
             // --- 4. 排障速查 ---
             Spacer(Modifier.height(24.dp))
-            ClashSectionLabel(stringResource(R.string.clash_help_section_faq))
-            ClashGroupCard {
+            SettingsSectionLabel(stringResource(R.string.clash_help_section_faq))
+            GroupedSection(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                contentPadding = PaddingValues(0.dp),
+            ) {
                 Column(modifier = Modifier.padding(vertical = 4.dp)) {
                     TroubleshootItem(
                         title = stringResource(R.string.clash_help_faq_deadline_title),
@@ -423,33 +420,6 @@ fun ClashHelpScreen(onBack: () -> Unit) {
             Spacer(Modifier.height(32.dp))
         }
     }
-}
-
-@Composable
-private fun ClashSectionLabel(title: String) {
-    Text(
-        text = title,
-        style = MaterialTheme.typography.labelLarge.copy(
-            fontSize = 13.sp,
-            lineHeight = 18.sp,
-            fontWeight = FontWeight.Medium,
-            letterSpacing = 0.2.sp,
-        ),
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(start = 4.dp, bottom = 8.dp),
-    )
-}
-
-@Composable
-private fun ClashGroupCard(content: @Composable ColumnScope.() -> Unit) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLowest,
-        tonalElevation = 0.dp,
-        shadowElevation = 0.dp,
-        content = { Column(content = content) },
-    )
 }
 
 @Composable

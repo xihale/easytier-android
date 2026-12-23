@@ -42,8 +42,8 @@ class TomlIoScreenQrComposeTest {
         }
 
         composeRule.onNodeWithText(context.getString(R.string.toml_scan_qr)).assertIsDisplayed()
-        composeRule.onNodeWithText("选择文件").assertIsDisplayed()
-        composeRule.onNodeWithText("粘贴").assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.toml_choose_file)).assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.common_paste)).assertIsDisplayed()
     }
 
     @Test

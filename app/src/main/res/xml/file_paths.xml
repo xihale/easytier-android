@@ -6,4 +6,7 @@
     <cache-path
         name="qr_exports"
         path="qr_exports/" />
+    <cache-path
+        name="diagnostics"
+        path="diagnostics/" />
 </paths>
