@@ -24,6 +24,9 @@ object EasyTierJNI {
         fd: Int,
     ): Int
 
+    /** 立即触发所有运行中实例的 STUN 重探测并重置退避，返回已通知实例数（失败返回 -1）。 */
+    @JvmStatic external fun refreshStunInfo(): Int
+
     /** 解析 TOML 配置字符串，返回 0 成功。 */
     @JvmStatic external fun parseConfig(config: String): Int
 

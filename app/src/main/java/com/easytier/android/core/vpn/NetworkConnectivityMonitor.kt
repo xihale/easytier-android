@@ -219,19 +219,7 @@ internal class NetworkConnectivityMonitor internal constructor(
             ) {
                 val isWifi = networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
                 val isValidated = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-                val prev = activeNetworks[network]
-                if (prev == null || prev.isWifi != isWifi || prev.isValidated != isValidated) {
-                    activeNetworks[network] =
-                        PhysicalNetState(
-                            isWifi = isWifi,
-                            isValidated = isValidated,
-                            linkHash = prev?.linkHash ?: 0,
-                        )
-                    syncPhysicalNetworkFlag()
-                    if (prev == null || prev.isWifi != isWifi) {
-                        scheduleNotify(triggerMulticastBurst = isWifi)
-                    }
-                }
+                handleCapabilitiesChanged(network, isWifi = isWifi, isValidated = isValidated)
             }
 
             override fun onLinkPropertiesChanged(
@@ -272,6 +260,26 @@ internal class NetworkConnectivityMonitor internal constructor(
                 scheduleNotify(triggerMulticastBurst = false)
             }
         }
+
+    internal fun handleCapabilitiesChanged(
+        key: Any,
+        isWifi: Boolean,
+        isValidated: Boolean,
+    ) {
+        val prev = activeNetworks[key]
+        if (prev == null || prev.isWifi != isWifi || prev.isValidated != isValidated) {
+            activeNetworks[key] =
+                PhysicalNetState(
+                    isWifi = isWifi,
+                    isValidated = isValidated,
+                    linkHash = prev?.linkHash ?: 0,
+                )
+            syncPhysicalNetworkFlag()
+            val wifiChanged = prev == null || prev.isWifi != isWifi
+            val becameValidated = prev != null && !prev.isValidated && isValidated
+            scheduleNotify(triggerMulticastBurst = isWifi && (wifiChanged || becameValidated))
+        }
+    }
 
     override fun putActiveNetworkForTest(
         key: Any,

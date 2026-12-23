@@ -56,6 +56,8 @@ internal interface NativeEngineBridge {
 
     fun collectNetworkInfos(maxLength: Int): String?
 
+    fun refreshStunInfo(): Int = 0
+
     fun getLastError(): String?
 }
 
@@ -67,6 +69,8 @@ internal object JniNativeEngineBridge : NativeEngineBridge {
     override fun stopAllInstances(): Int = EasyTierJNI.stopAllInstances()
 
     override fun collectNetworkInfos(maxLength: Int): String? = EasyTierJNI.collectNetworkInfos(maxLength)
+
+    override fun refreshStunInfo(): Int = EasyTierJNI.refreshStunInfo()
 
     override fun getLastError(): String? = EasyTierJNI.getLastError()
 }
@@ -211,9 +215,12 @@ class EasyTierEngine internal constructor(
         }
     }
 
-    /** 物理底层网络切换（Wi-Fi ↔ 蜂窝 / 重连）时唤醒快速巡检，及时感知新虚拟 IP 或子网路由变化。 */
+    /** 物理底层网络切换（Wi-Fi ↔ 蜂窝 / 重连 / 互联网验证恢复）时触发原生 STUN 重探测并唤醒快速巡检。 */
     fun onPhysicalNetworkChanged() {
         if (runningInstances.isEmpty()) return
+        runCatching { nativeBridge.refreshStunInfo() }.onFailure { err ->
+            runCatching { Log.w(TAG, "刷新原生 STUN 探测失败: ${err.message}") }
+        }
         idleBackoffSteps = 0
         markFastBootstrap(NETWORK_HANDOFF_WINDOW_MS)
         wakePoll()

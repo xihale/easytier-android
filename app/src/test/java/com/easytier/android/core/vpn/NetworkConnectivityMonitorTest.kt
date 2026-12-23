@@ -195,4 +195,61 @@ class NetworkConnectivityMonitorTest {
             executor.shutdownNow()
         }
     }
+
+    @Test
+    fun `internet validation change triggers debounced onPhysicalNetworkChanged callback`() {
+        val executor =
+            Executors.newSingleThreadExecutor { runnable ->
+                Thread(runnable, "net-monitor-validation-test-io")
+            }
+        val scope = CoroutineScope(SupervisorJob() + executor.asCoroutineDispatcher())
+        try {
+            val notifyCount = AtomicInteger(0)
+            val notified = CountDownLatch(1)
+            val bridge =
+                object : NetworkConnectivityMonitor.SystemBridge {
+                    override fun querySystemConnectivity(): NetworkConnectivityMonitor.ConnectivitySnapshot =
+                        NetworkConnectivityMonitor.ConnectivitySnapshot(
+                            hasPhysicalNetwork = true,
+                            hasValidatedInternet = false,
+                        )
+
+                    override fun registerNetworkCallback(callback: ConnectivityManager.NetworkCallback) = Unit
+
+                    override fun unregisterNetworkCallback(callback: ConnectivityManager.NetworkCallback) = Unit
+
+                    override fun isScreenInteractive(): Boolean = true
+
+                    override fun createMulticastLock(): NetworkConnectivityMonitor.MulticastLockHandle? = null
+                }
+
+            val monitor =
+                NetworkConnectivityMonitor(
+                    scope = scope,
+                    onPhysicalNetworkChanged = {
+                        notifyCount.incrementAndGet()
+                        notified.countDown()
+                    },
+                    bridge = bridge,
+                )
+
+            monitor.start()
+            monitor.putActiveNetworkForTest("wifi-captive", isWifi = true, isValidated = false)
+            assertEquals(0, notifyCount.get())
+
+            // Rapid duplicate validation/capability transitions should debounce into a single callback.
+            monitor.handleCapabilitiesChanged("wifi-captive", isWifi = true, isValidated = true)
+            monitor.handleCapabilitiesChanged("wifi-captive", isWifi = true, isValidated = false)
+            monitor.handleCapabilitiesChanged("wifi-captive", isWifi = true, isValidated = true)
+
+            assertTrue(notified.await(3, TimeUnit.SECONDS))
+            Thread.sleep(500)
+            assertEquals(1, notifyCount.get())
+
+            monitor.stop()
+        } finally {
+            scope.cancel()
+            executor.shutdownNow()
+        }
+    }
 }

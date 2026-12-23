@@ -69,6 +69,17 @@ object TomlGenerator {
             )
         }
 
+        // 传输禁用时显式写出空的顶层 STUN 服务器列表，确保导出配置语义明确且核心零探测唤醒。
+        if (config.disableP2p == true) {
+            sb.appendLine("stun_servers = []")
+        }
+        if (config.disableP2p == true || config.disableTcpHolePunching == true) {
+            sb.appendLine("tcp_stun_servers = []")
+        }
+        if (config.disableP2p == true || config.disableIpv6 == true) {
+            sb.appendLine("stun_servers_v6 = []")
+        }
+
         sb.appendLine()
         sb.appendLine("[network_identity]")
         sb.appendLine("network_name = ${quote(config.networkName)}")
