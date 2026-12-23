@@ -28,7 +28,6 @@ import kotlinx.coroutines.launch
  * 不再在此处无期限常驻持有，避免息屏后阻碍 Wi-Fi 芯片进入 802.11 省电休眠。
  */
 class EasyTierForegroundService : Service() {
-
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var recoveryJob: Job? = null
 
@@ -43,7 +42,11 @@ class EasyTierForegroundService : Service() {
         )
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    override fun onStartCommand(
+        intent: Intent?,
+        flags: Int,
+        startId: Int,
+    ): Int {
         when (intent?.action) {
             ACTION_STOP -> {
                 Log.i(TAG, "收到通知栏停止指令")
@@ -71,31 +74,35 @@ class EasyTierForegroundService : Service() {
                 return START_NOT_STICKY
             }
             if (controller != null && controller.serviceRunning.value) {
-                val textRes = if (controller.isSleeping.value) {
-                    controller.currentSleepNotificationTextRes()
-                } else {
-                    R.string.fg_state_running_default
-                }
+                val textRes =
+                    if (controller.isSleeping.value) {
+                        controller.currentSleepNotificationTextRes()
+                    } else {
+                        R.string.fg_state_running_default
+                    }
                 enterForeground(getString(textRes))
                 return START_STICKY
             }
             enterForeground(getString(R.string.vpn_state_starting))
             recoveryJob?.cancel()
-            recoveryJob = scope.launch {
-                val recovered = runCatching {
-                    controller?.recoverFromSystemRestart(isAlwaysOnVpn = false) ?: false
-                }.getOrDefault(false)
-                if (!recovered) {
-                    stopSelf()
+            recoveryJob =
+                scope.launch {
+                    val recovered =
+                        runCatching {
+                            controller?.recoverFromSystemRestart(isAlwaysOnVpn = false) ?: false
+                        }.getOrDefault(false)
+                    if (!recovered) {
+                        stopSelf()
+                    }
                 }
-            }
             return START_STICKY
         }
 
         recoveryJob?.cancel()
         recoveryJob = null
-        val text = intent.getStringExtra(EXTRA_TEXT)
-            ?: getString(R.string.fg_state_running_default)
+        val text =
+            intent.getStringExtra(EXTRA_TEXT)
+                ?: getString(R.string.fg_state_running_default)
         enterForeground(text)
         return START_STICKY
     }
@@ -104,13 +111,15 @@ class EasyTierForegroundService : Service() {
         safeStartForeground(
             gate = startGate,
             notificationId = NOTIFICATION_ID,
-            notification = buildOngoingNotification(
-                channelId = CHANNEL_ID,
-                text = text,
-                stopActionIntent = Intent(this, EasyTierForegroundService::class.java)
-                    .setAction(ACTION_STOP),
-                priority = NotificationCompat.PRIORITY_LOW,
-            ),
+            notification =
+                buildOngoingNotification(
+                    channelId = CHANNEL_ID,
+                    text = text,
+                    stopActionIntent =
+                        Intent(this, EasyTierForegroundService::class.java)
+                            .setAction(ACTION_STOP),
+                    priority = NotificationCompat.PRIORITY_LOW,
+                ),
             logTag = TAG,
         )
     }
@@ -146,10 +155,14 @@ class EasyTierForegroundService : Service() {
 
         private val startGate = ForegroundStartGate()
 
-        fun start(context: Context, text: String) {
-            val intent = Intent(context, EasyTierForegroundService::class.java).apply {
-                putExtra(EXTRA_TEXT, text)
-            }
+        fun start(
+            context: Context,
+            text: String,
+        ) {
+            val intent =
+                Intent(context, EasyTierForegroundService::class.java).apply {
+                    putExtra(EXTRA_TEXT, text)
+                }
             startGate.startForegroundService(context, intent) {
                 Log.w(TAG, "启动前台保活服务受限: ${it.message}")
             }

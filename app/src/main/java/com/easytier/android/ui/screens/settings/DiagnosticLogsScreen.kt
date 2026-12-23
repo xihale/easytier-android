@@ -75,9 +75,6 @@ import com.easytier.android.ui.components.EmptyState
 import com.easytier.android.ui.components.InlineSearchBar
 import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.ui.theme.LocalStatusColors
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -89,6 +86,9 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Immutable
 data class DiagnosticLogsUiState(
@@ -106,34 +106,34 @@ class DiagnosticLogsViewModel(
     private val logStore: DiagnosticLogStore,
     filterDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : ViewModel() {
-
     private val _severityFilter = MutableStateFlow(LogSeverityFilter.ALL)
     val severityFilter: StateFlow<LogSeverityFilter> = _severityFilter.asStateFlow()
 
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
 
-    val uiState: StateFlow<DiagnosticLogsUiState> = combine(
-        logStore.entries,
-        _severityFilter,
-        _searchQuery,
-    ) { entries, filter, query ->
-        DiagnosticLogsUiState(
-            totalCount = entries.size,
-            visibleEntries = DiagnosticLogStore.filterEntries(entries, filter, query),
-            severityFilter = filter,
-            searchQuery = query,
-        )
-    }
-        .flowOn(filterDispatcher)
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5_000),
-            initialValue = DiagnosticLogsUiState(
-                totalCount = logStore.snapshot().size,
-                visibleEntries = logStore.snapshot(),
-            ),
-        )
+    val uiState: StateFlow<DiagnosticLogsUiState> =
+        combine(
+            logStore.entries,
+            _severityFilter,
+            _searchQuery,
+        ) { entries, filter, query ->
+            DiagnosticLogsUiState(
+                totalCount = entries.size,
+                visibleEntries = DiagnosticLogStore.filterEntries(entries, filter, query),
+                severityFilter = filter,
+                searchQuery = query,
+            )
+        }.flowOn(filterDispatcher)
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5_000),
+                initialValue =
+                    DiagnosticLogsUiState(
+                        totalCount = logStore.snapshot().size,
+                        visibleEntries = logStore.snapshot(),
+                    ),
+            )
 
     fun setSeverityFilter(filter: LogSeverityFilter) {
         _severityFilter.value = filter
@@ -162,9 +162,10 @@ fun DiagnosticLogsScreen(
     container: AppContainer,
     onBack: () -> Unit,
 ) {
-    val vm: DiagnosticLogsViewModel = viewModel {
-        DiagnosticLogsViewModel(container.diagnosticLogStore)
-    }
+    val vm: DiagnosticLogsViewModel =
+        viewModel {
+            DiagnosticLogsViewModel(container.diagnosticLogStore)
+        }
     val uiState by vm.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -208,23 +209,34 @@ fun DiagnosticLogsScreen(
                 }
             } else {
                 scope.launch {
-                    val exportResult = withContext(Dispatchers.IO) {
-                        runCatching {
-                            DiagnosticLogExporter.exportToCacheFile(
-                                cacheDir = context.cacheDir,
-                                entries = entries,
-                                knownSecrets = vm.knownSecretsSnapshot(),
-                            )
+                    val exportResult =
+                        withContext(Dispatchers.IO) {
+                            runCatching {
+                                DiagnosticLogExporter.exportToCacheFile(
+                                    cacheDir = context.cacheDir,
+                                    entries = entries,
+                                    knownSecrets = vm.knownSecretsSnapshot(),
+                                )
+                            }
                         }
-                    }
-                    exportResult.onSuccess { file ->
-                        runCatching {
-                            val sendIntent = DiagnosticLogExporter.createShareIntent(
-                                context = context,
-                                file = file,
-                                subject = shareSubject,
-                            )
-                            context.startActivity(Intent.createChooser(sendIntent, shareChooserTitle))
+                    exportResult
+                        .onSuccess { file ->
+                            runCatching {
+                                val sendIntent =
+                                    DiagnosticLogExporter.createShareIntent(
+                                        context = context,
+                                        file = file,
+                                        subject = shareSubject,
+                                    )
+                                context.startActivity(Intent.createChooser(sendIntent, shareChooserTitle))
+                            }.onFailure { err ->
+                                snackbar.showSnackbar(
+                                    context.getString(
+                                        R.string.logs_export_failed,
+                                        err.message ?: err.javaClass.simpleName,
+                                    ),
+                                )
+                            }
                         }.onFailure { err ->
                             snackbar.showSnackbar(
                                 context.getString(
@@ -233,14 +245,6 @@ fun DiagnosticLogsScreen(
                                 ),
                             )
                         }
-                    }.onFailure { err ->
-                        snackbar.showSnackbar(
-                            context.getString(
-                                R.string.logs_export_failed,
-                                err.message ?: err.javaClass.simpleName,
-                            ),
-                        )
-                    }
                 }
             }
         },
@@ -353,10 +357,11 @@ internal fun DiagnosticLogsContent(
 
                 // 严重级别筛选 + 自动滚动开关 + 条数统计
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -386,24 +391,27 @@ internal fun DiagnosticLogsContent(
                                 modifier = Modifier.size(16.dp),
                             )
                         },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                            selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        ),
+                        colors =
+                            FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            ),
                     )
                     if (uiState.totalCount > 0) {
                         Spacer(Modifier.width(4.dp))
                         Text(
-                            text = stringResource(
-                                R.string.logs_count_summary,
-                                uiState.visibleEntries.size,
-                                uiState.totalCount,
-                            ),
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontFamily = FontFamily.Monospace,
-                                fontFeatureSettings = "tnum",
-                            ),
+                            text =
+                                stringResource(
+                                    R.string.logs_count_summary,
+                                    uiState.visibleEntries.size,
+                                    uiState.totalCount,
+                                ),
+                            style =
+                                MaterialTheme.typography.labelMedium.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                    fontFeatureSettings = "tnum",
+                                ),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
@@ -414,27 +422,31 @@ internal fun DiagnosticLogsContent(
         if (uiState.visibleEntries.isEmpty()) {
             val isFilteredEmpty = uiState.totalCount > 0
             Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding),
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .padding(padding),
                 contentAlignment = Alignment.Center,
             ) {
                 EmptyState(
                     icon = if (isFilteredEmpty) Icons.Filled.Search else AppIcons.Terminal,
-                    title = stringResource(
-                        if (isFilteredEmpty) R.string.logs_filter_empty_title else R.string.logs_empty_title,
-                    ),
-                    hint = stringResource(
-                        if (isFilteredEmpty) R.string.logs_filter_empty_hint else R.string.logs_empty_hint,
-                    ),
+                    title =
+                        stringResource(
+                            if (isFilteredEmpty) R.string.logs_filter_empty_title else R.string.logs_empty_title,
+                        ),
+                    hint =
+                        stringResource(
+                            if (isFilteredEmpty) R.string.logs_filter_empty_hint else R.string.logs_empty_hint,
+                        ),
                 )
             }
         } else {
             LazyColumn(
                 state = listState,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding),
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .padding(padding),
                 contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -460,25 +472,28 @@ private fun SeverityFilterChip(
         selected = selected,
         onClick = onClick,
         label = { Text(label) },
-        colors = FilterChipDefaults.filterChipColors(
-            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-        ),
+        colors =
+            FilterChipDefaults.filterChipColors(
+                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            ),
     )
 }
 
 @Composable
 private fun DiagnosticLogRow(entry: DiagnosticLogEntry) {
     val statusColors = LocalStatusColors.current
-    val (badgeBg, badgeFg) = when (entry.level) {
-        DiagnosticLogLevel.ERROR -> MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
-        DiagnosticLogLevel.WARN -> statusColors.warningContainer to statusColors.onWarningContainer
-        DiagnosticLogLevel.INFO -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
-        DiagnosticLogLevel.DEBUG -> MaterialTheme.colorScheme.surfaceContainerHigh to MaterialTheme.colorScheme.onSurfaceVariant
-    }
-    val timeText = remember(entry.timestampMs) {
-        SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date(entry.timestampMs))
-    }
+    val (badgeBg, badgeFg) =
+        when (entry.level) {
+            DiagnosticLogLevel.ERROR -> MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
+            DiagnosticLogLevel.WARN -> statusColors.warningContainer to statusColors.onWarningContainer
+            DiagnosticLogLevel.INFO -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
+            DiagnosticLogLevel.DEBUG -> MaterialTheme.colorScheme.surfaceContainerHigh to MaterialTheme.colorScheme.onSurfaceVariant
+        }
+    val timeText =
+        remember(entry.timestampMs) {
+            SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date(entry.timestampMs))
+        }
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -488,9 +503,10 @@ private fun DiagnosticLogRow(entry: DiagnosticLogEntry) {
         shadowElevation = 0.dp,
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Row(
@@ -504,28 +520,31 @@ private fun DiagnosticLogRow(entry: DiagnosticLogEntry) {
                 ) {
                     Text(
                         text = entry.level.shortLabel,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold,
-                        ),
+                        style =
+                            MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                            ),
                         color = badgeFg,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                     )
                 }
                 Text(
                     text = timeText,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = FontFamily.Monospace,
-                        fontFeatureSettings = "tnum",
-                    ),
+                    style =
+                        MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontFeatureSettings = "tnum",
+                        ),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text(
                     text = entry.tag,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.SemiBold,
-                    ),
+                    style =
+                        MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
                     color = MaterialTheme.colorScheme.primary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -534,10 +553,11 @@ private fun DiagnosticLogRow(entry: DiagnosticLogEntry) {
             }
             Text(
                 text = entry.message,
-                style = MaterialTheme.typography.bodySmall.copy(
-                    fontFamily = FontFamily.Monospace,
-                    lineHeight = 18.sp,
-                ),
+                style =
+                    MaterialTheme.typography.bodySmall.copy(
+                        fontFamily = FontFamily.Monospace,
+                        lineHeight = 18.sp,
+                    ),
                 color = MaterialTheme.colorScheme.onSurface,
             )
         }

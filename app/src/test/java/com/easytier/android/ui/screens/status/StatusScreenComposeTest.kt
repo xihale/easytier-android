@@ -74,7 +74,6 @@ import java.util.concurrent.atomic.AtomicInteger
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w411dp-h891dp-xhdpi")
 class StatusScreenComposeTest {
-
     @get:Rule
     val composeRule = createComposeRule()
 
@@ -84,48 +83,54 @@ class StatusScreenComposeTest {
         changedLatencyMs: Long = 20L,
         tick: Int = 0,
     ): Map<String, InstanceState> {
-        val routes = List(peerCount) { idx ->
-            val peerId = (idx + 1).toLong()
-            Route(
-                peerId = peerId,
-                ipv4Addr = Ipv4Inet(address = Ipv4Addr(0x0A900000L + peerId), networkLength = 24),
-                nextHopPeerId = if (idx == 1) 1L else peerId,
-                cost = if (idx == 1) 2L else 1L,
-                pathLatency = 15L,
-                hostname = "peer-node-${idx.toString().padStart(3, '0')}",
-            )
-        }
-        val peers = List(peerCount) { idx ->
-            val peerId = (idx + 1).toLong()
-            val latencyMs = if (idx == changedPeerIndex) changedLatencyMs else 20L
-            PeerInfo(
-                peerId = peerId,
-                conns = listOf(
-                    PeerConnInfo(
-                        connId = "c-$peerId",
-                        tunnel = TunnelInfo(tunnelType = "udp"),
-                        stats = PeerConnStats(
-                            rxBytes = (1024L * (tick + 1) + idx).toString(),
-                            txBytes = (512L * (tick + 1) + idx).toString(),
-                            latencyUs = (latencyMs * 1000L).toString(),
+        val routes =
+            List(peerCount) { idx ->
+                val peerId = (idx + 1).toLong()
+                Route(
+                    peerId = peerId,
+                    ipv4Addr = Ipv4Inet(address = Ipv4Addr(0x0A900000L + peerId), networkLength = 24),
+                    nextHopPeerId = if (idx == 1) 1L else peerId,
+                    cost = if (idx == 1) 2L else 1L,
+                    pathLatency = 15L,
+                    hostname = "peer-node-${idx.toString().padStart(3, '0')}",
+                )
+            }
+        val peers =
+            List(peerCount) { idx ->
+                val peerId = (idx + 1).toLong()
+                val latencyMs = if (idx == changedPeerIndex) changedLatencyMs else 20L
+                PeerInfo(
+                    peerId = peerId,
+                    conns =
+                        listOf(
+                            PeerConnInfo(
+                                connId = "c-$peerId",
+                                tunnel = TunnelInfo(tunnelType = "udp"),
+                                stats =
+                                    PeerConnStats(
+                                        rxBytes = (1024L * (tick + 1) + idx).toString(),
+                                        txBytes = (512L * (tick + 1) + idx).toString(),
+                                        latencyUs = (latencyMs * 1000L).toString(),
+                                    ),
+                            ),
                         ),
-                    ),
-                ),
-            )
-        }
+                )
+            }
         return mapOf(
-            "mesh" to InstanceState.Running(
-                NetworkInstanceRunningInfo(
-                    myNodeInfo = MyNodeInfo(
-                        virtualIpv4 = Ipv4Inet(address = Ipv4Addr(0x0A9000FFL), networkLength = 24),
-                        hostname = "local-android",
-                        peerId = 9999L,
+            "mesh" to
+                InstanceState.Running(
+                    NetworkInstanceRunningInfo(
+                        myNodeInfo =
+                            MyNodeInfo(
+                                virtualIpv4 = Ipv4Inet(address = Ipv4Addr(0x0A9000FFL), networkLength = 24),
+                                hostname = "local-android",
+                                peerId = 9999L,
+                            ),
+                        routes = routes,
+                        peers = peers,
+                        running = true,
                     ),
-                    routes = routes,
-                    peers = peers,
-                    running = true,
                 ),
-            ),
         )
     }
 
@@ -171,9 +176,10 @@ class StatusScreenComposeTest {
 
         // Reset counters after initial composition and emit a poll tick where ONLY peer 0 changes latency.
         composedCounts.clear()
-        uiState = projectStatusUiState(
-            buildSyntheticMeshState(peerCount = 200, changedPeerIndex = 0, changedLatencyMs = 45L, tick = 1),
-        )
+        uiState =
+            projectStatusUiState(
+                buildSyntheticMeshState(peerCount = 200, changedPeerIndex = 0, changedLatencyMs = 45L, tick = 1),
+            )
         composeRule.waitForIdle()
 
         // 2. Recomposition skipping: only peer 0 ("mesh-1") should recompose; unchanged visible rows must skip.
@@ -189,9 +195,10 @@ class StatusScreenComposeTest {
     fun `clicking a peer opens PeerDetailDialog with resolved next-hop hostname`() {
         val rxHistory = MutableStateFlow(listOf(0L))
         val txHistory = MutableStateFlow(listOf(0L))
-        val uiState = projectStatusUiState(
-            buildSyntheticMeshState(peerCount = 5, changedPeerIndex = 0, changedLatencyMs = 25L, tick = 0),
-        )
+        val uiState =
+            projectStatusUiState(
+                buildSyntheticMeshState(peerCount = 5, changedPeerIndex = 0, changedLatencyMs = 25L, tick = 0),
+            )
 
         composeRule.setContent {
             EasyTierTheme {
@@ -221,19 +228,25 @@ class StatusScreenComposeTest {
     fun `copying local node IP writes plain text to LocalClipboard and shows copied snackbar`() {
         val rxHistory = MutableStateFlow(listOf(0L))
         val txHistory = MutableStateFlow(listOf(0L))
-        val uiState = projectStatusUiState(
-            buildSyntheticMeshState(peerCount = 2, changedPeerIndex = 0, changedLatencyMs = 20L, tick = 0),
-        )
+        val uiState =
+            projectStatusUiState(
+                buildSyntheticMeshState(peerCount = 2, changedPeerIndex = 0, changedLatencyMs = 20L, tick = 0),
+            )
         var writtenEntry: ClipEntry? = null
-        val fakeClipboard = object : Clipboard {
-            override suspend fun getClipEntry(): ClipEntry? = writtenEntry
-            override suspend fun setClipEntry(clipEntry: ClipEntry?) {
-                writtenEntry = clipEntry
+        val fakeClipboard =
+            object : Clipboard {
+                override suspend fun getClipEntry(): ClipEntry? = writtenEntry
+
+                override suspend fun setClipEntry(clipEntry: ClipEntry?) {
+                    writtenEntry = clipEntry
+                }
+
+                override val nativeClipboard: NativeClipboard
+                    get() =
+                        ApplicationProvider
+                            .getApplicationContext<Context>()
+                            .getSystemService(ClipboardManager::class.java)
             }
-            override val nativeClipboard: NativeClipboard
-                get() = ApplicationProvider.getApplicationContext<Context>()
-                    .getSystemService(ClipboardManager::class.java)
-        }
         val context = ApplicationProvider.getApplicationContext<Context>()
 
         composeRule.setContent {
@@ -256,7 +269,13 @@ class StatusScreenComposeTest {
         composeRule.onNodeWithContentDescription(context.getString(R.string.common_copy_ip)).performClick()
         composeRule.waitForIdle()
 
-        val copiedIp = writtenEntry?.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
+        val copiedIp =
+            writtenEntry
+                ?.clipData
+                ?.takeIf { it.itemCount > 0 }
+                ?.getItemAt(0)
+                ?.text
+                ?.toString()
         assertEquals("10.144.0.255", copiedIp)
         composeRule.onNodeWithText(context.getString(R.string.common_copied)).assertIsDisplayed()
     }
@@ -267,14 +286,15 @@ class StatusScreenComposeTest {
         val ticks = 50
 
         // Pre-generate 50 poll snapshots (2s cadence simulation) where only peer 0 changes latency each tick.
-        val snapshots = List(ticks + 1) { t ->
-            buildSyntheticMeshState(
-                peerCount = peerCount,
-                changedPeerIndex = 0,
-                changedLatencyMs = 20L + t,
-                tick = t,
-            )
-        }
+        val snapshots =
+            List(ticks + 1) { t ->
+                buildSyntheticMeshState(
+                    peerCount = peerCount,
+                    changedPeerIndex = 0,
+                    changedLatencyMs = 20L + t,
+                    tick = t,
+                )
+            }
 
         // --- Baseline main-thread derivation benchmark (legacy StatusScreen.kt L204-L234) ---
         var baselineDerivationNs = 0L
@@ -282,24 +302,30 @@ class StatusScreenComposeTest {
         for (t in 1..ticks) {
             val states = snapshots[t]
             val start = System.nanoTime()
-            val running = states.entries
-                .mapNotNull { (name, state) -> (state as? InstanceState.Running)?.let { name to it.info } }
-                .sortedBy { it.first }
-            val taggedPeers = running.flatMap { (name, info) ->
-                info.peerRoutePairs().map { name to it }
-            }
-            val hasDirect = taggedPeers.any { it.second.route.isDirect }
-            val hostnameByPeer = running.associate { (name, info) ->
-                name to info.routes.associate { r ->
-                    r.peerId to (r.hostname.takeIf { it.isNotBlank() } ?: "peer-${r.peerId}")
+            val running =
+                states.entries
+                    .mapNotNull { (name, state) -> (state as? InstanceState.Running)?.let { name to it.info } }
+                    .sortedBy { it.first }
+            val taggedPeers =
+                running.flatMap { (name, info) ->
+                    info.peerRoutePairs().map { name to it }
                 }
-            }
-            val rxTotal = running.sumOf { (_, info) ->
-                info.peers.sumOf { p -> p.conns.sumOf { c -> c.stats?.rxBytesLong ?: 0L } }
-            }
-            val txTotal = running.sumOf { (_, info) ->
-                info.peers.sumOf { p -> p.conns.sumOf { c -> c.stats?.txBytesLong ?: 0L } }
-            }
+            val hasDirect = taggedPeers.any { it.second.route.isDirect }
+            val hostnameByPeer =
+                running.associate { (name, info) ->
+                    name to
+                        info.routes.associate { r ->
+                            r.peerId to (r.hostname.takeIf { it.isNotBlank() } ?: "peer-${r.peerId}")
+                        }
+                }
+            val rxTotal =
+                running.sumOf { (_, info) ->
+                    info.peers.sumOf { p -> p.conns.sumOf { c -> c.stats?.rxBytesLong ?: 0L } }
+                }
+            val txTotal =
+                running.sumOf { (_, info) ->
+                    info.peers.sumOf { p -> p.conns.sumOf { c -> c.stats?.txBytesLong ?: 0L } }
+                }
             baselineDerivationNs += System.nanoTime() - start
             baselineSink += rxTotal + txTotal + hostnameByPeer.size + if (hasDirect) 1 else 0
         }
@@ -402,17 +428,19 @@ class StatusScreenComposeTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val rxHistory = MutableStateFlow(listOf(0L))
         val txHistory = MutableStateFlow(listOf(0L))
-        val baseState = projectStatusUiState(
-            buildSyntheticMeshState(peerCount = 4, changedPeerIndex = 0, changedLatencyMs = 25L, tick = 0),
-        )
+        val baseState =
+            projectStatusUiState(
+                buildSyntheticMeshState(peerCount = 4, changedPeerIndex = 0, changedLatencyMs = 25L, tick = 0),
+            )
 
         composeRule.setContent {
             EasyTierTheme {
                 var query by remember { mutableStateOf("") }
                 var filter by remember { mutableStateOf(PeerFilterType.ALL) }
-                val uiState = remember(baseState, query, filter) {
-                    baseState.copy(filteredPeers = filterPeers(baseState.peers, query, filter))
-                }
+                val uiState =
+                    remember(baseState, query, filter) {
+                        baseState.copy(filteredPeers = filterPeers(baseState.peers, query, filter))
+                    }
                 androidx.compose.foundation.layout.Box(Modifier.size(width = 400.dp, height = 800.dp)) {
                     StatusScreenContent(
                         uiState = uiState,
@@ -479,31 +507,35 @@ class StatusScreenComposeTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val rxHistory = MutableStateFlow(listOf(0L))
         val txHistory = MutableStateFlow(listOf(0L))
-        val relayOnlyState = projectStatusUiState(
-            mapOf(
-                "mesh" to InstanceState.Running(
-                    NetworkInstanceRunningInfo(
-                        myNodeInfo = MyNodeInfo(
-                            virtualIpv4 = Ipv4Inet(address = Ipv4Addr(0x0A9000FFL), networkLength = 24),
-                            hostname = "local-android",
-                            peerId = 9999L,
-                        ),
-                        routes = listOf(
-                            Route(
-                                peerId = 42L,
-                                ipv4Addr = Ipv4Inet(address = Ipv4Addr(0x0A90002AL), networkLength = 24),
-                                nextHopPeerId = 1L,
-                                cost = 2L,
-                                pathLatency = 54L,
-                                hostname = "relay-peer",
+        val relayOnlyState =
+            projectStatusUiState(
+                mapOf(
+                    "mesh" to
+                        InstanceState.Running(
+                            NetworkInstanceRunningInfo(
+                                myNodeInfo =
+                                    MyNodeInfo(
+                                        virtualIpv4 = Ipv4Inet(address = Ipv4Addr(0x0A9000FFL), networkLength = 24),
+                                        hostname = "local-android",
+                                        peerId = 9999L,
+                                    ),
+                                routes =
+                                    listOf(
+                                        Route(
+                                            peerId = 42L,
+                                            ipv4Addr = Ipv4Inet(address = Ipv4Addr(0x0A90002AL), networkLength = 24),
+                                            nextHopPeerId = 1L,
+                                            cost = 2L,
+                                            pathLatency = 54L,
+                                            hostname = "relay-peer",
+                                        ),
+                                    ),
+                                peers = emptyList(),
+                                running = true,
                             ),
                         ),
-                        peers = emptyList(),
-                        running = true,
-                    ),
                 ),
-            ),
-        )
+            )
 
         var startCalls = 0
         var stopCalls = 0
@@ -520,19 +552,20 @@ class StatusScreenComposeTest {
                         diagnosticState = diagState,
                         onStartDiagnostics = { network, peerId ->
                             startCalls++
-                            diagState = PeerDiagnosticUiState(
-                                targetKey = network to peerId,
-                                isRunning = true,
-                                latencySamples = listOf(50L, 54L, 58L),
-                                latestLatencyMs = 58L,
-                                minLatencyMs = 50L,
-                                avgLatencyMs = 54L,
-                                maxLatencyMs = 58L,
-                                jitterMs = 4L,
-                                usesPathLatency = true,
-                                isRelayed = true,
-                                remainingSeconds = 59,
-                            )
+                            diagState =
+                                PeerDiagnosticUiState(
+                                    targetKey = network to peerId,
+                                    isRunning = true,
+                                    latencySamples = listOf(50L, 54L, 58L),
+                                    latestLatencyMs = 58L,
+                                    minLatencyMs = 50L,
+                                    avgLatencyMs = 54L,
+                                    maxLatencyMs = 58L,
+                                    jitterMs = 4L,
+                                    usesPathLatency = true,
+                                    isRelayed = true,
+                                    remainingSeconds = 59,
+                                )
                         },
                         onStopDiagnostics = {
                             stopCalls++
@@ -548,7 +581,8 @@ class StatusScreenComposeTest {
         composeRule.waitForIdle()
 
         composeRule.onNodeWithText(context.getString(R.string.status_diag_title)).assertIsDisplayed()
-        composeRule.onNodeWithText(context.getString(R.string.status_diag_start))
+        composeRule
+            .onNodeWithText(context.getString(R.string.status_diag_start))
             .assertIsDisplayed()
             .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
         composeRule.waitForIdle()
@@ -559,7 +593,8 @@ class StatusScreenComposeTest {
         composeRule.onNodeWithText("50 ms").assertIsDisplayed()
         composeRule.onNodeWithText("58 ms").assertIsDisplayed()
 
-        composeRule.onNodeWithText(context.getString(R.string.status_diag_stop))
+        composeRule
+            .onNodeWithText(context.getString(R.string.status_diag_stop))
             .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
         composeRule.waitForIdle()
         assertTrue(stopCalls >= 1)
@@ -622,7 +657,8 @@ class StatusScreenComposeTest {
         composeRule.onNodeWithText(context.getString(R.string.status_empty_error)).assertIsDisplayed()
         composeRule.onNodeWithText("bind failed").assertIsDisplayed()
         composeRule.onNodeWithText(context.getString(R.string.status_action_open_networks)).assertDoesNotExist()
-        composeRule.onNodeWithText(context.getString(R.string.status_action_retry))
+        composeRule
+            .onNodeWithText(context.getString(R.string.status_action_retry))
             .assertIsDisplayed()
             .performClick()
         composeRule.waitForIdle()
@@ -656,7 +692,8 @@ class StatusScreenComposeTest {
         composeRule.onNode(hasProgressBarRangeInfo(ProgressBarRangeInfo.Indeterminate)).assertDoesNotExist()
         composeRule.onNodeWithText(context.getString(R.string.status_empty_offline)).assertIsDisplayed()
         composeRule.onNodeWithText(context.getString(R.string.status_empty_offline_hint)).assertIsDisplayed()
-        composeRule.onNodeWithText(context.getString(R.string.status_action_retry))
+        composeRule
+            .onNodeWithText(context.getString(R.string.status_action_retry))
             .assertIsDisplayed()
             .performClick()
         composeRule.waitForIdle()
@@ -691,7 +728,8 @@ class StatusScreenComposeTest {
         composeRule.onNodeWithText(context.getString(R.string.status_empty_none)).assertIsDisplayed()
         composeRule.onNodeWithText(context.getString(R.string.status_empty_hint)).assertIsDisplayed()
         composeRule.onNodeWithText(context.getString(R.string.status_action_retry)).assertDoesNotExist()
-        composeRule.onNodeWithText(context.getString(R.string.status_action_open_networks))
+        composeRule
+            .onNodeWithText(context.getString(R.string.status_action_open_networks))
             .assertIsDisplayed()
             .performClick()
         composeRule.waitForIdle()
@@ -740,11 +778,12 @@ class StatusScreenComposeTest {
         composeRule.setContent {
             EasyTierTheme {
                 ServiceHeroCard(
-                    lifecycleState = if (serviceRunning) {
-                        ServiceLifecycleState.Running
-                    } else {
-                        ServiceLifecycleState.Stopped
-                    },
+                    lifecycleState =
+                        if (serviceRunning) {
+                            ServiceLifecycleState.Running
+                        } else {
+                            ServiceLifecycleState.Stopped
+                        },
                     statusText = if (serviceRunning) "Service running" else "Service stopped",
                     headline = null,
                     stats = emptyList(),
@@ -771,37 +810,42 @@ class StatusScreenComposeTest {
     fun `exit node picker opens in one tap, selects exit peer or None in second tap, and warns on manual routes`() {
         val rxHistory = MutableStateFlow(listOf(0L))
         val txHistory = MutableStateFlow(listOf(0L))
-        val info = NetworkInstanceRunningInfo(
-            myNodeInfo = MyNodeInfo(
-                virtualIpv4 = Ipv4Inet(address = Ipv4Addr(0x0A9000FFL), networkLength = 24),
-                hostname = "local-android",
-                peerId = 9999L,
-            ),
-            routes = listOf(
-                Route(
-                    peerId = 1L,
-                    ipv4Addr = Ipv4Inet(address = Ipv4Addr(0x0A900002L), networkLength = 24),
-                    hostname = "regular-node",
-                ),
-                Route(
-                    peerId = 2L,
-                    ipv4Addr = Ipv4Inet(address = Ipv4Addr(0x0A900005L), networkLength = 24),
-                    hostname = "exit-gateway",
-                    proxyCidrs = listOf("0.0.0.0/0"),
-                ),
-            ),
-            running = true,
-        )
+        val info =
+            NetworkInstanceRunningInfo(
+                myNodeInfo =
+                    MyNodeInfo(
+                        virtualIpv4 = Ipv4Inet(address = Ipv4Addr(0x0A9000FFL), networkLength = 24),
+                        hostname = "local-android",
+                        peerId = 9999L,
+                    ),
+                routes =
+                    listOf(
+                        Route(
+                            peerId = 1L,
+                            ipv4Addr = Ipv4Inet(address = Ipv4Addr(0x0A900002L), networkLength = 24),
+                            hostname = "regular-node",
+                        ),
+                        Route(
+                            peerId = 2L,
+                            ipv4Addr = Ipv4Inet(address = Ipv4Addr(0x0A900005L), networkLength = 24),
+                            hostname = "exit-gateway",
+                            proxyCidrs = listOf("0.0.0.0/0"),
+                        ),
+                    ),
+                running = true,
+            )
         val states = mapOf("mesh" to InstanceState.Running(info))
         val savedNormal = SavedNetwork(id = "n1", config = NetworkConfig(networkName = "mesh"))
-        val savedManual = SavedNetwork(
-            id = "n1",
-            config = NetworkConfig(
-                networkName = "mesh",
-                enableManualRoutes = true,
-                routes = listOf("10.0.0.0/8"),
-            ),
-        )
+        val savedManual =
+            SavedNetwork(
+                id = "n1",
+                config =
+                    NetworkConfig(
+                        networkName = "mesh",
+                        enableManualRoutes = true,
+                        routes = listOf("10.0.0.0/8"),
+                    ),
+            )
 
         var uiState by mutableStateOf(projectStatusUiState(states, listOf(savedNormal)))
         val selections = mutableListOf<Pair<String, String?>>()
@@ -836,7 +880,8 @@ class StatusScreenComposeTest {
         composeRule.onNodeWithText(noneSubtitle).assertIsDisplayed()
 
         // Tap 2: select exit-gateway IPv4 inside the bottom sheet -> triggers callback and dismisses sheet
-        composeRule.onNode(hasText("10.144.0.5") and hasAnyAncestor(isDialog()))
+        composeRule
+            .onNode(hasText("10.144.0.5") and hasAnyAncestor(isDialog()))
             .assertIsEnabled()
             .performSemanticsAction(SemanticsActions.OnClick)
         composeRule.waitForIdle()
@@ -845,15 +890,17 @@ class StatusScreenComposeTest {
         composeRule.onNodeWithText(pickerTitle).assertDoesNotExist()
 
         // Update state with active exit node and clear via None in two taps
-        uiState = projectStatusUiState(
-            states,
-            listOf(savedNormal.copy(config = savedNormal.config.copy(exitNodes = listOf("10.144.0.5")))),
-        )
+        uiState =
+            projectStatusUiState(
+                states,
+                listOf(savedNormal.copy(config = savedNormal.config.copy(exitNodes = listOf("10.144.0.5")))),
+            )
         composeRule.waitForIdle()
 
         composeRule.onNodeWithText(exitNodeTitle).performClick()
         composeRule.waitForIdle()
-        composeRule.onNode(hasText(noneSubtitle) and hasAnyAncestor(isDialog()))
+        composeRule
+            .onNode(hasText(noneSubtitle) and hasAnyAncestor(isDialog()))
             .assertIsEnabled()
             .performSemanticsAction(SemanticsActions.OnClick)
         composeRule.waitForIdle()
@@ -879,14 +926,16 @@ private fun LegacyEagerPeerList(
     states: Map<String, InstanceState>,
     onRowComposed: (String) -> Unit,
 ) {
-    val running = remember(states) {
-        states.entries
-            .mapNotNull { (name, state) -> (state as? InstanceState.Running)?.let { name to it.info } }
-            .sortedBy { it.first }
-    }
-    val taggedPeers = remember(running) {
-        running.flatMap { (name, info) -> info.peerRoutePairs().map { name to it } }
-    }
+    val running =
+        remember(states) {
+            states.entries
+                .mapNotNull { (name, state) -> (state as? InstanceState.Running)?.let { name to it.info } }
+                .sortedBy { it.first }
+        }
+    val taggedPeers =
+        remember(running) {
+            running.flatMap { (name, info) -> info.peerRoutePairs().map { name to it } }
+        }
     LazyColumn(
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 28.dp),
@@ -922,4 +971,3 @@ private fun LegacyUnstablePeerRow(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
     )
 }
-

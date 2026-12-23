@@ -35,7 +35,6 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w411dp-h891dp-xhdpi")
 class EditorValidationComposeTest {
-
     @get:Rule
     val composeRule = createComposeRule()
 
@@ -126,9 +125,10 @@ class EditorValidationComposeTest {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         val emptyIpErr = ctx.getString(R.string.editor_err_virtual_ipv4_empty)
         val config = NetworkConfig(networkName = "mesh", dhcp = false, virtualIpv4 = "")
-        val validation = EditorValidationCallbacks(
-            fieldErrors = mapOf(ConfigValidator.VIRTUAL_IPV4 to emptyIpErr),
-        )
+        val validation =
+            EditorValidationCallbacks(
+                fieldErrors = mapOf(ConfigValidator.VIRTUAL_IPV4 to emptyIpErr),
+            )
 
         composeRule.setContent {
             EasyTierTheme {
@@ -156,10 +156,11 @@ class EditorValidationComposeTest {
         val portErr = ctx.getString(R.string.editor_err_pf_port_range)
 
         var validation by mutableStateOf(EditorValidationCallbacks())
-        val config = NetworkConfig(
-            networkName = "mesh",
-            portForwards = listOf(PortForwardEntry()),
-        )
+        val config =
+            NetworkConfig(
+                networkName = "mesh",
+                portForwards = listOf(PortForwardEntry()),
+            )
 
         composeRule.setContent {
             EasyTierTheme {
@@ -180,12 +181,14 @@ class EditorValidationComposeTest {
         composeRule.onNodeWithText(dstIpHint).assertIsDisplayed()
 
         // When save fails validation, inline errors appear on the offending fields
-        validation = EditorValidationCallbacks(
-            fieldErrors = mapOf(
-                ConfigValidator.pfDstIp(0) to dstIpErr,
-                ConfigValidator.pfBindPort(0) to portErr,
-            ),
-        )
+        validation =
+            EditorValidationCallbacks(
+                fieldErrors =
+                    mapOf(
+                        ConfigValidator.pfDstIp(0) to dstIpErr,
+                        ConfigValidator.pfBindPort(0) to portErr,
+                    ),
+            )
         composeRule.waitForIdle()
 
         composeRule.onNodeWithText(dstIpErr).assertIsDisplayed()

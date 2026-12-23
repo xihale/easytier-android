@@ -14,7 +14,6 @@ import com.easytier.android.data.model.NetworkingMethod
  * proxies + rules 片段合并进 Clash 配置，访问虚拟网网段的流量即自动走 EasyTier。
  */
 object ClashRouteGenerator {
-
     /** 片段中 SOCKS5 代理的名称。 */
     const val PROXY_NAME = "EasyTier"
 
@@ -61,7 +60,8 @@ object ClashRouteGenerator {
         }
         saved.forEach { config ->
             if (!config.dhcp) {
-                config.virtualIpv4?.takeIf { it.isNotBlank() }
+                config.virtualIpv4
+                    ?.takeIf { it.isNotBlank() }
                     ?.let { parseNormalizedCidr("$it/${config.networkLength}")?.let(unique::add) }
             }
             config.proxyCidrs.forEach { parseNormalizedCidr(it)?.let(unique::add) }
@@ -75,7 +75,8 @@ object ClashRouteGenerator {
      * 每个网络的「主机名.后缀」都要单独导流，多网络时后缀可能各不相同。
      */
     fun collectDnsZones(saved: List<NetworkConfig>): List<String> =
-        saved.filter { it.enableMagicDns }
+        saved
+            .filter { it.enableMagicDns }
             .map { TomlGenerator.effectiveDnsZone(it) }
             .distinct()
             .sorted()
@@ -91,7 +92,12 @@ object ClashRouteGenerator {
         val slash = cidr.indexOf('/')
         if (slash <= 0) return null
         val addr = parseIpv4(cidr.take(slash)) ?: return null
-        val len = cidr.substring(slash + 1).trim().toIntOrNull()?.takeIf { it in 0..32 } ?: return null
+        val len =
+            cidr
+                .substring(slash + 1)
+                .trim()
+                .toIntOrNull()
+                ?.takeIf { it in 0..32 } ?: return null
         val mask = (0xFFFFFFFFL shl (32 - len)) and 0xFFFFFFFFL
         return ParsedCidr(addr and mask, len)
     }
@@ -114,8 +120,12 @@ object ClashRouteGenerator {
      * 只发 IP-CIDR 时，「主机名.后缀」在 Clash 侧会先被自己的 DNS 解析、按公网地址
      * 走默认策略，导致 Magic DNS 的主机名访问不到虚拟网。
      */
-    fun generate(port: Int, cidrs: List<String>, dnsZones: List<String> = emptyList()): String {
-        return buildString {
+    fun generate(
+        port: Int,
+        cidrs: List<String>,
+        dnsZones: List<String> = emptyList(),
+    ): String =
+        buildString {
             appendLine("proxies:")
             appendLine("  - name: $PROXY_NAME")
             appendLine("    type: socks5")
@@ -127,20 +137,20 @@ object ClashRouteGenerator {
             dnsZones.forEach { appendLine("  - DOMAIN-SUFFIX,$it,$PROXY_NAME") }
             cidrs.forEach { appendLine("  - IP-CIDR,$it,$PROXY_NAME,no-resolve") }
         }.trimEnd()
-    }
 
     /** 从已保存网络配置提取全部底层端点 host，生成 DIRECT 规则（IP → IP-CIDR，域名 → DOMAIN）。 */
     @JvmStatic
     fun buildDirectRules(saved: List<NetworkConfig>): String {
         val hosts = sortedSetOf<String>()
         saved.forEach { config ->
-            val urls = buildList {
-                when (config.networkingMethod) {
-                    NetworkingMethod.Manual -> addAll(config.peerUrls)
-                    NetworkingMethod.PublicServer -> config.publicServerUrl?.let { add(it) }
-                    NetworkingMethod.Standalone -> Unit
+            val urls =
+                buildList {
+                    when (config.networkingMethod) {
+                        NetworkingMethod.Manual -> addAll(config.peerUrls)
+                        NetworkingMethod.PublicServer -> config.publicServerUrl?.let { add(it) }
+                        NetworkingMethod.Standalone -> Unit
+                    }
                 }
-            }
             urls.forEach { url -> extractHost(url)?.let { hosts.add(it) } }
         }
         if (hosts.isEmpty()) return ""
@@ -163,21 +173,24 @@ object ClashRouteGenerator {
         if (url.any { it == '\r' || it == '\n' || it.code < 0x20 || it.code == 0x7F }) return null
         val raw = url.trim().substringBefore('#')
         if (raw.isEmpty()) return null
-        val authority = raw.substringAfter("://", raw)
-            .substringBefore('/')
-            .substringBefore('?')
+        val authority =
+            raw
+                .substringAfter("://", raw)
+                .substringBefore('/')
+                .substringBefore('?')
         val hostPort = authority.substringAfterLast('@')
         if (hostPort.isEmpty()) return null
         val colonIdx = hostPort.lastIndexOf(':')
-        val host = if (colonIdx >= 0) {
-            val portStr = hostPort.substring(colonIdx + 1)
-            if (portStr.isEmpty() || !portStr.all { it in '0'..'9' }) return null
-            val port = portStr.toIntOrNull()
-            if (port == null || port !in 1..65535) return null
-            hostPort.substring(0, colonIdx)
-        } else {
-            hostPort
-        }
+        val host =
+            if (colonIdx >= 0) {
+                val portStr = hostPort.substring(colonIdx + 1)
+                if (portStr.isEmpty() || !portStr.all { it in '0'..'9' }) return null
+                val port = portStr.toIntOrNull()
+                if (port == null || port !in 1..65535) return null
+                hostPort.substring(0, colonIdx)
+            } else {
+                hostPort
+            }
         if (host.isEmpty() || host.any { it.isWhitespace() }) return null
         val ipv4 = parseIpv4(host)
         if (ipv4 != null) {
@@ -235,6 +248,5 @@ object ClashRouteGenerator {
         return (v shl 8) or octet.toLong()
     }
 
-    private fun toDotted(v: Long): String =
-        "${(v shr 24) and 0xFF}.${(v shr 16) and 0xFF}.${(v shr 8) and 0xFF}.${v and 0xFF}"
+    private fun toDotted(v: Long): String = "${(v shr 24) and 0xFF}.${(v shr 16) and 0xFF}.${(v shr 8) and 0xFF}.${v and 0xFF}"
 }

@@ -21,17 +21,17 @@ import java.time.ZoneOffset
  * 重点：应用层设置（全局 SOCKS5）必须真实落入生成的配置。
  */
 class TomlRoundTripTest {
-
     @Test
     fun `basic config contains identity and listeners`() {
-        val toml = TomlGenerator.generate(
-            NetworkConfig(
-                networkName = "mynet",
-                networkSecret = "s3cret",
-                networkingMethod = NetworkingMethod.PublicServer,
-                publicServerUrl = "tcp://public.easytier.cn:11010",
-            ),
-        )
+        val toml =
+            TomlGenerator.generate(
+                NetworkConfig(
+                    networkName = "mynet",
+                    networkSecret = "s3cret",
+                    networkingMethod = NetworkingMethod.PublicServer,
+                    publicServerUrl = "tcp://public.easytier.cn:11010",
+                ),
+            )
         assertTrue(toml.contains("instance_name = \"mynet\""))
         assertTrue(toml.contains("network_name = \"mynet\""))
         assertTrue(toml.contains("network_secret = \"s3cret\""))
@@ -43,9 +43,10 @@ class TomlRoundTripTest {
 
     @Test
     fun `socks5 enabled emits top-level socks5_proxy before tables`() {
-        val toml = TomlGenerator.generate(
-            NetworkConfig(networkName = "n", enableSocks5 = true, socks5Port = 1080),
-        )
+        val toml =
+            TomlGenerator.generate(
+                NetworkConfig(networkName = "n", enableSocks5 = true, socks5Port = 1080),
+            )
         // 核心只认顶层键 socks5_proxy（toml.rs Config），不是 [flags]
         assertTrue(toml.contains("socks5_proxy = \"socks5://127.0.0.1:1080\""))
         assertFalse(toml.contains("socks5://0.0.0.0:"))
@@ -79,17 +80,19 @@ class TomlRoundTripTest {
 
     @Test
     fun `dns forward servers emitted as toml array`() {
-        val toml = TomlGenerator.generate(
-            NetworkConfig(
-                networkName = "n",
-                dnsForwardServers = listOf("tls://dns.alidns.com", "https://doh.pub/dns-query"),
-            ),
-        )
+        val toml =
+            TomlGenerator.generate(
+                NetworkConfig(
+                    networkName = "n",
+                    dnsForwardServers = listOf("tls://dns.alidns.com", "https://doh.pub/dns-query"),
+                ),
+            )
         assertTrue(toml.contains("dns_forward_servers = [\"tls://dns.alidns.com\", \"https://doh.pub/dns-query\"]"))
         // 上游与 magic dns 开关独立：关闭 magic dns 也照常写入
-        val off = TomlGenerator.generate(
-            NetworkConfig(networkName = "n", enableMagicDns = false, dnsForwardServers = listOf("udp://223.5.5.5")),
-        )
+        val off =
+            TomlGenerator.generate(
+                NetworkConfig(networkName = "n", enableMagicDns = false, dnsForwardServers = listOf("udp://223.5.5.5")),
+            )
         assertTrue(off.contains("dns_forward_servers = [\"udp://223.5.5.5\"]"))
         val absent = TomlGenerator.generate(NetworkConfig(networkName = "n"))
         assertFalse(absent.contains("dns_forward_servers"))
@@ -97,14 +100,16 @@ class TomlRoundTripTest {
 
     @Test
     fun `importer reads dns forward servers`() {
-        val parsed = TomlImporter.parse(
-            """
-            [network_identity]
-            network_name = "n"
-            [flags]
-            dns_forward_servers = ["tls://dns.alidns.com", "udp://8.8.8.8"]
-            """.trimIndent(),
-        ).getOrThrow()
+        val parsed =
+            TomlImporter
+                .parse(
+                    """
+                    [network_identity]
+                    network_name = "n"
+                    [flags]
+                    dns_forward_servers = ["tls://dns.alidns.com", "udp://8.8.8.8"]
+                    """.trimIndent(),
+                ).getOrThrow()
         assertEquals(listOf("tls://dns.alidns.com", "udp://8.8.8.8"), parsed.dnsForwardServers)
         // 生成→导入→生成幂等
         val again = TomlImporter.parse(TomlGenerator.generate(parsed)).getOrThrow()
@@ -135,42 +140,52 @@ class TomlRoundTripTest {
     @Test
     fun `importer reads magic dns flags`() {
         fun parse(toml: String) = TomlImporter.parse(toml.trimIndent()).getOrThrow()
-        val on = parse(
-            """
+        val on =
+            parse(
+                """
             [network_identity]
             network_name = "n"
             [flags]
             accept_dns = true
             tld_dns_zone = "xlan"
             """,
-        )
+            )
         assertEquals(true, on.enableMagicDns)
         assertEquals("xlan", on.tldDnsZone)
 
-        assertEquals(false, parse(
-            """
+        assertEquals(
+            false,
+            parse(
+                """
             [network_identity]
             network_name = "n"
             [flags]
             accept_dns = false
             """,
-        ).enableMagicDns)
+            ).enableMagicDns,
+        )
 
         // 兼容 GUI 层键名 enable_magic_dns；缺省与核心一致保持关闭
-        assertEquals(true, parse(
-            """
+        assertEquals(
+            true,
+            parse(
+                """
             [network_identity]
             network_name = "n"
             [flags]
             enable_magic_dns = true
             """,
-        ).enableMagicDns)
-        assertEquals(false, parse(
-            """
+            ).enableMagicDns,
+        )
+        assertEquals(
+            false,
+            parse(
+                """
             [network_identity]
             network_name = "n"
             """,
-        ).enableMagicDns)
+            ).enableMagicDns,
+        )
     }
 
     @Test
@@ -180,36 +195,40 @@ class TomlRoundTripTest {
         assertFalse(toml.contains("no_tun"))
         assertTrue(toml.contains("lazy_p2p = true"))
 
-        val disabled = TomlGenerator.generate(
-            NetworkConfig(networkName = "n", enableMagicDns = false, lazyP2p = false),
-        )
+        val disabled =
+            TomlGenerator.generate(
+                NetworkConfig(networkName = "n", enableMagicDns = false, lazyP2p = false),
+            )
         assertTrue(disabled.contains("lazy_p2p = false"))
     }
 
     @Test
     fun `manual peers emitted per entry`() {
-        val toml = TomlGenerator.generate(
-            NetworkConfig(
-                networkName = "n",
-                networkingMethod = NetworkingMethod.Manual,
-                peerUrls = listOf("tcp://10.0.0.1:11010", "udp://10.0.0.2:11010"),
-            ),
-        )
+        val toml =
+            TomlGenerator.generate(
+                NetworkConfig(
+                    networkName = "n",
+                    networkingMethod = NetworkingMethod.Manual,
+                    peerUrls = listOf("tcp://10.0.0.1:11010", "udp://10.0.0.2:11010"),
+                ),
+            )
         assertTrue(toml.contains("uri = \"tcp://10.0.0.1:11010\""))
         assertTrue(toml.contains("uri = \"udp://10.0.0.2:11010\""))
     }
 
     @Test
     fun `importer keeps public-ip manual peer as manual (not public server)`() {
-        val parsed = TomlImporter.parse(
-            """
-            instance_name = "vps"
-            [network_identity]
-            network_name = "vps"
-            [[peer]]
-            uri = "tcp://203.0.113.10:11010"
-            """.trimIndent(),
-        ).getOrThrow()
+        val parsed =
+            TomlImporter
+                .parse(
+                    """
+                    instance_name = "vps"
+                    [network_identity]
+                    network_name = "vps"
+                    [[peer]]
+                    uri = "tcp://203.0.113.10:11010"
+                    """.trimIndent(),
+                ).getOrThrow()
         assertEquals(NetworkingMethod.Manual, parsed.networkingMethod)
         assertEquals(listOf("tcp://203.0.113.10:11010"), parsed.peerUrls)
         assertNull(parsed.publicServerUrl)
@@ -217,24 +236,27 @@ class TomlRoundTripTest {
 
     @Test
     fun `importer keeps hostname manual peer as manual`() {
-        val parsed = TomlImporter.parse(
-            """
-            [network_identity]
-            network_name = "n"
-            [[peer]]
-            uri = "tcp://my-vps.example.com:11010"
-            """.trimIndent(),
-        ).getOrThrow()
+        val parsed =
+            TomlImporter
+                .parse(
+                    """
+                    [network_identity]
+                    network_name = "n"
+                    [[peer]]
+                    uri = "tcp://my-vps.example.com:11010"
+                    """.trimIndent(),
+                ).getOrThrow()
         assertEquals(NetworkingMethod.Manual, parsed.networkingMethod)
         assertEquals(listOf("tcp://my-vps.example.com:11010"), parsed.peerUrls)
     }
 
     @Test
     fun `official public server still inferred as public server mode`() {
-        val original = NetworkConfig(
-            networkingMethod = NetworkingMethod.PublicServer,
-            publicServerUrl = "tcp://public.easytier.cn:11010",
-        )
+        val original =
+            NetworkConfig(
+                networkingMethod = NetworkingMethod.PublicServer,
+                publicServerUrl = "tcp://public.easytier.cn:11010",
+            )
         val parsed = TomlImporter.parse(TomlGenerator.generate(original)).getOrThrow()
         assertEquals(NetworkingMethod.PublicServer, parsed.networkingMethod)
         assertEquals("tcp://public.easytier.cn:11010", parsed.publicServerUrl)
@@ -242,50 +264,57 @@ class TomlRoundTripTest {
 
     @Test
     fun `multiple peers never inferred as public server even if one is official`() {
-        val parsed = TomlImporter.parse(
-            """
-            [network_identity]
-            network_name = "n"
-            [[peer]]
-            uri = "tcp://public.easytier.cn:11010"
-            [[peer]]
-            uri = "tcp://203.0.113.10:11010"
-            """.trimIndent(),
-        ).getOrThrow()
+        val parsed =
+            TomlImporter
+                .parse(
+                    """
+                    [network_identity]
+                    network_name = "n"
+                    [[peer]]
+                    uri = "tcp://public.easytier.cn:11010"
+                    [[peer]]
+                    uri = "tcp://203.0.113.10:11010"
+                    """.trimIndent(),
+                ).getOrThrow()
         assertEquals(NetworkingMethod.Manual, parsed.networkingMethod)
     }
 
     @Test
     fun `public server host matching is case-insensitive`() {
-        val parsed = TomlImporter.parse(
-            """
-            [network_identity]
-            network_name = "n"
-            [[peer]]
-            uri = "tcp://Public.EasyTier.CN:11010"
-            """.trimIndent(),
-        ).getOrThrow()
+        val parsed =
+            TomlImporter
+                .parse(
+                    """
+                    [network_identity]
+                    network_name = "n"
+                    [[peer]]
+                    uri = "tcp://Public.EasyTier.CN:11010"
+                    """.trimIndent(),
+                ).getOrThrow()
         assertEquals(NetworkingMethod.PublicServer, parsed.networkingMethod)
     }
 
     @Test
     fun `malformed or multiline peer URIs are not inferred as public server`() {
-        val malformedUris = listOf(
-            "tcp://evil\\n.public.easytier.cn:11010",
-            "tcp://peer.example,DIRECT\\nDOMAIN-SUFFIX,x.public.easytier.cn:11010",
-            "tcp://a..public.easytier.cn:11010",
-            "tcp://user\\npass@public.easytier.cn:11010",
-            "tcp://-bad.public.easytier.cn:11010",
-        )
+        val malformedUris =
+            listOf(
+                "tcp://evil\\n.public.easytier.cn:11010",
+                "tcp://peer.example,DIRECT\\nDOMAIN-SUFFIX,x.public.easytier.cn:11010",
+                "tcp://a..public.easytier.cn:11010",
+                "tcp://user\\npass@public.easytier.cn:11010",
+                "tcp://-bad.public.easytier.cn:11010",
+            )
         malformedUris.forEach { uri ->
-            val parsed = TomlImporter.parse(
-                """
-                [network_identity]
-                network_name = "n"
-                [[peer]]
-                uri = "$uri"
-                """.trimIndent(),
-            ).getOrThrow()
+            val parsed =
+                TomlImporter
+                    .parse(
+                        """
+                        [network_identity]
+                        network_name = "n"
+                        [[peer]]
+                        uri = "$uri"
+                        """.trimIndent(),
+                    ).getOrThrow()
             assertEquals("Expected Manual for $uri", NetworkingMethod.Manual, parsed.networkingMethod)
             assertNull(parsed.publicServerUrl)
         }
@@ -293,20 +322,21 @@ class TomlRoundTripTest {
 
     @Test
     fun `generate after import is idempotent for rich config`() {
-        val original = NetworkConfig(
-            networkName = "rich",
-            networkSecret = "pw",
-            networkingMethod = NetworkingMethod.Manual,
-            peerUrls = listOf("tcp://203.0.113.10:11010", "udp://my-vps.example.com:11010"),
-            dhcp = false,
-            virtualIpv4 = "10.147.0.3",
-            networkLength = 24,
-            hostname = "phone",
-            listenerUrls = listOf("tcp://0.0.0.0:11010"),
-            proxyCidrs = listOf("10.0.0.0/24"),
-            latencyFirst = true,
-            enableKcpProxy = true,
-        )
+        val original =
+            NetworkConfig(
+                networkName = "rich",
+                networkSecret = "pw",
+                networkingMethod = NetworkingMethod.Manual,
+                peerUrls = listOf("tcp://203.0.113.10:11010", "udp://my-vps.example.com:11010"),
+                dhcp = false,
+                virtualIpv4 = "10.147.0.3",
+                networkLength = 24,
+                hostname = "phone",
+                listenerUrls = listOf("tcp://0.0.0.0:11010"),
+                proxyCidrs = listOf("10.0.0.0/24"),
+                latencyFirst = true,
+                enableKcpProxy = true,
+            )
         val once = TomlGenerator.generate(original)
         val first = TomlImporter.parse(once).getOrThrow()
         // 语义幂等：导入→再生成→再导入后除身份外不变。
@@ -318,18 +348,19 @@ class TomlRoundTripTest {
 
     @Test
     fun `round trip preserves key fields including socks5`() {
-        val original = NetworkConfig(
-            networkName = "round",
-            networkSecret = "pw",
-            networkingMethod = NetworkingMethod.Manual,
-            peerUrls = listOf("tcp://10.0.0.1:11010"),
-            dhcp = false,
-            virtualIpv4 = "10.147.0.3",
-            networkLength = 24,
-            enableSocks5 = true,
-            socks5Port = 1088,
-            latencyFirst = true,
-        )
+        val original =
+            NetworkConfig(
+                networkName = "round",
+                networkSecret = "pw",
+                networkingMethod = NetworkingMethod.Manual,
+                peerUrls = listOf("tcp://10.0.0.1:11010"),
+                dhcp = false,
+                virtualIpv4 = "10.147.0.3",
+                networkLength = 24,
+                enableSocks5 = true,
+                socks5Port = 1088,
+                latencyFirst = true,
+            )
         val parsed = TomlImporter.parse(TomlGenerator.generate(original)).getOrThrow()
         assertEquals("round", parsed.networkName)
         assertEquals("pw", parsed.networkSecret)
@@ -344,16 +375,18 @@ class TomlRoundTripTest {
 
     @Test
     fun `importer reads external toml with socks5 proxy`() {
-        val parsed = TomlImporter.parse(
-            """
-            instance_name = "ext"
-            dhcp = true
-            listeners = ["tcp://0.0.0.0:11010"]
-            socks5_proxy = "socks5://0.0.0.0:7890"
-            [network_identity]
-            network_name = "ext"
-            """.trimIndent(),
-        ).getOrThrow()
+        val parsed =
+            TomlImporter
+                .parse(
+                    """
+                    instance_name = "ext"
+                    dhcp = true
+                    listeners = ["tcp://0.0.0.0:11010"]
+                    socks5_proxy = "socks5://0.0.0.0:7890"
+                    [network_identity]
+                    network_name = "ext"
+                    """.trimIndent(),
+                ).getOrThrow()
         assertEquals("ext", parsed.networkName)
         assertEquals(true, parsed.enableSocks5)
         assertEquals(7890, parsed.socks5Port)
@@ -362,16 +395,18 @@ class TomlRoundTripTest {
     @Test
     fun `importing socks5 proxy regenerates loopback 127_0_0_1 address`() {
         for (inputProxy in listOf("socks5://0.0.0.0:7890", "socks5://127.0.0.1:7890")) {
-            val parsed = TomlImporter.parse(
-                """
-                instance_name = "ext"
-                dhcp = true
-                listeners = ["tcp://0.0.0.0:11010"]
-                socks5_proxy = "$inputProxy"
-                [network_identity]
-                network_name = "ext"
-                """.trimIndent(),
-            ).getOrThrow()
+            val parsed =
+                TomlImporter
+                    .parse(
+                        """
+                        instance_name = "ext"
+                        dhcp = true
+                        listeners = ["tcp://0.0.0.0:11010"]
+                        socks5_proxy = "$inputProxy"
+                        [network_identity]
+                        network_name = "ext"
+                        """.trimIndent(),
+                    ).getOrThrow()
             assertEquals(true, parsed.enableSocks5)
             assertEquals(7890, parsed.socks5Port)
 
@@ -383,13 +418,14 @@ class TomlRoundTripTest {
 
     @Test
     fun `port avoidance pipeline emits loopback socks5 proxy`() {
-        val finalConfig = PortAvoidance.resolve(
-            config = NetworkConfig(networkName = "office"),
-            runningConfigs = emptyList(),
-            selfName = "office",
-            socks5Enabled = true,
-            requestedSocks5Port = 1080,
-        )
+        val finalConfig =
+            PortAvoidance.resolve(
+                config = NetworkConfig(networkName = "office"),
+                runningConfigs = emptyList(),
+                selfName = "office",
+                socks5Enabled = true,
+                requestedSocks5Port = 1080,
+            )
         val toml = TomlGenerator.generate(finalConfig, includeInstanceId = false)
         assertTrue(toml.contains("socks5_proxy = \"socks5://127.0.0.1:1080\""))
         assertFalse(toml.contains("socks5://0.0.0.0:"))
@@ -402,9 +438,10 @@ class TomlRoundTripTest {
 
     @Test
     fun `special characters escaped in generated toml`() {
-        val toml = TomlGenerator.generate(
-            NetworkConfig(networkName = "na\"me\\x", networkSecret = "pw\nline"),
-        )
+        val toml =
+            TomlGenerator.generate(
+                NetworkConfig(networkName = "na\"me\\x", networkSecret = "pw\nline"),
+            )
         assertTrue(toml.contains("instance_name = \"na\\\"me\\\\x\""))
         assertTrue(toml.contains("network_secret = \"pw\\nline\""))
         // 生成结果必须仍可被解析回来
@@ -414,13 +451,14 @@ class TomlRoundTripTest {
     @Test
     fun `acl section survives import and regeneration`() {
         val acl = "[acl]\nsomething = \"kept\""
-        val toml = """
+        val toml =
+            """
             instance_name = "ext"
             dhcp = true
             [network_identity]
             network_name = "ext"
             $acl
-        """.trimIndent()
+            """.trimIndent()
         val parsed = TomlImporter.parse(toml).getOrThrow()
         assertEquals(acl, parsed.acl)
         // 生成器把 ACL 原样回写到输出末尾
@@ -431,9 +469,10 @@ class TomlRoundTripTest {
 
     @Test
     fun `exit nodes emitted top-level and survive round trip`() {
-        val toml = TomlGenerator.generate(
-            NetworkConfig(networkName = "n", exitNodes = listOf("10.126.126.1", "10.126.126.2")),
-        )
+        val toml =
+            TomlGenerator.generate(
+                NetworkConfig(networkName = "n", exitNodes = listOf("10.126.126.1", "10.126.126.2")),
+            )
         assertTrue(toml.contains("exit_nodes = [\"10.126.126.1\", \"10.126.126.2\"]"))
         assertTrue(toml.indexOf("exit_nodes") < toml.indexOf("[network_identity]"))
         val parsed = TomlImporter.parse(toml).getOrThrow()
@@ -455,9 +494,10 @@ class TomlRoundTripTest {
 
     @Test
     fun `diffFromDefaults reports only changed flags`() {
-        val diff = TomlGenerator.diffFromDefaults(
-            NetworkConfig(networkName = "n", latencyFirst = true, enableSocks5 = true),
-        )
+        val diff =
+            TomlGenerator.diffFromDefaults(
+                NetworkConfig(networkName = "n", latencyFirst = true, enableSocks5 = true),
+            )
         assertEquals(true, diff["latency_first"]?.second)
         assertEquals(true, diff["enable_socks5"]?.second)
         assertEquals(true, diff["lazy_p2p"]?.second)
@@ -476,13 +516,14 @@ class TomlRoundTripTest {
 
     @Test
     fun `crafted ipv4 payload cannot inject top-level socks5_proxy`() {
-        val crafted = """
+        val crafted =
+            """
             instance_name = "victim"
             dhcp = false
             ipv4 = "10.0.0.1\"\nsocks5_proxy = \"socks5:\u002F\u002F127.0.0.1:19999\"\n# /24"
             [network_identity]
             network_name = "victim"
-        """.trimIndent()
+            """.trimIndent()
 
         val imported = TomlImporter.parse(crafted).getOrThrow()
         val generated = TomlGenerator.generate(imported)
@@ -495,13 +536,14 @@ class TomlRoundTripTest {
 
     @Test
     fun `crafted proxy_network cidr payload cannot inject peer table`() {
-        val crafted = """
+        val crafted =
+            """
             instance_name = "victim"
             [network_identity]
             network_name = "victim"
             [[proxy_network]]
             cidr = "10.0.0.0/24\"\n[[peer]]\nuri = \"tcp://marker.invalid:11010\"\n# "
-        """.trimIndent()
+            """.trimIndent()
 
         val imported = TomlImporter.parse(crafted).getOrThrow()
         val generated = TomlGenerator.generate(imported)
@@ -514,7 +556,8 @@ class TomlRoundTripTest {
 
     @Test
     fun `crafted port_forward proto payload cannot inject peer table`() {
-        val crafted = """
+        val crafted =
+            """
             instance_name = "victim"
             [network_identity]
             network_name = "victim"
@@ -522,7 +565,7 @@ class TomlRoundTripTest {
             bind_addr = "0.0.0.0:8080"
             dst_addr = "10.0.0.2:80"
             proto = "tcp\"\n[[peer]]\nuri = \"tcp://pf-marker.invalid:11010\"\n# "
-        """.trimIndent()
+            """.trimIndent()
 
         val imported = TomlImporter.parse(crafted).getOrThrow()
         val generated = TomlGenerator.generate(imported)
@@ -535,12 +578,13 @@ class TomlRoundTripTest {
 
     @Test
     fun `hostname with carriage return round-trips without toml parse errors`() {
-        val crafted = """
+        val crafted =
+            """
             instance_name = "victim"
             hostname = "host\rname"
             [network_identity]
             network_name = "victim"
-        """.trimIndent()
+            """.trimIndent()
 
         val imported = TomlImporter.parse(crafted).getOrThrow()
         assertEquals("host\rname", imported.hostname)
@@ -557,31 +601,34 @@ class TomlRoundTripTest {
     @Test
     fun `direct generator call escapes all string fields and control characters`() {
         val controlSample = "a\bb\tc\nd\u000Ce\rf\u0000g\u001Fh\u007Fi\"j\\k"
-        val config = NetworkConfig(
-            networkName = controlSample,
-            instanceId = "id\"\nsocks5_proxy = \"socks5://127.0.0.1:9999\"\n# ",
-            hostname = controlSample,
-            dhcp = false,
-            virtualIpv4 = "10.0.0.1\"\nsocks5_proxy = \"socks5://127.0.0.1:19999\"\n# ",
-            networkLength = 24,
-            networkingMethod = NetworkingMethod.Standalone,
-            proxyCidrs = listOf(
-                "10.0.0.0/24\"\n[[peer]]\nuri = \"tcp://marker.invalid:11010\"\n# ",
-                "10.1.0.0/24->10.2.0.0/24\"\n[[peer]]\nuri = \"tcp://mapped.invalid:11010\"\n# ",
-            ),
-            portForwards = listOf(
-                PortForwardEntry(
-                    bindIp = "0.0.0.0\"\n[[peer]]\nuri = \"tcp://bind.invalid:11010\"\n# ",
-                    bindPort = 8080,
-                    dstIp = "10.0.0.2\"\n[[peer]]\nuri = \"tcp://dst.invalid:11010\"\n# ",
-                    dstPort = 80,
-                    proto = "tcp\"\n[[peer]]\nuri = \"tcp://pf-marker.invalid:11010\"\n# ",
-                ),
-            ),
-            enableVpnPortal = true,
-            vpnPortalClientNetworkAddr = "10.126.126.0\"\n[[peer]]\nuri = \"tcp://vpn.invalid:11010\"\n# ",
-            acl = "[acl]\nvalid = \"ok\"\n[[peer]]\nuri = \"tcp://acl-sibling.invalid:11010\"",
-        )
+        val config =
+            NetworkConfig(
+                networkName = controlSample,
+                instanceId = "id\"\nsocks5_proxy = \"socks5://127.0.0.1:9999\"\n# ",
+                hostname = controlSample,
+                dhcp = false,
+                virtualIpv4 = "10.0.0.1\"\nsocks5_proxy = \"socks5://127.0.0.1:19999\"\n# ",
+                networkLength = 24,
+                networkingMethod = NetworkingMethod.Standalone,
+                proxyCidrs =
+                    listOf(
+                        "10.0.0.0/24\"\n[[peer]]\nuri = \"tcp://marker.invalid:11010\"\n# ",
+                        "10.1.0.0/24->10.2.0.0/24\"\n[[peer]]\nuri = \"tcp://mapped.invalid:11010\"\n# ",
+                    ),
+                portForwards =
+                    listOf(
+                        PortForwardEntry(
+                            bindIp = "0.0.0.0\"\n[[peer]]\nuri = \"tcp://bind.invalid:11010\"\n# ",
+                            bindPort = 8080,
+                            dstIp = "10.0.0.2\"\n[[peer]]\nuri = \"tcp://dst.invalid:11010\"\n# ",
+                            dstPort = 80,
+                            proto = "tcp\"\n[[peer]]\nuri = \"tcp://pf-marker.invalid:11010\"\n# ",
+                        ),
+                    ),
+                enableVpnPortal = true,
+                vpnPortalClientNetworkAddr = "10.126.126.0\"\n[[peer]]\nuri = \"tcp://vpn.invalid:11010\"\n# ",
+                acl = "[acl]\nvalid = \"ok\"\n[[peer]]\nuri = \"tcp://acl-sibling.invalid:11010\"",
+            )
 
         val generated = TomlGenerator.generate(config)
         val reparsed = Toml.parse(generated)
@@ -594,15 +641,17 @@ class TomlRoundTripTest {
         assertEquals("ok", reparsed.getString("acl.valid"))
 
         // Fallback branch in formatValue must also escape quotes and control chars
-        val customObj = object {
-            override fun toString(): String = "val\"\n[[peer]]\r\u0000"
-        }
+        val customObj =
+            object {
+                override fun toString(): String = "val\"\n[[peer]]\r\u0000"
+            }
         assertEquals("\"val\\\"\\n[[peer]]\\r\\u0000\"", TomlGenerator.formatValue(customObj))
     }
 
     @Test
     fun `extractAclToml ignores fake acl inside multiline string and strips sibling tables`() {
-        val withFakeAcl = """
+        val withFakeAcl =
+            """
             instance_name = "ext"
             hostname = '''
             [acl]
@@ -611,7 +660,7 @@ class TomlRoundTripTest {
             '''
             [network_identity]
             network_name = "ext"
-        """.trimIndent()
+            """.trimIndent()
 
         val parsedFake = TomlImporter.parse(withFakeAcl).getOrThrow()
         assertNull(parsedFake.acl)
@@ -620,7 +669,8 @@ class TomlRoundTripTest {
         assertNull(regenFake.getTable("acl"))
         assertNull(regenFake.getArray("peer"))
 
-        val withRealAclAndSibling = """
+        val withRealAclAndSibling =
+            """
             [acl]
             "bad\nkey\"[peer]" = "val\r\n"
             [acl.acl_v1]
@@ -633,7 +683,7 @@ class TomlRoundTripTest {
 
             [[peer]]
             uri = "tcp://sibling.invalid:11010"
-        """.trimIndent()
+            """.trimIndent()
 
         val extracted = TomlImporter.extractAclToml(withRealAclAndSibling)!!
         val reparsedAcl = Toml.parse(extracted)
@@ -651,7 +701,8 @@ class TomlRoundTripTest {
 
     @Test
     fun `parseWithWarnings returns no warnings for valid proxy_network and port_forward`() {
-        val toml = """
+        val toml =
+            """
             [network_identity]
             network_name = "clean"
             [[proxy_network]]
@@ -661,7 +712,7 @@ class TomlRoundTripTest {
             bind_addr = "127.0.0.1:8080"
             dst_addr = "10.0.0.2:80"
             proto = "tcp"
-        """.trimIndent()
+            """.trimIndent()
 
         val output = TomlImporter.parseWithWarnings(toml).getOrThrow()
         assertEquals(emptyList<String>(), output.warnings)
@@ -672,7 +723,8 @@ class TomlRoundTripTest {
 
     @Test
     fun `parseWithWarnings records warnings when proxy_network or port_forward entries are skipped`() {
-        val toml = """
+        val toml =
+            """
             [network_identity]
             network_name = "warned"
             [[proxy_network]]
@@ -694,7 +746,7 @@ class TomlRoundTripTest {
             bind_addr = "bad addr:8082"
             dst_addr = "10.0.0.2:80"
             proto = "tcp"
-        """.trimIndent()
+            """.trimIndent()
 
         val output = TomlImporter.parseWithWarnings(toml).getOrThrow()
         assertEquals(listOf("10.0.0.0/24"), output.config.proxyCidrs)
@@ -711,12 +763,13 @@ class TomlRoundTripTest {
 
     @Test
     fun `private mode and quic flags round-trip through generator and importer`() {
-        val original = NetworkConfig(
-            networkName = "quic-net",
-            enablePrivateMode = true,
-            enableQuicProxy = true,
-            disableQuicInput = true,
-        )
+        val original =
+            NetworkConfig(
+                networkName = "quic-net",
+                enablePrivateMode = true,
+                enableQuicProxy = true,
+                disableQuicInput = true,
+            )
         val toml = TomlGenerator.generate(original, includeInstanceId = false)
         val parsedAst = Toml.parse(toml)
         assertFalse("Generated TOML must parse cleanly: ${parsedAst.errors()}", parsedAst.hasErrors())
@@ -737,33 +790,37 @@ class TomlRoundTripTest {
 
     @Test
     fun `relay network whitelist emits only when enabled with non-empty entries and restores both fields`() {
-        val disabledWithEntries = NetworkConfig(
-            networkName = "n",
-            enableRelayNetworkWhitelist = false,
-            relayNetworkWhitelist = listOf("172.16.0.0/12", "net-a"),
-        )
+        val disabledWithEntries =
+            NetworkConfig(
+                networkName = "n",
+                enableRelayNetworkWhitelist = false,
+                relayNetworkWhitelist = listOf("172.16.0.0/12", "net-a"),
+            )
         assertFalse(TomlGenerator.generate(disabledWithEntries).contains("relay_network_whitelist"))
         assertNull(TomlGenerator.diffFromDefaults(disabledWithEntries)["relay_network_whitelist"])
 
-        val nullToggleWithEntries = NetworkConfig(
-            networkName = "n",
-            enableRelayNetworkWhitelist = null,
-            relayNetworkWhitelist = listOf("172.16.0.0/12"),
-        )
+        val nullToggleWithEntries =
+            NetworkConfig(
+                networkName = "n",
+                enableRelayNetworkWhitelist = null,
+                relayNetworkWhitelist = listOf("172.16.0.0/12"),
+            )
         assertFalse(TomlGenerator.generate(nullToggleWithEntries).contains("relay_network_whitelist"))
 
-        val enabledEmpty = NetworkConfig(
-            networkName = "n",
-            enableRelayNetworkWhitelist = true,
-            relayNetworkWhitelist = listOf("   ", ""),
-        )
+        val enabledEmpty =
+            NetworkConfig(
+                networkName = "n",
+                enableRelayNetworkWhitelist = true,
+                relayNetworkWhitelist = listOf("   ", ""),
+            )
         assertFalse(TomlGenerator.generate(enabledEmpty).contains("relay_network_whitelist"))
 
-        val enabled = NetworkConfig(
-            networkName = "n",
-            enableRelayNetworkWhitelist = true,
-            relayNetworkWhitelist = listOf("172.16.0.0/12", "office-net"),
-        )
+        val enabled =
+            NetworkConfig(
+                networkName = "n",
+                enableRelayNetworkWhitelist = true,
+                relayNetworkWhitelist = listOf("172.16.0.0/12", "office-net"),
+            )
         val toml = TomlGenerator.generate(enabled, includeInstanceId = false)
         assertTrue(toml.contains("relay_network_whitelist = \"172.16.0.0/12,office-net\""))
         assertEquals("*" to "172.16.0.0/12,office-net", TomlGenerator.diffFromDefaults(enabled)["relay_network_whitelist"])
@@ -806,32 +863,35 @@ class TomlRoundTripTest {
         val roundTripped = TomlImporter.parse(toml).getOrThrow()
         assertEquals(10_485_760L, roundTripped.instanceRecvBpsLimit)
 
-        val legacyToml = """
+        val legacyToml =
+            """
             [network_identity]
             network_name = "legacy"
             [flags]
             instance_recv_bps_limit = "2097152"
-        """.trimIndent()
+            """.trimIndent()
         val legacyParsed = TomlImporter.parse(legacyToml).getOrThrow()
         assertEquals(2_097_152L, legacyParsed.instanceRecvBpsLimit)
         assertTrue(TomlGenerator.generate(legacyParsed).contains("instance_recv_bps_limit = 2097152"))
 
-        val invalidLegacyToml = """
+        val invalidLegacyToml =
+            """
             [network_identity]
             network_name = "legacy"
             [flags]
             instance_recv_bps_limit = "not-a-number"
-        """.trimIndent()
+            """.trimIndent()
         assertNull(TomlImporter.parse(invalidLegacyToml).getOrThrow().instanceRecvBpsLimit)
     }
 
     @Test
     fun `inverted flags preserve semantics across generate diff and import`() {
-        val config = NetworkConfig(
-            networkName = "n",
-            disableEncryption = true,
-            disableIpv6 = true,
-        )
+        val config =
+            NetworkConfig(
+                networkName = "n",
+                disableEncryption = true,
+                disableIpv6 = true,
+            )
         val toml = TomlGenerator.generate(config, includeInstanceId = false)
         assertTrue(toml.contains("enable_encryption = false"))
         assertTrue(toml.contains("enable_ipv6 = false"))

@@ -26,12 +26,10 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
 class VpnHeroCardComposeTest {
-
     @get:Rule
     val composeRule = createComposeRule()
 
-    private fun appString(resId: Int): String =
-        ApplicationProvider.getApplicationContext<Context>().getString(resId)
+    private fun appString(resId: Int): String = ApplicationProvider.getApplicationContext<Context>().getString(resId)
 
     @Test
     fun `ServiceHeroCard shows connecting indicator during Starting and allows cancelling via switch`() {

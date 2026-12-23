@@ -21,8 +21,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
@@ -35,7 +35,6 @@ import org.junit.Test
 import java.util.concurrent.atomic.AtomicReference
 
 class StatusProjectionTest {
-
     private fun makeRoute(
         peerId: Long,
         ipAddr: Long? = 0x0A909000L + peerId,
@@ -45,16 +44,17 @@ class StatusProjectionTest {
         pathLatency: Long = 20L,
         isPublicServer: Boolean = false,
         proxyCidrs: List<String> = emptyList(),
-    ): Route = Route(
-        peerId = peerId,
-        ipv4Addr = ipAddr?.let { Ipv4Inet(address = Ipv4Addr(it), networkLength = 24) },
-        nextHopPeerId = nextHopPeerId,
-        cost = cost,
-        pathLatency = pathLatency,
-        hostname = hostname,
-        proxyCidrs = proxyCidrs,
-        featureFlag = if (isPublicServer) PeerFeatureFlag(isPublicServer = true) else null,
-    )
+    ): Route =
+        Route(
+            peerId = peerId,
+            ipv4Addr = ipAddr?.let { Ipv4Inet(address = Ipv4Addr(it), networkLength = 24) },
+            nextHopPeerId = nextHopPeerId,
+            cost = cost,
+            pathLatency = pathLatency,
+            hostname = hostname,
+            proxyCidrs = proxyCidrs,
+            featureFlag = if (isPublicServer) PeerFeatureFlag(isPublicServer = true) else null,
+        )
 
     private fun makePeer(
         peerId: Long,
@@ -62,56 +62,64 @@ class StatusProjectionTest {
         rxBytes: Long = 1000L,
         txBytes: Long = 2000L,
         proto: String = "udp",
-    ): PeerInfo = PeerInfo(
-        peerId = peerId,
-        conns = listOf(
-            PeerConnInfo(
-                connId = "conn-$peerId",
-                tunnel = TunnelInfo(tunnelType = proto),
-                stats = PeerConnStats(
-                    rxBytes = rxBytes.toString(),
-                    txBytes = txBytes.toString(),
-                    latencyUs = latencyUs.toString(),
+    ): PeerInfo =
+        PeerInfo(
+            peerId = peerId,
+            conns =
+                listOf(
+                    PeerConnInfo(
+                        connId = "conn-$peerId",
+                        tunnel = TunnelInfo(tunnelType = proto),
+                        stats =
+                            PeerConnStats(
+                                rxBytes = rxBytes.toString(),
+                                txBytes = txBytes.toString(),
+                                latencyUs = latencyUs.toString(),
+                            ),
+                    ),
                 ),
-            ),
-        ),
-    )
+        )
 
     @Test
     fun `PeerRowUiModel equality skips unchanged peers when only one peer changes latency`() {
         val routesTick1 = (1L..20L).map { id -> makeRoute(peerId = id) }
         val peersTick1 = (1L..20L).map { id -> makePeer(peerId = id, latencyUs = 25_000L) }
-        val stateTick1 = mapOf(
-            "mesh" to InstanceState.Running(
-                NetworkInstanceRunningInfo(
-                    myNodeInfo = MyNodeInfo(hostname = "self", peerId = 999L),
-                    routes = routesTick1,
-                    peers = peersTick1,
-                    running = true,
-                ),
-            ),
-        )
+        val stateTick1 =
+            mapOf(
+                "mesh" to
+                    InstanceState.Running(
+                        NetworkInstanceRunningInfo(
+                            myNodeInfo = MyNodeInfo(hostname = "self", peerId = 999L),
+                            routes = routesTick1,
+                            peers = peersTick1,
+                            running = true,
+                        ),
+                    ),
+            )
 
         // Fresh instances on tick 2 (mirroring JSON decode in EasyTierEngine.pollOnce),
         // with only peer 5 changing latency and peer 1 changing rxBytes (not displayed in PeerRow).
         val routesTick2 = (1L..20L).map { id -> makeRoute(peerId = id) }
-        val peersTick2 = (1L..20L).map { id ->
-            makePeer(
-                peerId = id,
-                latencyUs = if (id == 5L) 120_000L else 25_000L,
-                rxBytes = if (id == 1L) 999_999L else 1000L,
+        val peersTick2 =
+            (1L..20L).map { id ->
+                makePeer(
+                    peerId = id,
+                    latencyUs = if (id == 5L) 120_000L else 25_000L,
+                    rxBytes = if (id == 1L) 999_999L else 1000L,
+                )
+            }
+        val stateTick2 =
+            mapOf(
+                "mesh" to
+                    InstanceState.Running(
+                        NetworkInstanceRunningInfo(
+                            myNodeInfo = MyNodeInfo(hostname = "self", peerId = 999L),
+                            routes = routesTick2,
+                            peers = peersTick2,
+                            running = true,
+                        ),
+                    ),
             )
-        }
-        val stateTick2 = mapOf(
-            "mesh" to InstanceState.Running(
-                NetworkInstanceRunningInfo(
-                    myNodeInfo = MyNodeInfo(hostname = "self", peerId = 999L),
-                    routes = routesTick2,
-                    peers = peersTick2,
-                    running = true,
-                ),
-            ),
-        )
 
         val ui1 = projectStatusUiState(stateTick1)
         val ui2 = projectStatusUiState(stateTick2)
@@ -133,30 +141,35 @@ class StatusProjectionTest {
 
     @Test
     fun `projectStatusUiState preserves exact peerRoutePairs sort order and multi-network sorting`() {
-        val infoB = NetworkInstanceRunningInfo(
-            routes = listOf(
-                makeRoute(peerId = 10L, ipAddr = 0x0A000014L, isPublicServer = false), // 10.0.0.20
-                makeRoute(peerId = 11L, ipAddr = null, isPublicServer = false),        // null IP -> last
-                makeRoute(peerId = 12L, ipAddr = 0x0A000005L, isPublicServer = false), // 10.0.0.5
-                makeRoute(peerId = 13L, ipAddr = 0x0A000064L, isPublicServer = true),  // public server -> first
-            ),
-            peers = listOf(makePeer(peerId = 12L, latencyUs = 40_000L)),
-            running = true,
-        )
-        val infoA = NetworkInstanceRunningInfo(
-            routes = listOf(
-                makeRoute(peerId = 1L, ipAddr = 0x0A000002L, hostname = "", cost = 2L, nextHopPeerId = 2L),
-            ),
-            peers = emptyList(),
-            running = true,
-        )
+        val infoB =
+            NetworkInstanceRunningInfo(
+                routes =
+                    listOf(
+                        makeRoute(peerId = 10L, ipAddr = 0x0A000014L, isPublicServer = false), // 10.0.0.20
+                        makeRoute(peerId = 11L, ipAddr = null, isPublicServer = false), // null IP -> last
+                        makeRoute(peerId = 12L, ipAddr = 0x0A000005L, isPublicServer = false), // 10.0.0.5
+                        makeRoute(peerId = 13L, ipAddr = 0x0A000064L, isPublicServer = true), // public server -> first
+                    ),
+                peers = listOf(makePeer(peerId = 12L, latencyUs = 40_000L)),
+                running = true,
+            )
+        val infoA =
+            NetworkInstanceRunningInfo(
+                routes =
+                    listOf(
+                        makeRoute(peerId = 1L, ipAddr = 0x0A000002L, hostname = "", cost = 2L, nextHopPeerId = 2L),
+                    ),
+                peers = emptyList(),
+                running = true,
+            )
 
-        val projected = projectStatusUiState(
-            mapOf(
-                "net-b" to InstanceState.Running(infoB),
-                "net-a" to InstanceState.Running(infoA),
-            ),
-        )
+        val projected =
+            projectStatusUiState(
+                mapOf(
+                    "net-b" to InstanceState.Running(infoB),
+                    "net-a" to InstanceState.Running(infoA),
+                ),
+            )
 
         // Networks sorted alphabetically: net-a first, then net-b.
         assertEquals(listOf("net-a", "net-b"), projected.running.map { it.first })
@@ -179,14 +192,16 @@ class StatusProjectionTest {
 
     @Test
     fun `resolvePeerDetail computes hostnames on demand and returns null for unknown peer`() {
-        val info = NetworkInstanceRunningInfo(
-            routes = listOf(
-                makeRoute(peerId = 1L, hostname = "gateway"),
-                makeRoute(peerId = 2L, hostname = "", cost = 2L, nextHopPeerId = 1L),
-            ),
-            peers = listOf(makePeer(peerId = 1L, rxBytes = 500L, txBytes = 700L)),
-            running = true,
-        )
+        val info =
+            NetworkInstanceRunningInfo(
+                routes =
+                    listOf(
+                        makeRoute(peerId = 1L, hostname = "gateway"),
+                        makeRoute(peerId = 2L, hostname = "", cost = 2L, nextHopPeerId = 1L),
+                    ),
+                peers = listOf(makePeer(peerId = 1L, rxBytes = 500L, txBytes = 700L)),
+                running = true,
+            )
         val uiState = projectStatusUiState(mapOf("office" to InstanceState.Running(info)))
 
         // Dialog closed: StatusUiState carries no hostname map.
@@ -223,75 +238,83 @@ class StatusProjectionTest {
 
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
-    fun `projection flow executes mapLatest on background dispatcher`() = runBlocking {
-        val callerThread = Thread.currentThread().name
-        val projectionThread = AtomicReference<String>()
-        val source = MutableStateFlow<Map<String, InstanceState>>(
-            mapOf(
-                "mesh" to InstanceState.Running(
-                    NetworkInstanceRunningInfo(
-                        routes = listOf(makeRoute(peerId = 1L)),
-                        peers = listOf(makePeer(peerId = 1L)),
-                        running = true,
+    fun `projection flow executes mapLatest on background dispatcher`() =
+        runBlocking {
+            val callerThread = Thread.currentThread().name
+            val projectionThread = AtomicReference<String>()
+            val source =
+                MutableStateFlow<Map<String, InstanceState>>(
+                    mapOf(
+                        "mesh" to
+                            InstanceState.Running(
+                                NetworkInstanceRunningInfo(
+                                    routes = listOf(makeRoute(peerId = 1L)),
+                                    peers = listOf(makePeer(peerId = 1L)),
+                                    running = true,
+                                ),
+                            ),
                     ),
-                ),
-            ),
-        )
+                )
 
-        val projected = withTimeout(5_000) {
-            source
-                .mapLatest { stateMap ->
-                    projectionThread.set(Thread.currentThread().name)
-                    projectStatusUiState(stateMap)
+            val projected =
+                withTimeout(5_000) {
+                    source
+                        .mapLatest { stateMap ->
+                            projectionThread.set(Thread.currentThread().name)
+                            projectStatusUiState(stateMap)
+                        }.flowOn(Dispatchers.Default)
+                        .first { it.peers.isNotEmpty() }
                 }
-                .flowOn(Dispatchers.Default)
-                .first { it.peers.isNotEmpty() }
-        }
 
-        assertEquals(1, projected.peers.size)
-        assertNotEquals(
-            "Projection should run off caller thread ($callerThread)",
-            callerThread,
-            projectionThread.get(),
-        )
-    }
+            assertEquals(1, projected.peers.size)
+            assertNotEquals(
+                "Projection should run off caller thread ($callerThread)",
+                callerThread,
+                projectionThread.get(),
+            )
+        }
 
     @Test
     fun `projectStatusUiState ranks exit-capable peers first, excludes invalid IPv4, and matches active exit node`() {
-        val info = NetworkInstanceRunningInfo(
-            routes = listOf(
-                makeRoute(peerId = 1L, ipAddr = 0x0A909002L, hostname = "regular-peer"),
-                makeRoute(peerId = 2L, ipAddr = null, hostname = "no-ip-peer", proxyCidrs = listOf("0.0.0.0/0")),
-                makeRoute(peerId = 3L, ipAddr = 0L, hostname = "zero-ip-peer", proxyCidrs = listOf("0.0.0.0/0")),
-                makeRoute(
-                    peerId = 4L,
-                    ipAddr = 0x0A909005L,
-                    hostname = "exit-gw",
-                    proxyCidrs = listOf("0.0.0.0/0"),
-                ),
-                makeRoute(
-                    peerId = 5L,
-                    ipAddr = 0x0A909006L,
-                    hostname = "split-gw",
-                    proxyCidrs = listOf("192.168.1.0/24->0.0.0.0/1"),
-                ),
-            ),
-            peers = listOf(makePeer(peerId = 4L, latencyUs = 18_000L)),
-            running = true,
-        )
+        val info =
+            NetworkInstanceRunningInfo(
+                routes =
+                    listOf(
+                        makeRoute(peerId = 1L, ipAddr = 0x0A909002L, hostname = "regular-peer"),
+                        makeRoute(peerId = 2L, ipAddr = null, hostname = "no-ip-peer", proxyCidrs = listOf("0.0.0.0/0")),
+                        makeRoute(peerId = 3L, ipAddr = 0L, hostname = "zero-ip-peer", proxyCidrs = listOf("0.0.0.0/0")),
+                        makeRoute(
+                            peerId = 4L,
+                            ipAddr = 0x0A909005L,
+                            hostname = "exit-gw",
+                            proxyCidrs = listOf("0.0.0.0/0"),
+                        ),
+                        makeRoute(
+                            peerId = 5L,
+                            ipAddr = 0x0A909006L,
+                            hostname = "split-gw",
+                            proxyCidrs = listOf("192.168.1.0/24->0.0.0.0/1"),
+                        ),
+                    ),
+                peers = listOf(makePeer(peerId = 4L, latencyUs = 18_000L)),
+                running = true,
+            )
         // Match by hostname case-insensitively (mirrors TunRoutePlanner.matchesExitNode)
-        val saved = SavedNetwork(
-            id = "net-1",
-            config = NetworkConfig(
-                networkName = "mesh",
-                exitNodes = listOf("EXIT-GW"),
-            ),
-        )
+        val saved =
+            SavedNetwork(
+                id = "net-1",
+                config =
+                    NetworkConfig(
+                        networkName = "mesh",
+                        exitNodes = listOf("EXIT-GW"),
+                    ),
+            )
 
-        val projected = projectStatusUiState(
-            states = mapOf("mesh" to InstanceState.Running(info)),
-            savedNetworks = listOf(saved),
-        )
+        val projected =
+            projectStatusUiState(
+                states = mapOf("mesh" to InstanceState.Running(info)),
+                savedNetworks = listOf(saved),
+            )
 
         assertEquals(1, projected.exitNodes.size)
         val group = projected.exitNodes.single()
@@ -313,36 +336,43 @@ class StatusProjectionTest {
 
     @Test
     fun `projectStatusUiState flags manualRoutesActive only when enableManualRoutes and routes are non-empty`() {
-        val info = NetworkInstanceRunningInfo(
-            routes = listOf(makeRoute(peerId = 1L, ipAddr = 0x0A909005L, hostname = "gw", proxyCidrs = listOf("0.0.0.0/0"))),
-            running = true,
-        )
-        val manualActive = SavedNetwork(
-            id = "a",
-            config = NetworkConfig(
-                networkName = "net-a",
-                enableManualRoutes = true,
-                routes = listOf("10.0.0.0/8"),
-                exitNodes = listOf("10.144.144.5"),
-            ),
-        )
-        val manualEmpty = SavedNetwork(
-            id = "b",
-            config = NetworkConfig(
-                networkName = "net-b",
-                enableManualRoutes = true,
-                routes = emptyList(),
-                exitNodes = listOf("10.144.144.5/24"),
-            ),
-        )
+        val info =
+            NetworkInstanceRunningInfo(
+                routes = listOf(makeRoute(peerId = 1L, ipAddr = 0x0A909005L, hostname = "gw", proxyCidrs = listOf("0.0.0.0/0"))),
+                running = true,
+            )
+        val manualActive =
+            SavedNetwork(
+                id = "a",
+                config =
+                    NetworkConfig(
+                        networkName = "net-a",
+                        enableManualRoutes = true,
+                        routes = listOf("10.0.0.0/8"),
+                        exitNodes = listOf("10.144.144.5"),
+                    ),
+            )
+        val manualEmpty =
+            SavedNetwork(
+                id = "b",
+                config =
+                    NetworkConfig(
+                        networkName = "net-b",
+                        enableManualRoutes = true,
+                        routes = emptyList(),
+                        exitNodes = listOf("10.144.144.5/24"),
+                    ),
+            )
 
-        val projected = projectStatusUiState(
-            states = mapOf(
-                "net-b" to InstanceState.Running(info),
-                "net-a" to InstanceState.Running(info),
-            ),
-            savedNetworks = listOf(manualActive, manualEmpty),
-        )
+        val projected =
+            projectStatusUiState(
+                states =
+                    mapOf(
+                        "net-b" to InstanceState.Running(info),
+                        "net-a" to InstanceState.Running(info),
+                    ),
+                savedNetworks = listOf(manualActive, manualEmpty),
+            )
 
         assertEquals(listOf("net-a", "net-b"), projected.exitNodes.map { it.network })
         assertTrue(projected.exitNodes[0].manualRoutesActive)
@@ -353,108 +383,124 @@ class StatusProjectionTest {
     }
 
     @Test
-    fun `applyExitNodeSelection persists valid IPv4, clears on null, and guards invalid or manual-route configs`() = runBlocking {
-        var stored = SavedNetwork(
-            id = "id-1",
-            config = NetworkConfig(networkName = "mesh"),
-        )
-        val reloaded = mutableListOf<SavedNetwork>()
+    fun `applyExitNodeSelection persists valid IPv4, clears on null, and guards invalid or manual-route configs`() =
+        runBlocking {
+            var stored =
+                SavedNetwork(
+                    id = "id-1",
+                    config = NetworkConfig(networkName = "mesh"),
+                )
+            val reloaded = mutableListOf<SavedNetwork>()
 
-        // 1. Select valid IPv4 -> persists listOf(ip) and reloads single network.
-        assertTrue(
-            applyExitNodeSelection(
-                networkName = "mesh",
-                peerIp = "10.144.144.5",
-                loadSavedNetworks = { listOf(stored) },
-                saveNetwork = { stored = it },
-                reloadNetwork = { reloaded.add(it) },
-            ),
-        )
-        assertEquals(listOf("10.144.144.5"), stored.config.exitNodes)
-        assertEquals(1, reloaded.size)
+            // 1. Select valid IPv4 -> persists listOf(ip) and reloads single network.
+            assertTrue(
+                applyExitNodeSelection(
+                    networkName = "mesh",
+                    peerIp = "10.144.144.5",
+                    loadSavedNetworks = { listOf(stored) },
+                    saveNetwork = { stored = it },
+                    reloadNetwork = { reloaded.add(it) },
+                ),
+            )
+            assertEquals(listOf("10.144.144.5"), stored.config.exitNodes)
+            assertEquals(1, reloaded.size)
 
-        // 2. Selecting same IPv4 again is a no-op.
-        assertFalse(
-            applyExitNodeSelection(
-                networkName = "mesh",
-                peerIp = "10.144.144.5",
-                loadSavedNetworks = { listOf(stored) },
-                saveNetwork = { stored = it },
-                reloadNetwork = { reloaded.add(it) },
-            ),
-        )
-        assertEquals(1, reloaded.size)
+            // 2. Selecting same IPv4 again is a no-op.
+            assertFalse(
+                applyExitNodeSelection(
+                    networkName = "mesh",
+                    peerIp = "10.144.144.5",
+                    loadSavedNetworks = { listOf(stored) },
+                    saveNetwork = { stored = it },
+                    reloadNetwork = { reloaded.add(it) },
+                ),
+            )
+            assertEquals(1, reloaded.size)
 
-        // 3. Invalid IPv4 is rejected without touching repository or controller.
-        assertFalse(
-            applyExitNodeSelection(
-                networkName = "mesh",
-                peerIp = "not-an-ip",
-                loadSavedNetworks = { listOf(stored) },
-                saveNetwork = { stored = it },
-                reloadNetwork = { reloaded.add(it) },
-            ),
-        )
-        assertEquals(listOf("10.144.144.5"), stored.config.exitNodes)
-        assertEquals(1, reloaded.size)
+            // 3. Invalid IPv4 is rejected without touching repository or controller.
+            assertFalse(
+                applyExitNodeSelection(
+                    networkName = "mesh",
+                    peerIp = "not-an-ip",
+                    loadSavedNetworks = { listOf(stored) },
+                    saveNetwork = { stored = it },
+                    reloadNetwork = { reloaded.add(it) },
+                ),
+            )
+            assertEquals(listOf("10.144.144.5"), stored.config.exitNodes)
+            assertEquals(1, reloaded.size)
 
-        // 4. Selecting null (None) clears exitNodes and reloads.
-        assertTrue(
-            applyExitNodeSelection(
-                networkName = "mesh",
-                peerIp = null,
-                loadSavedNetworks = { listOf(stored) },
-                saveNetwork = { stored = it },
-                reloadNetwork = { reloaded.add(it) },
-            ),
-        )
-        assertNull(stored.config.exitNodes)
-        assertEquals(2, reloaded.size)
+            // 4. Selecting null (None) clears exitNodes and reloads.
+            assertTrue(
+                applyExitNodeSelection(
+                    networkName = "mesh",
+                    peerIp = null,
+                    loadSavedNetworks = { listOf(stored) },
+                    saveNetwork = { stored = it },
+                    reloadNetwork = { reloaded.add(it) },
+                ),
+            )
+            assertNull(stored.config.exitNodes)
+            assertEquals(2, reloaded.size)
 
-        // 5. Manual routes override blocks automatic switching.
-        stored = stored.copy(
-            config = stored.config.copy(enableManualRoutes = true, routes = listOf("192.168.1.0/24")),
-        )
-        assertFalse(
-            applyExitNodeSelection(
-                networkName = "mesh",
-                peerIp = "10.144.144.5",
-                loadSavedNetworks = { listOf(stored) },
-                saveNetwork = { stored = it },
-                reloadNetwork = { reloaded.add(it) },
-            ),
-        )
-        assertNull(stored.config.exitNodes)
-        assertEquals(2, reloaded.size)
-    }
+            // 5. Manual routes override blocks automatic switching.
+            stored =
+                stored.copy(
+                    config = stored.config.copy(enableManualRoutes = true, routes = listOf("192.168.1.0/24")),
+                )
+            assertFalse(
+                applyExitNodeSelection(
+                    networkName = "mesh",
+                    peerIp = "10.144.144.5",
+                    loadSavedNetworks = { listOf(stored) },
+                    saveNetwork = { stored = it },
+                    reloadNetwork = { reloaded.add(it) },
+                ),
+            )
+            assertNull(stored.config.exitNodes)
+            assertEquals(2, reloaded.size)
+        }
 
     @Test
     fun `filterPeers matches hostname ip network and protoLabel case-insensitively and filters by connection type`() {
-        val officeInfo = NetworkInstanceRunningInfo(
-            routes = listOf(
-                makeRoute(peerId = 1L, ipAddr = 0x0A000002L, hostname = "MacBook-Pro", cost = 1L, nextHopPeerId = 1L),
-                makeRoute(peerId = 2L, ipAddr = 0x0A000003L, hostname = "nas-box", cost = 2L, nextHopPeerId = 1L),
-                makeRoute(peerId = 3L, ipAddr = 0x0A000064L, hostname = "Public-Relay", cost = 1L, nextHopPeerId = 3L, isPublicServer = true),
-            ),
-            peers = listOf(
-                makePeer(peerId = 1L, proto = "udp"),
-                makePeer(peerId = 3L, proto = "tcp"),
-            ),
-            running = true,
-        )
-        val homeInfo = NetworkInstanceRunningInfo(
-            routes = listOf(
-                makeRoute(peerId = 4L, ipAddr = 0x0A010008L, hostname = "raspberrypi", cost = 1L, nextHopPeerId = 4L),
-            ),
-            peers = listOf(makePeer(peerId = 4L, proto = "wg")),
-            running = true,
-        )
-        val uiState = projectStatusUiState(
-            mapOf(
-                "office" to InstanceState.Running(officeInfo),
-                "home" to InstanceState.Running(homeInfo),
-            ),
-        )
+        val officeInfo =
+            NetworkInstanceRunningInfo(
+                routes =
+                    listOf(
+                        makeRoute(peerId = 1L, ipAddr = 0x0A000002L, hostname = "MacBook-Pro", cost = 1L, nextHopPeerId = 1L),
+                        makeRoute(peerId = 2L, ipAddr = 0x0A000003L, hostname = "nas-box", cost = 2L, nextHopPeerId = 1L),
+                        makeRoute(
+                            peerId = 3L,
+                            ipAddr = 0x0A000064L,
+                            hostname = "Public-Relay",
+                            cost = 1L,
+                            nextHopPeerId = 3L,
+                            isPublicServer = true,
+                        ),
+                    ),
+                peers =
+                    listOf(
+                        makePeer(peerId = 1L, proto = "udp"),
+                        makePeer(peerId = 3L, proto = "tcp"),
+                    ),
+                running = true,
+            )
+        val homeInfo =
+            NetworkInstanceRunningInfo(
+                routes =
+                    listOf(
+                        makeRoute(peerId = 4L, ipAddr = 0x0A010008L, hostname = "raspberrypi", cost = 1L, nextHopPeerId = 4L),
+                    ),
+                peers = listOf(makePeer(peerId = 4L, proto = "wg")),
+                running = true,
+            )
+        val uiState =
+            projectStatusUiState(
+                mapOf(
+                    "office" to InstanceState.Running(officeInfo),
+                    "home" to InstanceState.Running(homeInfo),
+                ),
+            )
         assertTrue(uiState.hasMultiplePeerTypes)
         assertEquals(4, uiState.peers.size)
 
@@ -493,16 +539,18 @@ class StatusProjectionTest {
     @Test
     fun `extractPeerDiagnosticSample uses direct conn latency when present and falls back to route pathLatency when defaultConn is null`() {
         val directRoute = makeRoute(peerId = 1L, cost = 1L, nextHopPeerId = 1L, pathLatency = 42L)
-        val directPeer = PeerInfo(
-            peerId = 1L,
-            conns = listOf(
-                PeerConnInfo(
-                    connId = "c1",
-                    stats = PeerConnStats(latencyUs = "18000"),
-                    lossRate = 0.025f,
-                ),
-            ),
-        )
+        val directPeer =
+            PeerInfo(
+                peerId = 1L,
+                conns =
+                    listOf(
+                        PeerConnInfo(
+                            connId = "c1",
+                            stats = PeerConnStats(latencyUs = "18000"),
+                            lossRate = 0.025f,
+                        ),
+                    ),
+            )
         val directSample = extractPeerDiagnosticSample(PeerRoutePair(directRoute, directPeer))
         assertEquals(18L, directSample.latencyMs)
         assertEquals(2.5f, directSample.lossPercent!!, 0.01f)
@@ -523,16 +571,18 @@ class StatusProjectionTest {
         var state = PeerDiagnosticUiState(targetKey = "mesh" to 1L, isRunning = true, remainingSeconds = 60)
         // Push 35 samples: 10, 20, 30, ...
         for (i in 1..35) {
-            state = appendDiagnosticSample(
-                current = state,
-                sample = PeerLatencySample(
-                    latencyMs = (i * 10).toLong(),
-                    lossPercent = 1.5f,
-                    usesPathLatencyFallback = false,
-                    isRelayed = false,
-                ),
-                remainingSeconds = 60 - i,
-            )
+            state =
+                appendDiagnosticSample(
+                    current = state,
+                    sample =
+                        PeerLatencySample(
+                            latencyMs = (i * 10).toLong(),
+                            lossPercent = 1.5f,
+                            usesPathLatencyFallback = false,
+                            isRelayed = false,
+                        ),
+                    remainingSeconds = 60 - i,
+                )
         }
         assertEquals(DIAGNOSTIC_WINDOW_SIZE, state.latencySamples.size)
         // Window should contain 60..350 (steps 6..35)

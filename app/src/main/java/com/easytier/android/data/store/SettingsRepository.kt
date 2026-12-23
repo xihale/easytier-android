@@ -11,7 +11,6 @@ import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.easytier.android.data.update.ReleaseInfo
 import com.easytier.android.util.DnsServers
-import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -23,19 +22,21 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.shareIn
+import java.io.IOException
 
 private val Context.settingsDataStore by preferencesDataStore(name = "settings")
 
 /** 分应用代理（Split Tunneling）模式。 */
-enum class SplitTunnelMode(val wireValue: String) {
+enum class SplitTunnelMode(
+    val wireValue: String,
+) {
     Off("off"),
     Exclude("exclude"),
     Include("include"),
     ;
 
     companion object {
-        fun fromWireValue(raw: String?): SplitTunnelMode =
-            entries.firstOrNull { it.wireValue == raw } ?: Off
+        fun fromWireValue(raw: String?): SplitTunnelMode = entries.firstOrNull { it.wireValue == raw } ?: Off
     }
 }
 
@@ -74,6 +75,7 @@ data class AppSettings(
 
 internal interface SettingsSource {
     val settings: Flow<AppSettings>
+
     suspend fun setServiceDesiredRunning(running: Boolean)
 }
 
@@ -84,9 +86,9 @@ class SettingsRepository(
     private val context: Context,
     scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
 ) : SettingsSource {
-
-    private val bootPrefs = context.applicationContext
-        .getSharedPreferences("settings_boot_cache", Context.MODE_PRIVATE)
+    private val bootPrefs =
+        context.applicationContext
+            .getSharedPreferences("settings_boot_cache", Context.MODE_PRIVATE)
 
     @Volatile
     private var latestSnapshot: AppSettings? = null
@@ -107,6 +109,7 @@ class SettingsRepository(
         val KEEP_AWAKE_WIRELESS_DEBUGGING = booleanPreferencesKey("keep_awake_on_wireless_debugging")
         val SOCKS5_ENABLED = booleanPreferencesKey("enable_socks5")
         val SOCKS5_PORT = intPreferencesKey("socks5_port")
+
         // 换行分隔保序（DNS 按顺序做故障转移）
         val DNS_SERVERS = stringPreferencesKey("dns_servers")
 
@@ -121,57 +124,57 @@ class SettingsRepository(
         val PENDING_APK_CHECKSUM_URL = stringPreferencesKey("pending_update_apk_checksum_url")
     }
 
-    override val settings: Flow<AppSettings> = context.settingsDataStore.data
-        .catch { e ->
-            if (e is IOException) emit(emptyPreferences()) else throw e
-        }
-        .map { p ->
-            AppSettings(
-                themeMode = p[Keys.THEME] ?: "system",
-                enableVpn = p[Keys.ENABLE_VPN] ?: true,
-                splitTunnelMode = SplitTunnelMode.fromWireValue(p[Keys.SPLIT_TUNNEL_MODE]),
-                splitTunnelApps = p[Keys.SPLIT_TUNNEL_APPS]
-                    .orEmpty()
-                    .mapNotNull { it.trim().takeIf(String::isNotEmpty) }
-                    .toSet(),
-                autoStartOnBoot = p[Keys.AUTO_START] ?: false,
-                serviceDesiredRunning = p[Keys.SERVICE_DESIRED_RUNNING] ?: false,
-                notificationPermissionPrompted = p[Keys.NOTIFICATION_PERMISSION_PROMPTED] ?: false,
-                idleSleepMinutes = (p[Keys.IDLE_SLEEP_MIN] ?: 10).coerceIn(0..240),
-                sleepScheduleEnabled = p[Keys.SLEEP_SCHEDULE_ENABLED] ?: false,
-                sleepScheduleStartMinutes = (p[Keys.SLEEP_SCHEDULE_START_MIN] ?: (23 * 60)).coerceIn(0 until 1440),
-                sleepScheduleEndMinutes = (p[Keys.SLEEP_SCHEDULE_END_MIN] ?: (7 * 60)).coerceIn(0 until 1440),
-                keepAwakeWhileCharging = p[Keys.KEEP_AWAKE_CHARGING] ?: true,
-                keepAwakeOnWirelessDebugging = p[Keys.KEEP_AWAKE_WIRELESS_DEBUGGING] ?: true,
-                enableSocks5 = p[Keys.SOCKS5_ENABLED] ?: false,
-                socks5Port = p[Keys.SOCKS5_PORT] ?: 1080,
-                // 键缺失 = 用默认双 DoT 上游；键存在但为空串 = 用户显式清空，用核心内置回退
-                dnsServers = p[Keys.DNS_SERVERS].let { raw ->
-                    when (raw) {
-                        null -> DnsServers.DEFAULT_SERVERS
-                        else -> raw.split('\n').filter { it.isNotBlank() }
-                    }
-                },
-                updateCheckInterval = p[Keys.UPDATE_INTERVAL] ?: "off",
-                lastUpdateCheckAt = p[Keys.LAST_UPDATE_CHECK] ?: 0L,
-                pendingUpdateVersion = p[Keys.PENDING_VERSION] ?: "",
-                pendingUpdateUrl = p[Keys.PENDING_URL] ?: "",
-                pendingUpdateNotes = p[Keys.PENDING_NOTES] ?: "",
-                pendingUpdateApkUrl = p[Keys.PENDING_APK_URL] ?: "",
-                pendingUpdateApkSize = p[Keys.PENDING_APK_SIZE] ?: 0L,
-                pendingUpdateApkSha256 = p[Keys.PENDING_APK_SHA256] ?: "",
-                pendingUpdateApkChecksumUrl = p[Keys.PENDING_APK_CHECKSUM_URL] ?: "",
-            )
-        }
-        .distinctUntilChanged()
-        .onEach { snapshot ->
-            latestSnapshot = snapshot
-            if (bootPrefs.getString("theme_mode", "system") != snapshot.themeMode) {
-                bootPrefs.edit().putString("theme_mode", snapshot.themeMode).apply()
-            }
-        }
-        .flowOn(Dispatchers.IO)
-        .shareIn(scope, SharingStarted.Eagerly, replay = 1)
+    override val settings: Flow<AppSettings> =
+        context.settingsDataStore.data
+            .catch { e ->
+                if (e is IOException) emit(emptyPreferences()) else throw e
+            }.map { p ->
+                AppSettings(
+                    themeMode = p[Keys.THEME] ?: "system",
+                    enableVpn = p[Keys.ENABLE_VPN] ?: true,
+                    splitTunnelMode = SplitTunnelMode.fromWireValue(p[Keys.SPLIT_TUNNEL_MODE]),
+                    splitTunnelApps =
+                        p[Keys.SPLIT_TUNNEL_APPS]
+                            .orEmpty()
+                            .mapNotNull { it.trim().takeIf(String::isNotEmpty) }
+                            .toSet(),
+                    autoStartOnBoot = p[Keys.AUTO_START] ?: false,
+                    serviceDesiredRunning = p[Keys.SERVICE_DESIRED_RUNNING] ?: false,
+                    notificationPermissionPrompted = p[Keys.NOTIFICATION_PERMISSION_PROMPTED] ?: false,
+                    idleSleepMinutes = (p[Keys.IDLE_SLEEP_MIN] ?: 10).coerceIn(0..240),
+                    sleepScheduleEnabled = p[Keys.SLEEP_SCHEDULE_ENABLED] ?: false,
+                    sleepScheduleStartMinutes = (p[Keys.SLEEP_SCHEDULE_START_MIN] ?: (23 * 60)).coerceIn(0 until 1440),
+                    sleepScheduleEndMinutes = (p[Keys.SLEEP_SCHEDULE_END_MIN] ?: (7 * 60)).coerceIn(0 until 1440),
+                    keepAwakeWhileCharging = p[Keys.KEEP_AWAKE_CHARGING] ?: true,
+                    keepAwakeOnWirelessDebugging = p[Keys.KEEP_AWAKE_WIRELESS_DEBUGGING] ?: true,
+                    enableSocks5 = p[Keys.SOCKS5_ENABLED] ?: false,
+                    socks5Port = p[Keys.SOCKS5_PORT] ?: 1080,
+                    // 键缺失 = 用默认双 DoT 上游；键存在但为空串 = 用户显式清空，用核心内置回退
+                    dnsServers =
+                        p[Keys.DNS_SERVERS].let { raw ->
+                            when (raw) {
+                                null -> DnsServers.DEFAULT_SERVERS
+                                else -> raw.split('\n').filter { it.isNotBlank() }
+                            }
+                        },
+                    updateCheckInterval = p[Keys.UPDATE_INTERVAL] ?: "off",
+                    lastUpdateCheckAt = p[Keys.LAST_UPDATE_CHECK] ?: 0L,
+                    pendingUpdateVersion = p[Keys.PENDING_VERSION] ?: "",
+                    pendingUpdateUrl = p[Keys.PENDING_URL] ?: "",
+                    pendingUpdateNotes = p[Keys.PENDING_NOTES] ?: "",
+                    pendingUpdateApkUrl = p[Keys.PENDING_APK_URL] ?: "",
+                    pendingUpdateApkSize = p[Keys.PENDING_APK_SIZE] ?: 0L,
+                    pendingUpdateApkSha256 = p[Keys.PENDING_APK_SHA256] ?: "",
+                    pendingUpdateApkChecksumUrl = p[Keys.PENDING_APK_CHECKSUM_URL] ?: "",
+                )
+            }.distinctUntilChanged()
+            .onEach { snapshot ->
+                latestSnapshot = snapshot
+                if (bootPrefs.getString("theme_mode", "system") != snapshot.themeMode) {
+                    bootPrefs.edit().putString("theme_mode", snapshot.themeMode).apply()
+                }
+            }.flowOn(Dispatchers.IO)
+            .shareIn(scope, SharingStarted.Eagerly, replay = 1)
 
     /**
      * 非阻塞获取首帧初始设置：优先内存最新快照，其次轻量缓存的主题模式，
@@ -182,8 +185,7 @@ class SettingsRepository(
             themeMode = bootPrefs.getString("theme_mode", "system") ?: "system",
         )
 
-    suspend fun setVpnEnabled(enabled: Boolean) =
-        context.settingsDataStore.edit { it[Keys.ENABLE_VPN] = enabled }
+    suspend fun setVpnEnabled(enabled: Boolean) = context.settingsDataStore.edit { it[Keys.ENABLE_VPN] = enabled }
 
     /**
      * 关闭系统 VPN 模式并同步开启 SOCKS5 代理（单次 DataStore 原子写入），
@@ -195,31 +197,33 @@ class SettingsRepository(
             it[Keys.SOCKS5_ENABLED] = true
         }
 
-    suspend fun setSplitTunnelMode(mode: SplitTunnelMode) =
-        context.settingsDataStore.edit { it[Keys.SPLIT_TUNNEL_MODE] = mode.wireValue }
+    suspend fun setSplitTunnelMode(mode: SplitTunnelMode) = context.settingsDataStore.edit { it[Keys.SPLIT_TUNNEL_MODE] = mode.wireValue }
 
     suspend fun setSplitTunnelApps(packages: Set<String>) =
         context.settingsDataStore.edit {
-            it[Keys.SPLIT_TUNNEL_APPS] = packages
-                .mapNotNull { pkg -> pkg.trim().takeIf(String::isNotEmpty) }
-                .toSet()
+            it[Keys.SPLIT_TUNNEL_APPS] =
+                packages
+                    .mapNotNull { pkg -> pkg.trim().takeIf(String::isNotEmpty) }
+                    .toSet()
         }
 
-    suspend fun setSplitTunnel(mode: SplitTunnelMode, packages: Set<String>) =
-        context.settingsDataStore.edit {
-            it[Keys.SPLIT_TUNNEL_MODE] = mode.wireValue
-            it[Keys.SPLIT_TUNNEL_APPS] = packages
+    suspend fun setSplitTunnel(
+        mode: SplitTunnelMode,
+        packages: Set<String>,
+    ) = context.settingsDataStore.edit {
+        it[Keys.SPLIT_TUNNEL_MODE] = mode.wireValue
+        it[Keys.SPLIT_TUNNEL_APPS] =
+            packages
                 .mapNotNull { pkg -> pkg.trim().takeIf(String::isNotEmpty) }
                 .toSet()
-        }
+    }
 
     suspend fun setThemeMode(mode: String) {
         bootPrefs.edit().putString("theme_mode", mode).apply()
         context.settingsDataStore.edit { it[Keys.THEME] = mode }
     }
 
-    suspend fun setAutoStart(enabled: Boolean) =
-        context.settingsDataStore.edit { it[Keys.AUTO_START] = enabled }
+    suspend fun setAutoStart(enabled: Boolean) = context.settingsDataStore.edit { it[Keys.AUTO_START] = enabled }
 
     override suspend fun setServiceDesiredRunning(running: Boolean) {
         context.settingsDataStore.edit { it[Keys.SERVICE_DESIRED_RUNNING] = running }
@@ -229,29 +233,30 @@ class SettingsRepository(
         context.settingsDataStore.edit { it[Keys.NOTIFICATION_PERMISSION_PROMPTED] = prompted }
     }
 
-    suspend fun setIdleSleepMinutes(minutes: Int) =
-        context.settingsDataStore.edit { it[Keys.IDLE_SLEEP_MIN] = minutes.coerceIn(0..240) }
+    suspend fun setIdleSleepMinutes(minutes: Int) = context.settingsDataStore.edit { it[Keys.IDLE_SLEEP_MIN] = minutes.coerceIn(0..240) }
 
-    suspend fun setSleepScheduleEnabled(enabled: Boolean) =
-        context.settingsDataStore.edit { it[Keys.SLEEP_SCHEDULE_ENABLED] = enabled }
+    suspend fun setSleepScheduleEnabled(enabled: Boolean) = context.settingsDataStore.edit { it[Keys.SLEEP_SCHEDULE_ENABLED] = enabled }
 
-    suspend fun setSleepScheduleWindow(startMinutes: Int, endMinutes: Int) =
-        context.settingsDataStore.edit {
-            it[Keys.SLEEP_SCHEDULE_START_MIN] = startMinutes.coerceIn(0 until 1440)
-            it[Keys.SLEEP_SCHEDULE_END_MIN] = endMinutes.coerceIn(0 until 1440)
-        }
+    suspend fun setSleepScheduleWindow(
+        startMinutes: Int,
+        endMinutes: Int,
+    ) = context.settingsDataStore.edit {
+        it[Keys.SLEEP_SCHEDULE_START_MIN] = startMinutes.coerceIn(0 until 1440)
+        it[Keys.SLEEP_SCHEDULE_END_MIN] = endMinutes.coerceIn(0 until 1440)
+    }
 
-    suspend fun setKeepAwakeWhileCharging(enabled: Boolean) =
-        context.settingsDataStore.edit { it[Keys.KEEP_AWAKE_CHARGING] = enabled }
+    suspend fun setKeepAwakeWhileCharging(enabled: Boolean) = context.settingsDataStore.edit { it[Keys.KEEP_AWAKE_CHARGING] = enabled }
 
     suspend fun setKeepAwakeOnWirelessDebugging(enabled: Boolean) =
         context.settingsDataStore.edit { it[Keys.KEEP_AWAKE_WIRELESS_DEBUGGING] = enabled }
 
-    suspend fun setSocks5(enabled: Boolean, port: Int) =
-        context.settingsDataStore.edit {
-            it[Keys.SOCKS5_ENABLED] = enabled
-            it[Keys.SOCKS5_PORT] = port.coerceIn(1024..65535)
-        }
+    suspend fun setSocks5(
+        enabled: Boolean,
+        port: Int,
+    ) = context.settingsDataStore.edit {
+        it[Keys.SOCKS5_ENABLED] = enabled
+        it[Keys.SOCKS5_PORT] = port.coerceIn(1024..65535)
+    }
 
     suspend fun setDnsServers(servers: List<String>) =
         context.settingsDataStore.edit {
@@ -259,18 +264,18 @@ class SettingsRepository(
             it[Keys.DNS_SERVERS] = servers.filter { s -> s.isNotBlank() }.joinToString("\n")
         }
 
-    suspend fun setUpdateInterval(mode: String) =
-        context.settingsDataStore.edit { it[Keys.UPDATE_INTERVAL] = mode }
+    suspend fun setUpdateInterval(mode: String) = context.settingsDataStore.edit { it[Keys.UPDATE_INTERVAL] = mode }
 
-    suspend fun clearPendingUpdate() = context.settingsDataStore.edit {
-        it.remove(Keys.PENDING_VERSION)
-        it.remove(Keys.PENDING_URL)
-        it.remove(Keys.PENDING_NOTES)
-        it.remove(Keys.PENDING_APK_URL)
-        it.remove(Keys.PENDING_APK_SIZE)
-        it.remove(Keys.PENDING_APK_SHA256)
-        it.remove(Keys.PENDING_APK_CHECKSUM_URL)
-    }
+    suspend fun clearPendingUpdate() =
+        context.settingsDataStore.edit {
+            it.remove(Keys.PENDING_VERSION)
+            it.remove(Keys.PENDING_URL)
+            it.remove(Keys.PENDING_NOTES)
+            it.remove(Keys.PENDING_APK_URL)
+            it.remove(Keys.PENDING_APK_SIZE)
+            it.remove(Keys.PENDING_APK_SHA256)
+            it.remove(Keys.PENDING_APK_CHECKSUM_URL)
+        }
 
     suspend fun recordUpdateCheck(
         checkedAt: Long,
@@ -288,6 +293,7 @@ class SettingsRepository(
                 it[Keys.PENDING_APK_SHA256] = pendingUpdate.apkSha256 ?: ""
                 it[Keys.PENDING_APK_CHECKSUM_URL] = pendingUpdate.apkChecksumUrl ?: ""
             }
+
             clearPending -> {
                 it.remove(Keys.PENDING_VERSION)
                 it.remove(Keys.PENDING_URL)

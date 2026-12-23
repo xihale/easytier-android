@@ -10,7 +10,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class EditorSettingSearchTest {
-
     @Test
     fun allEditorSettingIdsAreRegistered() {
         val registeredIds = ALL_EDITOR_SETTINGS.map { it.id }.toSet()
@@ -33,11 +32,12 @@ class EditorSettingSearchTest {
 
     @Test
     fun filterMatchesMultiTokenAndConfiguredValues() {
-        val cfg = NetworkConfig(
-            peerUrls = listOf("tcp://203.0.113.10:11010"),
-            virtualIpv4 = "10.126.126.5",
-            portForwards = listOf(PortForwardEntry(bindPort = 8080, dstIp = "10.126.126.2", dstPort = 80)),
-        )
+        val cfg =
+            NetworkConfig(
+                peerUrls = listOf("tcp://203.0.113.10:11010"),
+                virtualIpv4 = "10.126.126.5",
+                portForwards = listOf(PortForwardEntry(bindPort = 8080, dstIp = "10.126.126.2", dstPort = 80)),
+            )
 
         val peerValueHits = filterEditorSettings("203.0.113.10", cfg) { it.id.name }.map { it.id }
         assertTrue(EditorSettingId.PeerUrls in peerValueHits)
@@ -48,12 +48,13 @@ class EditorSettingSearchTest {
         val pfValueHits = filterEditorSettings("8080", cfg) { it.id.name }.map { it.id }
         assertTrue(EditorSettingId.PortForwards in pfValueHits)
 
-        val multiToken = filterEditorSettings("打洞 对称", cfg) {
-            when (it.id) {
-                EditorSettingId.DisableSymHolePunching -> "禁用对称 NAT 打洞"
-                else -> it.id.name
-            }
-        }.map { it.id }
+        val multiToken =
+            filterEditorSettings("打洞 对称", cfg) {
+                when (it.id) {
+                    EditorSettingId.DisableSymHolePunching -> "禁用对称 NAT 打洞"
+                    else -> it.id.name
+                }
+            }.map { it.id }
         assertEquals(listOf(EditorSettingId.DisableSymHolePunching), multiToken)
 
         assertTrue(filterEditorSettings("nonexistent_xyz_token", cfg) { it.id.name }.isEmpty())
@@ -83,13 +84,14 @@ class EditorSettingSearchTest {
         assertEquals(0, countModifiedTransportFlags(defaultCfg))
         assertEquals(0, countModifiedSecurityFlags(defaultCfg))
 
-        val modifiedCfg = NetworkConfig(
-            disableP2p = true,
-            p2pOnly = true,
-            enableKcpProxy = true,
-            bindDevice = false,
-            disableEncryption = true,
-        )
+        val modifiedCfg =
+            NetworkConfig(
+                disableP2p = true,
+                p2pOnly = true,
+                enableKcpProxy = true,
+                bindDevice = false,
+                disableEncryption = true,
+            )
         assertEquals(2, countModifiedP2pFlags(modifiedCfg))
         assertEquals(1, countModifiedTransportFlags(modifiedCfg))
         assertEquals(2, countModifiedSecurityFlags(modifiedCfg))
@@ -97,103 +99,111 @@ class EditorSettingSearchTest {
 
     @Test
     fun modifiedP2pFlagCounterCoversEveryFlagCombination() {
-        val explicitDefaults = NetworkConfig(
-            disableP2p = false,
-            p2pOnly = false,
-            lazyP2p = true,
-            needP2p = false,
-            disableUdpHolePunching = false,
-            disableTcpHolePunching = false,
-            disableSymHolePunching = false,
-            disableUpnp = true,
-            disableRelayData = false,
-            relayAllPeerRpc = false,
-        )
+        val explicitDefaults =
+            NetworkConfig(
+                disableP2p = false,
+                p2pOnly = false,
+                lazyP2p = true,
+                needP2p = false,
+                disableUdpHolePunching = false,
+                disableTcpHolePunching = false,
+                disableSymHolePunching = false,
+                disableUpnp = true,
+                disableRelayData = false,
+                relayAllPeerRpc = false,
+            )
         assertEquals(0, countModifiedP2pFlags(explicitDefaults))
 
-        val singleModified = listOf(
-            NetworkConfig(disableP2p = true),
-            NetworkConfig(p2pOnly = true),
-            NetworkConfig(lazyP2p = false),
-            NetworkConfig(needP2p = true),
-            NetworkConfig(disableUdpHolePunching = true),
-            NetworkConfig(disableTcpHolePunching = true),
-            NetworkConfig(disableSymHolePunching = true),
-            NetworkConfig(disableUpnp = false),
-            NetworkConfig(disableRelayData = true),
-            NetworkConfig(relayAllPeerRpc = true),
-        )
+        val singleModified =
+            listOf(
+                NetworkConfig(disableP2p = true),
+                NetworkConfig(p2pOnly = true),
+                NetworkConfig(lazyP2p = false),
+                NetworkConfig(needP2p = true),
+                NetworkConfig(disableUdpHolePunching = true),
+                NetworkConfig(disableTcpHolePunching = true),
+                NetworkConfig(disableSymHolePunching = true),
+                NetworkConfig(disableUpnp = false),
+                NetworkConfig(disableRelayData = true),
+                NetworkConfig(relayAllPeerRpc = true),
+            )
         singleModified.forEach { cfg ->
             assertEquals(1, countModifiedP2pFlags(cfg))
         }
 
-        val allModified = NetworkConfig(
-            disableP2p = true,
-            p2pOnly = true,
-            lazyP2p = false,
-            needP2p = true,
-            disableUdpHolePunching = true,
-            disableTcpHolePunching = true,
-            disableSymHolePunching = true,
-            disableUpnp = false,
-            disableRelayData = true,
-            relayAllPeerRpc = true,
-        )
+        val allModified =
+            NetworkConfig(
+                disableP2p = true,
+                p2pOnly = true,
+                lazyP2p = false,
+                needP2p = true,
+                disableUdpHolePunching = true,
+                disableTcpHolePunching = true,
+                disableSymHolePunching = true,
+                disableUpnp = false,
+                disableRelayData = true,
+                relayAllPeerRpc = true,
+            )
         assertEquals(10, countModifiedP2pFlags(allModified))
     }
 
     @Test
     fun modifiedTransportAndSecurityFlagCountersCoverEveryFlagCombination() {
-        val explicitDefaults = NetworkConfig(
-            enableKcpProxy = false,
-            disableKcpInput = false,
-            enableQuicProxy = false,
-            disableQuicInput = false,
-            useSmoltcp = false,
-            enableUdpBroadcastRelay = false,
-            disableEncryption = false,
-            bindDevice = true,
-            proxyForwardBySystem = false,
-        )
+        val explicitDefaults =
+            NetworkConfig(
+                enableKcpProxy = false,
+                disableKcpInput = false,
+                enableQuicProxy = false,
+                disableQuicInput = false,
+                useSmoltcp = false,
+                enableUdpBroadcastRelay = false,
+                disableEncryption = false,
+                bindDevice = true,
+                proxyForwardBySystem = false,
+            )
         assertEquals(0, countModifiedTransportFlags(explicitDefaults))
         assertEquals(0, countModifiedSecurityFlags(explicitDefaults))
 
-        val singleTransport = listOf(
-            NetworkConfig(enableKcpProxy = true),
-            NetworkConfig(disableKcpInput = true),
-            NetworkConfig(enableQuicProxy = true),
-            NetworkConfig(disableQuicInput = true),
-            NetworkConfig(useSmoltcp = true),
-            NetworkConfig(enableUdpBroadcastRelay = true),
-        )
+        val singleTransport =
+            listOf(
+                NetworkConfig(enableKcpProxy = true),
+                NetworkConfig(disableKcpInput = true),
+                NetworkConfig(enableQuicProxy = true),
+                NetworkConfig(disableQuicInput = true),
+                NetworkConfig(useSmoltcp = true),
+                NetworkConfig(enableUdpBroadcastRelay = true),
+            )
         singleTransport.forEach { cfg ->
             assertEquals(1, countModifiedTransportFlags(cfg))
         }
 
-        val allTransport = NetworkConfig(
-            enableKcpProxy = true,
-            disableKcpInput = true,
-            enableQuicProxy = true,
-            disableQuicInput = true,
-            useSmoltcp = true,
-            enableUdpBroadcastRelay = true,
-        )
+        val allTransport =
+            NetworkConfig(
+                enableKcpProxy = true,
+                disableKcpInput = true,
+                enableQuicProxy = true,
+                disableQuicInput = true,
+                useSmoltcp = true,
+                enableUdpBroadcastRelay = true,
+            )
         assertEquals(6, countModifiedTransportFlags(allTransport))
 
-        val singleSecurity = listOf(
-            NetworkConfig(disableEncryption = true),
-            NetworkConfig(bindDevice = false),
-            NetworkConfig(proxyForwardBySystem = true),
-        )
+        val singleSecurity =
+            listOf(
+                NetworkConfig(disableEncryption = true),
+                NetworkConfig(bindDevice = false),
+                NetworkConfig(proxyForwardBySystem = true),
+            )
         singleSecurity.forEach { cfg ->
             assertEquals(1, countModifiedSecurityFlags(cfg))
         }
 
-        val allSecurity = NetworkConfig(
-            disableEncryption = true,
-            bindDevice = false,
-            proxyForwardBySystem = true,
-        )
+        val allSecurity =
+            NetworkConfig(
+                disableEncryption = true,
+                bindDevice = false,
+                proxyForwardBySystem = true,
+            )
         assertEquals(3, countModifiedSecurityFlags(allSecurity))
     }
 
@@ -204,11 +214,12 @@ class EditorSettingSearchTest {
             EditorSettingId.NetworkName in filterEditorSettings("alpha-net", initial) { it.id.name }.map { it.id },
         )
 
-        val updated = initial.copy(
-            networkName = "beta-mesh",
-            hostname = "node-new",
-            tldDnsZone = "corp.internal",
-        )
+        val updated =
+            initial.copy(
+                networkName = "beta-mesh",
+                hostname = "node-new",
+                tldDnsZone = "corp.internal",
+            )
         assertTrue(
             EditorSettingId.NetworkName in filterEditorSettings("beta-mesh", updated) { it.id.name }.map { it.id },
         )

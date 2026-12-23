@@ -8,8 +8,8 @@ import android.os.Handler
 import android.os.Looper
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
-import android.widget.Toast
 import android.util.Log
+import android.widget.Toast
 import com.easytier.android.EasyTierApp
 import com.easytier.android.R
 import kotlinx.coroutines.Job
@@ -25,7 +25,6 @@ import kotlinx.coroutines.launch
  *   没有勾选网络时磁贴置灰不可用。
  */
 class QuickSettingsTileService : TileService() {
-
     private val mainHandler = Handler(Looper.getMainLooper())
     private var observeJob: Job? = null
 
@@ -35,14 +34,15 @@ class QuickSettingsTileService : TileService() {
         observeJob?.cancel()
         update(app.container.vpnController.serviceRunning.value)
         // 面板展开期间实时跟随状态变化
-        observeJob = app.applicationScope.launch {
-            combine(
-                app.container.vpnController.serviceRunning,
-                app.container.networksRepository.networks,
-            ) { running, networks -> running to networks.any { it.enabled } }
-                .distinctUntilChanged()
-                .collect { (running, hasEnabled) -> update(running, hasEnabled) }
-        }
+        observeJob =
+            app.applicationScope.launch {
+                combine(
+                    app.container.vpnController.serviceRunning,
+                    app.container.networksRepository.networks,
+                ) { running, networks -> running to networks.any { it.enabled } }
+                    .distinctUntilChanged()
+                    .collect { (running, hasEnabled) -> update(running, hasEnabled) }
+            }
     }
 
     override fun onStopListening() {
@@ -61,7 +61,10 @@ class QuickSettingsTileService : TileService() {
             return
         }
         app.applicationScope.launch {
-            val enabled = app.container.networksRepository.networks.first().filter { it.enabled }
+            val enabled =
+                app.container.networksRepository.networks
+                    .first()
+                    .filter { it.enabled }
             if (enabled.isEmpty()) {
                 Log.d(TAG, "启动取消：没有勾选的网络")
                 mainHandler.post {
@@ -72,17 +75,21 @@ class QuickSettingsTileService : TileService() {
             }
             // VPN 被其他应用抢占或授权被回收后 establish 会静默失败，而磁贴弹不了系统授权框：
             // 转交内部跳板 VpnGrantTrampolineActivity 申请授权、通过后自动启动服务（仅引擎模式无需授权）
-            val vpnEnabled = app.container.settingsRepository.settings.first().enableVpn
+            val vpnEnabled =
+                app.container.settingsRepository.settings
+                    .first()
+                    .enableVpn
             if (vpnEnabled && controller.needsPermission() != null) {
                 requestPermissionInApp()
             } else {
                 controller.startService(enabled).onFailure { err ->
                     mainHandler.post {
-                        Toast.makeText(
-                            applicationContext,
-                            err.message ?: getString(R.string.editor_err_start_failed),
-                            Toast.LENGTH_LONG,
-                        ).show()
+                        Toast
+                            .makeText(
+                                applicationContext,
+                                err.message ?: getString(R.string.editor_err_start_failed),
+                                Toast.LENGTH_LONG,
+                            ).show()
                     }
                     update(running = false, hasEnabledNetworks = true)
                 }
@@ -95,12 +102,13 @@ class QuickSettingsTileService : TileService() {
         runCatching {
             val intent = VpnGrantTrampolineActivity.createIntent(this)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                val pendingIntent = PendingIntent.getActivity(
-                    this,
-                    VPN_GRANT_REQUEST_CODE,
-                    intent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-                )
+                val pendingIntent =
+                    PendingIntent.getActivity(
+                        this,
+                        VPN_GRANT_REQUEST_CODE,
+                        intent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                    )
                 startActivityAndCollapse(pendingIntent)
             } else {
                 startActivityAndCollapseLegacy(intent)
@@ -118,7 +126,10 @@ class QuickSettingsTileService : TileService() {
     }
 
     /** 刷新磁贴状态；勾选情况未知时按可用来处理。 */
-    private fun update(running: Boolean, hasEnabledNetworks: Boolean = true) {
+    private fun update(
+        running: Boolean,
+        hasEnabledNetworks: Boolean = true,
+    ) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
             // qsTile 的读写与 updateTile() 必须在主线程：collect 在 applicationScope
             // （Dispatchers.Default）上跑，非主线程时转发回主线程再改磁贴。
@@ -126,11 +137,12 @@ class QuickSettingsTileService : TileService() {
             return
         }
         val tile = qsTile ?: return
-        tile.state = when {
-            !hasEnabledNetworks -> Tile.STATE_UNAVAILABLE
-            running -> Tile.STATE_ACTIVE
-            else -> Tile.STATE_INACTIVE
-        }
+        tile.state =
+            when {
+                !hasEnabledNetworks -> Tile.STATE_UNAVAILABLE
+                running -> Tile.STATE_ACTIVE
+                else -> Tile.STATE_INACTIVE
+            }
         tile.updateTile()
     }
 

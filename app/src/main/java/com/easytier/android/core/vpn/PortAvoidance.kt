@@ -18,7 +18,6 @@ import com.easytier.android.data.model.NetworkConfig
  *   绝不产出 65536+ 的非法端口，也不会无限递增死循环。
  */
 internal object PortAvoidance {
-
     private const val MAX_PORT = 65535
     private const val WRAP_FALLBACK_PORT = 1024
 
@@ -57,22 +56,24 @@ internal object PortAvoidance {
         requestedSocks5Port: Int?,
     ): NetworkConfig {
         val otherRunningConfigs = runningConfigs.filter { it.networkName != selfName }
-        val usedPorts = otherRunningConfigs
-            .flatMap { it.listenerUrls }
-            .mapNotNull { it.substringAfterLast(':').toIntOrNull() }
-            .toMutableSet()
+        val usedPorts =
+            otherRunningConfigs
+                .flatMap { it.listenerUrls }
+                .mapNotNull { it.substringAfterLast(':').toIntOrNull() }
+                .toMutableSet()
         otherRunningConfigs.forEach {
             if (it.enableSocks5 == true) it.socks5Port?.let { p -> usedPorts.add(p) }
             if (it.enableVpnPortal) usedPorts.add(it.vpnPortalListenPort)
         }
-        val listeners = if (config.listenerUrls.any {
-                it.substringAfterLast(':').toIntOrNull() in usedPorts
+        val listeners =
+            if (config.listenerUrls.any {
+                    it.substringAfterLast(':').toIntOrNull() in usedPorts
+                }
+            ) {
+                config.listenerUrls.map { url -> avoidPortConflict(url, usedPorts) }
+            } else {
+                config.listenerUrls
             }
-        ) {
-            config.listenerUrls.map { url -> avoidPortConflict(url, usedPorts) }
-        } else {
-            config.listenerUrls
-        }
         val effectiveConfig = config.copy(listenerUrls = listeners)
         // 自身监听端口（含避让后的）也计入占用：自身的 SOCKS5 / VPN Portal 不能与自己的监听端口撞车
         listeners.forEach { it.substringAfterLast(':').toIntOrNull()?.let(usedPorts::add) }
@@ -96,7 +97,10 @@ internal object PortAvoidance {
     }
 
     /** 监听 URL 的端口被占用时，从原端口 +10 起找一个未占用端口（越界回绕，防溢出/死循环）。 */
-    private fun avoidPortConflict(url: String, usedPorts: MutableSet<Int>): String {
+    private fun avoidPortConflict(
+        url: String,
+        usedPorts: MutableSet<Int>,
+    ): String {
         val port = url.substringAfterLast(':').toIntOrNull() ?: return url
         if (port !in usedPorts) return url
         val candidate = nextFreePort(port, usedPorts, step = LISTENER_PORT_STEP)

@@ -38,18 +38,18 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w411dp-h891dp-xhdpi")
 class TomlIoScreenTest {
-
     @get:Rule
     val composeRule = createComposeRule()
 
     private val context: Context
         get() = ApplicationProvider.getApplicationContext()
 
-    private fun sampleNetworks(): List<SavedNetwork> = listOf(
-        SavedNetwork(id = "id-1", config = NetworkConfig(networkName = "alpha-net")),
-        SavedNetwork(id = "id-2", config = NetworkConfig(networkName = "beta-net")),
-        SavedNetwork(id = "id-3", config = NetworkConfig(networkName = "gamma-net")),
-    )
+    private fun sampleNetworks(): List<SavedNetwork> =
+        listOf(
+            SavedNetwork(id = "id-1", config = NetworkConfig(networkName = "alpha-net")),
+            SavedNetwork(id = "id-2", config = NetworkConfig(networkName = "beta-net")),
+            SavedNetwork(id = "id-3", config = NetworkConfig(networkName = "gamma-net")),
+        )
 
     @Test
     fun `export with three networks renders selectable ScopeChips and updates preview`() {
@@ -161,14 +161,15 @@ class TomlIoScreenTest {
 
     @Test
     fun `malformed proxy_network and port_forward entries display warnings before import`() {
-        val tomlWithInvalidEntries = """
+        val tomlWithInvalidEntries =
+            """
             [network_identity]
             network_name = "warn-net"
             [[proxy_network]]
             cidr = ""
             [[port_forward]]
             bind_addr = "127.0.0.1:8080"
-        """.trimIndent()
+            """.trimIndent()
 
         var imported: NetworkConfig? = null
         composeRule.setContent {
@@ -196,7 +197,8 @@ class TomlIoScreenTest {
         composeRule.onNodeWithText("proxy_network[1]", substring = true).assertIsDisplayed()
         composeRule.onNodeWithText("port_forward[1]", substring = true).assertIsDisplayed()
 
-        composeRule.onNode(hasText(context.getString(R.string.common_import)) and hasClickAction())
+        composeRule
+            .onNode(hasText(context.getString(R.string.common_import)) and hasClickAction())
             .assertIsEnabled()
             .performClick()
         composeRule.waitForIdle()
@@ -206,10 +208,11 @@ class TomlIoScreenTest {
     @Test
     fun `duplicate networkName shows networks_import_dup and blocks import while unique succeeds`() {
         val existing = sampleNetworks()
-        val duplicateToml = """
+        val duplicateToml =
+            """
             [network_identity]
             network_name = "alpha-net"
-        """.trimIndent()
+            """.trimIndent()
 
         var importedCount = 0
         composeRule.setContent {
@@ -234,7 +237,8 @@ class TomlIoScreenTest {
         composeRule.waitForIdle()
 
         composeRule.onNodeWithText(expectedDupMsg).assertIsDisplayed()
-        composeRule.onNode(hasText(context.getString(R.string.common_import)) and hasClickAction())
+        composeRule
+            .onNode(hasText(context.getString(R.string.common_import)) and hasClickAction())
             .assertIsNotEnabled()
         assertEquals(0, importedCount)
     }

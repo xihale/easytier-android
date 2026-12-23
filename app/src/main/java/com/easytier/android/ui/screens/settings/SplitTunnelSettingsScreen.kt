@@ -92,11 +92,12 @@ internal data class InstalledAppItem(
     val isSystemApp: Boolean,
 )
 
-private val SPLIT_TUNNEL_MODES = listOf(
-    Triple(SplitTunnelMode.Off, R.string.split_tunnel_mode_off, R.string.split_tunnel_mode_off_desc),
-    Triple(SplitTunnelMode.Exclude, R.string.split_tunnel_mode_exclude, R.string.split_tunnel_mode_exclude_desc),
-    Triple(SplitTunnelMode.Include, R.string.split_tunnel_mode_include, R.string.split_tunnel_mode_include_desc),
-)
+private val SPLIT_TUNNEL_MODES =
+    listOf(
+        Triple(SplitTunnelMode.Off, R.string.split_tunnel_mode_off, R.string.split_tunnel_mode_off_desc),
+        Triple(SplitTunnelMode.Exclude, R.string.split_tunnel_mode_exclude, R.string.split_tunnel_mode_exclude_desc),
+        Triple(SplitTunnelMode.Include, R.string.split_tunnel_mode_include, R.string.split_tunnel_mode_include_desc),
+    )
 
 /** 分应用代理设置页：配置模式（关闭 / 排除 / 仅代理）并搜索勾选已安装应用。 */
 @Composable
@@ -114,15 +115,16 @@ fun SplitTunnelSettingsScreen(onBack: () -> Unit) {
         installedApps = loadInstalledApps(context)
     }
 
-    val filteredApps = remember(installedApps, searchQuery, showSystemApps, s.splitTunnelApps) {
-        val all = installedApps ?: return@remember emptyList()
-        filterAndSortInstalledApps(
-            apps = all,
-            query = searchQuery,
-            showSystemApps = showSystemApps,
-            selectedPackages = s.splitTunnelApps,
-        )
-    }
+    val filteredApps =
+        remember(installedApps, searchQuery, showSystemApps, s.splitTunnelApps) {
+            val all = installedApps ?: return@remember emptyList()
+            filterAndSortInstalledApps(
+                apps = all,
+                query = searchQuery,
+                showSystemApps = showSystemApps,
+                selectedPackages = s.splitTunnelApps,
+            )
+        }
 
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -155,9 +157,10 @@ fun SplitTunnelSettingsScreen(onBack: () -> Unit) {
         },
     ) { padding ->
         LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .padding(padding),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 32.dp),
         ) {
             item(key = "mode_header") {
@@ -172,14 +175,14 @@ fun SplitTunnelSettingsScreen(onBack: () -> Unit) {
                     SPLIT_TUNNEL_MODES.forEach { (mode, titleRes, descRes) ->
                         val selected = s.splitTunnelMode == mode
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .selectable(
-                                    selected = selected,
-                                    onClick = { vm.setSplitTunnelMode(mode) },
-                                    role = Role.RadioButton,
-                                )
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .selectable(
+                                        selected = selected,
+                                        onClick = { vm.setSplitTunnelMode(mode) },
+                                        role = Role.RadioButton,
+                                    ).padding(horizontal = 16.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
@@ -221,9 +224,10 @@ fun SplitTunnelSettingsScreen(onBack: () -> Unit) {
                         exit = shrinkVertically(tween(150, easing = FastOutSlowInEasing)) + fadeOut(tween(120)),
                     ) {
                         Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 12.dp),
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 12.dp),
                             shape = RoundedCornerShape(14.dp),
                             color = MaterialTheme.colorScheme.errorContainer,
                         ) {
@@ -239,9 +243,10 @@ fun SplitTunnelSettingsScreen(onBack: () -> Unit) {
 
                 item(key = "search_and_filter") {
                     Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 16.dp, bottom = 8.dp),
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(top = 16.dp, bottom = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         AppSearchField(
@@ -249,17 +254,19 @@ fun SplitTunnelSettingsScreen(onBack: () -> Unit) {
                             onQueryChange = { searchQuery = it },
                         )
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 4.dp),
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Text(
-                                text = stringResource(
-                                    R.string.split_tunnel_selected_count,
-                                    s.splitTunnelApps.size,
-                                ),
+                                text =
+                                    stringResource(
+                                        R.string.split_tunnel_selected_count,
+                                        s.splitTunnelApps.size,
+                                    ),
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -267,17 +274,18 @@ fun SplitTunnelSettingsScreen(onBack: () -> Unit) {
                                 selected = showSystemApps,
                                 onClick = { showSystemApps = !showSystemApps },
                                 label = { Text(stringResource(R.string.split_tunnel_show_system)) },
-                                leadingIcon = if (showSystemApps) {
-                                    {
-                                        Icon(
-                                            imageVector = AppIcons.Check,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                    }
-                                } else {
-                                    null
-                                },
+                                leadingIcon =
+                                    if (showSystemApps) {
+                                        {
+                                            Icon(
+                                                imageVector = AppIcons.Check,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
+                                    } else {
+                                        null
+                                    },
                             )
                         }
                     }
@@ -287,21 +295,24 @@ fun SplitTunnelSettingsScreen(onBack: () -> Unit) {
                     installedApps == null -> {
                         item(key = "loading") {
                             Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 48.dp),
+                                modifier =
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 48.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 CircularProgressIndicator(strokeWidth = 2.5.dp)
                             }
                         }
                     }
+
                     filteredApps.isEmpty() -> {
                         item(key = "empty") {
                             Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 36.dp),
+                                modifier =
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 36.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 EmptyState(
@@ -312,6 +323,7 @@ fun SplitTunnelSettingsScreen(onBack: () -> Unit) {
                             }
                         }
                     }
+
                     else -> {
                         items(
                             items = filteredApps,
@@ -345,9 +357,10 @@ private fun AppSearchField(
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -358,9 +371,10 @@ private fun AppSearchField(
                 modifier = Modifier.size(18.dp),
             )
             Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(vertical = 8.dp),
+                modifier =
+                    Modifier
+                        .weight(1f)
+                        .padding(vertical = 8.dp),
                 contentAlignment = Alignment.CenterStart,
             ) {
                 if (query.isEmpty()) {
@@ -376,9 +390,10 @@ private fun AppSearchField(
                     value = query,
                     onValueChange = onQueryChange,
                     singleLine = true,
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(
-                        color = MaterialTheme.colorScheme.onSurface,
-                    ),
+                    textStyle =
+                        MaterialTheme.typography.bodyMedium.copy(
+                            color = MaterialTheme.colorScheme.onSurface,
+                        ),
                     cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
@@ -417,12 +432,13 @@ private fun InstalledAppRow(
         key1 = app.packageName,
     ) {
         if (value != null) return@produceState
-        val loaded = withContext(Dispatchers.IO) {
-            runCatching {
-                val drawable = context.packageManager.getApplicationIcon(app.packageName)
-                drawable.toBitmap(width = iconSizePx, height = iconSizePx).asImageBitmap()
-            }.getOrNull()
-        }
+        val loaded =
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val drawable = context.packageManager.getApplicationIcon(app.packageName)
+                    drawable.toBitmap(width = iconSizePx, height = iconSizePx).asImageBitmap()
+                }.getOrNull()
+            }
         if (loaded != null) {
             iconCache.put(app.packageName, loaded)
             value = loaded
@@ -437,13 +453,13 @@ private fun InstalledAppRow(
         shadowElevation = 0.dp,
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable(role = Role.Checkbox) {
-                    haptics.toggle(!selected)
-                    onToggle()
-                }
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .clickable(role = Role.Checkbox) {
+                        haptics.toggle(!selected)
+                        onToggle()
+                    }.padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -451,16 +467,18 @@ private fun InstalledAppRow(
                 Image(
                     bitmap = iconBitmap!!,
                     contentDescription = null,
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(RoundedCornerShape(10.dp)),
+                    modifier =
+                        Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(10.dp)),
                 )
             } else {
                 Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                    modifier =
+                        Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
                 )
             }
             Column(
@@ -506,23 +524,25 @@ private suspend fun loadInstalledApps(context: Context): List<InstalledAppItem> 
         val pm = context.packageManager
         val selfPkg = context.packageName
         runCatching {
-            pm.getInstalledApplications(PackageManager.GET_META_DATA)
+            pm
+                .getInstalledApplications(PackageManager.GET_META_DATA)
                 .asSequence()
                 .filter { it.packageName != selfPkg }
                 .map { info ->
-                    val label = runCatching { pm.getApplicationLabel(info).toString() }
-                        .getOrNull()
-                        ?.takeIf(String::isNotBlank)
-                        ?: info.packageName
-                    val isSystem = (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0 &&
-                        (info.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0
+                    val label =
+                        runCatching { pm.getApplicationLabel(info).toString() }
+                            .getOrNull()
+                            ?.takeIf(String::isNotBlank)
+                            ?: info.packageName
+                    val isSystem =
+                        (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0 &&
+                            (info.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0
                     InstalledAppItem(
                         packageName = info.packageName,
                         label = label,
                         isSystemApp = isSystem,
                     )
-                }
-                .distinctBy { it.packageName }
+                }.distinctBy { it.packageName }
                 .sortedWith(compareBy<InstalledAppItem> { it.label.lowercase() }.thenBy { it.packageName })
                 .toList()
         }.getOrDefault(emptyList())
@@ -539,16 +559,13 @@ internal fun filterAndSortInstalledApps(
         .asSequence()
         .filter { app ->
             showSystemApps || !app.isSystemApp || app.packageName in selectedPackages
-        }
-        .filter { app ->
+        }.filter { app ->
             needle.isEmpty() ||
                 app.label.lowercase().contains(needle) ||
                 app.packageName.lowercase().contains(needle)
-        }
-        .sortedWith(
+        }.sortedWith(
             compareByDescending<InstalledAppItem> { it.packageName in selectedPackages }
                 .thenBy { it.label.lowercase() }
                 .thenBy { it.packageName },
-        )
-        .toList()
+        ).toList()
 }

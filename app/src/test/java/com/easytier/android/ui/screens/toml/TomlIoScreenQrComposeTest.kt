@@ -21,7 +21,6 @@ import java.util.Random
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w411dp-h891dp")
 class TomlIoScreenQrComposeTest {
-
     @get:Rule
     val composeRule = createComposeRule()
 
@@ -65,14 +64,16 @@ class TomlIoScreenQrComposeTest {
 
     @Test
     fun exportModeOpensQrSheetForSingleNetwork() {
-        val network = SavedNetwork(
-            id = "net-1",
-            config = NetworkConfig(
-                networkName = "office-mesh",
-                networkSecret = "secret",
-                networkingMethod = NetworkingMethod.Standalone,
-            ),
-        )
+        val network =
+            SavedNetwork(
+                id = "net-1",
+                config =
+                    NetworkConfig(
+                        networkName = "office-mesh",
+                        networkSecret = "secret",
+                        networkingMethod = NetworkingMethod.Standalone,
+                    ),
+            )
 
         composeRule.setContent {
             EasyTierTheme {
@@ -86,7 +87,8 @@ class TomlIoScreenQrComposeTest {
             }
         }
 
-        composeRule.onNodeWithText(context.getString(R.string.toml_qr_export_action))
+        composeRule
+            .onNodeWithText(context.getString(R.string.toml_qr_export_action))
             .assertIsDisplayed()
             .performClick()
         composeRule.onNodeWithText(context.getString(R.string.toml_qr_export_title)).assertIsDisplayed()
@@ -98,18 +100,21 @@ class TomlIoScreenQrComposeTest {
     fun exportModeShowsTooLargeFallbackWhenConfigExceedsQrCapacity() {
         val rng = Random(7)
         val alphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
-        val hugePeers = (1..120).map { idx ->
-            val token = buildString(40) { repeat(40) { append(alphabet[rng.nextInt(alphabet.length)]) } }
-            "tcp://$token-$idx.example.com:11010"
-        }
-        val hugeNetwork = SavedNetwork(
-            id = "net-huge",
-            config = NetworkConfig(
-                networkName = "huge-mesh",
-                networkingMethod = NetworkingMethod.Manual,
-                peerUrls = hugePeers,
-            ),
-        )
+        val hugePeers =
+            (1..120).map { idx ->
+                val token = buildString(40) { repeat(40) { append(alphabet[rng.nextInt(alphabet.length)]) } }
+                "tcp://$token-$idx.example.com:11010"
+            }
+        val hugeNetwork =
+            SavedNetwork(
+                id = "net-huge",
+                config =
+                    NetworkConfig(
+                        networkName = "huge-mesh",
+                        networkingMethod = NetworkingMethod.Manual,
+                        peerUrls = hugePeers,
+                    ),
+            )
 
         composeRule.setContent {
             EasyTierTheme {
@@ -123,10 +128,12 @@ class TomlIoScreenQrComposeTest {
             }
         }
 
-        composeRule.onNodeWithText(context.getString(R.string.toml_qr_export_action))
+        composeRule
+            .onNodeWithText(context.getString(R.string.toml_qr_export_action))
             .assertIsDisplayed()
             .performClick()
-        composeRule.onNodeWithText(context.getString(R.string.toml_qr_export_too_large_title))
+        composeRule
+            .onNodeWithText(context.getString(R.string.toml_qr_export_too_large_title))
             .assertIsDisplayed()
     }
 }

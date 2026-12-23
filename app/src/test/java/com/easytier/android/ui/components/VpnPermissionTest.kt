@@ -49,7 +49,6 @@ import org.robolectric.shadows.ShadowVpnService
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w411dp-h891dp-xhdpi")
 class VpnPermissionTest {
-
     @get:Rule
     val composeRule = createComposeRule()
 
@@ -71,15 +70,18 @@ class VpnPermissionTest {
         }
     }
 
-    private fun registryOwner(registry: ActivityResultRegistry) = object : ActivityResultRegistryOwner {
-        override val activityResultRegistry: ActivityResultRegistry = registry
-    }
+    private fun registryOwner(registry: ActivityResultRegistry) =
+        object : ActivityResultRegistryOwner {
+            override val activityResultRegistry: ActivityResultRegistry = registry
+        }
 
     @Before
     fun resetState() {
         val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
         runBlocking {
-            app.container.networksRepository.getAll().forEach { app.container.networksRepository.delete(it.id) }
+            app.container.networksRepository
+                .getAll()
+                .forEach { app.container.networksRepository.delete(it.id) }
             app.container.settingsRepository.setVpnEnabled(true)
             app.container.settingsRepository.setNotificationPermissionPrompted(false)
         }
@@ -129,19 +131,21 @@ class VpnPermissionTest {
         ShadowVpnService.setPrepareResult(Intent("com.easytier.test.VPN_PREPARE"))
         var blockCount = 0
         var deniedCount = 0
-        val registry = FakeActivityResultRegistry { _, _ ->
-            ActivityResult(Activity.RESULT_CANCELED, null)
-        }
+        val registry =
+            FakeActivityResultRegistry { _, _ ->
+                ActivityResult(Activity.RESULT_CANCELED, null)
+            }
         lateinit var trigger: () -> Unit
 
         composeRule.setContent {
             CompositionLocalProvider(LocalActivityResultRegistryOwner provides registryOwner(registry)) {
-                trigger = rememberWithVpnPermission(
-                    enabled = false,
-                    onDenied = { deniedCount++ },
-                ) {
-                    blockCount++
-                }
+                trigger =
+                    rememberWithVpnPermission(
+                        enabled = false,
+                        onDenied = { deniedCount++ },
+                    ) {
+                        blockCount++
+                    }
             }
         }
 
@@ -158,19 +162,21 @@ class VpnPermissionTest {
         var nextResultCode = Activity.RESULT_CANCELED
         var blockCount = 0
         var deniedCount = 0
-        val registry = FakeActivityResultRegistry { _, _ ->
-            ActivityResult(nextResultCode, null)
-        }
+        val registry =
+            FakeActivityResultRegistry { _, _ ->
+                ActivityResult(nextResultCode, null)
+            }
         lateinit var trigger: () -> Unit
 
         composeRule.setContent {
             CompositionLocalProvider(LocalActivityResultRegistryOwner provides registryOwner(registry)) {
-                trigger = rememberWithVpnPermission(
-                    enabled = true,
-                    onDenied = { deniedCount++ },
-                ) {
-                    blockCount++
-                }
+                trigger =
+                    rememberWithVpnPermission(
+                        enabled = true,
+                        onDenied = { deniedCount++ },
+                    ) {
+                        blockCount++
+                    }
             }
         }
 
@@ -232,17 +238,20 @@ class VpnPermissionTest {
     @Test
     fun `NetworksScreen shows no-enabled-networks snackbar without launching VpnService prepare`() {
         val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
-        val disabled = NetworksRepository.newNetwork(
-            NetworkConfig(
-                networkName = "disabled-net",
-                networkingMethod = NetworkingMethod.Standalone,
-            ),
-        ).copy(enabled = false)
+        val disabled =
+            NetworksRepository
+                .newNetwork(
+                    NetworkConfig(
+                        networkName = "disabled-net",
+                        networkingMethod = NetworkingMethod.Standalone,
+                    ),
+                ).copy(enabled = false)
         runBlocking { app.container.networksRepository.save(disabled) }
         ShadowVpnService.setPrepareResult(Intent("com.easytier.test.VPN_PREPARE"))
-        val registry = FakeActivityResultRegistry { _, _ ->
-            ActivityResult(Activity.RESULT_OK, null)
-        }
+        val registry =
+            FakeActivityResultRegistry { _, _ ->
+                ActivityResult(Activity.RESULT_OK, null)
+            }
 
         composeRule.setContent {
             EasyTierTheme {
@@ -267,25 +276,29 @@ class VpnPermissionTest {
             0,
             registry.launchedInputs.size,
         )
-        composeRule.onNodeWithText(app.getString(R.string.error_no_enabled_networks))
+        composeRule
+            .onNodeWithText(app.getString(R.string.error_no_enabled_networks))
             .assertIsDisplayed()
     }
 
     @Test
     fun `NetworksScreen shows denial snackbar when VPN permission dialog is canceled`() {
         val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
-        val standaloneEnabled = NetworksRepository.newNetwork(
-            NetworkConfig(
-                networkName = "solo-net",
-                networkingMethod = NetworkingMethod.Standalone,
-            ),
-        ).copy(enabled = true)
+        val standaloneEnabled =
+            NetworksRepository
+                .newNetwork(
+                    NetworkConfig(
+                        networkName = "solo-net",
+                        networkingMethod = NetworkingMethod.Standalone,
+                    ),
+                ).copy(enabled = true)
         runBlocking { app.container.networksRepository.save(standaloneEnabled) }
 
         ShadowVpnService.setPrepareResult(Intent("com.easytier.test.VPN_PREPARE"))
-        val registry = FakeActivityResultRegistry { _, _ ->
-            ActivityResult(Activity.RESULT_CANCELED, null)
-        }
+        val registry =
+            FakeActivityResultRegistry { _, _ ->
+                ActivityResult(Activity.RESULT_CANCELED, null)
+            }
 
         composeRule.setContent {
             EasyTierTheme {
@@ -306,7 +319,8 @@ class VpnPermissionTest {
         composeRule.waitForIdle()
 
         assertEquals(1, registry.launchedInputs.size)
-        composeRule.onNodeWithText(app.getString(R.string.error_vpn_permission_denied))
+        composeRule
+            .onNodeWithText(app.getString(R.string.error_vpn_permission_denied))
             .assertIsDisplayed()
     }
 
@@ -314,9 +328,10 @@ class VpnPermissionTest {
     fun `NetworkEditorScreen shows denial snackbar when VPN permission dialog is canceled`() {
         val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
         ShadowVpnService.setPrepareResult(Intent("com.easytier.test.VPN_PREPARE"))
-        val registry = FakeActivityResultRegistry { _, _ ->
-            ActivityResult(Activity.RESULT_CANCELED, null)
-        }
+        val registry =
+            FakeActivityResultRegistry { _, _ ->
+                ActivityResult(Activity.RESULT_CANCELED, null)
+            }
 
         composeRule.setContent {
             EasyTierTheme {
@@ -336,7 +351,8 @@ class VpnPermissionTest {
         composeRule.waitForIdle()
 
         assertEquals(1, registry.launchedInputs.size)
-        composeRule.onNodeWithText(app.getString(R.string.error_vpn_permission_denied))
+        composeRule
+            .onNodeWithText(app.getString(R.string.error_vpn_permission_denied))
             .assertIsDisplayed()
     }
 }

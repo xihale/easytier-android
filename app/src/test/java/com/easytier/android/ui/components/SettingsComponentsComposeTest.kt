@@ -31,7 +31,6 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w411dp-h891dp-xhdpi")
 class SettingsComponentsComposeTest {
-
     @get:Rule
     val composeRule = createComposeRule()
 
@@ -68,7 +67,9 @@ class SettingsComponentsComposeTest {
         var backClicked = false
         var backDesc = ""
         composeRule.setContent {
-            backDesc = androidx.compose.ui.res.stringResource(R.string.common_back)
+            backDesc =
+                androidx.compose.ui.res
+                    .stringResource(R.string.common_back)
             EasyTierTheme {
                 BackTopBar(
                     title = "DNS 设置",
@@ -115,15 +116,22 @@ class SettingsComponentsComposeTest {
         var cancelLabel = ""
         var offLabel = ""
         var fiveMinLabel = ""
-        val options = listOf(
-            "0" to R.string.idle_sleep_off,
-            "5" to R.string.sleep_delay_5m,
-        )
+        val options =
+            listOf(
+                "0" to R.string.idle_sleep_off,
+                "5" to R.string.sleep_delay_5m,
+            )
 
         composeRule.setContent {
-            cancelLabel = androidx.compose.ui.res.stringResource(R.string.common_cancel)
-            offLabel = androidx.compose.ui.res.stringResource(R.string.idle_sleep_off)
-            fiveMinLabel = androidx.compose.ui.res.stringResource(R.string.sleep_delay_5m)
+            cancelLabel =
+                androidx.compose.ui.res
+                    .stringResource(R.string.common_cancel)
+            offLabel =
+                androidx.compose.ui.res
+                    .stringResource(R.string.idle_sleep_off)
+            fiveMinLabel =
+                androidx.compose.ui.res
+                    .stringResource(R.string.sleep_delay_5m)
             EasyTierTheme {
                 RadioChoiceDialog(
                     title = "休眠时长",
@@ -137,10 +145,12 @@ class SettingsComponentsComposeTest {
         }
 
         composeRule.onNodeWithText("休眠时长").assertIsDisplayed()
-        composeRule.onNodeWithText(offLabel)
+        composeRule
+            .onNodeWithText(offLabel)
             .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton))
             .assertIsSelected()
-        composeRule.onNodeWithText(fiveMinLabel)
+        composeRule
+            .onNodeWithText(fiveMinLabel)
             .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton))
             .assertIsNotSelected()
             .performClick()
@@ -153,13 +163,16 @@ class SettingsComponentsComposeTest {
     fun radioChoiceDialog_withCancelButton_invokesOnDismiss() {
         var dismissed = false
         var cancelLabel = ""
-        val options = listOf(
-            "0" to R.string.idle_sleep_off,
-            "5" to R.string.sleep_delay_5m,
-        )
+        val options =
+            listOf(
+                "0" to R.string.idle_sleep_off,
+                "5" to R.string.sleep_delay_5m,
+            )
 
         composeRule.setContent {
-            cancelLabel = androidx.compose.ui.res.stringResource(R.string.common_cancel)
+            cancelLabel =
+                androidx.compose.ui.res
+                    .stringResource(R.string.common_cancel)
             EasyTierTheme {
                 RadioChoiceDialog(
                     title = "休眠时长",

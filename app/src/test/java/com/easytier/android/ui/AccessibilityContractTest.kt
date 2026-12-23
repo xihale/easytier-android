@@ -52,7 +52,6 @@ import kotlin.math.pow
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "en-rUS-w411dp-h891dp-xhdpi")
 class AccessibilityContractTest {
-
     @get:Rule
     val composeRule = createComposeRule()
 
@@ -76,7 +75,8 @@ class AccessibilityContractTest {
         }
 
         val row = composeRule.onNodeWithText("Auto start")
-        row.assertIsToggleable()
+        row
+            .assertIsToggleable()
             .assertIsOff()
             .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch))
 
@@ -85,7 +85,8 @@ class AccessibilityContractTest {
 
         assertEquals(1, calls)
         assertTrue(checked)
-        row.assertIsOn()
+        row
+            .assertIsOn()
             .assert(SemanticsMatcher.expectValue(SemanticsProperties.ToggleableState, ToggleableState.On))
     }
 
@@ -106,7 +107,8 @@ class AccessibilityContractTest {
         }
 
         val header = composeRule.onNodeWithText("Advanced options")
-        header.assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+        header
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
             .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Collapsed"))
 
         header.performClick()
@@ -134,7 +136,8 @@ class AccessibilityContractTest {
         }
 
         val header = composeRule.onNodeWithText("高级选项")
-        header.assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+        header
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
             .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "已展开"))
 
         header.performClick()
@@ -146,13 +149,14 @@ class AccessibilityContractTest {
 
     @Test
     fun lightThemeForegroundTokens_meetWcagAaContrast_andPreserveDarkTokens() {
-        val lightTokens = listOf(
-            "Primary" to Primary,
-            "Secondary" to Secondary,
-            "Tertiary" to Tertiary,
-            "StatusSuccess" to StatusSuccess,
-            "StatusWarning" to StatusWarning,
-        )
+        val lightTokens =
+            listOf(
+                "Primary" to Primary,
+                "Secondary" to Secondary,
+                "Tertiary" to Tertiary,
+                "StatusSuccess" to StatusSuccess,
+                "StatusWarning" to StatusWarning,
+            )
 
         for ((name, color) in lightTokens) {
             val onSurface = contrastRatio(color, Surface)
@@ -184,7 +188,8 @@ class AccessibilityContractTest {
             }
         }
 
-        composeRule.onNodeWithContentDescription("Clear")
+        composeRule
+            .onNodeWithContentDescription("Clear")
             .assertWidthIsAtLeast(48.dp)
             .assertHeightIsAtLeast(48.dp)
     }
@@ -202,15 +207,20 @@ class AccessibilityContractTest {
             }
         }
 
-        composeRule.onNodeWithText("Add route")
+        composeRule
+            .onNodeWithText("Add route")
             .assertHeightIsAtLeast(48.dp)
 
-        composeRule.onNodeWithContentDescription("Delete 10.0.0.0/24")
+        composeRule
+            .onNodeWithContentDescription("Delete 10.0.0.0/24")
             .assertWidthIsAtLeast(48.dp)
             .assertHeightIsAtLeast(48.dp)
     }
 
-    private fun contrastRatio(c1: Color, c2: Color): Double {
+    private fun contrastRatio(
+        c1: Color,
+        c2: Color,
+    ): Double {
         val l1 = relativeLuminance(c1)
         val l2 = relativeLuminance(c2)
         return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)

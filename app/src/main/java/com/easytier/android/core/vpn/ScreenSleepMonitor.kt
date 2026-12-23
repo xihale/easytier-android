@@ -22,8 +22,12 @@ internal data class ScreenSleepSnapshot(
 
 internal sealed interface SleepDecision {
     data object Awake : SleepDecision
+
     data object SleepNow : SleepDecision
-    data class SleepAfter(val delayMs: Long) : SleepDecision
+
+    data class SleepAfter(
+        val delayMs: Long,
+    ) : SleepDecision
 }
 
 /** 纯函数：判断给定分钟数 [minuteOfDay] (0..1439) 是否落在生效时段内（支持跨午夜，如 23:00 → 07:00）。 */
@@ -66,10 +70,11 @@ internal fun millisUntilNextScheduleBoundary(
     zone: TimeZone = TimeZone.getDefault(),
 ): Long? {
     if (startMinutes == endMinutes) return null
-    val candidates = listOf(
-        nextOccurrenceMillis(nowMillis, startMinutes, zone),
-        nextOccurrenceMillis(nowMillis, endMinutes, zone),
-    )
+    val candidates =
+        listOf(
+            nextOccurrenceMillis(nowMillis, startMinutes, zone),
+            nextOccurrenceMillis(nowMillis, endMinutes, zone),
+        )
     return candidates.minOrNull()?.let { (it - nowMillis).coerceAtLeast(1_000L) }
 }
 
@@ -79,13 +84,14 @@ private fun nextOccurrenceMillis(
     zone: TimeZone,
 ): Long {
     val normalized = ((targetMinutes % 1440) + 1440) % 1440
-    val cal = Calendar.getInstance(zone).apply {
-        timeInMillis = nowMillis
-        set(Calendar.HOUR_OF_DAY, normalized / 60)
-        set(Calendar.MINUTE, normalized % 60)
-        set(Calendar.SECOND, 0)
-        set(Calendar.MILLISECOND, 0)
-    }
+    val cal =
+        Calendar.getInstance(zone).apply {
+            timeInMillis = nowMillis
+            set(Calendar.HOUR_OF_DAY, normalized / 60)
+            set(Calendar.MINUTE, normalized % 60)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
     if (cal.timeInMillis <= nowMillis) {
         cal.add(Calendar.DAY_OF_YEAR, 1)
     }
@@ -157,9 +163,13 @@ internal fun computeSleepDecision(
 internal interface ScreenSleepController {
     val isStarted: Boolean
     val screenInteractive: Boolean
+
     fun start()
+
     fun stop()
+
     fun currentSnapshot(): ScreenSleepSnapshot
+
     fun refresh(): ScreenSleepSnapshot
 }
 
@@ -199,60 +209,73 @@ internal class ScreenSleepMonitor(
     var isWirelessDebugging: Boolean = false
         private set
 
-    override fun currentSnapshot() = ScreenSleepSnapshot(
-        screenInteractive = screenInteractive,
-        isCharging = isCharging,
-        isWirelessDebugging = isWirelessDebugging,
-    )
+    override fun currentSnapshot() =
+        ScreenSleepSnapshot(
+            screenInteractive = screenInteractive,
+            isCharging = isCharging,
+            isWirelessDebugging = isWirelessDebugging,
+        )
 
-    private val wirelessDebuggingObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
-        override fun onChange(selfChange: Boolean) {
-            val enabled = queryWirelessDebugging()
-            if (enabled != isWirelessDebugging) {
-                isWirelessDebugging = enabled
-                onStateChanged(currentSnapshot())
+    private val wirelessDebuggingObserver =
+        object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                val enabled = queryWirelessDebugging()
+                if (enabled != isWirelessDebugging) {
+                    isWirelessDebugging = enabled
+                    onStateChanged(currentSnapshot())
+                }
             }
         }
-    }
 
-    private val receiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) {
-            when (intent?.action) {
-                Intent.ACTION_SCREEN_OFF -> {
-                    screenInteractive = false
-                    onStateChanged(currentSnapshot())
+    private val receiver =
+        object : BroadcastReceiver() {
+            override fun onReceive(
+                context: Context?,
+                intent: Intent?,
+            ) {
+                when (intent?.action) {
+                    Intent.ACTION_SCREEN_OFF -> {
+                        screenInteractive = false
+                        onStateChanged(currentSnapshot())
+                    }
+
+                    Intent.ACTION_SCREEN_ON -> {
+                        screenInteractive = true
+                        onStateChanged(currentSnapshot())
+                    }
+
+                    Intent.ACTION_POWER_CONNECTED -> {
+                        isCharging = true
+                        onStateChanged(currentSnapshot())
+                    }
+
+                    Intent.ACTION_POWER_DISCONNECTED -> {
+                        isCharging = false
+                        onStateChanged(currentSnapshot())
+                    }
+
+                    Intent.ACTION_TIME_CHANGED,
+                    Intent.ACTION_TIMEZONE_CHANGED,
+                    -> {
+                        onStateChanged(currentSnapshot())
+                    }
                 }
-                Intent.ACTION_SCREEN_ON -> {
-                    screenInteractive = true
-                    onStateChanged(currentSnapshot())
-                }
-                Intent.ACTION_POWER_CONNECTED -> {
-                    isCharging = true
-                    onStateChanged(currentSnapshot())
-                }
-                Intent.ACTION_POWER_DISCONNECTED -> {
-                    isCharging = false
-                    onStateChanged(currentSnapshot())
-                }
-                Intent.ACTION_TIME_CHANGED,
-                Intent.ACTION_TIMEZONE_CHANGED,
-                -> onStateChanged(currentSnapshot())
             }
         }
-    }
 
     /** 开始监听（幂等）。 */
     override fun start() {
         if (registered) return
         refresh()
-        val filter = IntentFilter().apply {
-            addAction(Intent.ACTION_SCREEN_OFF)
-            addAction(Intent.ACTION_SCREEN_ON)
-            addAction(Intent.ACTION_POWER_CONNECTED)
-            addAction(Intent.ACTION_POWER_DISCONNECTED)
-            addAction(Intent.ACTION_TIME_CHANGED)
-            addAction(Intent.ACTION_TIMEZONE_CHANGED)
-        }
+        val filter =
+            IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_POWER_CONNECTED)
+                addAction(Intent.ACTION_POWER_DISCONNECTED)
+                addAction(Intent.ACTION_TIME_CHANGED)
+                addAction(Intent.ACTION_TIMEZONE_CHANGED)
+            }
         runCatching {
             appContext.registerReceiver(receiver, filter)
             registered = true
@@ -304,22 +327,24 @@ internal class ScreenSleepMonitor(
         return currentSnapshot()
     }
 
-    private fun queryScreenInteractive(): Boolean =
-        runCatching { powerManager?.isInteractive ?: true }.getOrDefault(true)
+    private fun queryScreenInteractive(): Boolean = runCatching { powerManager?.isInteractive ?: true }.getOrDefault(true)
 
-    private fun queryCharging(): Boolean = runCatching {
-        val battery = appContext.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-            ?: return false
-        val status = battery.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
-        val plugged = battery.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
-        status == BatteryManager.BATTERY_STATUS_CHARGING ||
-            status == BatteryManager.BATTERY_STATUS_FULL ||
-            plugged != 0
-    }.getOrDefault(false)
+    private fun queryCharging(): Boolean =
+        runCatching {
+            val battery =
+                appContext.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                    ?: return false
+            val status = battery.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+            val plugged = battery.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
+            status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                status == BatteryManager.BATTERY_STATUS_FULL ||
+                plugged != 0
+        }.getOrDefault(false)
 
-    private fun queryWirelessDebugging(): Boolean = runCatching {
-        Settings.Global.getInt(appContext.contentResolver, ADB_WIFI_ENABLED, 0) == 1
-    }.getOrDefault(false)
+    private fun queryWirelessDebugging(): Boolean =
+        runCatching {
+            Settings.Global.getInt(appContext.contentResolver, ADB_WIFI_ENABLED, 0) == 1
+        }.getOrDefault(false)
 
     companion object {
         private const val TAG = "ScreenSleepMonitor"

@@ -41,13 +41,14 @@ object DiagnosticLogExporter {
 
         val fileTimestamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date(nowMs))
         val targetFile = File(dir, "easytier-logs-$fileTimestamp.txt")
-        val content = buildExportContent(
-            entries = entries,
-            knownSecrets = knownSecrets,
-            nowMs = nowMs,
-            appVersion = appVersion,
-            androidSdk = androidSdk,
-        )
+        val content =
+            buildExportContent(
+                entries = entries,
+                knownSecrets = knownSecrets,
+                nowMs = nowMs,
+                appVersion = appVersion,
+                androidSdk = androidSdk,
+            )
         targetFile.writeText(content, StandardCharsets.UTF_8)
         return targetFile
     }
@@ -94,11 +95,12 @@ object DiagnosticLogExporter {
         file: File,
         subject: String,
     ): Intent {
-        val uri = FileProvider.getUriForFile(
-            context,
-            "${context.packageName}.fileprovider",
-            file,
-        )
+        val uri =
+            FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                file,
+            )
         return Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
             putExtra(Intent.EXTRA_STREAM, uri)

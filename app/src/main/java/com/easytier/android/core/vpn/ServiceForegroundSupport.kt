@@ -43,7 +43,12 @@ internal fun Service.safeStartForeground(
     }.onFailure { err ->
         val msg = "startForeground 受限降级为普通状态通知: ${err.message}"
         Log.w(logTag, msg)
-        runCatching { EasyTierApp.get().container.diagnosticLogStore.w(logTag, msg) }
+        runCatching {
+            EasyTierApp
+                .get()
+                .container.diagnosticLogStore
+                .w(logTag, msg)
+        }
         runCatching {
             getSystemService(NotificationManager::class.java)
                 ?.notify(notificationId, notification)
@@ -57,14 +62,15 @@ internal fun Context.createNotificationChannel(
     @StringRes descriptionRes: Int,
 ) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-        val channel = NotificationChannel(
-            channelId,
-            getString(nameRes),
-            NotificationManager.IMPORTANCE_LOW,
-        ).apply {
-            description = getString(descriptionRes)
-            setShowBadge(false)
-        }
+        val channel =
+            NotificationChannel(
+                channelId,
+                getString(nameRes),
+                NotificationManager.IMPORTANCE_LOW,
+            ).apply {
+                description = getString(descriptionRes)
+                setShowBadge(false)
+            }
         getSystemService(NotificationManager::class.java)?.createNotificationChannel(channel)
     }
 }
@@ -75,25 +81,29 @@ internal fun Context.buildOngoingNotification(
     stopActionIntent: Intent,
     priority: Int? = null,
 ): Notification {
-    val contentIntent = PendingIntent.getActivity(
-        this,
-        0,
-        Intent(this, MainActivity::class.java),
-        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-    )
-    val stopIntent = PendingIntent.getService(
-        this,
-        1,
-        stopActionIntent,
-        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-    )
-    val builder = NotificationCompat.Builder(this, channelId)
-        .setSmallIcon(R.drawable.ic_stat_vpn)
-        .setContentTitle(getString(R.string.app_name))
-        .setContentText(text)
-        .setContentIntent(contentIntent)
-        .addAction(0, getString(R.string.vpn_action_stop), stopIntent)
-        .setOngoing(true)
+    val contentIntent =
+        PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    val stopIntent =
+        PendingIntent.getService(
+            this,
+            1,
+            stopActionIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    val builder =
+        NotificationCompat
+            .Builder(this, channelId)
+            .setSmallIcon(R.drawable.ic_stat_vpn)
+            .setContentTitle(getString(R.string.app_name))
+            .setContentText(text)
+            .setContentIntent(contentIntent)
+            .addAction(0, getString(R.string.vpn_action_stop), stopIntent)
+            .setOngoing(true)
     if (priority != null) {
         builder.setPriority(priority)
     }
@@ -102,8 +112,12 @@ internal fun Context.buildOngoingNotification(
 
 /** 外部停止（通知栏「停止」/ VPN 被撤销 / TUN 建立失败）：重置服务开关并停全部核心实例。 */
 internal fun stopAllExternally(logTag: String) {
-    runCatching { EasyTierApp.get().container.vpnController.onStoppedExternally() }
-        .onFailure { Log.w(logTag, "获取容器失败，跳过停止核心实例", it) }
+    runCatching {
+        EasyTierApp
+            .get()
+            .container.vpnController
+            .onStoppedExternally()
+    }.onFailure { Log.w(logTag, "获取容器失败，跳过停止核心实例", it) }
 }
 
 internal fun Context.scheduleTaskRecovery(
@@ -113,9 +127,13 @@ internal fun Context.scheduleTaskRecovery(
     logTag: String,
     delayMs: Long = 5_000L,
 ) {
-    val shouldRecover = runCatching {
-        EasyTierApp.get().container.vpnController.shouldAutoRecover()
-    }.getOrDefault(false)
+    val shouldRecover =
+        runCatching {
+            EasyTierApp
+                .get()
+                .container.vpnController
+                .shouldAutoRecover()
+        }.getOrDefault(false)
     if (!shouldRecover) return
     val appContext = applicationContext
     scheduleServiceRecoveryAlarm(
@@ -137,11 +155,12 @@ internal fun scheduleServiceRecoveryAlarm(
     runCatching {
         val alarm = context.getSystemService(AlarmManager::class.java) ?: return
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        val pending = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            PendingIntent.getForegroundService(context, requestCode, intent, flags)
-        } else {
-            PendingIntent.getService(context, requestCode, intent, flags)
-        }
+        val pending =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                PendingIntent.getForegroundService(context, requestCode, intent, flags)
+            } else {
+                PendingIntent.getService(context, requestCode, intent, flags)
+            }
         alarm.set(
             AlarmManager.ELAPSED_REALTIME,
             SystemClock.elapsedRealtime() + delayMs,

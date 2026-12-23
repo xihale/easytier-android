@@ -35,7 +35,6 @@ import org.robolectric.shadows.ShadowToast
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w411dp-h891dp-xhdpi")
 class TomlIoScreenClipboardTest {
-
     @get:Rule
     val composeRule = createComposeRule()
 
@@ -53,17 +52,21 @@ class TomlIoScreenClipboardTest {
         }
 
         override val nativeClipboard: NativeClipboard
-            get() = ApplicationProvider.getApplicationContext<Context>()
-                .getSystemService(ClipboardManager::class.java)
+            get() =
+                ApplicationProvider
+                    .getApplicationContext<Context>()
+                    .getSystemService(ClipboardManager::class.java)
     }
 
-    private fun sampleSavedNetwork(): SavedNetwork = SavedNetwork(
-        id = "net-1",
-        config = NetworkConfig(
-            networkName = "office-mesh",
-            networkSecret = "secret123",
-        ),
-    )
+    private fun sampleSavedNetwork(): SavedNetwork =
+        SavedNetwork(
+            id = "net-1",
+            config =
+                NetworkConfig(
+                    networkName = "office-mesh",
+                    networkSecret = "secret123",
+                ),
+        )
 
     @Test
     fun `export copy writes exported TOML to LocalClipboard and shows copied toast`() {
@@ -94,19 +97,25 @@ class TomlIoScreenClipboardTest {
         val clipData = fakeClipboard.currentEntry?.clipData
         assertNotNull(clipData)
         assertTrue(clipData!!.itemCount > 0)
-        val copiedText = clipData.getItemAt(0).text?.toString().orEmpty()
+        val copiedText =
+            clipData
+                .getItemAt(0)
+                .text
+                ?.toString()
+                .orEmpty()
         assertTrue(copiedText.contains("office-mesh"))
         assertEquals(context.getString(R.string.toml_copied_clipboard), ShadowToast.getTextOfLatestToast())
     }
 
     @Test
     fun `import paste reads plain text from LocalClipboard into editor`() {
-        val tomlText = """
+        val tomlText =
+            """
             instance_name = "pasted-mesh"
             [network_identity]
             network_name = "pasted-mesh"
             network_secret = "s3cr3t"
-        """.trimIndent()
+            """.trimIndent()
         val fakeClipboard = FakeClipboard(ClipEntry(ClipData.newPlainText("toml", tomlText)))
         val context = ApplicationProvider.getApplicationContext<Context>()
 
@@ -162,9 +171,10 @@ class TomlIoScreenClipboardTest {
 
         // 2. Non-text ClipData item (text == null)
         ShadowToast.reset()
-        fakeClipboard.currentEntry = ClipEntry(
-            ClipData.newIntent("intent", Intent(Intent.ACTION_VIEW)),
-        )
+        fakeClipboard.currentEntry =
+            ClipEntry(
+                ClipData.newIntent("intent", Intent(Intent.ACTION_VIEW)),
+            )
         composeRule.onNodeWithText(pasteLabel).performClick()
         composeRule.waitForIdle()
         assertEquals(emptyToast, ShadowToast.getTextOfLatestToast())

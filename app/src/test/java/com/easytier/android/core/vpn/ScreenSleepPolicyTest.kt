@@ -5,16 +5,15 @@ import com.easytier.android.data.model.NetworkInstanceRunningInfo
 import com.easytier.android.data.model.PeerConnInfo
 import com.easytier.android.data.model.PeerConnStats
 import com.easytier.android.data.model.PeerInfo
-import java.util.Calendar
-import java.util.TimeZone
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Calendar
+import java.util.TimeZone
 
 class ScreenSleepPolicyTest {
-
     @Test
     fun scheduleMatchesOvernightAndDaytimeWindows() {
         // 23:00 -> 07:00
@@ -45,16 +44,18 @@ class ScreenSleepPolicyTest {
         val utc = TimeZone.getTimeZone("UTC")
         assertNull(millisUntilNextScheduleBoundary(0L, 60, 60, utc))
 
-        val cal = Calendar.getInstance(utc).apply {
-            set(2026, Calendar.DECEMBER, 19, 22, 30, 0)
-            set(Calendar.MILLISECOND, 0)
-        }
-        val delta = millisUntilNextScheduleBoundary(
-            nowMillis = cal.timeInMillis,
-            startMinutes = 23 * 60,
-            endMinutes = 7 * 60,
-            zone = utc,
-        )
+        val cal =
+            Calendar.getInstance(utc).apply {
+                set(2026, Calendar.DECEMBER, 19, 22, 30, 0)
+                set(Calendar.MILLISECOND, 0)
+            }
+        val delta =
+            millisUntilNextScheduleBoundary(
+                nowMillis = cal.timeInMillis,
+                startMinutes = 23 * 60,
+                endMinutes = 7 * 60,
+                zone = utc,
+            )
         assertEquals(30 * 60_000L, delta)
     }
 
@@ -233,18 +234,21 @@ class ScreenSleepPolicyTest {
 
     @Test
     fun sumTrafficBytesAggregatesAcrossPeersAndConns() {
-        val info = NetworkInstanceRunningInfo(
-            running = true,
-            peers = listOf(
-                PeerInfo(
-                    peerId = 1,
-                    conns = listOf(
-                        PeerConnInfo(stats = PeerConnStats(rxBytes = "1200", txBytes = "800")),
-                        PeerConnInfo(stats = PeerConnStats(rxBytes = "500", txBytes = "500")),
+        val info =
+            NetworkInstanceRunningInfo(
+                running = true,
+                peers =
+                    listOf(
+                        PeerInfo(
+                            peerId = 1,
+                            conns =
+                                listOf(
+                                    PeerConnInfo(stats = PeerConnStats(rxBytes = "1200", txBytes = "800")),
+                                    PeerConnInfo(stats = PeerConnStats(rxBytes = "500", txBytes = "500")),
+                                ),
+                        ),
                     ),
-                ),
-            ),
-        )
+            )
         assertEquals(3_000L, EasyTierEngine.sumTrafficBytes(listOf(info)))
         assertEquals(1, EasyTierEngine.countActivePeers(listOf(info)))
     }

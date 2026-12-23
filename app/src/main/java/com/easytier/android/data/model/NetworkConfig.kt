@@ -1,9 +1,9 @@
 package com.easytier.android.data.model
 
-import kotlinx.serialization.SerialName
-import kotlinx.serialization.Serializable
 import androidx.annotation.StringRes
 import com.easytier.android.R
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
 
 /**
  * 网络配置模型。
@@ -24,11 +24,12 @@ data class NetworkConfig(
     @SerialName("public_server_url") val publicServerUrl: String? = null,
     @SerialName("peer_urls") val peerUrls: List<String> = emptyList(),
     @SerialName("proxy_cidrs") val proxyCidrs: List<String> = emptyList(),
-    @SerialName("listener_urls") val listenerUrls: List<String> = listOf(
-        "tcp://0.0.0.0:11010",
-        "udp://0.0.0.0:11010",
-        "wg://0.0.0.0:11011",
-    ),
+    @SerialName("listener_urls") val listenerUrls: List<String> =
+        listOf(
+            "tcp://0.0.0.0:11010",
+            "udp://0.0.0.0:11010",
+            "wg://0.0.0.0:11011",
+        ),
     @SerialName("advanced_settings") val advancedSettings: Boolean = false,
     // --- 高级开关（null 表示使用核心默认值）---
     @SerialName("latency_first") val latencyFirst: Boolean? = null,
@@ -94,17 +95,25 @@ data class NetworkConfig(
 
 @Serializable
 enum class NetworkingMethod {
-    @SerialName("0") PublicServer,
-    @SerialName("1") Manual,
-    @SerialName("2") Standalone;
+    @SerialName("0")
+    PublicServer,
+
+    @SerialName("1")
+    Manual,
+
+    @SerialName("2")
+    Standalone,
+
+    ;
 
     /** 展示名资源，UI 侧用 stringResource 解析（i18n）。 */
     val labelRes: Int
-        @StringRes get() = when (this) {
-            PublicServer -> R.string.method_public_server
-            Manual -> R.string.method_manual
-            Standalone -> R.string.method_standalone
-        }
+        @StringRes get() =
+            when (this) {
+                PublicServer -> R.string.method_public_server
+                Manual -> R.string.method_manual
+                Standalone -> R.string.method_standalone
+            }
 }
 
 @Serializable

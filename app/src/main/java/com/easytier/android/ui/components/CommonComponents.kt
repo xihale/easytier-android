@@ -55,7 +55,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.SwitchColors
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -64,9 +63,6 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.compose.currentStateAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
@@ -76,13 +72,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -90,6 +87,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import com.easytier.android.R
 import com.easytier.android.ui.icons.AppIcons
 
@@ -105,8 +105,9 @@ private const val HAPTIC_FEEDBACK_INTENSITY_KEY = "haptic_feedback_intensity"
  * 全程静默，开启时强度也随系统触感强度缩放（performHapticFeedback 走
  * USAGE_TOUCH 通道），保证与应用外的系统 UI 手感一致。
  */
-class AppHaptics(private val view: View) {
-
+class AppHaptics(
+    private val view: View,
+) {
     /**
      * 系统门闸：读系统「触摸反馈」开关与触感强度（与平台 VibratorManagerService 对
      * USAGE_TOUCH 的门控同源）。Settings 内部有按代数失效的进程内缓存，逐次读取开销可忽略。
@@ -128,31 +129,34 @@ class AppHaptics(private val view: View) {
 
     /** 开关切换：SwitchRow、圆形勾选框、主服务总开关。 */
     fun toggle(checked: Boolean) {
-        val constant = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            if (checked) HapticFeedbackConstants.TOGGLE_ON else HapticFeedbackConstants.TOGGLE_OFF
-        } else {
-            HapticFeedbackConstants.CLOCK_TICK
-        }
+        val constant =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                if (checked) HapticFeedbackConstants.TOGGLE_ON else HapticFeedbackConstants.TOGGLE_OFF
+            } else {
+                HapticFeedbackConstants.CLOCK_TICK
+            }
         perform(constant)
     }
 
     /** 拒绝/告警：输入校验失败、破坏性操作提醒。 */
     fun reject() {
-        val constant = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            HapticFeedbackConstants.REJECT
-        } else {
-            HapticFeedbackConstants.LONG_PRESS
-        }
+        val constant =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                HapticFeedbackConstants.REJECT
+            } else {
+                HapticFeedbackConstants.LONG_PRESS
+            }
         perform(constant)
     }
 
     /** 重触/越过手势阈值：左滑删除越过阈值、长按复制。 */
     fun heavy() {
-        val constant = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            HapticFeedbackConstants.GESTURE_THRESHOLD_ACTIVATE
-        } else {
-            HapticFeedbackConstants.LONG_PRESS
-        }
+        val constant =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                HapticFeedbackConstants.GESTURE_THRESHOLD_ACTIVATE
+            } else {
+                HapticFeedbackConstants.LONG_PRESS
+            }
         perform(constant)
     }
 }
@@ -172,14 +176,15 @@ fun AppCard(
     content: @Composable () -> Unit,
 ) {
     val colors = CardDefaults.cardColors(containerColor = containerColor)
-    val elevation = CardDefaults.cardElevation(
-        defaultElevation = 0.dp,
-        pressedElevation = 0.dp,
-        focusedElevation = 0.dp,
-        hoveredElevation = 0.dp,
-        draggedElevation = 0.dp,
-        disabledElevation = 0.dp,
-    )
+    val elevation =
+        CardDefaults.cardElevation(
+            defaultElevation = 0.dp,
+            pressedElevation = 0.dp,
+            focusedElevation = 0.dp,
+            hoveredElevation = 0.dp,
+            draggedElevation = 0.dp,
+            disabledElevation = 0.dp,
+        )
     if (onClick != null) {
         Card(
             onClick = onClick,
@@ -256,12 +261,13 @@ fun GroupedListItemSurface(
     containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLowest,
     content: @Composable BoxScope.() -> Unit,
 ) {
-    val shape = when {
-        isFirst && isLast -> GroupedListItemSingleShape
-        isFirst -> GroupedListItemFirstShape
-        isLast -> GroupedListItemLastShape
-        else -> RectangleShape
-    }
+    val shape =
+        when {
+            isFirst && isLast -> GroupedListItemSingleShape
+            isFirst -> GroupedListItemFirstShape
+            isLast -> GroupedListItemLastShape
+            else -> RectangleShape
+        }
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = shape,
@@ -270,12 +276,13 @@ fun GroupedListItemSurface(
         shadowElevation = 0.dp,
     ) {
         Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(
-                    top = if (isFirst) 4.dp else 0.dp,
-                    bottom = if (isLast) 4.dp else 0.dp,
-                ),
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(
+                        top = if (isFirst) 4.dp else 0.dp,
+                        bottom = if (isLast) 4.dp else 0.dp,
+                    ),
             content = content,
         )
     }
@@ -297,9 +304,10 @@ fun GroupedSection(
         shadowElevation = 0.dp,
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(contentPadding),
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(contentPadding),
             content = content,
         )
     }
@@ -313,12 +321,13 @@ fun SettingsSectionLabel(
 ) {
     Text(
         text = title,
-        style = MaterialTheme.typography.labelLarge.copy(
-            fontSize = 13.sp,
-            lineHeight = 18.sp,
-            fontWeight = FontWeight.Medium,
-            letterSpacing = 0.2.sp,
-        ),
+        style =
+            MaterialTheme.typography.labelLarge.copy(
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                fontWeight = FontWeight.Medium,
+                letterSpacing = 0.2.sp,
+            ),
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = modifier.padding(start = 4.dp, bottom = 8.dp),
     )
@@ -332,9 +341,10 @@ fun BackTopBar(
     modifier: Modifier = Modifier,
 ) {
     Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 4.dp, vertical = 8.dp),
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IconButton(onClick = onBack) {
@@ -386,20 +396,22 @@ fun SharedPulseProvider(
     content: @Composable () -> Unit,
 ) {
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
-    val progress: State<Float> = if (enabled && lifecycleState.isAtLeast(Lifecycle.State.RESUMED)) {
-        val transition = rememberInfiniteTransition(label = "sharedPeerPulse")
-        transition.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 1100, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse,
-            ),
-            label = "sharedPeerPulseProgress",
-        )
-    } else {
-        StaticPulseProgress
-    }
+    val progress: State<Float> =
+        if (enabled && lifecycleState.isAtLeast(Lifecycle.State.RESUMED)) {
+            val transition = rememberInfiniteTransition(label = "sharedPeerPulse")
+            transition.animateFloat(
+                initialValue = 0f,
+                targetValue = 1f,
+                animationSpec =
+                    infiniteRepeatable(
+                        animation = tween(durationMillis = 1100, easing = FastOutSlowInEasing),
+                        repeatMode = RepeatMode.Reverse,
+                    ),
+                label = "sharedPeerPulseProgress",
+            )
+        } else {
+            StaticPulseProgress
+        }
     CompositionLocalProvider(LocalSharedPulseProgress provides progress) {
         content()
     }
@@ -422,24 +434,26 @@ private fun PulsingStatusDot(
         return
     }
     val sharedProgress = LocalSharedPulseProgress.current
-    val progressState: State<Float> = if (sharedProgress != null) {
-        sharedProgress
-    } else {
-        val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
-        if (lifecycleState.isAtLeast(Lifecycle.State.RESUMED)) {
-            rememberInfiniteTransition(label = "statusDotPulse").animateFloat(
-                initialValue = 0f,
-                targetValue = 1f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(durationMillis = 1100, easing = FastOutSlowInEasing),
-                    repeatMode = RepeatMode.Reverse,
-                ),
-                label = "statusDotPulseProgress",
-            )
+    val progressState: State<Float> =
+        if (sharedProgress != null) {
+            sharedProgress
         } else {
-            StaticPulseProgress
+            val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+            if (lifecycleState.isAtLeast(Lifecycle.State.RESUMED)) {
+                rememberInfiniteTransition(label = "statusDotPulse").animateFloat(
+                    initialValue = 0f,
+                    targetValue = 1f,
+                    animationSpec =
+                        infiniteRepeatable(
+                            animation = tween(durationMillis = 1100, easing = FastOutSlowInEasing),
+                            repeatMode = RepeatMode.Reverse,
+                        ),
+                    label = "statusDotPulseProgress",
+                )
+            } else {
+                StaticPulseProgress
+            }
         }
-    }
     // 外层固定为圆点尺寸：光晕溢出绘制，通过 graphicsLayer 变换不影响测量与布局
     Box(
         modifier.size(size),
@@ -454,8 +468,7 @@ private fun PulsingStatusDot(
                     scaleX = scale
                     scaleY = scale
                     alpha = 0.25f * (1f - p * 0.6f)
-                }
-                .background(color, CircleShape),
+                }.background(color, CircleShape),
         )
         Box(Modifier.fillMaxSize().background(color, CircleShape))
     }
@@ -499,10 +512,11 @@ fun SectionHeader(
     modifier: Modifier = Modifier,
     trailing: (@Composable RowScope.() -> Unit)? = null,
 ) {
-    val titleStyle = MaterialTheme.typography.bodySmall.copy(
-        fontWeight = FontWeight.Medium,
-        letterSpacing = 0.2.sp,
-    )
+    val titleStyle =
+        MaterialTheme.typography.bodySmall.copy(
+            fontWeight = FontWeight.Medium,
+            letterSpacing = 0.2.sp,
+        )
     if (trailing == null) {
         Text(
             title,
@@ -621,14 +635,15 @@ fun InfoRow(
         )
         Text(
             value,
-            style = if (monospace) {
-                MaterialTheme.typography.bodyMedium.copy(
-                    fontFamily = FontFamily.Monospace,
-                    fontFeatureSettings = "tnum",
-                )
-            } else {
-                MaterialTheme.typography.bodyMedium
-            },
+            style =
+                if (monospace) {
+                    MaterialTheme.typography.bodyMedium.copy(
+                        fontFamily = FontFamily.Monospace,
+                        fontFeatureSettings = "tnum",
+                    )
+                } else {
+                    MaterialTheme.typography.bodyMedium
+                },
             fontWeight = FontWeight.Medium,
             textAlign = TextAlign.End,
             modifier = Modifier.weight(1f),
@@ -655,9 +670,10 @@ fun InlineSearchBar(
     }
 
     Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 4.dp, vertical = 6.dp),
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IconButton(onClick = {
@@ -667,23 +683,26 @@ fun InlineSearchBar(
             Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.common_back))
         }
         Surface(
-            modifier = Modifier
-                .weight(1f)
-                .padding(end = 12.dp),
+            modifier =
+                Modifier
+                    .weight(1f)
+                    .padding(end = 12.dp),
             shape = RoundedCornerShape(24.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
         ) {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = 48.dp)
-                    .padding(start = 16.dp, end = 4.dp),
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .padding(start = 16.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(vertical = 8.dp),
+                    modifier =
+                        Modifier
+                            .weight(1f)
+                            .padding(vertical = 8.dp),
                     contentAlignment = Alignment.CenterStart,
                 ) {
                     if (query.isEmpty()) {
@@ -698,15 +717,17 @@ fun InlineSearchBar(
                         value = query,
                         onValueChange = onQueryChange,
                         singleLine = true,
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(
-                            color = MaterialTheme.colorScheme.onSurface,
-                        ),
+                        textStyle =
+                            MaterialTheme.typography.bodyMedium.copy(
+                                color = MaterialTheme.colorScheme.onSurface,
+                            ),
                         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .focusRequester(focusRequester),
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .focusRequester(focusRequester),
                     )
                 }
                 if (query.isNotEmpty()) {
@@ -744,17 +765,19 @@ fun CollapsibleCardSection(
         animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
         label = "collapsibleChevron",
     )
-    val stateDesc = stringResource(
-        if (expanded) R.string.common_expanded else R.string.common_collapsed,
-    )
+    val stateDesc =
+        stringResource(
+            if (expanded) R.string.common_expanded else R.string.common_collapsed,
+        )
     AppCard(modifier = modifier) {
         Column {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .semantics { stateDescription = stateDesc }
-                    .clickable(role = Role.Button, onClick = onToggle)
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .semantics { stateDescription = stateDesc }
+                        .clickable(role = Role.Button, onClick = onToggle)
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -775,9 +798,10 @@ fun CollapsibleCardSection(
                     imageVector = AppIcons.ExpandMore,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier
-                        .size(20.dp)
-                        .rotate(chevronRotation),
+                    modifier =
+                        Modifier
+                            .size(20.dp)
+                            .rotate(chevronRotation),
                 )
             }
             AnimatedVisibility(

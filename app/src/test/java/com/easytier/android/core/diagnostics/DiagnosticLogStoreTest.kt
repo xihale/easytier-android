@@ -4,18 +4,17 @@ import com.easytier.android.core.engine.EasyTierEngine
 import com.easytier.android.core.engine.NativeEngineBridge
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.SavedNetwork
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 class DiagnosticLogStoreTest {
-
     @Test
     fun `ring buffer retains newest 500 entries and evicts oldest`() {
         val store = DiagnosticLogStore()
@@ -87,19 +86,21 @@ class DiagnosticLogStoreTest {
         val store = DiagnosticLogStore()
         store.updateKnownSecrets(listOf("super-secret-mesh-pass-99"))
 
-        val e1 = store.append(
-            DiagnosticLogLevel.ERROR,
-            "EasyTierEngine",
-            "Failed to join with secret super-secret-mesh-pass-99 on peer",
-        )
+        val e1 =
+            store.append(
+                DiagnosticLogLevel.ERROR,
+                "EasyTierEngine",
+                "Failed to join with secret super-secret-mesh-pass-99 on peer",
+            )
         assertFalse(e1.message.contains("super-secret-mesh-pass-99"))
         assertTrue(e1.message.contains(LogRedactor.REDACTED))
 
-        val e2 = store.append(
-            DiagnosticLogLevel.WARN,
-            "VpnController",
-            """toml: network_secret = "raw-toml-secret" token=abc123xyz Authorization: Bearer eyJhbGciOiJIUzI1NiJ9 https://alice:p4ssw0rd@relay.example.com/ws""",
-        )
+        val e2 =
+            store.append(
+                DiagnosticLogLevel.WARN,
+                "VpnController",
+                """toml: network_secret = "raw-toml-secret" token=abc123xyz Authorization: Bearer eyJhbGciOiJIUzI1NiJ9 https://alice:p4ssw0rd@relay.example.com/ws""",
+            )
         assertFalse(e2.message.contains("raw-toml-secret"))
         assertFalse(e2.message.contains("abc123xyz"))
         assertFalse(e2.message.contains("eyJhbGciOiJIUzI1NiJ9"))
@@ -111,7 +112,13 @@ class DiagnosticLogStoreTest {
     fun `registering networkSecret retroactively redacts existing buffered entries`() {
         val store = DiagnosticLogStore()
         store.append(DiagnosticLogLevel.INFO, "EasyTierEngine", "connecting with late-secret-value")
-        assertTrue(store.snapshot().single().message.contains("late-secret-value"))
+        assertTrue(
+            store
+                .snapshot()
+                .single()
+                .message
+                .contains("late-secret-value"),
+        )
 
         store.updateKnownSecrets(listOf("late-secret-value"))
         val updated = store.snapshot().single().message
@@ -146,37 +153,44 @@ class DiagnosticLogStoreTest {
     }
 
     @Test
-    fun `EasyTierEngine routes lifecycle and error events into DiagnosticLogStore`() = runTest {
-        val dispatcher = StandardTestDispatcher(testScheduler)
-        val store = DiagnosticLogStore()
-        val fakeBridge = object : NativeEngineBridge {
-            override fun runNetworkInstance(config: String): Int = -1
-            override fun retainNetworkInstance(instanceNames: Array<String>?): Int = 0
-            override fun collectNetworkInfos(maxLength: Int): String? = null
-            override fun getLastError(): String = "bind failed: address in use"
+    fun `EasyTierEngine routes lifecycle and error events into DiagnosticLogStore`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val store = DiagnosticLogStore()
+            val fakeBridge =
+                object : NativeEngineBridge {
+                    override fun runNetworkInstance(config: String): Int = -1
+
+                    override fun retainNetworkInstance(instanceNames: Array<String>?): Int = 0
+
+                    override fun collectNetworkInfos(maxLength: Int): String? = null
+
+                    override fun getLastError(): String = "bind failed: address in use"
+                }
+            val engine =
+                EasyTierEngine(
+                    appContext = null,
+                    nativeBridge = fakeBridge,
+                    ioDispatcher = dispatcher,
+                    diagnosticLogStore = store,
+                )
+
+            val network =
+                SavedNetwork(
+                    id = "net-1",
+                    config = NetworkConfig(networkName = "office-mesh", networkSecret = "top-secret"),
+                )
+            val result = engine.start(network, "network_name = \"office-mesh\"")
+            assertTrue(result.isFailure)
+
+            // DiagnosticLogStore receives both INFO start and ERROR failure
+            val logs = store.snapshot()
+            assertEquals(2, logs.size)
+            assertEquals(DiagnosticLogLevel.INFO, logs[0].level)
+            assertEquals("EasyTierEngine", logs[0].tag)
+            assertEquals(DiagnosticLogLevel.ERROR, logs[1].level)
+            assertTrue(logs[1].message.contains("bind failed"))
+
+            engine.shutdown()
         }
-        val engine = EasyTierEngine(
-            appContext = null,
-            nativeBridge = fakeBridge,
-            ioDispatcher = dispatcher,
-            diagnosticLogStore = store,
-        )
-
-        val network = SavedNetwork(
-            id = "net-1",
-            config = NetworkConfig(networkName = "office-mesh", networkSecret = "top-secret"),
-        )
-        val result = engine.start(network, "network_name = \"office-mesh\"")
-        assertTrue(result.isFailure)
-
-        // DiagnosticLogStore receives both INFO start and ERROR failure
-        val logs = store.snapshot()
-        assertEquals(2, logs.size)
-        assertEquals(DiagnosticLogLevel.INFO, logs[0].level)
-        assertEquals("EasyTierEngine", logs[0].tag)
-        assertEquals(DiagnosticLogLevel.ERROR, logs[1].level)
-        assertTrue(logs[1].message.contains("bind failed"))
-
-        engine.shutdown()
-    }
 }

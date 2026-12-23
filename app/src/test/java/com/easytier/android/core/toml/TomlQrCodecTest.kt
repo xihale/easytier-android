@@ -17,18 +17,18 @@ import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 
 class TomlQrCodecTest {
-
     @Test
     fun plainTomlRoundTripsWithoutInstanceId() {
-        val original = NetworkConfig(
-            instanceId = "11111111-2222-3333-4444-555555555555",
-            networkName = "office-mesh",
-            networkSecret = "s3cr3t-pass",
-            hostname = "pixel-9",
-            networkingMethod = NetworkingMethod.PublicServer,
-            publicServerUrl = "tcp://public.easytier.cn:11010",
-            dhcp = true,
-        )
+        val original =
+            NetworkConfig(
+                instanceId = "11111111-2222-3333-4444-555555555555",
+                networkName = "office-mesh",
+                networkSecret = "s3cr3t-pass",
+                hostname = "pixel-9",
+                networkingMethod = NetworkingMethod.PublicServer,
+                publicServerUrl = "tcp://public.easytier.cn:11010",
+                dhcp = true,
+            )
         val exportedToml = TomlGenerator.generate(original, includeInstanceId = false).trimEnd()
         assertFalse(exportedToml.contains("instance_id"))
 
@@ -51,14 +51,15 @@ class TomlQrCodecTest {
     @Test
     fun largeTomlUsesCompressedFormatAndRoundTrips() {
         val manyPeers = (1..45).map { idx -> "tcp://node-$idx.mesh.example.internal:${11010 + idx}" }
-        val original = NetworkConfig(
-            instanceId = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
-            networkName = "large-campus-mesh",
-            networkSecret = "campus-secret-key",
-            networkingMethod = NetworkingMethod.Manual,
-            peerUrls = manyPeers,
-            proxyCidrs = (1..20).map { "10.100.$it.0/24" },
-        )
+        val original =
+            NetworkConfig(
+                instanceId = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+                networkName = "large-campus-mesh",
+                networkSecret = "campus-secret-key",
+                networkingMethod = NetworkingMethod.Manual,
+                peerUrls = manyPeers,
+                proxyCidrs = (1..20).map { "10.100.$it.0/24" },
+            )
         val exportedToml = TomlGenerator.generate(original, includeInstanceId = false).trimEnd()
         assertTrue(
             "Expected exported TOML to exceed PLAIN_QR_MAX_BYTES (${TomlQrCodec.PLAIN_QR_MAX_BYTES}), was ${exportedToml.toByteArray().size}",
@@ -84,14 +85,16 @@ class TomlQrCodecTest {
 
     @Test
     fun zxingMatrixRoundTripsPlainAndCompressedPayloads() {
-        val plainToml = TomlGenerator.generate(
-            NetworkConfig(
-                networkName = "中文网络-qr",
-                networkSecret = "pass-123",
-                networkingMethod = NetworkingMethod.Standalone,
-            ),
-            includeInstanceId = false,
-        ).trimEnd()
+        val plainToml =
+            TomlGenerator
+                .generate(
+                    NetworkConfig(
+                        networkName = "中文网络-qr",
+                        networkSecret = "pass-123",
+                        networkingMethod = NetworkingMethod.Standalone,
+                    ),
+                    includeInstanceId = false,
+                ).trimEnd()
         val plainEncoded = TomlQrCodec.encode(plainToml) as TomlQrCodec.EncodeResult.Success
         assertFalse(plainEncoded.compressed)
 
@@ -99,14 +102,16 @@ class TomlQrCodecTest {
         assertEquals(plainEncoded.payload, scannedPlain)
         assertEquals(plainToml, TomlQrCodec.decode(scannedPlain!!).getOrThrow())
 
-        val largeToml = TomlGenerator.generate(
-            NetworkConfig(
-                networkName = "compressed-qr-net",
-                networkingMethod = NetworkingMethod.Manual,
-                peerUrls = (1..45).map { "tcp://peer-$it.example.org:11010" },
-            ),
-            includeInstanceId = false,
-        ).trimEnd()
+        val largeToml =
+            TomlGenerator
+                .generate(
+                    NetworkConfig(
+                        networkName = "compressed-qr-net",
+                        networkingMethod = NetworkingMethod.Manual,
+                        peerUrls = (1..45).map { "tcp://peer-$it.example.org:11010" },
+                    ),
+                    includeInstanceId = false,
+                ).trimEnd()
         val compressedEncoded = TomlQrCodec.encode(largeToml) as TomlQrCodec.EncodeResult.Success
         assertTrue(compressedEncoded.compressed)
 
@@ -120,9 +125,10 @@ class TomlQrCodecTest {
         // 4 KB random ASCII text cannot compress below MAX_QR_PAYLOAD_BYTES
         val rng = Random(42)
         val alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
-        val randomBody = buildString(4096) {
-            repeat(4096) { append(alphabet[rng.nextInt(alphabet.length)]) }
-        }
+        val randomBody =
+            buildString(4096) {
+                repeat(4096) { append(alphabet[rng.nextInt(alphabet.length)]) }
+            }
         val result = TomlQrCodec.encode(randomBody)
         assertTrue("Expected TooLarge, got $result", result is TomlQrCodec.EncodeResult.TooLarge)
     }
@@ -169,9 +175,10 @@ class TomlQrCodecTest {
         assertTrue(badBase64.exceptionOrNull() is TomlQrCodec.InvalidPayloadException)
 
         // Valid Base64 but corrupt gzip bytes
-        val corruptGzip = TomlQrCodec.decode(
-            TomlQrCodec.COMPRESSED_PREFIX + Base64.encode("not-a-gzip-stream".toByteArray()),
-        )
+        val corruptGzip =
+            TomlQrCodec.decode(
+                TomlQrCodec.COMPRESSED_PREFIX + Base64.encode("not-a-gzip-stream".toByteArray()),
+            )
         assertTrue(corruptGzip.isFailure)
         assertTrue(corruptGzip.exceptionOrNull() is TomlQrCodec.InvalidPayloadException)
 

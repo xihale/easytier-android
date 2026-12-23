@@ -12,45 +12,48 @@ import org.junit.Test
  * [ConfigValidator] 纯 JVM 单元测试（无 Android 依赖）。
  */
 class ConfigValidatorTest {
-
     @Test
     fun `default valid config produces no errors`() {
-        val errors = ConfigValidator.validate(
-            NetworkConfig(
-                networkName = "office",
-                publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
-            ),
-        )
+        val errors =
+            ConfigValidator.validate(
+                NetworkConfig(
+                    networkName = "office",
+                    publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+                ),
+            )
         assertTrue("Expected no errors, got $errors", errors.isEmpty())
     }
 
     @Test
     fun `public server mode rejects blank and invalid publicServerUrl`() {
-        val blankErr = ConfigValidator.validate(
-            NetworkConfig(
-                networkName = "office",
-                networkingMethod = NetworkingMethod.PublicServer,
-                publicServerUrl = "   ",
-            ),
-        )
+        val blankErr =
+            ConfigValidator.validate(
+                NetworkConfig(
+                    networkName = "office",
+                    networkingMethod = NetworkingMethod.PublicServer,
+                    publicServerUrl = "   ",
+                ),
+            )
         assertEquals(ValidationError.EmptyPublicServerUrl, blankErr[ConfigValidator.PUBLIC_SERVER_URL])
 
-        val invalidErr = ConfigValidator.validate(
-            NetworkConfig(
-                networkName = "office",
-                networkingMethod = NetworkingMethod.PublicServer,
-                publicServerUrl = "not-a-uri",
-            ),
-        )
+        val invalidErr =
+            ConfigValidator.validate(
+                NetworkConfig(
+                    networkName = "office",
+                    networkingMethod = NetworkingMethod.PublicServer,
+                    publicServerUrl = "not-a-uri",
+                ),
+            )
         assertEquals(ValidationError.InvalidPublicServerUrl, invalidErr[ConfigValidator.PUBLIC_SERVER_URL])
 
-        val standaloneOk = ConfigValidator.validate(
-            NetworkConfig(
-                networkName = "office",
-                networkingMethod = NetworkingMethod.Standalone,
-                publicServerUrl = null,
-            ),
-        )
+        val standaloneOk =
+            ConfigValidator.validate(
+                NetworkConfig(
+                    networkName = "office",
+                    networkingMethod = NetworkingMethod.Standalone,
+                    publicServerUrl = null,
+                ),
+            )
         assertTrue(standaloneOk.isEmpty())
     }
 
@@ -59,88 +62,97 @@ class ConfigValidatorTest {
         val blankErrors = ConfigValidator.validate(NetworkConfig(networkName = "   "))
         assertEquals(ValidationError.EmptyNetworkName, blankErrors[ConfigValidator.NETWORK_NAME])
 
-        val dupErrors = ConfigValidator.validate(
-            config = NetworkConfig(networkName = " office "),
-            existingNetworkNames = setOf("office", "home"),
-        )
+        val dupErrors =
+            ConfigValidator.validate(
+                config = NetworkConfig(networkName = " office "),
+                existingNetworkNames = setOf("office", "home"),
+            )
         assertEquals(ValidationError.DuplicateNetworkName("office"), dupErrors[ConfigValidator.NETWORK_NAME])
     }
 
     @Test
     fun `static virtualIpv4 requires valid IPv4 and prefix length when dhcp is false`() {
-        val blankIp = ConfigValidator.validate(
-            NetworkConfig(networkName = "net", dhcp = false, virtualIpv4 = "  ", networkLength = 24),
-        )
+        val blankIp =
+            ConfigValidator.validate(
+                NetworkConfig(networkName = "net", dhcp = false, virtualIpv4 = "  ", networkLength = 24),
+            )
         assertEquals(ValidationError.EmptyVirtualIpv4, blankIp[ConfigValidator.VIRTUAL_IPV4])
 
-        val badIp = ConfigValidator.validate(
-            NetworkConfig(networkName = "net", dhcp = false, virtualIpv4 = "10.126.999.1", networkLength = 24),
-        )
+        val badIp =
+            ConfigValidator.validate(
+                NetworkConfig(networkName = "net", dhcp = false, virtualIpv4 = "10.126.999.1", networkLength = 24),
+            )
         assertEquals(ValidationError.InvalidIpv4, badIp[ConfigValidator.VIRTUAL_IPV4])
 
-        val badPrefix = ConfigValidator.validate(
-            NetworkConfig(networkName = "net", dhcp = false, virtualIpv4 = "10.126.126.1", networkLength = 33),
-        )
+        val badPrefix =
+            ConfigValidator.validate(
+                NetworkConfig(networkName = "net", dhcp = false, virtualIpv4 = "10.126.126.1", networkLength = 33),
+            )
         assertEquals(
             ValidationError.NumberOutOfRange(0L, 32L),
             badPrefix[ConfigValidator.NETWORK_LENGTH],
         )
 
-        val validStatic = ConfigValidator.validate(
-            NetworkConfig(
-                networkName = "net",
-                publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
-                dhcp = false,
-                virtualIpv4 = "10.126.126.1",
-                networkLength = 24,
-            ),
-        )
+        val validStatic =
+            ConfigValidator.validate(
+                NetworkConfig(
+                    networkName = "net",
+                    publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+                    dhcp = false,
+                    virtualIpv4 = "10.126.126.1",
+                    networkLength = 24,
+                ),
+            )
         assertTrue(validStatic.isEmpty())
 
         // dhcp == true ignores blank/invalid virtualIpv4
-        val dhcpOn = ConfigValidator.validate(
-            NetworkConfig(
-                networkName = "net",
-                publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
-                dhcp = true,
-                virtualIpv4 = "not-an-ip",
-                networkLength = 99,
-            ),
-        )
+        val dhcpOn =
+            ConfigValidator.validate(
+                NetworkConfig(
+                    networkName = "net",
+                    publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+                    dhcp = true,
+                    virtualIpv4 = "not-an-ip",
+                    networkLength = 99,
+                ),
+            )
         assertTrue(dhcpOn.isEmpty())
     }
 
     @Test
     fun `optional numeric fields allow null and validate ranges when set`() {
         assertTrue(
-            ConfigValidator.validate(
-                NetworkConfig(
-                    networkName = "n",
-                    publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
-                    mtu = null,
-                    instanceRecvBpsLimit = null,
-                ),
-            ).isEmpty(),
+            ConfigValidator
+                .validate(
+                    NetworkConfig(
+                        networkName = "n",
+                        publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+                        mtu = null,
+                        instanceRecvBpsLimit = null,
+                    ),
+                ).isEmpty(),
         )
         assertTrue(
-            ConfigValidator.validate(
-                NetworkConfig(
-                    networkName = "n",
-                    publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
-                    mtu = 400,
-                    instanceRecvBpsLimit = 0L,
-                ),
-            ).isEmpty(),
+            ConfigValidator
+                .validate(
+                    NetworkConfig(
+                        networkName = "n",
+                        publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+                        mtu = 400,
+                        instanceRecvBpsLimit = 0L,
+                    ),
+                ).isEmpty(),
         )
         assertTrue(
-            ConfigValidator.validate(
-                NetworkConfig(
-                    networkName = "n",
-                    publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
-                    mtu = 1380,
-                    instanceRecvBpsLimit = 100_000_000L,
-                ),
-            ).isEmpty(),
+            ConfigValidator
+                .validate(
+                    NetworkConfig(
+                        networkName = "n",
+                        publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+                        mtu = 1380,
+                        instanceRecvBpsLimit = 100_000_000L,
+                    ),
+                ).isEmpty(),
         )
 
         val lowMtu = ConfigValidator.validate(NetworkConfig(networkName = "n", mtu = 399))
@@ -155,97 +167,106 @@ class ConfigValidatorTest {
 
     @Test
     fun `port forward entries validate bindIp dstIp and 1 to 65535 ports`() {
-        val defaultEntryErrors = ConfigValidator.validate(
-            NetworkConfig(
-                networkName = "n",
-                portForwards = listOf(PortForwardEntry()),
-            ),
-        )
+        val defaultEntryErrors =
+            ConfigValidator.validate(
+                NetworkConfig(
+                    networkName = "n",
+                    portForwards = listOf(PortForwardEntry()),
+                ),
+            )
         assertFalse(ConfigValidator.pfBindIp(0) in defaultEntryErrors)
         assertEquals(ValidationError.InvalidPort, defaultEntryErrors[ConfigValidator.pfBindPort(0)])
         assertEquals(ValidationError.EmptyDstIp, defaultEntryErrors[ConfigValidator.pfDstIp(0)])
         assertEquals(ValidationError.InvalidPort, defaultEntryErrors[ConfigValidator.pfDstPort(0)])
 
-        val invalidEntries = ConfigValidator.validate(
-            NetworkConfig(
-                networkName = "n",
-                portForwards = listOf(
-                    PortForwardEntry(bindIp = "", bindPort = 65536, dstIp = "bad-ip", dstPort = -5),
+        val invalidEntries =
+            ConfigValidator.validate(
+                NetworkConfig(
+                    networkName = "n",
+                    portForwards =
+                        listOf(
+                            PortForwardEntry(bindIp = "", bindPort = 65536, dstIp = "bad-ip", dstPort = -5),
+                        ),
                 ),
-            ),
-        )
+            )
         assertEquals(ValidationError.EmptyBindIp, invalidEntries[ConfigValidator.pfBindIp(0)])
         assertEquals(ValidationError.InvalidPort, invalidEntries[ConfigValidator.pfBindPort(0)])
         assertEquals(ValidationError.InvalidDstIp, invalidEntries[ConfigValidator.pfDstIp(0)])
         assertEquals(ValidationError.InvalidPort, invalidEntries[ConfigValidator.pfDstPort(0)])
 
-        val validEntries = ConfigValidator.validate(
-            NetworkConfig(
-                networkName = "n",
-                publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
-                portForwards = listOf(
-                    PortForwardEntry(bindIp = "0.0.0.0", bindPort = 8080, dstIp = "10.126.126.2", dstPort = 80),
-                    PortForwardEntry(bindIp = "[::]", bindPort = 443, dstIp = "[fd00::1]", dstPort = 8443, proto = "udp"),
+        val validEntries =
+            ConfigValidator.validate(
+                NetworkConfig(
+                    networkName = "n",
+                    publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+                    portForwards =
+                        listOf(
+                            PortForwardEntry(bindIp = "0.0.0.0", bindPort = 8080, dstIp = "10.126.126.2", dstPort = 80),
+                            PortForwardEntry(bindIp = "[::]", bindPort = 443, dstIp = "[fd00::1]", dstPort = 8443, proto = "udp"),
+                        ),
                 ),
-            ),
-        )
+            )
         assertTrue(validEntries.isEmpty())
     }
 
     @Test
     fun `peer and listener URI validator checks scheme host and port`() {
-        val validUris = listOf(
-            "tcp://public.easytier.cn:11010",
-            "udp://0.0.0.0:11010",
-            "wg://0.0.0.0:11011",
-            "ws://relay.example.com:11011/ws",
-            "wss://relay.example.com/easytier",
-            "tcp://[::]:11010",
-            "tcp://[2001:db8::1]:11010",
-            "ring://local-node",
-        )
+        val validUris =
+            listOf(
+                "tcp://public.easytier.cn:11010",
+                "udp://0.0.0.0:11010",
+                "wg://0.0.0.0:11011",
+                "ws://relay.example.com:11011/ws",
+                "wss://relay.example.com/easytier",
+                "tcp://[::]:11010",
+                "tcp://[2001:db8::1]:11010",
+                "ring://local-node",
+            )
         validUris.forEach { assertTrue("Should accept $it", ConfigValidator.isValidUri(it)) }
 
-        val invalidUris = listOf(
-            "",
-            "   ",
-            "1.2.3.4:11010",
-            "://1.2.3.4:11010",
-            "tcp://",
-            "tcp://:11010",
-            "tcp://host:0",
-            "tcp://host:65536",
-            "tcp://host:abc",
-            "tcp://bad host:11010",
-            "123://host:11010",
-            "tcp://999.999.1.1:11010",
-            "tcp://[::1",
-            "tcp://[not-ipv6]:11010",
-        )
+        val invalidUris =
+            listOf(
+                "",
+                "   ",
+                "1.2.3.4:11010",
+                "://1.2.3.4:11010",
+                "tcp://",
+                "tcp://:11010",
+                "tcp://host:0",
+                "tcp://host:65536",
+                "tcp://host:abc",
+                "tcp://bad host:11010",
+                "123://host:11010",
+                "tcp://999.999.1.1:11010",
+                "tcp://[::1",
+                "tcp://[not-ipv6]:11010",
+            )
         invalidUris.forEach { assertFalse("Should reject $it", ConfigValidator.isValidUri(it)) }
     }
 
     @Test
     fun `proxy CIDR validator accepts single CIDR and mapped CIDR`() {
-        val valid = listOf(
-            "10.0.0.0/24",
-            "192.168.1.0/24->10.10.1.0/24",
-            "172.16.1.0/24 -> 10.0.0.0/24",
-            "fd00::/64",
-            "fd00::/64->fd01::/64",
-        )
+        val valid =
+            listOf(
+                "10.0.0.0/24",
+                "192.168.1.0/24->10.10.1.0/24",
+                "172.16.1.0/24 -> 10.0.0.0/24",
+                "fd00::/64",
+                "fd00::/64->fd01::/64",
+            )
         valid.forEach { assertTrue("Should accept $it", ConfigValidator.isValidProxyCidr(it)) }
 
-        val invalid = listOf(
-            "",
-            "10.0.0.1",
-            "10.0.0.0/33",
-            "10.0.0.0/24->",
-            "->10.0.0.0/24",
-            "10.0.0.0/24->fd00::/64",
-            "10.0.0.0/24->10.0.1.0/24->10.0.2.0/24",
-            "not-a-cidr",
-        )
+        val invalid =
+            listOf(
+                "",
+                "10.0.0.1",
+                "10.0.0.0/33",
+                "10.0.0.0/24->",
+                "->10.0.0.0/24",
+                "10.0.0.0/24->fd00::/64",
+                "10.0.0.0/24->10.0.1.0/24->10.0.2.0/24",
+                "not-a-cidr",
+            )
         invalid.forEach { assertFalse("Should reject $it", ConfigValidator.isValidProxyCidr(it)) }
     }
 
@@ -278,18 +299,19 @@ class ConfigValidatorTest {
 
     @Test
     fun `validate checks all list fields in NetworkConfig and maps tabs accurately`() {
-        val broken = NetworkConfig(
-            networkName = "mesh",
-            networkingMethod = NetworkingMethod.Manual,
-            peerUrls = listOf("not-a-uri"),
-            listenerUrls = listOf("bad-listener"),
-            proxyCidrs = listOf("bad-proxy"),
-            enableManualRoutes = true,
-            routes = listOf("bad-route"),
-            enableRelayNetworkWhitelist = true,
-            relayNetworkWhitelist = listOf("bad-entry"),
-            exitNodes = listOf("not-an-ip"),
-        )
+        val broken =
+            NetworkConfig(
+                networkName = "mesh",
+                networkingMethod = NetworkingMethod.Manual,
+                peerUrls = listOf("not-a-uri"),
+                listenerUrls = listOf("bad-listener"),
+                proxyCidrs = listOf("bad-proxy"),
+                enableManualRoutes = true,
+                routes = listOf("bad-route"),
+                enableRelayNetworkWhitelist = true,
+                relayNetworkWhitelist = listOf("bad-entry"),
+                exitNodes = listOf("not-an-ip"),
+            )
         val errors = ConfigValidator.validate(broken)
         assertEquals(ValidationError.InvalidPeerUrl, errors[ConfigValidator.PEER_URLS])
         assertEquals(ValidationError.InvalidListenerUrl, errors[ConfigValidator.LISTENER_URLS])

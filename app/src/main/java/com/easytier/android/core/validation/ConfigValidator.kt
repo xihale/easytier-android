@@ -12,7 +12,6 @@ import com.easytier.android.data.model.NetworkingMethod
  * - 字段 key 与所属 Tab 索引的统一映射
  */
 object ConfigValidator {
-
     const val NETWORK_NAME = "network_name"
     const val VIRTUAL_IPV4 = "virtual_ipv4"
     const val NETWORK_LENGTH = "network_length"
@@ -40,8 +39,11 @@ object ConfigValidator {
     private val WILDCARD_ENTRY_REGEX = Regex("^[A-Za-z0-9._*?:-]+$")
 
     fun pfBindIp(index: Int): String = "pf.$index.bind_ip"
+
     fun pfBindPort(index: Int): String = "pf.$index.bind_port"
+
     fun pfDstIp(index: Int): String = "pf.$index.dst_ip"
+
     fun pfDstPort(index: Int): String = "pf.$index.dst_port"
 
     /** 解析端口转发字段 key，返回 `(行下标, 子字段名)`；非端口转发 key 返回 null。 */
@@ -52,55 +54,97 @@ object ConfigValidator {
     }
 
     /** 根据字段 key 返回所属编辑页 Tab 索引：0=Basic，1=Advanced，2=PortForward。 */
-    fun tabIndexForField(fieldKey: String): Int = when {
-        fieldKey == NETWORK_NAME ||
-            fieldKey == VIRTUAL_IPV4 ||
-            fieldKey == NETWORK_LENGTH ||
-            fieldKey == PUBLIC_SERVER_URL ||
-            fieldKey == PEER_URLS -> 0
-        fieldKey == MTU ||
-            fieldKey == LISTENER_URLS ||
-            fieldKey == PROXY_CIDRS ||
-            fieldKey == ROUTES ||
-            fieldKey == RELAY_WHITELIST ||
-            fieldKey == EXIT_NODES ||
-            fieldKey == RECV_BPS_LIMIT -> 1
-        fieldKey.startsWith("pf.") -> 2
-        else -> 0
-    }
+    fun tabIndexForField(fieldKey: String): Int =
+        when {
+            fieldKey == NETWORK_NAME ||
+                fieldKey == VIRTUAL_IPV4 ||
+                fieldKey == NETWORK_LENGTH ||
+                fieldKey == PUBLIC_SERVER_URL ||
+                fieldKey == PEER_URLS -> 0
+
+            fieldKey == MTU ||
+                fieldKey == LISTENER_URLS ||
+                fieldKey == PROXY_CIDRS ||
+                fieldKey == ROUTES ||
+                fieldKey == RELAY_WHITELIST ||
+                fieldKey == EXIT_NODES ||
+                fieldKey == RECV_BPS_LIMIT -> 1
+
+            fieldKey.startsWith("pf.") -> 2
+
+            else -> 0
+        }
 
     /** 字段在 UI 中的稳定排序键，确保多错误时优先定位最靠前的 Tab 和字段。 */
     fun fieldSortOrder(fieldKey: String): Pair<Int, Int> {
         val tab = tabIndexForField(fieldKey)
-        val withinTab = when (fieldKey) {
-            NETWORK_NAME -> 0
-            VIRTUAL_IPV4 -> 1
-            NETWORK_LENGTH -> 2
-            PUBLIC_SERVER_URL -> 3
-            PEER_URLS -> 4
-            MTU -> 0
-            LISTENER_URLS -> 1
-            ROUTES -> 2
-            RELAY_WHITELIST -> 3
-            PROXY_CIDRS -> 4
-            EXIT_NODES -> 5
-            RECV_BPS_LIMIT -> 6
-            else -> {
-                val pf = parsePortForwardKey(fieldKey)
-                if (pf != null) {
-                    val subOrder = when (pf.second) {
-                        "bind_ip" -> 0
-                        "bind_port" -> 1
-                        "dst_ip" -> 2
-                        "dst_port" -> 3
-                        else -> 4
+        val withinTab =
+            when (fieldKey) {
+                NETWORK_NAME -> {
+                    0
+                }
+
+                VIRTUAL_IPV4 -> {
+                    1
+                }
+
+                NETWORK_LENGTH -> {
+                    2
+                }
+
+                PUBLIC_SERVER_URL -> {
+                    3
+                }
+
+                PEER_URLS -> {
+                    4
+                }
+
+                MTU -> {
+                    0
+                }
+
+                LISTENER_URLS -> {
+                    1
+                }
+
+                ROUTES -> {
+                    2
+                }
+
+                RELAY_WHITELIST -> {
+                    3
+                }
+
+                PROXY_CIDRS -> {
+                    4
+                }
+
+                EXIT_NODES -> {
+                    5
+                }
+
+                RECV_BPS_LIMIT -> {
+                    6
+                }
+
+                else -> {
+                    val pf = parsePortForwardKey(fieldKey)
+                    if (pf != null) {
+                        val subOrder =
+                            when (pf.second) {
+                                "bind_ip" -> 0
+                                "bind_port" -> 1
+                                "dst_ip" -> 2
+                                "dst_port" -> 3
+                                else -> 4
+                            }
+                        pf.first * 10 + subOrder
+                    } else {
+                        Int.MAX_VALUE
                     }
-                    pf.first * 10 + subOrder
-                } else {
-                    Int.MAX_VALUE
                 }
             }
-        }
         return tab to withinTab
     }
 
@@ -118,9 +162,13 @@ object ConfigValidator {
         // --- Tab 0: Basic ---
         val trimmedName = config.networkName.trim()
         when {
-            trimmedName.isBlank() -> errors[NETWORK_NAME] = ValidationError.EmptyNetworkName
-            trimmedName in existingNetworkNames ->
+            trimmedName.isBlank() -> {
+                errors[NETWORK_NAME] = ValidationError.EmptyNetworkName
+            }
+
+            trimmedName in existingNetworkNames -> {
                 errors[NETWORK_NAME] = ValidationError.DuplicateNetworkName(trimmedName)
+            }
         }
 
         if (!config.dhcp) {
@@ -130,10 +178,11 @@ object ConfigValidator {
                 !isValidIpv4(ip) -> errors[VIRTUAL_IPV4] = ValidationError.InvalidIpv4
             }
             if (config.networkLength !in PREFIX_LEN_MIN..PREFIX_LEN_MAX) {
-                errors[NETWORK_LENGTH] = ValidationError.NumberOutOfRange(
-                    PREFIX_LEN_MIN.toLong(),
-                    PREFIX_LEN_MAX.toLong(),
-                )
+                errors[NETWORK_LENGTH] =
+                    ValidationError.NumberOutOfRange(
+                        PREFIX_LEN_MIN.toLong(),
+                        PREFIX_LEN_MAX.toLong(),
+                    )
             }
         }
 
@@ -145,12 +194,16 @@ object ConfigValidator {
                     !isValidUri(url) -> errors[PUBLIC_SERVER_URL] = ValidationError.InvalidPublicServerUrl
                 }
             }
+
             NetworkingMethod.Manual -> {
                 if (config.peerUrls.any { !isValidUri(it) }) {
                     errors[PEER_URLS] = ValidationError.InvalidPeerUrl
                 }
             }
-            NetworkingMethod.Standalone -> Unit
+
+            NetworkingMethod.Standalone -> {
+                Unit
+            }
         }
 
         // --- Tab 1: Advanced ---
@@ -239,7 +292,10 @@ object ConfigValidator {
         if (doubleColonParts.size > 2) return false
         val hasCompression = doubleColonParts.size == 2
 
-        fun parseGroups(segment: String, allowIpv4Tail: Boolean): Int? {
+        fun parseGroups(
+            segment: String,
+            allowIpv4Tail: Boolean,
+        ): Int? {
             if (segment.isEmpty()) return 0
             val tokens = segment.split(':')
             var count = 0
@@ -259,11 +315,12 @@ object ConfigValidator {
         }
 
         val leftCount = parseGroups(doubleColonParts[0], allowIpv4Tail = !hasCompression) ?: return false
-        val rightCount = if (hasCompression) {
-            parseGroups(doubleColonParts[1], allowIpv4Tail = true) ?: return false
-        } else {
-            0
-        }
+        val rightCount =
+            if (hasCompression) {
+                parseGroups(doubleColonParts[1], allowIpv4Tail = true) ?: return false
+            } else {
+                0
+            }
         val totalGroups = leftCount + rightCount
         return if (hasCompression) totalGroups < 8 else totalGroups == 8
     }
@@ -342,11 +399,12 @@ object ConfigValidator {
             host = authority.substring(1, closeIdx)
             if (!isValidIpv6(host)) return false
             val remainder = authority.substring(closeIdx + 1)
-            portStr = when {
-                remainder.isEmpty() -> null
-                remainder.startsWith(":") -> remainder.substring(1)
-                else -> return false
-            }
+            portStr =
+                when {
+                    remainder.isEmpty() -> null
+                    remainder.startsWith(":") -> remainder.substring(1)
+                    else -> return false
+                }
         } else {
             val colonIdx = authority.lastIndexOf(':')
             if (colonIdx >= 0) {
@@ -391,28 +449,49 @@ object ConfigValidator {
         return labels.all { label -> DOMAIN_LABEL_REGEX.matches(label) }
     }
 
-    private fun Char.isHexDigit(): Boolean =
-        this in '0'..'9' || this in 'a'..'f' || this in 'A'..'F'
+    private fun Char.isHexDigit(): Boolean = this in '0'..'9' || this in 'a'..'f' || this in 'A'..'F'
 }
 
 /** 领域校验错误码（纯 Kotlin，UI / ViewModel 层负责映射为本地化文案）。 */
 sealed class ValidationError {
     data object EmptyNetworkName : ValidationError()
-    data class DuplicateNetworkName(val name: String) : ValidationError()
+
+    data class DuplicateNetworkName(
+        val name: String,
+    ) : ValidationError()
+
     data object EmptyVirtualIpv4 : ValidationError()
+
     data object InvalidIpv4 : ValidationError()
-    data class NumberOutOfRange(val min: Long, val max: Long) : ValidationError()
+
+    data class NumberOutOfRange(
+        val min: Long,
+        val max: Long,
+    ) : ValidationError()
+
     data object EmptyPublicServerUrl : ValidationError()
+
     data object InvalidPublicServerUrl : ValidationError()
+
     data object InvalidPeerUrl : ValidationError()
+
     data object InvalidListenerUrl : ValidationError()
+
     data object InvalidProxyCidr : ValidationError()
+
     data object InvalidCidr : ValidationError()
+
     data object InvalidWhitelistEntry : ValidationError()
+
     data object InvalidIpAddress : ValidationError()
+
     data object EmptyBindIp : ValidationError()
+
     data object InvalidBindIp : ValidationError()
+
     data object EmptyDstIp : ValidationError()
+
     data object InvalidDstIp : ValidationError()
+
     data object InvalidPort : ValidationError()
 }

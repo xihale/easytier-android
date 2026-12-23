@@ -5,9 +5,15 @@
 - Follow Conventional Commits: `<type>(<scope>): <subject>` (e.g. `feat(ui): ...`, `fix(vpn): ...`, `ci(release): ...`, `refactor(core): ...`, `docs: ...`).
 - Keep the subject imperative, lowercase, without a trailing period, and under 70 characters; keep body lines under 100 characters.
 
+## Code Style & Local Setup
+
+- Enable the repository Git hooks once per clone: `git config core.hooksPath .githooks` (activates `.githooks/pre-commit` for Spotless checks and `.githooks/commit-msg` for Conventional Commits validation).
+- Format Kotlin and Gradle Kotlin DSL files: `./gradlew spotlessApply`
+
 ## CI Verification
 
 - Run the same Gradle checks executed by `.github/workflows/ci.yml` locally before opening or updating a pull request:
+  - Kotlin formatting: `./gradlew spotlessCheck`
   - Unit tests: `./gradlew :app:testDebugUnitTest`
   - Debug APK build: `./gradlew :app:assembleDebug`
 - Note: `.github/workflows/ci.yml` runs these commands automatically on `pull_request` and `push` events targeting `main` (after fetching the pinned prebuilt JNI libraries via `.github/actions/fetch-jni`).

@@ -32,7 +32,6 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "en-w411dp-h891dp-xhdpi")
 class VpnModeTransitionTest {
-
     @get:Rule
     val composeRule = createComposeRule()
 
@@ -139,7 +138,8 @@ class VpnModeTransitionTest {
         composeRule.runOnIdle { triggerReturn() }
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithText("Battery optimization not exempted; VPN mode stays on")
+        composeRule
+            .onNodeWithText("Battery optimization not exempted; VPN mode stays on")
             .assertIsDisplayed()
         assertEquals(0, disabledWithSocks5)
 
@@ -216,34 +216,37 @@ class VpnModeTransitionTest {
         var denied = 0
 
         // Denied consent does not enable VPN and triggers denied callback
-        val pendingAfterDeny = handleVpnPermissionResult(
-            pendingVpnEnable = true,
-            resultCode = Activity.RESULT_CANCELED,
-            onEnableVpn = { enabled++ },
-            onPermissionDenied = { denied++ },
-        )
+        val pendingAfterDeny =
+            handleVpnPermissionResult(
+                pendingVpnEnable = true,
+                resultCode = Activity.RESULT_CANCELED,
+                onEnableVpn = { enabled++ },
+                onPermissionDenied = { denied++ },
+            )
         assertFalse(pendingAfterDeny)
         assertEquals(0, enabled)
         assertEquals(1, denied)
 
         // Approved consent enables VPN
-        val pendingAfterApprove = handleVpnPermissionResult(
-            pendingVpnEnable = true,
-            resultCode = Activity.RESULT_OK,
-            onEnableVpn = { enabled++ },
-            onPermissionDenied = { denied++ },
-        )
+        val pendingAfterApprove =
+            handleVpnPermissionResult(
+                pendingVpnEnable = true,
+                resultCode = Activity.RESULT_OK,
+                onEnableVpn = { enabled++ },
+                onPermissionDenied = { denied++ },
+            )
         assertFalse(pendingAfterApprove)
         assertEquals(1, enabled)
         assertEquals(1, denied)
 
         // Stale callback when not pending is ignored
-        val pendingWhenIdle = handleVpnPermissionResult(
-            pendingVpnEnable = false,
-            resultCode = Activity.RESULT_OK,
-            onEnableVpn = { enabled++ },
-            onPermissionDenied = { denied++ },
-        )
+        val pendingWhenIdle =
+            handleVpnPermissionResult(
+                pendingVpnEnable = false,
+                resultCode = Activity.RESULT_OK,
+                onEnableVpn = { enabled++ },
+                onPermissionDenied = { denied++ },
+            )
         assertFalse(pendingWhenIdle)
         assertEquals(1, enabled)
         assertEquals(1, denied)

@@ -9,7 +9,6 @@ import android.net.NetworkRequest
 import android.net.wifi.WifiManager
 import android.os.PowerManager
 import android.util.Log
-import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -17,6 +16,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 物理底层网络感知与低功耗 Wi-Fi 组播锁调度器。
@@ -33,12 +33,22 @@ import kotlinx.coroutines.launch
 internal interface ConnectivityMonitorPort {
     val hasPhysicalNetwork: StateFlow<Boolean>
     val isMonitoring: Boolean get() = false
+
     fun querySnapshot(): NetworkConnectivityMonitor.ConnectivitySnapshot
+
     fun start()
+
     fun stop()
+
     fun triggerDiscoveryBurst()
+
     fun cancelDiscoveryBurst()
-    fun putActiveNetworkForTest(key: Any, isWifi: Boolean, isValidated: Boolean = true) = Unit
+
+    fun putActiveNetworkForTest(
+        key: Any,
+        isWifi: Boolean,
+        isValidated: Boolean = true,
+    ) = Unit
 }
 
 internal class NetworkConnectivityMonitor internal constructor(
@@ -58,19 +68,27 @@ internal class NetworkConnectivityMonitor internal constructor(
 
     internal interface MulticastLockHandle {
         val isHeld: Boolean
+
         fun acquire()
+
         fun release()
     }
 
     internal interface SystemBridge {
         fun querySystemConnectivity(): ConnectivitySnapshot
+
         fun registerNetworkCallback(callback: ConnectivityManager.NetworkCallback)
+
         fun unregisterNetworkCallback(callback: ConnectivityManager.NetworkCallback)
+
         fun isScreenInteractive(): Boolean
+
         fun createMulticastLock(): MulticastLockHandle?
     }
 
-    private class AndroidSystemBridge(appContext: Context) : SystemBridge {
+    private class AndroidSystemBridge(
+        appContext: Context,
+    ) : SystemBridge {
         private val connectivityManager =
             appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
         private val wifiManager =
@@ -79,22 +97,26 @@ internal class NetworkConnectivityMonitor internal constructor(
             appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
 
         override fun querySystemConnectivity(): ConnectivitySnapshot {
-            val cm = connectivityManager ?: return ConnectivitySnapshot(
-                hasPhysicalNetwork = true,
-                hasValidatedInternet = true,
-            )
+            val cm =
+                connectivityManager ?: return ConnectivitySnapshot(
+                    hasPhysicalNetwork = true,
+                    hasValidatedInternet = true,
+                )
             return runCatching {
-                val active = cm.activeNetwork ?: return ConnectivitySnapshot(
-                    hasPhysicalNetwork = false,
-                    hasValidatedInternet = false,
-                )
-                val caps = cm.getNetworkCapabilities(active) ?: return ConnectivitySnapshot(
-                    hasPhysicalNetwork = false,
-                    hasValidatedInternet = false,
-                )
+                val active =
+                    cm.activeNetwork ?: return ConnectivitySnapshot(
+                        hasPhysicalNetwork = false,
+                        hasValidatedInternet = false,
+                    )
+                val caps =
+                    cm.getNetworkCapabilities(active) ?: return ConnectivitySnapshot(
+                        hasPhysicalNetwork = false,
+                        hasValidatedInternet = false,
+                    )
                 val hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                val hasValidated = hasInternet &&
-                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                val hasValidated =
+                    hasInternet &&
+                        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
                 ConnectivitySnapshot(
                     hasPhysicalNetwork = hasInternet,
                     hasValidatedInternet = hasValidated,
@@ -106,10 +128,12 @@ internal class NetworkConnectivityMonitor internal constructor(
 
         override fun registerNetworkCallback(callback: ConnectivityManager.NetworkCallback) {
             val cm = connectivityManager ?: return
-            val request = NetworkRequest.Builder()
-                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-                .build()
+            val request =
+                NetworkRequest
+                    .Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                    .build()
             runCatching { cm.registerNetworkCallback(request, callback) }
                 .onFailure { Log.w(TAG, "注册物理网络监听失败: ${it.message}") }
         }
@@ -118,18 +142,20 @@ internal class NetworkConnectivityMonitor internal constructor(
             runCatching { connectivityManager?.unregisterNetworkCallback(callback) }
         }
 
-        override fun isScreenInteractive(): Boolean =
-            runCatching { powerManager?.isInteractive ?: true }.getOrDefault(true)
+        override fun isScreenInteractive(): Boolean = runCatching { powerManager?.isInteractive ?: true }.getOrDefault(true)
 
         override fun createMulticastLock(): MulticastLockHandle? {
             val wifi = wifiManager ?: return null
             return runCatching {
-                val lock = wifi.createMulticastLock("easytier_discovery").apply {
-                    setReferenceCounted(false)
-                }
+                val lock =
+                    wifi.createMulticastLock("easytier_discovery").apply {
+                        setReferenceCounted(false)
+                    }
                 object : MulticastLockHandle {
                     override val isHeld: Boolean get() = lock.isHeld
+
                     override fun acquire() = lock.acquire()
+
                     override fun release() = lock.release()
                 }
             }.onFailure { Log.w(TAG, "创建 multicast lock 失败: ${it.message}") }.getOrNull()
@@ -173,71 +199,85 @@ internal class NetworkConnectivityMonitor internal constructor(
         }
     }
 
-    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) {
-            val prev = activeNetworks[network]
-            activeNetworks[network] = PhysicalNetState(
-                isWifi = prev?.isWifi ?: false,
-                isValidated = prev?.isValidated ?: false,
-                linkHash = prev?.linkHash ?: 0,
-            )
-            syncPhysicalNetworkFlag()
-            scheduleNotify(triggerMulticastBurst = prev?.isWifi ?: false)
-        }
-
-        override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-            val isWifi = networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
-            val isValidated = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-            val prev = activeNetworks[network]
-            if (prev == null || prev.isWifi != isWifi || prev.isValidated != isValidated) {
-                activeNetworks[network] = PhysicalNetState(
-                    isWifi = isWifi,
-                    isValidated = isValidated,
-                    linkHash = prev?.linkHash ?: 0,
-                )
+    private val networkCallback =
+        object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                val prev = activeNetworks[network]
+                activeNetworks[network] =
+                    PhysicalNetState(
+                        isWifi = prev?.isWifi ?: false,
+                        isValidated = prev?.isValidated ?: false,
+                        linkHash = prev?.linkHash ?: 0,
+                    )
                 syncPhysicalNetworkFlag()
-                if (prev == null || prev.isWifi != isWifi) {
-                    scheduleNotify(triggerMulticastBurst = isWifi)
+                scheduleNotify(triggerMulticastBurst = prev?.isWifi ?: false)
+            }
+
+            override fun onCapabilitiesChanged(
+                network: Network,
+                networkCapabilities: NetworkCapabilities,
+            ) {
+                val isWifi = networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                val isValidated = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                val prev = activeNetworks[network]
+                if (prev == null || prev.isWifi != isWifi || prev.isValidated != isValidated) {
+                    activeNetworks[network] =
+                        PhysicalNetState(
+                            isWifi = isWifi,
+                            isValidated = isValidated,
+                            linkHash = prev?.linkHash ?: 0,
+                        )
+                    syncPhysicalNetworkFlag()
+                    if (prev == null || prev.isWifi != isWifi) {
+                        scheduleNotify(triggerMulticastBurst = isWifi)
+                    }
                 }
             }
-        }
 
-        override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
-            val addresses = linkProperties.linkAddresses
-            var addrSum = 0
-            var addrXor = 0
-            for (i in 0 until addresses.size) {
-                val h = addresses[i].address.hashCode()
-                addrSum += h
-                addrXor = addrXor xor h
-            }
-            val addrHash = addrSum * 31 + addrXor
-            val prev = activeNetworks[network]
-            if (prev == null || prev.linkHash != addrHash) {
-                val isWifi = prev?.isWifi ?: false
-                val isValidated = prev?.isValidated ?: false
-                activeNetworks[network] = PhysicalNetState(
-                    isWifi = isWifi,
-                    isValidated = isValidated,
-                    linkHash = addrHash,
-                )
-                if (prev != null) {
-                    scheduleNotify(triggerMulticastBurst = isWifi)
+            override fun onLinkPropertiesChanged(
+                network: Network,
+                linkProperties: LinkProperties,
+            ) {
+                val addresses = linkProperties.linkAddresses
+                var addrSum = 0
+                var addrXor = 0
+                for (i in 0 until addresses.size) {
+                    val h = addresses[i].address.hashCode()
+                    addrSum += h
+                    addrXor = addrXor xor h
+                }
+                val addrHash = addrSum * 31 + addrXor
+                val prev = activeNetworks[network]
+                if (prev == null || prev.linkHash != addrHash) {
+                    val isWifi = prev?.isWifi ?: false
+                    val isValidated = prev?.isValidated ?: false
+                    activeNetworks[network] =
+                        PhysicalNetState(
+                            isWifi = isWifi,
+                            isValidated = isValidated,
+                            linkHash = addrHash,
+                        )
+                    if (prev != null) {
+                        scheduleNotify(triggerMulticastBurst = isWifi)
+                    }
                 }
             }
-        }
 
-        override fun onLost(network: Network) {
-            activeNetworks.remove(network)
-            syncPhysicalNetworkFlag()
-            if (!hasActiveWifi()) {
-                releaseMulticastLock()
+            override fun onLost(network: Network) {
+                activeNetworks.remove(network)
+                syncPhysicalNetworkFlag()
+                if (!hasActiveWifi()) {
+                    releaseMulticastLock()
+                }
+                scheduleNotify(triggerMulticastBurst = false)
             }
-            scheduleNotify(triggerMulticastBurst = false)
         }
-    }
 
-    override fun putActiveNetworkForTest(key: Any, isWifi: Boolean, isValidated: Boolean) {
+    override fun putActiveNetworkForTest(
+        key: Any,
+        isWifi: Boolean,
+        isValidated: Boolean,
+    ) {
         activeNetworks[key] = PhysicalNetState(isWifi = isWifi, isValidated = isValidated)
         syncPhysicalNetworkFlag()
     }
@@ -256,15 +296,16 @@ internal class NetworkConnectivityMonitor internal constructor(
 
     /** 开启物理网络监听并触发首轮局域网发现窗口（幂等）。 */
     override fun start() {
-        val shouldRegister = synchronized(lockGuard) {
-            if (monitoring) {
-                false
-            } else {
-                monitoring = true
-                activeNetworks.clear()
-                true
+        val shouldRegister =
+            synchronized(lockGuard) {
+                if (monitoring) {
+                    false
+                } else {
+                    monitoring = true
+                    activeNetworks.clear()
+                    true
+                }
             }
-        }
         if (shouldRegister) {
             bridge.registerNetworkCallback(networkCallback)
             if (!monitoring) {
@@ -277,19 +318,20 @@ internal class NetworkConnectivityMonitor internal constructor(
 
     /** 停止物理网络监听并立即释放全部锁与定时协程。 */
     override fun stop() {
-        val wasMonitoring = synchronized(lockGuard) {
-            if (!monitoring) {
-                false
-            } else {
-                monitoring = false
-                debounceJob?.cancel()
-                debounceJob = null
-                multicastBurstJob?.cancel()
-                multicastBurstJob = null
-                activeNetworks.clear()
-                true
+        val wasMonitoring =
+            synchronized(lockGuard) {
+                if (!monitoring) {
+                    false
+                } else {
+                    monitoring = false
+                    debounceJob?.cancel()
+                    debounceJob = null
+                    multicastBurstJob?.cancel()
+                    multicastBurstJob = null
+                    activeNetworks.clear()
+                    true
+                }
             }
-        }
         if (!wasMonitoring) return
         bridge.unregisterNetworkCallback(networkCallback)
         val hasPhysical = querySystemConnectivity().hasPhysicalNetwork
@@ -309,15 +351,17 @@ internal class NetworkConnectivityMonitor internal constructor(
             Log.d(TAG, "屏幕已关闭，跳过 Wi-Fi 组播发现脉冲窗口")
             return
         }
-        val lock = synchronized(lockGuard) {
-            if (!monitoring || !hasActiveWifi()) return
-            multicastBurstJob?.cancel()
-            multicastBurstJob = scope.launch {
-                delay(DISCOVERY_BURST_MS)
-                releaseMulticastLock()
-            }
-            getOrCreateMulticastLockLocked()
-        } ?: return
+        val lock =
+            synchronized(lockGuard) {
+                if (!monitoring || !hasActiveWifi()) return
+                multicastBurstJob?.cancel()
+                multicastBurstJob =
+                    scope.launch {
+                        delay(DISCOVERY_BURST_MS)
+                        releaseMulticastLock()
+                    }
+                getOrCreateMulticastLockLocked()
+            } ?: return
         acquireMulticastLock(lock)
     }
 
@@ -337,13 +381,14 @@ internal class NetworkConnectivityMonitor internal constructor(
         }
         synchronized(lockGuard) {
             debounceJob?.cancel()
-            debounceJob = scope.launch {
-                // 合并同一物理切网过程中 IPv4 / IPv6 双栈连续触发的多次回调
-                delay(HANDOFF_DEBOUNCE_MS)
-                if (monitoring) {
-                    onPhysicalNetworkChanged()
+            debounceJob =
+                scope.launch {
+                    // 合并同一物理切网过程中 IPv4 / IPv6 双栈连续触发的多次回调
+                    delay(HANDOFF_DEBOUNCE_MS)
+                    if (monitoring) {
+                        onPhysicalNetworkChanged()
+                    }
                 }
-            }
         }
     }
 
@@ -351,8 +396,7 @@ internal class NetworkConnectivityMonitor internal constructor(
         _hasPhysicalNetwork.value = activeNetworks.isNotEmpty()
     }
 
-    private fun querySystemConnectivity(): ConnectivitySnapshot =
-        bridge.querySystemConnectivity()
+    private fun querySystemConnectivity(): ConnectivitySnapshot = bridge.querySystemConnectivity()
 
     private fun hasActiveWifi(): Boolean = activeNetworks.values.any { it.isWifi }
 

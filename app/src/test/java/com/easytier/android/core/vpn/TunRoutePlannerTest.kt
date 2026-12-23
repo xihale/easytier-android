@@ -20,8 +20,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TunRoutePlannerTest {
-
-    private fun inet(dotted: String, len: Long = 24): Ipv4Inet {
+    private fun inet(
+        dotted: String,
+        len: Long = 24,
+    ): Ipv4Inet {
         val parts = dotted.split('.').map { it.toLong() }
         val addr = (parts[0] shl 24) or (parts[1] shl 16) or (parts[2] shl 8) or parts[3]
         return Ipv4Inet(address = Ipv4Addr(addr), networkLength = len)
@@ -33,33 +35,37 @@ class TunRoutePlannerTest {
         assertNull(TunRoutePlanner.plan("mesh", cfg, NetworkInstanceRunningInfo()))
 
         val noTunCfg = NetworkConfig(networkName = "mesh", noTun = true)
-        val infoWithIp = NetworkInstanceRunningInfo(
-            myNodeInfo = MyNodeInfo(virtualIpv4 = inet("10.144.144.2")),
-        )
+        val infoWithIp =
+            NetworkInstanceRunningInfo(
+                myNodeInfo = MyNodeInfo(virtualIpv4 = inet("10.144.144.2")),
+            )
         assertNull(TunRoutePlanner.plan("mesh", noTunCfg, infoWithIp))
     }
 
     @Test
     fun `normalizes host bits and extracts mapped cidr for remote subnet proxies`() {
         val cfg = NetworkConfig(networkName = "home", mtu = 1420, enableMagicDns = true)
-        val info = NetworkInstanceRunningInfo(
-            myNodeInfo = MyNodeInfo(virtualIpv4 = inet("10.144.144.2", 24)),
-            routes = listOf(
-                Route(
-                    peerId = 2,
-                    ipv4Addr = inet("10.144.144.5", 24),
-                    proxyCidrs = listOf(
-                        "192.168.50.9/24",
-                        "192.168.1.0/24->10.20.30.7/24",
-                        "invalid-cidr",
+        val info =
+            NetworkInstanceRunningInfo(
+                myNodeInfo = MyNodeInfo(virtualIpv4 = inet("10.144.144.2", 24)),
+                routes =
+                    listOf(
+                        Route(
+                            peerId = 2,
+                            ipv4Addr = inet("10.144.144.5", 24),
+                            proxyCidrs =
+                                listOf(
+                                    "192.168.50.9/24",
+                                    "192.168.1.0/24->10.20.30.7/24",
+                                    "invalid-cidr",
+                                ),
+                        ),
+                        Route(
+                            peerId = 3,
+                            ipv4Addr = inet("10.199.0.8", 24),
+                        ),
                     ),
-                ),
-                Route(
-                    peerId = 3,
-                    ipv4Addr = inet("10.199.0.8", 24),
-                ),
-            ),
-        )
+            )
         val spec = TunRoutePlanner.plan("home", cfg, info)!!
         assertEquals("10.144.144.2/24", spec.ipv4Cidr)
         assertEquals(
@@ -74,32 +80,37 @@ class TunRoutePlannerTest {
     @Test
     fun `traffic counter changes do not alter TunSpec equality`() {
         val cfg = NetworkConfig(networkName = "mesh")
-        val base = NetworkInstanceRunningInfo(
-            myNodeInfo = MyNodeInfo(virtualIpv4 = inet("10.144.144.2", 24)),
-            routes = listOf(Route(peerId = 2, proxyCidrs = listOf("172.16.0.0/16"))),
-            peers = listOf(
-                PeerInfo(
-                    peerId = 2,
-                    conns = listOf(PeerConnInfo(stats = PeerConnStats("100", "200", "5000"))),
-                ),
-            ),
-        )
-        val later = base.copy(
-            peers = listOf(
-                PeerInfo(
-                    peerId = 2,
-                    conns = listOf(PeerConnInfo(stats = PeerConnStats("999999", "888888", "8000"), lossRate = 0.02f)),
-                ),
-            ),
-        )
+        val base =
+            NetworkInstanceRunningInfo(
+                myNodeInfo = MyNodeInfo(virtualIpv4 = inet("10.144.144.2", 24)),
+                routes = listOf(Route(peerId = 2, proxyCidrs = listOf("172.16.0.0/16"))),
+                peers =
+                    listOf(
+                        PeerInfo(
+                            peerId = 2,
+                            conns = listOf(PeerConnInfo(stats = PeerConnStats("100", "200", "5000"))),
+                        ),
+                    ),
+            )
+        val later =
+            base.copy(
+                peers =
+                    listOf(
+                        PeerInfo(
+                            peerId = 2,
+                            conns = listOf(PeerConnInfo(stats = PeerConnStats("999999", "888888", "8000"), lossRate = 0.02f)),
+                        ),
+                    ),
+            )
         assertEquals(
             TunRoutePlanner.plan("mesh", cfg, base),
             TunRoutePlanner.plan("mesh", cfg, later),
         )
 
-        val dhcpChanged = base.copy(
-            myNodeInfo = MyNodeInfo(virtualIpv4 = inet("10.144.144.9", 24)),
-        )
+        val dhcpChanged =
+            base.copy(
+                myNodeInfo = MyNodeInfo(virtualIpv4 = inet("10.144.144.9", 24)),
+            )
         assertNotEquals(
             TunRoutePlanner.plan("mesh", cfg, base),
             TunRoutePlanner.plan("mesh", cfg, dhcpChanged),
@@ -108,17 +119,19 @@ class TunRoutePlannerTest {
 
     @Test
     fun `clamps out of range mtu safely and respects manual routes`() {
-        val cfg = NetworkConfig(
-            networkName = "manual",
-            mtu = 9000,
-            enableMagicDns = false,
-            enableManualRoutes = true,
-            routes = listOf("10.88.1.5/24"),
-        )
-        val info = NetworkInstanceRunningInfo(
-            myNodeInfo = MyNodeInfo(virtualIpv4 = inet("10.144.0.2", 24)),
-            routes = listOf(Route(peerId = 2, proxyCidrs = listOf("192.168.99.0/24"))),
-        )
+        val cfg =
+            NetworkConfig(
+                networkName = "manual",
+                mtu = 9000,
+                enableMagicDns = false,
+                enableManualRoutes = true,
+                routes = listOf("10.88.1.5/24"),
+            )
+        val info =
+            NetworkInstanceRunningInfo(
+                myNodeInfo = MyNodeInfo(virtualIpv4 = inet("10.144.0.2", 24)),
+                routes = listOf(Route(peerId = 2, proxyCidrs = listOf("192.168.99.0/24"))),
+            )
         val spec = TunRoutePlanner.plan("manual", cfg, info)!!
         assertEquals(TunRoutePlanner.MAX_MTU, spec.mtu)
         assertEquals(false, spec.magicDns)
@@ -128,33 +141,39 @@ class TunRoutePlannerTest {
 
     @Test
     fun `drops default split-default and reserved peer proxyCidrs under default config`() {
-        val config = RuntimeJson.json.decodeFromString(
-            NetworkConfig.serializer(),
-            """{"network_name":"shared-mesh"}""",
-        )
-        val blocked = listOf(
-            "0.0.0.0/0",
-            "0.0.0.0/1",
-            "128.0.0.0/1",
-            "0.0.0.0/8",
-            "127.0.0.0/8",
-            "169.254.0.0/16",
-            "224.0.0.0/4",
-            "240.0.0.0/4",
-        )
-        val info = NetworkInstanceRunningInfo(
-            myNodeInfo = MyNodeInfo(virtualIpv4 = inet("10.144.144.2", 24)),
-            routes = listOf(
-                Route(
-                    peerId = 2,
-                    ipv4Addr = inet("10.144.144.5", 24),
-                    proxyCidrs = blocked + listOf(
-                        "192.168.1.0/24->0.0.0.0/0",
-                        "192.168.50.0/24",
+        val config =
+            RuntimeJson.json.decodeFromString(
+                NetworkConfig.serializer(),
+                """{"network_name":"shared-mesh"}""",
+            )
+        val blocked =
+            listOf(
+                "0.0.0.0/0",
+                "0.0.0.0/1",
+                "128.0.0.0/1",
+                "0.0.0.0/8",
+                "127.0.0.0/8",
+                "169.254.0.0/16",
+                "224.0.0.0/4",
+                "240.0.0.0/4",
+            )
+        val info =
+            NetworkInstanceRunningInfo(
+                myNodeInfo = MyNodeInfo(virtualIpv4 = inet("10.144.144.2", 24)),
+                routes =
+                    listOf(
+                        Route(
+                            peerId = 2,
+                            ipv4Addr = inet("10.144.144.5", 24),
+                            proxyCidrs =
+                                blocked +
+                                    listOf(
+                                        "192.168.1.0/24->0.0.0.0/0",
+                                        "192.168.50.0/24",
+                                    ),
+                        ),
                     ),
-                ),
-            ),
-        )
+            )
 
         val spec = TunRoutePlanner.plan("shared-mesh", config, info)!!
         val clashCidrs = ClashRouteGenerator.collectCidrs(listOf(info), listOf(config))
@@ -169,32 +188,35 @@ class TunRoutePlannerTest {
 
     @Test
     fun `allows default and split-default routes only from peers matching exitNodes`() {
-        val config = NetworkConfig(
-            networkName = "mesh",
-            exitNodes = listOf("10.144.144.5", "exit-gw"),
-        )
-        val info = NetworkInstanceRunningInfo(
-            myNodeInfo = MyNodeInfo(virtualIpv4 = inet("10.144.144.2", 24)),
-            routes = listOf(
-                Route(
-                    peerId = 2,
-                    ipv4Addr = inet("10.144.144.5", 24),
-                    proxyCidrs = listOf("0.0.0.0/0", "127.0.0.0/8", "224.0.0.0/4", "0.0.0.0/8"),
-                ),
-                Route(
-                    peerId = 3,
-                    ipv4Addr = inet("10.144.144.6", 24),
-                    hostname = "EXIT-GW",
-                    proxyCidrs = listOf("0.0.0.0/1", "128.0.0.0/1", "169.254.0.0/16", "240.0.0.0/4"),
-                ),
-                Route(
-                    peerId = 4,
-                    ipv4Addr = inet("10.144.144.7", 24),
-                    hostname = "untrusted-peer",
-                    proxyCidrs = listOf("0.0.0.0/0", "192.168.60.0/24"),
-                ),
-            ),
-        )
+        val config =
+            NetworkConfig(
+                networkName = "mesh",
+                exitNodes = listOf("10.144.144.5", "exit-gw"),
+            )
+        val info =
+            NetworkInstanceRunningInfo(
+                myNodeInfo = MyNodeInfo(virtualIpv4 = inet("10.144.144.2", 24)),
+                routes =
+                    listOf(
+                        Route(
+                            peerId = 2,
+                            ipv4Addr = inet("10.144.144.5", 24),
+                            proxyCidrs = listOf("0.0.0.0/0", "127.0.0.0/8", "224.0.0.0/4", "0.0.0.0/8"),
+                        ),
+                        Route(
+                            peerId = 3,
+                            ipv4Addr = inet("10.144.144.6", 24),
+                            hostname = "EXIT-GW",
+                            proxyCidrs = listOf("0.0.0.0/1", "128.0.0.0/1", "169.254.0.0/16", "240.0.0.0/4"),
+                        ),
+                        Route(
+                            peerId = 4,
+                            ipv4Addr = inet("10.144.144.7", 24),
+                            hostname = "untrusted-peer",
+                            proxyCidrs = listOf("0.0.0.0/0", "192.168.60.0/24"),
+                        ),
+                    ),
+            )
 
         val spec = TunRoutePlanner.plan("mesh", config, info)!!
         assertEquals(
@@ -205,15 +227,17 @@ class TunRoutePlannerTest {
 
     @Test
     fun `manual routes mode still honors explicit user routes including default route`() {
-        val config = NetworkConfig(
-            networkName = "manual",
-            enableManualRoutes = true,
-            routes = listOf("0.0.0.0/0", "192.168.50.0/24"),
-        )
-        val info = NetworkInstanceRunningInfo(
-            myNodeInfo = MyNodeInfo(virtualIpv4 = inet("10.144.144.2", 24)),
-            routes = listOf(Route(peerId = 2, proxyCidrs = listOf("127.0.0.0/8"))),
-        )
+        val config =
+            NetworkConfig(
+                networkName = "manual",
+                enableManualRoutes = true,
+                routes = listOf("0.0.0.0/0", "192.168.50.0/24"),
+            )
+        val info =
+            NetworkInstanceRunningInfo(
+                myNodeInfo = MyNodeInfo(virtualIpv4 = inet("10.144.144.2", 24)),
+                routes = listOf(Route(peerId = 2, proxyCidrs = listOf("127.0.0.0/8"))),
+            )
 
         val spec = TunRoutePlanner.plan("manual", config, info)!!
         assertEquals(listOf("0.0.0.0/0", "10.144.144.0/24", "192.168.50.0/24"), spec.routes)
@@ -249,116 +273,130 @@ class TunRoutePlannerTest {
         val r2 = Route(peerId = 2, ipv4Addr = inet("10.144.144.4", 24), proxyCidrs = listOf("192.168.10.0/24"), pathLatency = 20)
         val r3 = Route(peerId = 3, ipv4Addr = inet("10.144.144.5", 24), proxyCidrs = emptyList(), pathLatency = 30)
 
-        val baseInfo = NetworkInstanceRunningInfo(
-            myNodeInfo = MyNodeInfo(virtualIpv4 = myIp),
-            routes = listOf(r1, r2, r3),
-        )
+        val baseInfo =
+            NetworkInstanceRunningInfo(
+                myNodeInfo = MyNodeInfo(virtualIpv4 = myIp),
+                routes = listOf(r1, r2, r3),
+            )
         val planned = TunRoutePlanner.plan("mesh", cfg, baseInfo)
-        val snapshot = VpnController.TunPlanInputSnapshot(
-            config = cfg,
-            virtualIpv4 = myIp,
-            routes = baseInfo.routes,
-            planned = planned,
-        )
+        val snapshot =
+            VpnController.TunPlanInputSnapshot(
+                config = cfg,
+                virtualIpv4 = myIp,
+                routes = baseInfo.routes,
+                planned = planned,
+            )
 
-        val reordered = baseInfo.copy(
-            routes = listOf(
-                r1.copy(pathLatency = 99),
-                r3.copy(pathLatency = 1),
-                r2.copy(pathLatency = 5),
-            ),
-        )
+        val reordered =
+            baseInfo.copy(
+                routes =
+                    listOf(
+                        r1.copy(pathLatency = 99),
+                        r3.copy(pathLatency = 1),
+                        r2.copy(pathLatency = 5),
+                    ),
+            )
         assertTrue(snapshot.matches(cfg, reordered))
 
         val duplicateMismatch = baseInfo.copy(routes = listOf(r1, r1, r2))
         assertFalse(snapshot.matches(cfg, duplicateMismatch))
 
-        val changedProxy = baseInfo.copy(
-            routes = listOf(r1, r3, r2.copy(proxyCidrs = listOf("192.168.11.0/24"))),
-        )
+        val changedProxy =
+            baseInfo.copy(
+                routes = listOf(r1, r3, r2.copy(proxyCidrs = listOf("192.168.11.0/24"))),
+            )
         assertFalse(snapshot.matches(cfg, changedProxy))
 
-        val changedHostname = baseInfo.copy(
-            routes = listOf(r1, r3.copy(hostname = "peer-3"), r2),
-        )
+        val changedHostname =
+            baseInfo.copy(
+                routes = listOf(r1, r3.copy(hostname = "peer-3"), r2),
+            )
         assertFalse(snapshot.matches(cfg, changedHostname))
 
-        val changedSplitTunnel = VpnController.SplitTunnelOptions(
-            mode = SplitTunnelMode.Exclude,
-            apps = setOf("com.example.bank"),
-        )
+        val changedSplitTunnel =
+            VpnController.SplitTunnelOptions(
+                mode = SplitTunnelMode.Exclude,
+                apps = setOf("com.example.bank"),
+            )
         assertFalse(snapshot.matches(cfg, baseInfo, changedSplitTunnel))
     }
 
     @Test
     fun `TunSpec equality reflects split tunnel mode and normalized sorted package list`() {
         val cfg = NetworkConfig(networkName = "mesh")
-        val info = NetworkInstanceRunningInfo(
-            myNodeInfo = MyNodeInfo(virtualIpv4 = inet("10.144.144.2", 24)),
-        )
+        val info =
+            NetworkInstanceRunningInfo(
+                myNodeInfo = MyNodeInfo(virtualIpv4 = inet("10.144.144.2", 24)),
+            )
         val selfPkg = "com.easytier.android.native"
 
-        val offA = TunRoutePlanner.plan(
-            instanceName = "mesh",
-            config = cfg,
-            info = info,
-            splitTunnelMode = SplitTunnelMode.Off,
-            splitTunnelApps = listOf("com.bank.app"),
-            selfPackageName = selfPkg,
-        )!!
-        val offB = TunRoutePlanner.plan(
-            instanceName = "mesh",
-            config = cfg,
-            info = info,
-            splitTunnelMode = SplitTunnelMode.Off,
-            splitTunnelApps = emptyList(),
-            selfPackageName = selfPkg,
-        )!!
+        val offA =
+            TunRoutePlanner.plan(
+                instanceName = "mesh",
+                config = cfg,
+                info = info,
+                splitTunnelMode = SplitTunnelMode.Off,
+                splitTunnelApps = listOf("com.bank.app"),
+                selfPackageName = selfPkg,
+            )!!
+        val offB =
+            TunRoutePlanner.plan(
+                instanceName = "mesh",
+                config = cfg,
+                info = info,
+                splitTunnelMode = SplitTunnelMode.Off,
+                splitTunnelApps = emptyList(),
+                selfPackageName = selfPkg,
+            )!!
         assertEquals(SplitTunnelMode.Off, offA.splitTunnelMode)
         assertEquals(emptyList<String>(), offA.splitTunnelApps)
         assertEquals(offA, offB)
 
-        val excludeUnordered = TunRoutePlanner.plan(
-            instanceName = "mesh",
-            config = cfg,
-            info = info,
-            splitTunnelMode = SplitTunnelMode.Exclude,
-            splitTunnelApps = listOf(" com.z.app ", "com.a.app", "com.z.app", selfPkg, ""),
-            selfPackageName = selfPkg,
-        )!!
-        val excludeOrdered = TunRoutePlanner.plan(
-            instanceName = "mesh",
-            config = cfg,
-            info = info,
-            splitTunnelMode = SplitTunnelMode.Exclude,
-            splitTunnelApps = listOf("com.a.app", "com.z.app"),
-            selfPackageName = selfPkg,
-        )!!
+        val excludeUnordered =
+            TunRoutePlanner.plan(
+                instanceName = "mesh",
+                config = cfg,
+                info = info,
+                splitTunnelMode = SplitTunnelMode.Exclude,
+                splitTunnelApps = listOf(" com.z.app ", "com.a.app", "com.z.app", selfPkg, ""),
+                selfPackageName = selfPkg,
+            )!!
+        val excludeOrdered =
+            TunRoutePlanner.plan(
+                instanceName = "mesh",
+                config = cfg,
+                info = info,
+                splitTunnelMode = SplitTunnelMode.Exclude,
+                splitTunnelApps = listOf("com.a.app", "com.z.app"),
+                selfPackageName = selfPkg,
+            )!!
         assertEquals(SplitTunnelMode.Exclude, excludeUnordered.splitTunnelMode)
         assertEquals(listOf("com.a.app", "com.z.app"), excludeUnordered.splitTunnelApps)
         assertEquals(excludeOrdered, excludeUnordered)
         assertNotEquals(offA, excludeOrdered)
 
-        val includeSameApps = TunRoutePlanner.plan(
-            instanceName = "mesh",
-            config = cfg,
-            info = info,
-            splitTunnelMode = SplitTunnelMode.Include,
-            splitTunnelApps = listOf("com.a.app", "com.z.app"),
-            selfPackageName = selfPkg,
-        )!!
+        val includeSameApps =
+            TunRoutePlanner.plan(
+                instanceName = "mesh",
+                config = cfg,
+                info = info,
+                splitTunnelMode = SplitTunnelMode.Include,
+                splitTunnelApps = listOf("com.a.app", "com.z.app"),
+                selfPackageName = selfPkg,
+            )!!
         assertEquals(SplitTunnelMode.Include, includeSameApps.splitTunnelMode)
         assertNotEquals(excludeOrdered, includeSameApps)
 
         // Empty include list (or containing only self package) falls back to Off
-        val emptyInclude = TunRoutePlanner.plan(
-            instanceName = "mesh",
-            config = cfg,
-            info = info,
-            splitTunnelMode = SplitTunnelMode.Include,
-            splitTunnelApps = listOf(selfPkg, "  "),
-            selfPackageName = selfPkg,
-        )!!
+        val emptyInclude =
+            TunRoutePlanner.plan(
+                instanceName = "mesh",
+                config = cfg,
+                info = info,
+                splitTunnelMode = SplitTunnelMode.Include,
+                splitTunnelApps = listOf(selfPkg, "  "),
+                selfPackageName = selfPkg,
+            )!!
         assertEquals(SplitTunnelMode.Off, emptyInclude.splitTunnelMode)
         assertEquals(emptyList<String>(), emptyInclude.splitTunnelApps)
         assertEquals(offA, emptyInclude)

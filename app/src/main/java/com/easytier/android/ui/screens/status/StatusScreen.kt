@@ -244,12 +244,17 @@ internal fun projectStatusUiState(
     states: Map<String, InstanceState>,
     savedNetworks: List<SavedNetwork> = emptyList(),
 ): StatusUiState {
-    val running = states.entries
-        .mapNotNull { (name, state) -> (state as? InstanceState.Running)?.let { name to it.info } }
-        .sortedBy { it.first }
+    val running =
+        states.entries
+            .mapNotNull { (name, state) -> (state as? InstanceState.Running)?.let { name to it.info } }
+            .sortedBy { it.first }
     if (running.isEmpty()) {
         val isStarting = states.values.any { it is InstanceState.Starting }
-        val errorMessage = states.values.filterIsInstance<InstanceState.Error>().firstOrNull()?.message
+        val errorMessage =
+            states.values
+                .filterIsInstance<InstanceState.Error>()
+                .firstOrNull()
+                ?.message
         return StatusUiState(
             isStarting = isStarting,
             errorMessage = errorMessage,
@@ -266,9 +271,12 @@ internal fun projectStatusUiState(
         val saved = savedByName[network]
         val config = saved?.config
         val manualRoutesActive = config?.enableManualRoutes == true && !config.routes.isNullOrEmpty()
-        val configuredExitNodes = config?.exitNodes.orEmpty()
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
+        val configuredExitNodes =
+            config
+                ?.exitNodes
+                .orEmpty()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
         val exitNodeSet = configuredExitNodes.toSet()
         val exitCapableCandidates = ArrayList<ExitNodeCandidateUiModel>()
         val otherCandidates = ArrayList<ExitNodeCandidateUiModel>()
@@ -308,17 +316,18 @@ internal fun projectStatusUiState(
             )
             if (peerIp != null && TunRoutePlanner.isValidExitNodeIpv4(peerIp)) {
                 val isExitCapable = TunRoutePlanner.isExitCapableRoute(route)
-                val candidate = ExitNodeCandidateUiModel(
-                    key = key,
-                    network = network,
-                    peerId = route.peerId,
-                    hostname = hostname,
-                    ip = peerIp,
-                    isExitCapable = isExitCapable,
-                    isSelected = TunRoutePlanner.matchesExitNode(route, exitNodeSet),
-                    isDirect = isDirect,
-                    latencyBadge = latencyBadge,
-                )
+                val candidate =
+                    ExitNodeCandidateUiModel(
+                        key = key,
+                        network = network,
+                        peerId = route.peerId,
+                        hostname = hostname,
+                        ip = peerIp,
+                        isExitCapable = isExitCapable,
+                        isSelected = TunRoutePlanner.matchesExitNode(route, exitNodeSet),
+                        isDirect = isDirect,
+                        latencyBadge = latencyBadge,
+                    )
                 if (isExitCapable) {
                     exitCapableCandidates.add(candidate)
                 } else {
@@ -359,17 +368,25 @@ internal fun hasMultiplePeerTypes(peers: List<PeerRowUiModel>): Boolean {
     var typeCount = 0
     for (peer in peers) {
         when {
-            peer.isPublicServer -> if (!hasPublicServer) {
-                hasPublicServer = true
-                typeCount++
+            peer.isPublicServer -> {
+                if (!hasPublicServer) {
+                    hasPublicServer = true
+                    typeCount++
+                }
             }
-            peer.isDirect -> if (!hasP2p) {
-                hasP2p = true
-                typeCount++
+
+            peer.isDirect -> {
+                if (!hasP2p) {
+                    hasP2p = true
+                    typeCount++
+                }
             }
-            else -> if (!hasRelay) {
-                hasRelay = true
-                typeCount++
+
+            else -> {
+                if (!hasRelay) {
+                    hasRelay = true
+                    typeCount++
+                }
             }
         }
         if (typeCount > 1) return true
@@ -385,12 +402,13 @@ internal fun filterPeers(
     val trimmed = query.trim()
     if (trimmed.isEmpty() && filter == PeerFilterType.ALL) return peers
     return peers.filter { peer ->
-        val matchesType = when (filter) {
-            PeerFilterType.ALL -> true
-            PeerFilterType.P2P -> peer.isDirect
-            PeerFilterType.RELAY -> !peer.isDirect && !peer.isPublicServer
-            PeerFilterType.PUBLIC_SERVER -> peer.isPublicServer
-        }
+        val matchesType =
+            when (filter) {
+                PeerFilterType.ALL -> true
+                PeerFilterType.P2P -> peer.isDirect
+                PeerFilterType.RELAY -> !peer.isDirect && !peer.isPublicServer
+                PeerFilterType.PUBLIC_SERVER -> peer.isPublicServer
+            }
         if (!matchesType) return@filter false
         if (trimmed.isEmpty()) return@filter true
         peer.hostname.contains(trimmed, ignoreCase = true) ||
@@ -423,17 +441,18 @@ internal fun appendDiagnosticSample(
     remainingSeconds: Int,
     maxSamples: Int = DIAGNOSTIC_WINDOW_SIZE,
 ): PeerDiagnosticUiState {
-    val updatedSamples = if (sample.latencyMs != null) {
-        val next = ArrayList<Long>((current.latencySamples.size + 1).coerceAtMost(maxSamples))
-        val drop = (current.latencySamples.size + 1 - maxSamples).coerceAtLeast(0)
-        for (i in drop until current.latencySamples.size) {
-            next.add(current.latencySamples[i])
+    val updatedSamples =
+        if (sample.latencyMs != null) {
+            val next = ArrayList<Long>((current.latencySamples.size + 1).coerceAtMost(maxSamples))
+            val drop = (current.latencySamples.size + 1 - maxSamples).coerceAtLeast(0)
+            for (i in drop until current.latencySamples.size) {
+                next.add(current.latencySamples[i])
+            }
+            next.add(sample.latencyMs)
+            next
+        } else {
+            current.latencySamples
         }
-        next.add(sample.latencyMs)
-        next
-    } else {
-        current.latencySamples
-    }
 
     var minMs: Long? = null
     var maxMs: Long? = null
@@ -444,17 +463,18 @@ internal fun appendDiagnosticSample(
         sum += v
     }
     val avgMs = if (updatedSamples.isEmpty()) null else (sum.toDouble() / updatedSamples.size).roundToLong()
-    val jitterMs = if (updatedSamples.size >= 2) {
-        var deltaSum = 0L
-        for (i in 1 until updatedSamples.size) {
-            deltaSum += abs(updatedSamples[i] - updatedSamples[i - 1])
+    val jitterMs =
+        if (updatedSamples.size >= 2) {
+            var deltaSum = 0L
+            for (i in 1 until updatedSamples.size) {
+                deltaSum += abs(updatedSamples[i] - updatedSamples[i - 1])
+            }
+            (deltaSum.toDouble() / (updatedSamples.size - 1)).roundToLong()
+        } else if (updatedSamples.size == 1) {
+            0L
+        } else {
+            null
         }
-        (deltaSum.toDouble() / (updatedSamples.size - 1)).roundToLong()
-    } else if (updatedSamples.size == 1) {
-        0L
-    } else {
-        null
-    }
 
     return current.copy(
         latencySamples = updatedSamples,
@@ -480,9 +500,10 @@ internal fun resolvePeerDetail(
     val info = running.firstOrNull { it.first == network }?.second ?: return null
     val route = info.routes.firstOrNull { it.peerId == peerId } ?: return null
     val peer = info.peers.firstOrNull { it.peerId == peerId }
-    val hostnames = info.routes.associate { r ->
-        r.peerId to (r.hostname.takeIf { it.isNotBlank() } ?: "peer-${r.peerId}")
-    }
+    val hostnames =
+        info.routes.associate { r ->
+            r.peerId to (r.hostname.takeIf { it.isNotBlank() } ?: "peer-${r.peerId}")
+        }
     return PeerDetailData(
         network = network,
         pair = PeerRoutePair(route = route, peer = peer),
@@ -496,19 +517,19 @@ internal fun projectStatusUiStateFlow(
     savedNetworks: Flow<List<SavedNetwork>> = flowOf(emptyList()),
     scope: CoroutineScope,
     dispatcher: CoroutineDispatcher = Dispatchers.Default,
-): StateFlow<StatusUiState> = combine(
-    states,
-    savedNetworks.onStart { emit(emptyList()) },
-) { stateMap, networks ->
-    stateMap to networks
-}
-    .mapLatest { (stateMap, networks) -> projectStatusUiState(stateMap, networks) }
-    .flowOn(dispatcher)
-    .stateIn(
-        scope = scope,
-        started = SharingStarted.WhileSubscribed(5_000),
-        initialValue = StatusUiState(),
-    )
+): StateFlow<StatusUiState> =
+    combine(
+        states,
+        savedNetworks.onStart { emit(emptyList()) },
+    ) { stateMap, networks ->
+        stateMap to networks
+    }.mapLatest { (stateMap, networks) -> projectStatusUiState(stateMap, networks) }
+        .flowOn(dispatcher)
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = StatusUiState(),
+        )
 
 /**
  * 持久化并单实例重载出口节点选择：
@@ -532,7 +553,11 @@ internal suspend fun applyExitNodeSelection(
         return false
     }
     val newExitNodes = normalizedIp?.let { listOf(it) }
-    val currentNormalized = current.config.exitNodes.orEmpty().map { it.trim() }.filter { it.isNotEmpty() }
+    val currentNormalized =
+        current.config.exitNodes
+            .orEmpty()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
     if (currentNormalized == newExitNodes.orEmpty()) {
         return false
     }
@@ -548,16 +573,16 @@ internal fun filterStatusUiStateFlow(
     filterType: StateFlow<PeerFilterType>,
     scope: CoroutineScope,
     dispatcher: CoroutineDispatcher = Dispatchers.Default,
-): StateFlow<StatusUiState> = combine(baseState, searchQuery, filterType) { state, query, filter ->
-    val filtered = filterPeers(state.peers, query, filter)
-    if (filtered === state.filteredPeers) state else state.copy(filteredPeers = filtered)
-}
-    .flowOn(dispatcher)
-    .stateIn(
-        scope = scope,
-        started = SharingStarted.WhileSubscribed(5_000),
-        initialValue = StatusUiState(),
-    )
+): StateFlow<StatusUiState> =
+    combine(baseState, searchQuery, filterType) { state, query, filter ->
+        val filtered = filterPeers(state.peers, query, filter)
+        if (filtered === state.filteredPeers) state else state.copy(filteredPeers = filtered)
+    }.flowOn(dispatcher)
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = StatusUiState(),
+        )
 
 /** 测试用重组观察点：生产环境恒为 null，无运行时订阅开销。 */
 internal val LocalPeerRowCompositionObserver = staticCompositionLocalOf<((String) -> Unit)?> { null }
@@ -567,7 +592,6 @@ class StatusViewModel(
     val container: AppContainer,
     projectionDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : ViewModel() {
-
     val states = container.engine.states
     val lifecycleState = container.vpnController.lifecycleState
     val serviceRunning = container.vpnController.serviceRunning
@@ -580,15 +604,19 @@ class StatusViewModel(
     private val _selectedFilter = MutableStateFlow(PeerFilterType.ALL)
     val selectedFilter: StateFlow<PeerFilterType> = _selectedFilter.asStateFlow()
 
-    private val baseUiState: StateFlow<StatusUiState> = projectStatusUiStateFlow(
-        states = states,
-        savedNetworks = container.networksRepository.networks,
-        scope = viewModelScope,
-        dispatcher = projectionDispatcher,
-    )
+    private val baseUiState: StateFlow<StatusUiState> =
+        projectStatusUiStateFlow(
+            states = states,
+            savedNetworks = container.networksRepository.networks,
+            scope = viewModelScope,
+            dispatcher = projectionDispatcher,
+        )
 
     /** 切换或清空指定运行中网络的出口节点，持久化到 DataStore 后仅重载该单个实例。 */
-    fun selectExitNode(networkName: String, peerIp: String?) {
+    fun selectExitNode(
+        networkName: String,
+        peerIp: String?,
+    ) {
         viewModelScope.launch(Dispatchers.IO) {
             applyExitNodeSelection(
                 networkName = networkName,
@@ -600,13 +628,14 @@ class StatusViewModel(
         }
     }
 
-    val uiState: StateFlow<StatusUiState> = filterStatusUiStateFlow(
-        baseState = baseUiState,
-        searchQuery = _searchQuery,
-        filterType = _selectedFilter,
-        scope = viewModelScope,
-        dispatcher = projectionDispatcher,
-    )
+    val uiState: StateFlow<StatusUiState> =
+        filterStatusUiStateFlow(
+            baseState = baseUiState,
+            searchQuery = _searchQuery,
+            filterType = _selectedFilter,
+            scope = viewModelScope,
+            dispatcher = projectionDispatcher,
+        )
 
     private val _diagnosticState = MutableStateFlow(PeerDiagnosticUiState())
     val diagnosticState: StateFlow<PeerDiagnosticUiState> = _diagnosticState.asStateFlow()
@@ -627,47 +656,53 @@ class StatusViewModel(
     }
 
     /** 启动针对指定节点的有界 500ms 实时延迟诊断（最长 60 秒，保留最近 30 个采样点）。 */
-    fun startPeerDiagnostics(network: String, peerId: Long) {
+    fun startPeerDiagnostics(
+        network: String,
+        peerId: Long,
+    ) {
         diagnosticJob?.cancel()
         val target = network to peerId
         val totalSeconds = (DIAGNOSTIC_DURATION_MS / 1000L).toInt()
-        _diagnosticState.value = PeerDiagnosticUiState(
-            targetKey = target,
-            isRunning = true,
-            remainingSeconds = totalSeconds,
-        )
+        _diagnosticState.value =
+            PeerDiagnosticUiState(
+                targetKey = target,
+                isRunning = true,
+                remainingSeconds = totalSeconds,
+            )
         container.engine.startDiagnosticPolling(DIAGNOSTIC_DURATION_MS)
 
-        diagnosticJob = viewModelScope.launch {
-            try {
-                val totalSteps = (DIAGNOSTIC_DURATION_MS / DIAGNOSTIC_SAMPLE_INTERVAL_MS).toInt()
-                for (step in 0 until totalSteps) {
-                    val remainingMs = DIAGNOSTIC_DURATION_MS - step * DIAGNOSTIC_SAMPLE_INTERVAL_MS
-                    val remainingSec = ((remainingMs + 999L) / 1000L).toInt()
-                    val runningInfo = (states.value[network] as? InstanceState.Running)?.info
-                    if (runningInfo != null) {
-                        val route = runningInfo.routes.firstOrNull { it.peerId == peerId }
-                        if (route != null) {
-                            val peer = runningInfo.peers.firstOrNull { it.peerId == peerId }
-                            val sample = extractPeerDiagnosticSample(PeerRoutePair(route = route, peer = peer))
-                            _diagnosticState.value = appendDiagnosticSample(
-                                current = _diagnosticState.value,
-                                sample = sample,
-                                remainingSeconds = remainingSec,
-                            )
+        diagnosticJob =
+            viewModelScope.launch {
+                try {
+                    val totalSteps = (DIAGNOSTIC_DURATION_MS / DIAGNOSTIC_SAMPLE_INTERVAL_MS).toInt()
+                    for (step in 0 until totalSteps) {
+                        val remainingMs = DIAGNOSTIC_DURATION_MS - step * DIAGNOSTIC_SAMPLE_INTERVAL_MS
+                        val remainingSec = ((remainingMs + 999L) / 1000L).toInt()
+                        val runningInfo = (states.value[network] as? InstanceState.Running)?.info
+                        if (runningInfo != null) {
+                            val route = runningInfo.routes.firstOrNull { it.peerId == peerId }
+                            if (route != null) {
+                                val peer = runningInfo.peers.firstOrNull { it.peerId == peerId }
+                                val sample = extractPeerDiagnosticSample(PeerRoutePair(route = route, peer = peer))
+                                _diagnosticState.value =
+                                    appendDiagnosticSample(
+                                        current = _diagnosticState.value,
+                                        sample = sample,
+                                        remainingSeconds = remainingSec,
+                                    )
+                            }
                         }
+                        if (!isActive) break
+                        delay(DIAGNOSTIC_SAMPLE_INTERVAL_MS)
                     }
-                    if (!isActive) break
-                    delay(DIAGNOSTIC_SAMPLE_INTERVAL_MS)
-                }
-            } finally {
-                container.engine.stopDiagnosticPolling()
-                val cur = _diagnosticState.value
-                if (cur.targetKey == target && cur.isRunning) {
-                    _diagnosticState.value = cur.copy(isRunning = false, remainingSeconds = 0)
+                } finally {
+                    container.engine.stopDiagnosticPolling()
+                    val cur = _diagnosticState.value
+                    if (cur.targetKey == target && cur.isRunning) {
+                        _diagnosticState.value = cur.copy(isRunning = false, remainingSeconds = 0)
+                    }
                 }
             }
-        }
     }
 
     /** 停止实时延迟诊断并恢复引擎正常轮询节拍。 */
@@ -675,17 +710,19 @@ class StatusViewModel(
         diagnosticJob?.cancel()
         diagnosticJob = null
         container.engine.stopDiagnosticPolling()
-        _diagnosticState.value = if (clearSamples) {
-            PeerDiagnosticUiState()
-        } else {
-            _diagnosticState.value.copy(isRunning = false, remainingSeconds = 0)
-        }
+        _diagnosticState.value =
+            if (clearSamples) {
+                PeerDiagnosticUiState()
+            } else {
+                _diagnosticState.value.copy(isRunning = false, remainingSeconds = 0)
+            }
     }
 
     override fun onCleared() {
         stopPeerDiagnostics(clearSamples = true)
         super.onCleared()
     }
+
     private val rxHistoryDeque = ArrayDeque<Long>(HISTORY_LEN)
     private val txHistoryDeque = ArrayDeque<Long>(HISTORY_LEN)
 
@@ -732,8 +769,12 @@ class StatusViewModel(
     /** 重试启动已勾选的网络；若无勾选网络或当前无网络连接，通过 [onError] 返回错误文案。 */
     fun retry(onError: (String) -> Unit) {
         viewModelScope.launch {
-            val enabledNetworks = container.networksRepository.networks.first().filter { it.enabled }
-            container.vpnController.startService(enabledNetworks)
+            val enabledNetworks =
+                container.networksRepository.networks
+                    .first()
+                    .filter { it.enabled }
+            container.vpnController
+                .startService(enabledNetworks)
                 .exceptionOrNull()
                 ?.message
                 ?.let(onError)
@@ -769,15 +810,18 @@ fun StatusScreen(
     val haptics = rememberHaptics()
 
     val enableVpn by remember(container) {
-        container.settingsRepository.settings.map { it.enableVpn }.distinctUntilChanged()
+        container.settingsRepository.settings
+            .map { it.enableVpn }
+            .distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = true)
 
-    val retryWithPermission = rememberWithVpnPermission(enabled = enableVpn) {
-        vm.retry { message ->
-            haptics.reject()
-            scope.launch { snackbarHostState.showSnackbar(message) }
+    val retryWithPermission =
+        rememberWithVpnPermission(enabled = enableVpn) {
+            vm.retry { message ->
+                haptics.reject()
+                scope.launch { snackbarHostState.showSnackbar(message) }
+            }
         }
-    }
 
     LaunchedEffect(Unit) {
         vm.serviceErrors.collect { message ->
@@ -788,11 +832,12 @@ fun StatusScreen(
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, vm) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) {
-                vm.stopPeerDiagnostics()
+        val observer =
+            LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_STOP) {
+                    vm.stopPeerDiagnostics()
+                }
             }
-        }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
@@ -842,11 +887,12 @@ internal fun StatusScreenContent(
     txRateHistory: StateFlow<List<Long>>,
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
     onSelectExitNode: (networkName: String, peerIp: String?) -> Unit = { _, _ -> },
-    lifecycleState: ServiceLifecycleState = if (serviceRunning) {
-        ServiceLifecycleState.Running
-    } else {
-        ServiceLifecycleState.Stopped
-    },
+    lifecycleState: ServiceLifecycleState =
+        if (serviceRunning) {
+            ServiceLifecycleState.Running
+        } else {
+            ServiceLifecycleState.Stopped
+        },
     searchQuery: String = "",
     onSearchQueryChange: (String) -> Unit = {},
     selectedFilter: PeerFilterType = PeerFilterType.ALL,
@@ -863,25 +909,28 @@ internal fun StatusScreenContent(
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboard.current
     val copiedLabel = stringResource(R.string.common_copied)
-    val copyIpToClipboard: (String) -> Unit = remember(clipboard, copiedLabel, scope, snackbarHostState) {
-        { ip ->
-            scope.launch {
-                clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("ip", ip)))
-                snackbarHostState.showSnackbar(copiedLabel)
+    val copyIpToClipboard: (String) -> Unit =
+        remember(clipboard, copiedLabel, scope, snackbarHostState) {
+            { ip ->
+                scope.launch {
+                    clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("ip", ip)))
+                    snackbarHostState.showSnackbar(copiedLabel)
+                }
             }
         }
-    }
 
     var selectedPeerKey by remember { mutableStateOf<Pair<String, Long>?>(null) }
     var showExitNodePicker by remember { mutableStateOf(false) }
     var searchActive by remember { mutableStateOf(false) }
     val showSearchBar = searchActive && uiState.peers.isNotEmpty()
-    val showFilterChips = uiState.peers.isNotEmpty() &&
-        (showSearchBar || uiState.hasMultiplePeerTypes || selectedFilter != PeerFilterType.ALL)
+    val showFilterChips =
+        uiState.peers.isNotEmpty() &&
+            (showSearchBar || uiState.hasMultiplePeerTypes || selectedFilter != PeerFilterType.ALL)
     val displayedPeers = uiState.filteredPeers
 
-    val isOffline = lifecycleState == ServiceLifecycleState.Offline ||
-        (lifecycleState != ServiceLifecycleState.Stopped && !isNetworkAvailable)
+    val isOffline =
+        lifecycleState == ServiceLifecycleState.Offline ||
+            (lifecycleState != ServiceLifecycleState.Stopped && !isNetworkAvailable)
 
     Box(Modifier.fillMaxSize()) {
         if (uiState.running.isEmpty()) {
@@ -891,57 +940,65 @@ internal fun StatusScreenContent(
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 EmptyState(
                     icon = AppIcons.CloudOff,
-                    title = when {
-                        errorMessage != null -> stringResource(R.string.status_empty_error)
-                        offlineEmpty -> stringResource(R.string.status_empty_offline)
-                        starting -> stringResource(R.string.state_starting)
-                        else -> stringResource(R.string.status_empty_none)
-                    },
-                    hint = when {
-                        errorMessage != null -> errorMessage
-                        offlineEmpty -> stringResource(R.string.status_empty_offline_hint)
-                        starting -> stringResource(R.string.status_starting_hint)
-                        else -> stringResource(R.string.status_empty_hint)
-                    },
+                    title =
+                        when {
+                            errorMessage != null -> stringResource(R.string.status_empty_error)
+                            offlineEmpty -> stringResource(R.string.status_empty_offline)
+                            starting -> stringResource(R.string.state_starting)
+                            else -> stringResource(R.string.status_empty_none)
+                        },
+                    hint =
+                        when {
+                            errorMessage != null -> errorMessage
+                            offlineEmpty -> stringResource(R.string.status_empty_offline_hint)
+                            starting -> stringResource(R.string.status_starting_hint)
+                            else -> stringResource(R.string.status_empty_hint)
+                        },
                     isLoading = starting && errorMessage == null,
-                    action = when {
-                        errorMessage != null -> {
-                            {
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
+                    action =
+                        when {
+                            errorMessage != null -> {
+                                {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        FilledTonalButton(onClick = onRetry) {
+                                            Text(stringResource(R.string.status_action_retry))
+                                        }
+                                        FilledTonalButton(onClick = onOpenLogs) {
+                                            Icon(
+                                                AppIcons.Terminal,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(stringResource(R.string.status_view_logs))
+                                        }
+                                    }
+                                }
+                            }
+
+                            offlineEmpty -> {
+                                {
                                     FilledTonalButton(onClick = onRetry) {
                                         Text(stringResource(R.string.status_action_retry))
                                     }
-                                    FilledTonalButton(onClick = onOpenLogs) {
-                                        Icon(
-                                            AppIcons.Terminal,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                        Spacer(Modifier.width(8.dp))
-                                        Text(stringResource(R.string.status_view_logs))
+                                }
+                            }
+
+                            !starting -> {
+                                {
+                                    FilledTonalButton(onClick = onOpenNetworks) {
+                                        Text(stringResource(R.string.status_action_open_networks))
                                     }
                                 }
                             }
-                        }
-                        offlineEmpty -> {
-                            {
-                                FilledTonalButton(onClick = onRetry) {
-                                    Text(stringResource(R.string.status_action_retry))
-                                }
+
+                            else -> {
+                                null
                             }
-                        }
-                        !starting -> {
-                            {
-                                FilledTonalButton(onClick = onOpenNetworks) {
-                                    Text(stringResource(R.string.status_action_open_networks))
-                                }
-                            }
-                        }
-                        else -> null
-                    },
+                        },
                 )
             }
         } else {
@@ -1008,38 +1065,41 @@ internal fun StatusScreenContent(
                         SectionHeader(
                             title = stringResource(R.string.status_peers_header, displayedPeers.size),
                             modifier = Modifier.padding(top = 0.dp, bottom = 8.dp),
-                            trailing = if (uiState.peers.isNotEmpty()) {
-                                {
-                                    IconButton(
-                                        onClick = {
-                                            if (searchActive) {
-                                                searchActive = false
-                                                onSearchQueryChange("")
-                                            } else {
-                                                searchActive = true
-                                            }
-                                        },
-                                        modifier = Modifier.size(32.dp),
-                                    ) {
-                                        Icon(
-                                            imageVector = if (searchActive) AppIcons.Close else Icons.Filled.Search,
-                                            contentDescription = if (searchActive) {
-                                                stringResource(R.string.common_close)
-                                            } else {
-                                                stringResource(R.string.common_search)
+                            trailing =
+                                if (uiState.peers.isNotEmpty()) {
+                                    {
+                                        IconButton(
+                                            onClick = {
+                                                if (searchActive) {
+                                                    searchActive = false
+                                                    onSearchQueryChange("")
+                                                } else {
+                                                    searchActive = true
+                                                }
                                             },
-                                            tint = if (searchActive) {
-                                                MaterialTheme.colorScheme.primary
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurfaceVariant
-                                            },
-                                            modifier = Modifier.size(20.dp),
-                                        )
+                                            modifier = Modifier.size(32.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = if (searchActive) AppIcons.Close else Icons.Filled.Search,
+                                                contentDescription =
+                                                    if (searchActive) {
+                                                        stringResource(R.string.common_close)
+                                                    } else {
+                                                        stringResource(R.string.common_search)
+                                                    },
+                                                tint =
+                                                    if (searchActive) {
+                                                        MaterialTheme.colorScheme.primary
+                                                    } else {
+                                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                                    },
+                                                modifier = Modifier.size(20.dp),
+                                            )
+                                        }
                                     }
-                                }
-                            } else {
-                                null
-                            },
+                                } else {
+                                    null
+                                },
                         )
                     }
 
@@ -1083,9 +1143,10 @@ internal fun StatusScreenContent(
                         item(key = "peers_filter_empty", contentType = "peers_filter_empty") {
                             GroupedListItemSurface(isFirst = true, isLast = true) {
                                 Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 16.dp, vertical = 20.dp),
+                                    modifier =
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 20.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
@@ -1114,15 +1175,17 @@ internal fun StatusScreenContent(
                         ) { index, peer ->
                             val isFirst = index == 0
                             val isLast = index == lastIndex
-                            val onPeerClick = remember(peer.network, peer.peerId) {
-                                { selectedPeerKey = peer.network to peer.peerId }
-                            }
-                            val onPeerLongClick = remember(peer.ip, copyIpToClipboard) {
-                                {
-                                    peer.ip?.let(copyIpToClipboard)
-                                    Unit
+                            val onPeerClick =
+                                remember(peer.network, peer.peerId) {
+                                    { selectedPeerKey = peer.network to peer.peerId }
                                 }
-                            }
+                            val onPeerLongClick =
+                                remember(peer.ip, copyIpToClipboard) {
+                                    {
+                                        peer.ip?.let(copyIpToClipboard)
+                                        Unit
+                                    }
+                                }
                             GroupedListItemSurface(
                                 isFirst = isFirst,
                                 isLast = isLast,
@@ -1145,15 +1208,17 @@ internal fun StatusScreenContent(
         )
 
         selectedPeerKey?.let { (network, peerId) ->
-            val detail = remember(uiState.running, network, peerId) {
-                resolvePeerDetail(uiState.running, network, peerId)
-            }
-            if (detail != null) {
-                val peerDiagnostic = if (diagnosticState.targetKey == (network to peerId)) {
-                    diagnosticState
-                } else {
-                    PeerDiagnosticUiState()
+            val detail =
+                remember(uiState.running, network, peerId) {
+                    resolvePeerDetail(uiState.running, network, peerId)
                 }
+            if (detail != null) {
+                val peerDiagnostic =
+                    if (diagnosticState.targetKey == (network to peerId)) {
+                        diagnosticState
+                    } else {
+                        PeerDiagnosticUiState()
+                    }
                 PeerDetailDialog(
                     network = detail.network,
                     pair = detail.pair,
@@ -1191,19 +1256,21 @@ private fun PeerFilterChipsRow(
     modifier: Modifier = Modifier,
 ) {
     Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         PeerFilterType.entries.forEach { type ->
-            val labelRes = when (type) {
-                PeerFilterType.ALL -> R.string.status_peers_filter_all
-                PeerFilterType.P2P -> R.string.status_peers_filter_p2p
-                PeerFilterType.RELAY -> R.string.status_peers_filter_relay
-                PeerFilterType.PUBLIC_SERVER -> R.string.status_peers_filter_public_server
-            }
+            val labelRes =
+                when (type) {
+                    PeerFilterType.ALL -> R.string.status_peers_filter_all
+                    PeerFilterType.P2P -> R.string.status_peers_filter_p2p
+                    PeerFilterType.RELAY -> R.string.status_peers_filter_relay
+                    PeerFilterType.PUBLIC_SERVER -> R.string.status_peers_filter_public_server
+                }
             FilterChip(
                 selected = selected == type,
                 onClick = { onSelect(type) },
@@ -1213,10 +1280,11 @@ private fun PeerFilterChipsRow(
                         style = MaterialTheme.typography.labelMedium,
                     )
                 },
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                ),
+                colors =
+                    FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    ),
             )
         }
     }
@@ -1231,10 +1299,11 @@ private fun ListenerChip(label: String) {
     ) {
         Text(
             label,
-            style = MaterialTheme.typography.labelMedium.copy(
-                fontFamily = FontFamily.Monospace,
-                fontFeatureSettings = "tnum",
-            ),
+            style =
+                MaterialTheme.typography.labelMedium.copy(
+                    fontFamily = FontFamily.Monospace,
+                    fontFeatureSettings = "tnum",
+                ),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
         )
@@ -1247,7 +1316,10 @@ private fun ListenerChip(label: String) {
  * 协议顺序固定（TCP/UDP/WG/WS/WSS/QUIC），端口相同则合并为 "UDP+TCP 11010"。
  */
 private fun listenerLabels(urls: List<String>): List<String> {
-    data class Entry(val protos: MutableSet<String>, val port: Int?)
+    data class Entry(
+        val protos: MutableSet<String>,
+        val port: Int?,
+    )
     val byPort = LinkedHashMap<Int?, Entry>()
     urls.forEach { url ->
         val scheme = url.substringBefore("://", missingDelimiterValue = "").uppercase()
@@ -1330,11 +1402,12 @@ private fun NodeInfoCard(
                     ) {
                         Text(
                             ip,
-                            style = MaterialTheme.typography.headlineSmall.copy(
-                                fontFamily = FontFamily.Monospace,
-                                fontFeatureSettings = "tnum",
-                                fontWeight = FontWeight.SemiBold,
-                            ),
+                            style =
+                                MaterialTheme.typography.headlineSmall.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                    fontFeatureSettings = "tnum",
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                         Icon(
@@ -1347,7 +1420,13 @@ private fun NodeInfoCard(
                 }
                 Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     InfoRow(hostLabel, single.myNodeInfo?.hostname ?: "--", monospace = false)
-                    InfoRow("Peer ID", single.myNodeInfo?.peerId?.takeIf { it != 0L }?.toString() ?: "--")
+                    InfoRow(
+                        "Peer ID",
+                        single.myNodeInfo
+                            ?.peerId
+                            ?.takeIf { it != 0L }
+                            ?.toString() ?: "--",
+                    )
                     AnimatedVisibility(
                         visible = expanded,
                         enter = expandVertically(tween(220, easing = FastOutSlowInEasing)) + fadeIn(tween(180)),
@@ -1372,8 +1451,7 @@ private fun NodeInfoCard(
                                     } else {
                                         Modifier
                                     },
-                                )
-                                .padding(vertical = 4.dp),
+                                ).padding(vertical = 4.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -1388,11 +1466,12 @@ private fun NodeInfoCard(
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
                                     ip ?: "--",
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        fontFamily = FontFamily.Monospace,
-                                        fontFeatureSettings = "tnum",
-                                        fontWeight = FontWeight.Medium,
-                                    ),
+                                    style =
+                                        MaterialTheme.typography.bodyMedium.copy(
+                                            fontFamily = FontFamily.Monospace,
+                                            fontFeatureSettings = "tnum",
+                                            fontWeight = FontWeight.Medium,
+                                        ),
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
                                 if (ip != null) {
@@ -1415,7 +1494,13 @@ private fun NodeInfoCard(
                                 verticalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
                                 InfoRow(hostLabel, info.myNodeInfo?.hostname ?: "--", monospace = false)
-                                InfoRow("Peer ID", info.myNodeInfo?.peerId?.takeIf { it != 0L }?.toString() ?: "--")
+                                InfoRow(
+                                    "Peer ID",
+                                    info.myNodeInfo
+                                        ?.peerId
+                                        ?.takeIf { it != 0L }
+                                        ?.toString() ?: "--",
+                                )
                                 NodeDetails(info)
                             }
                         }
@@ -1542,20 +1627,22 @@ private fun TrafficStat(
         }
         Text(
             rate,
-            style = MaterialTheme.typography.titleMedium.copy(
-                fontFamily = FontFamily.Monospace,
-                fontFeatureSettings = "tnum",
-                fontWeight = FontWeight.SemiBold,
-            ),
+            style =
+                MaterialTheme.typography.titleMedium.copy(
+                    fontFamily = FontFamily.Monospace,
+                    fontFeatureSettings = "tnum",
+                    fontWeight = FontWeight.SemiBold,
+                ),
             color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.padding(top = 4.dp),
         )
         Text(
             stringResource(R.string.status_total, total),
-            style = MaterialTheme.typography.labelMedium.copy(
-                fontFamily = FontFamily.Monospace,
-                fontFeatureSettings = "tnum",
-            ),
+            style =
+                MaterialTheme.typography.labelMedium.copy(
+                    fontFamily = FontFamily.Monospace,
+                    fontFeatureSettings = "tnum",
+                ),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 2.dp),
         )
@@ -1582,28 +1669,42 @@ internal fun PeerRow(
     val latencyFmt = stringResource(R.string.status_peer_latency)
     val viewPeerLabel = stringResource(R.string.status_a11y_view_peer)
     val copyIpLabel = stringResource(R.string.common_copy_ip)
-    val routeTypeLabel = when {
-        peer.isPublicServer -> stringResource(R.string.method_public_server)
-        isDirect && proto != null -> stringResource(R.string.status_cost_p2p_proto, proto)
-        isDirect -> stringResource(R.string.status_cost_p2p)
-        else -> stringResource(R.string.status_cost_relay, peer.cost)
-    }
+    val routeTypeLabel =
+        when {
+            peer.isPublicServer -> stringResource(R.string.method_public_server)
+            isDirect && proto != null -> stringResource(R.string.status_cost_p2p_proto, proto)
+            isDirect -> stringResource(R.string.status_cost_p2p)
+            else -> stringResource(R.string.status_cost_relay, peer.cost)
+        }
 
     val badge = peer.latencyBadge
-    val latencyText = if (badge.connecting) {
-        connectingLabel
-    } else {
-        latencyFmt.format(badge.latencyMs ?: 0L)
-    }
-    val (rawLatencyContainer, rawLatencyLabel) = when (badge.tier) {
-        LatencyTier.NEUTRAL -> Pair(
-            MaterialTheme.colorScheme.surfaceContainer,
-            MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        LatencyTier.GOOD -> Pair(statusColors.successContainer, statusColors.onSuccessContainer)
-        LatencyTier.FAIR -> Pair(statusColors.warningContainer, statusColors.onWarningContainer)
-        LatencyTier.BAD -> Pair(MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer)
-    }
+    val latencyText =
+        if (badge.connecting) {
+            connectingLabel
+        } else {
+            latencyFmt.format(badge.latencyMs ?: 0L)
+        }
+    val (rawLatencyContainer, rawLatencyLabel) =
+        when (badge.tier) {
+            LatencyTier.NEUTRAL -> {
+                Pair(
+                    MaterialTheme.colorScheme.surfaceContainer,
+                    MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            LatencyTier.GOOD -> {
+                Pair(statusColors.successContainer, statusColors.onSuccessContainer)
+            }
+
+            LatencyTier.FAIR -> {
+                Pair(statusColors.warningContainer, statusColors.onWarningContainer)
+            }
+
+            LatencyTier.BAD -> {
+                Pair(MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer)
+            }
+        }
     val latencyContainer by animateColorAsState(
         targetValue = rawLatencyContainer,
         animationSpec = tween(durationMillis = 250),
@@ -1615,11 +1716,12 @@ internal fun PeerRow(
         label = "peerLatencyLabel",
     )
 
-    val dotColor = when {
-        peer.isPublicServer -> MaterialTheme.colorScheme.primary
-        isDirect -> statusColors.success
-        else -> statusColors.warning
-    }
+    val dotColor =
+        when {
+            peer.isPublicServer -> MaterialTheme.colorScheme.primary
+            isDirect -> statusColors.success
+            else -> statusColors.warning
+        }
 
     Row(
         Modifier
@@ -1629,8 +1731,7 @@ internal fun PeerRow(
                 onLongClickLabel = copyIpLabel,
                 onClick = onClick,
                 onLongClick = onLongClick,
-            )
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            ).padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         StatusDot(
@@ -1662,10 +1763,11 @@ internal fun PeerRow(
             }
             Text(
                 "$ip · $routeTypeLabel",
-                style = MaterialTheme.typography.bodySmall.copy(
-                    fontFamily = FontFamily.Monospace,
-                    fontFeatureSettings = "tnum",
-                ),
+                style =
+                    MaterialTheme.typography.bodySmall.copy(
+                        fontFamily = FontFamily.Monospace,
+                        fontFeatureSettings = "tnum",
+                    ),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -1679,11 +1781,12 @@ internal fun PeerRow(
         ) {
             Text(
                 latencyText,
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontFamily = if (badge.connecting) FontFamily.Default else FontFamily.Monospace,
-                    fontFeatureSettings = if (badge.connecting) null else "tnum",
-                    fontWeight = FontWeight.Medium,
-                ),
+                style =
+                    MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = if (badge.connecting) FontFamily.Default else FontFamily.Monospace,
+                        fontFeatureSettings = if (badge.connecting) null else "tnum",
+                        fontWeight = FontWeight.Medium,
+                    ),
                 color = latencyLabel,
                 maxLines = 1,
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
@@ -1697,10 +1800,11 @@ internal fun PeerRow(
 private fun SheetSectionTitle(title: String) {
     Text(
         title,
-        style = MaterialTheme.typography.bodySmall.copy(
-            fontWeight = FontWeight.Medium,
-            letterSpacing = 0.2.sp,
-        ),
+        style =
+            MaterialTheme.typography.bodySmall.copy(
+                fontWeight = FontWeight.Medium,
+                letterSpacing = 0.2.sp,
+            ),
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(bottom = 14.dp),
     )
@@ -1726,17 +1830,18 @@ private fun SheetKeyValueRow(
         )
         Text(
             value,
-            style = if (monospace) {
-                MaterialTheme.typography.bodyMedium.copy(
-                    fontFamily = FontFamily.Monospace,
-                    fontFeatureSettings = "tnum",
-                    fontWeight = FontWeight.Medium,
-                )
-            } else {
-                MaterialTheme.typography.bodyMedium.copy(
-                    fontWeight = FontWeight.Medium,
-                )
-            },
+            style =
+                if (monospace) {
+                    MaterialTheme.typography.bodyMedium.copy(
+                        fontFamily = FontFamily.Monospace,
+                        fontFeatureSettings = "tnum",
+                        fontWeight = FontWeight.Medium,
+                    )
+                } else {
+                    MaterialTheme.typography.bodyMedium.copy(
+                        fontWeight = FontWeight.Medium,
+                    )
+                },
             color = MaterialTheme.colorScheme.onSurface,
             textAlign = TextAlign.End,
             modifier = Modifier.weight(1f),
@@ -1755,13 +1860,14 @@ private fun HeroMetricColumn(
     Column(modifier) {
         Text(
             value,
-            style = MaterialTheme.typography.titleLarge.copy(
-                fontSize = 20.sp,
-                lineHeight = 26.sp,
-                fontFamily = FontFamily.Monospace,
-                fontFeatureSettings = "tnum",
-                fontWeight = FontWeight.SemiBold,
-            ),
+            style =
+                MaterialTheme.typography.titleLarge.copy(
+                    fontSize = 20.sp,
+                    lineHeight = 26.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontFeatureSettings = "tnum",
+                    fontWeight = FontWeight.SemiBold,
+                ),
             color = valueColor,
             maxLines = 1,
         )
@@ -1823,52 +1929,66 @@ private fun PeerDetailDialog(
     val latencyFmt = stringResource(R.string.status_peer_latency)
     val copyIpLabel = stringResource(R.string.common_copy_ip)
 
-    val dotColor = when {
-        route.isPublicServer -> MaterialTheme.colorScheme.primary
-        route.isDirect -> statusColors.success
-        else -> statusColors.warning
-    }
-    val (shortBadgeText, badgeContainer, badgeLabel) = when {
-        route.isPublicServer -> Triple(
-            stringResource(R.string.method_public_server),
-            MaterialTheme.colorScheme.primaryContainer,
-            MaterialTheme.colorScheme.onPrimaryContainer,
-        )
-        route.isDirect -> Triple(
-            stringResource(R.string.status_cost_p2p),
-            statusColors.successContainer,
-            statusColors.onSuccessContainer,
-        )
-        else -> Triple(
-            stringResource(R.string.status_conn_relay),
-            statusColors.warningContainer,
-            statusColors.onWarningContainer,
-        )
-    }
-    val connTypeLabel = when {
-        route.isPublicServer -> stringResource(R.string.method_public_server)
-        route.isDirect -> stringResource(R.string.status_conn_p2p)
-        else -> stringResource(R.string.status_conn_relay)
-    }
+    val dotColor =
+        when {
+            route.isPublicServer -> MaterialTheme.colorScheme.primary
+            route.isDirect -> statusColors.success
+            else -> statusColors.warning
+        }
+    val (shortBadgeText, badgeContainer, badgeLabel) =
+        when {
+            route.isPublicServer -> {
+                Triple(
+                    stringResource(R.string.method_public_server),
+                    MaterialTheme.colorScheme.primaryContainer,
+                    MaterialTheme.colorScheme.onPrimaryContainer,
+                )
+            }
+
+            route.isDirect -> {
+                Triple(
+                    stringResource(R.string.status_cost_p2p),
+                    statusColors.successContainer,
+                    statusColors.onSuccessContainer,
+                )
+            }
+
+            else -> {
+                Triple(
+                    stringResource(R.string.status_conn_relay),
+                    statusColors.warningContainer,
+                    statusColors.onWarningContainer,
+                )
+            }
+        }
+    val connTypeLabel =
+        when {
+            route.isPublicServer -> stringResource(R.string.method_public_server)
+            route.isDirect -> stringResource(R.string.status_conn_p2p)
+            else -> stringResource(R.string.status_conn_relay)
+        }
 
     val heroLatencyMs = stats?.latencyMs?.takeIf { it > 0 } ?: route.pathLatency.takeIf { it > 0 }
     val heroLatencyText = if (heroLatencyMs != null) latencyFmt.format(heroLatencyMs) else "--"
-    val heroLatencyColor = when {
-        heroLatencyMs == null -> MaterialTheme.colorScheme.onSurface
-        heroLatencyMs < 80 -> statusColors.success
-        heroLatencyMs < 200 -> statusColors.warning
-        else -> MaterialTheme.colorScheme.error
-    }
-    val heroLossText = if (conn != null) {
-        if (lossPercent > 0.05f) "%.1f%%".format(lossPercent) else "0%"
-    } else {
-        "--"
-    }
-    val heroLossColor = if (lossPercent > 5f) {
-        MaterialTheme.colorScheme.error
-    } else {
-        MaterialTheme.colorScheme.onSurface
-    }
+    val heroLatencyColor =
+        when {
+            heroLatencyMs == null -> MaterialTheme.colorScheme.onSurface
+            heroLatencyMs < 80 -> statusColors.success
+            heroLatencyMs < 200 -> statusColors.warning
+            else -> MaterialTheme.colorScheme.error
+        }
+    val heroLossText =
+        if (conn != null) {
+            if (lossPercent > 0.05f) "%.1f%%".format(lossPercent) else "0%"
+        } else {
+            "--"
+        }
+    val heroLossColor =
+        if (lossPercent > 5f) {
+            MaterialTheme.colorScheme.error
+        } else {
+            MaterialTheme.colorScheme.onSurface
+        }
 
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
@@ -1904,148 +2024,151 @@ private fun PeerDetailDialog(
                             size = 8.dp,
                             pulse = false,
                         )
-                            Spacer(Modifier.width(10.dp))
-                            Text(
-                                hostname,
-                                style = MaterialTheme.typography.titleLarge.copy(
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            hostname,
+                            style =
+                                MaterialTheme.typography.titleLarge.copy(
                                     fontSize = 22.sp,
                                     lineHeight = 28.sp,
                                     fontWeight = FontWeight.Bold,
                                 ),
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            PillBadge(
-                                text = shortBadgeText,
-                                containerColor = badgeContainer,
-                                labelColor = badgeLabel,
-                            )
-                        }
-                        if (ip != null) {
-                            Row(
-                                Modifier
-                                    .padding(top = 6.dp)
-                                    .clip(MaterialTheme.shapes.small)
-                                    .clickable(onClickLabel = copyIpLabel) { onCopyIp(ip) }
-                                    .padding(vertical = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    ip,
-                                    style = MaterialTheme.typography.bodyMedium.copy(
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        PillBadge(
+                            text = shortBadgeText,
+                            containerColor = badgeContainer,
+                            labelColor = badgeLabel,
+                        )
+                    }
+                    if (ip != null) {
+                        Row(
+                            Modifier
+                                .padding(top = 6.dp)
+                                .clip(MaterialTheme.shapes.small)
+                                .clickable(onClickLabel = copyIpLabel) { onCopyIp(ip) }
+                                .padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                ip,
+                                style =
+                                    MaterialTheme.typography.bodyMedium.copy(
                                         fontFamily = FontFamily.Monospace,
                                         fontFeatureSettings = "tnum",
                                     ),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Icon(
-                                    AppIcons.ContentCopy,
-                                    contentDescription = copyIpLabel,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(start = 6.dp).size(14.dp),
-                                )
-                            }
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Icon(
+                                AppIcons.ContentCopy,
+                                contentDescription = copyIpLabel,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(start = 6.dp).size(14.dp),
+                            )
                         }
                     }
-                    IconButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.size(48.dp),
-                    ) {
-                        Icon(
-                            AppIcons.Close,
-                            contentDescription = stringResource(R.string.common_close),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
                 }
-
-                // 3 列核心遥测指标（直接落在纯净白底/深色底上，无灰框无分割线）
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(top = 24.dp),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(48.dp),
                 ) {
-                    HeroMetricColumn(
-                        value = heroLatencyText,
-                        label = if (conn == null && route.pathLatency > 0) {
+                    Icon(
+                        AppIcons.Close,
+                        contentDescription = stringResource(R.string.common_close),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+
+            // 3 列核心遥测指标（直接落在纯净白底/深色底上，无灰框无分割线）
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(top = 24.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                HeroMetricColumn(
+                    value = heroLatencyText,
+                    label =
+                        if (conn == null && route.pathLatency > 0) {
                             pathLatencyLabel
                         } else {
                             stringResource(R.string.status_latency)
                         },
-                        valueColor = heroLatencyColor,
-                        modifier = Modifier.weight(1f),
-                    )
-                    HeroMetricColumn(
-                        value = heroLossText,
-                        label = stringResource(R.string.status_loss_rate),
-                        valueColor = heroLossColor,
-                        modifier = Modifier.weight(1f),
-                    )
-                    HeroMetricColumn(
-                        value = route.cost.toString(),
-                        label = stringResource(R.string.status_hops),
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-
-                // 实时延迟诊断（500ms 高频采样 + 折线图 + 最小/平均/最大/抖动/丢包统计）
-                PeerDiagnosticsSection(
-                    diagnosticState = diagnosticState,
-                    hasDirectConn = conn != null,
-                    fallbackLossText = heroLossText,
-                    latencyFmt = latencyFmt,
-                    onStart = onStartDiagnostics,
-                    onStop = onStopDiagnostics,
+                    valueColor = heroLatencyColor,
+                    modifier = Modifier.weight(1f),
                 )
+                HeroMetricColumn(
+                    value = heroLossText,
+                    label = stringResource(R.string.status_loss_rate),
+                    valueColor = heroLossColor,
+                    modifier = Modifier.weight(1f),
+                )
+                HeroMetricColumn(
+                    value = route.cost.toString(),
+                    label = stringResource(R.string.status_hops),
+                    modifier = Modifier.weight(1f),
+                )
+            }
 
-                // 连接详情
-                Column(Modifier.fillMaxWidth().padding(top = 28.dp)) {
-                    SheetSectionTitle(stringResource(R.string.status_section_connection))
-                    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                        SheetKeyValueRow(connTypeLabelTitle, connTypeLabel, monospace = false)
-                        SheetKeyValueRow(
-                            pathLatencyLabel,
-                            if (route.pathLatency > 0) latencyFmt.format(route.pathLatency) else "--",
-                        )
-                        SheetKeyValueRow(
-                            nextHopLabel,
-                            when {
-                                route.nextHopPeerId == 0L -> "--"
-                                route.nextHopPeerId == route.peerId -> nextHopNone
-                                else -> hostnames[route.nextHopPeerId] ?: nextHopFmt.format(route.nextHopPeerId)
-                            },
-                            monospace = false,
-                        )
-                        if (route.proxyCidrs.isNotEmpty()) {
-                            SheetKeyValueRow(proxyCidrsLabel, route.proxyCidrs.joinToString("\n"))
+            // 实时延迟诊断（500ms 高频采样 + 折线图 + 最小/平均/最大/抖动/丢包统计）
+            PeerDiagnosticsSection(
+                diagnosticState = diagnosticState,
+                hasDirectConn = conn != null,
+                fallbackLossText = heroLossText,
+                latencyFmt = latencyFmt,
+                onStart = onStartDiagnostics,
+                onStop = onStopDiagnostics,
+            )
+
+            // 连接详情
+            Column(Modifier.fillMaxWidth().padding(top = 28.dp)) {
+                SheetSectionTitle(stringResource(R.string.status_section_connection))
+                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    SheetKeyValueRow(connTypeLabelTitle, connTypeLabel, monospace = false)
+                    SheetKeyValueRow(
+                        pathLatencyLabel,
+                        if (route.pathLatency > 0) latencyFmt.format(route.pathLatency) else "--",
+                    )
+                    SheetKeyValueRow(
+                        nextHopLabel,
+                        when {
+                            route.nextHopPeerId == 0L -> "--"
+                            route.nextHopPeerId == route.peerId -> nextHopNone
+                            else -> hostnames[route.nextHopPeerId] ?: nextHopFmt.format(route.nextHopPeerId)
+                        },
+                        monospace = false,
+                    )
+                    if (route.proxyCidrs.isNotEmpty()) {
+                        SheetKeyValueRow(proxyCidrsLabel, route.proxyCidrs.joinToString("\n"))
+                    }
+                    if (conn != null) {
+                        conn.tunnel?.let { tunnel ->
+                            SheetKeyValueRow(protoLabel, tunnel.protoLabel)
+                            tunnel.localAddr?.url?.takeIf { it.isNotBlank() }?.let {
+                                SheetKeyValueRow(localAddrLabel, it)
+                            }
+                            tunnel.remoteAddr?.url?.takeIf { it.isNotBlank() }?.let {
+                                SheetKeyValueRow(remoteAddrLabel, it)
+                            }
                         }
-                        if (conn != null) {
-                            conn.tunnel?.let { tunnel ->
-                                SheetKeyValueRow(protoLabel, tunnel.protoLabel)
-                                tunnel.localAddr?.url?.takeIf { it.isNotBlank() }?.let {
-                                    SheetKeyValueRow(localAddrLabel, it)
-                                }
-                                tunnel.remoteAddr?.url?.takeIf { it.isNotBlank() }?.let {
-                                    SheetKeyValueRow(remoteAddrLabel, it)
-                                }
-                            }
-                            stats?.let {
-                                SheetKeyValueRow(
-                                    rxTxLabel,
-                                    "↓ ${Format.bytes(it.rxBytesLong)} / ↑ ${Format.bytes(it.txBytesLong)}",
-                                )
-                            }
-                            if (conn.connId.isNotBlank()) {
-                                SheetKeyValueRow(connIdLabel, conn.connId)
-                            }
+                        stats?.let {
+                            SheetKeyValueRow(
+                                rxTxLabel,
+                                "↓ ${Format.bytes(it.rxBytesLong)} / ↑ ${Format.bytes(it.txBytesLong)}",
+                            )
+                        }
+                        if (conn.connId.isNotBlank()) {
+                            SheetKeyValueRow(connIdLabel, conn.connId)
                         }
                     }
                 }
+            }
 
             // 版本与环境
             Column(Modifier.fillMaxWidth().padding(top = 28.dp, bottom = 24.dp)) {
@@ -2133,28 +2256,32 @@ private fun ExitNodeSummaryCard(
                                 )
                                 Text(
                                     single.activePeerIp,
-                                    style = MaterialTheme.typography.bodySmall.copy(
-                                        fontFamily = FontFamily.Monospace,
-                                        fontFeatureSettings = "tnum",
-                                    ),
+                                    style =
+                                        MaterialTheme.typography.bodySmall.copy(
+                                            fontFamily = FontFamily.Monospace,
+                                            fontFeatureSettings = "tnum",
+                                        ),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
                                     modifier = Modifier.padding(top = 2.dp),
                                 )
                             }
+
                             single.configuredExitNodes.isNotEmpty() -> {
                                 Text(
                                     single.configuredExitNodes.joinToString(", "),
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        fontFamily = FontFamily.Monospace,
-                                        fontFeatureSettings = "tnum",
-                                        fontWeight = FontWeight.Medium,
-                                    ),
+                                    style =
+                                        MaterialTheme.typography.bodyMedium.copy(
+                                            fontFamily = FontFamily.Monospace,
+                                            fontFeatureSettings = "tnum",
+                                            fontWeight = FontWeight.Medium,
+                                        ),
                                     color = MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
+
                             else -> {
                                 Text(
                                     noneLabel,
@@ -2179,13 +2306,20 @@ private fun ExitNodeSummaryCard(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     exitNodes.forEach { entry ->
-                        val summaryText = when {
-                            entry.activePeerHostname != null && entry.activePeerIp != null ->
-                                "${entry.activePeerHostname} · ${entry.activePeerIp}"
-                            entry.configuredExitNodes.isNotEmpty() ->
-                                entry.configuredExitNodes.joinToString(", ")
-                            else -> noneLabel
-                        }
+                        val summaryText =
+                            when {
+                                entry.activePeerHostname != null && entry.activePeerIp != null -> {
+                                    "${entry.activePeerHostname} · ${entry.activePeerIp}"
+                                }
+
+                                entry.configuredExitNodes.isNotEmpty() -> {
+                                    entry.configuredExitNodes.joinToString(", ")
+                                }
+
+                                else -> {
+                                    noneLabel
+                                }
+                            }
                         val hasActive = entry.activePeerIp != null || entry.configuredExitNodes.isNotEmpty()
                         Row(
                             Modifier.fillMaxWidth(),
@@ -2203,16 +2337,18 @@ private fun ExitNodeSummaryCard(
                             Spacer(Modifier.width(12.dp))
                             Text(
                                 summaryText,
-                                style = MaterialTheme.typography.bodyMedium.copy(
-                                    fontFamily = if (hasActive) FontFamily.Monospace else FontFamily.Default,
-                                    fontFeatureSettings = if (hasActive) "tnum" else null,
-                                    fontWeight = if (hasActive) FontWeight.Medium else FontWeight.Normal,
-                                ),
-                                color = if (hasActive) {
-                                    MaterialTheme.colorScheme.onSurface
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
+                                style =
+                                    MaterialTheme.typography.bodyMedium.copy(
+                                        fontFamily = if (hasActive) FontFamily.Monospace else FontFamily.Default,
+                                        fontFeatureSettings = if (hasActive) "tnum" else null,
+                                        fontWeight = if (hasActive) FontWeight.Medium else FontWeight.Normal,
+                                    ),
+                                color =
+                                    if (hasActive) {
+                                        MaterialTheme.colorScheme.onSurface
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -2269,11 +2405,12 @@ private fun ExitNodePickerSheet(
             ) {
                 Text(
                     stringResource(R.string.status_exit_node_picker_title),
-                    style = MaterialTheme.typography.titleLarge.copy(
-                        fontSize = 22.sp,
-                        lineHeight = 28.sp,
-                        fontWeight = FontWeight.Bold,
-                    ),
+                    style =
+                        MaterialTheme.typography.titleLarge.copy(
+                            fontSize = 22.sp,
+                            lineHeight = 28.sp,
+                            fontWeight = FontWeight.Bold,
+                        ),
                     color = MaterialTheme.colorScheme.onSurface,
                 )
                 IconButton(
@@ -2303,9 +2440,10 @@ private fun ExitNodePickerSheet(
                     Surface(
                         color = statusColors.warningContainer,
                         shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 12.dp),
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 12.dp),
                     ) {
                         Text(
                             manualNotice,
@@ -2337,8 +2475,11 @@ private fun ExitNodePickerSheet(
                     )
                 } else {
                     group.candidates.forEach { candidate ->
-                        val latencyText = candidate.latencyBadge.takeIf { !it.connecting }
-                            ?.latencyMs?.let { latencyFmt.format(it) }
+                        val latencyText =
+                            candidate.latencyBadge
+                                .takeIf { !it.connecting }
+                                ?.latencyMs
+                                ?.let { latencyFmt.format(it) }
                         ExitNodeOptionRow(
                             title = candidate.hostname,
                             subtitle = candidate.ip,
@@ -2371,20 +2512,22 @@ private fun ExitNodeOptionRow(
     trailingMeta: String? = null,
     onClick: () -> Unit,
 ) {
-    val rowBg = if (selected) {
-        MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
-    } else {
-        Color.Transparent
-    }
+    val rowBg =
+        if (selected) {
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
+        } else {
+            Color.Transparent
+        }
     Surface(
         onClick = onClick,
         enabled = enabled,
         color = rowBg,
         shape = RoundedCornerShape(12.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 2.dp)
-            .alpha(if (enabled) 1f else 0.45f),
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .padding(vertical = 2.dp)
+                .alpha(if (enabled) 1f else 0.45f),
     ) {
         Row(
             Modifier
@@ -2405,11 +2548,12 @@ private fun ExitNodeOptionRow(
                         title,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                        color = if (selected) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurface
-                        },
+                        color =
+                            if (selected) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
@@ -2424,14 +2568,15 @@ private fun ExitNodeOptionRow(
                 }
                 Text(
                     subtitle,
-                    style = if (monospaceSubtitle) {
-                        MaterialTheme.typography.bodySmall.copy(
-                            fontFamily = FontFamily.Monospace,
-                            fontFeatureSettings = "tnum",
-                        )
-                    } else {
-                        MaterialTheme.typography.bodySmall
-                    },
+                    style =
+                        if (monospaceSubtitle) {
+                            MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                                fontFeatureSettings = "tnum",
+                            )
+                        } else {
+                            MaterialTheme.typography.bodySmall
+                        },
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -2442,10 +2587,11 @@ private fun ExitNodeOptionRow(
                 Spacer(Modifier.width(8.dp))
                 Text(
                     trailingMeta,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = FontFamily.Monospace,
-                        fontFeatureSettings = "tnum",
-                    ),
+                    style =
+                        MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontFeatureSettings = "tnum",
+                        ),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
@@ -2474,18 +2620,20 @@ private fun PeerDiagnosticsSection(
 ) {
     val statusColors = LocalStatusColors.current
     val latestMs = diagnosticState.latestLatencyMs
-    val sparklineColor = when {
-        latestMs == null -> MaterialTheme.colorScheme.primary
-        latestMs < 80L -> statusColors.success
-        latestMs < 200L -> statusColors.warning
-        else -> MaterialTheme.colorScheme.error
-    }
+    val sparklineColor =
+        when {
+            latestMs == null -> MaterialTheme.colorScheme.primary
+            latestMs < 80L -> statusColors.success
+            latestMs < 200L -> statusColors.warning
+            else -> MaterialTheme.colorScheme.error
+        }
     val usesPathLatency = diagnosticState.usesPathLatency || !hasDirectConn
     val showRelayNote = !hasDirectConn || diagnosticState.isRelayed
     val showBody = diagnosticState.isRunning || diagnosticState.latencySamples.isNotEmpty()
-    val lossText = diagnosticState.currentLossPercent?.let { pct ->
-        if (pct > 0.05f) "%.1f%%".format(pct) else "0%"
-    } ?: fallbackLossText
+    val lossText =
+        diagnosticState.currentLossPercent?.let { pct ->
+            if (pct > 0.05f) "%.1f%%".format(pct) else "0%"
+        } ?: fallbackLossText
 
     Column(Modifier.fillMaxWidth().padding(top = 28.dp)) {
         Row(
@@ -2496,19 +2644,21 @@ private fun PeerDiagnosticsSection(
             Column(Modifier.weight(1f)) {
                 Text(
                     text = stringResource(R.string.status_diag_title),
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        fontWeight = FontWeight.Medium,
-                        letterSpacing = 0.2.sp,
-                    ),
+                    style =
+                        MaterialTheme.typography.bodySmall.copy(
+                            fontWeight = FontWeight.Medium,
+                            letterSpacing = 0.2.sp,
+                        ),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 if (diagnosticState.isRunning) {
                     Text(
                         text = stringResource(R.string.status_diag_running, diagnosticState.remainingSeconds),
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontFamily = FontFamily.Monospace,
-                            fontFeatureSettings = "tnum",
-                        ),
+                        style =
+                            MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                                fontFeatureSettings = "tnum",
+                            ),
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.padding(top = 2.dp),
                     )
@@ -2526,11 +2676,12 @@ private fun PeerDiagnosticsSection(
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
             ) {
                 Text(
-                    text = if (diagnosticState.isRunning) {
-                        stringResource(R.string.status_diag_stop)
-                    } else {
-                        stringResource(R.string.status_diag_start)
-                    },
+                    text =
+                        if (diagnosticState.isRunning) {
+                            stringResource(R.string.status_diag_stop)
+                        } else {
+                            stringResource(R.string.status_diag_start)
+                        },
                     style = MaterialTheme.typography.labelMedium,
                 )
             }
@@ -2618,11 +2769,12 @@ private fun DiagnosticStatColumn(
     Column(modifier) {
         Text(
             text = value,
-            style = MaterialTheme.typography.labelLarge.copy(
-                fontFamily = FontFamily.Monospace,
-                fontFeatureSettings = "tnum",
-                fontWeight = FontWeight.SemiBold,
-            ),
+            style =
+                MaterialTheme.typography.labelLarge.copy(
+                    fontFamily = FontFamily.Monospace,
+                    fontFeatureSettings = "tnum",
+                    fontWeight = FontWeight.SemiBold,
+                ),
             color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,

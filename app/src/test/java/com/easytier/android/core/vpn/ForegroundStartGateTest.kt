@@ -7,7 +7,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ForegroundStartGateTest {
-
     @Test
     fun normalStartAllowsImmediateStopAfterForegroundEntered() {
         val gate = ForegroundStartGate()

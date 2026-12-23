@@ -10,34 +10,37 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TomlDraftExportTest {
-
     private fun sampleNetwork(
         id: String,
         name: String,
         secret: String = "",
         hostname: String? = null,
-    ): SavedNetwork = SavedNetwork(
-        id = id,
-        config = NetworkConfig(
-            instanceId = id,
-            networkName = name,
-            networkSecret = secret,
-            hostname = hostname,
-        ),
-    )
+    ): SavedNetwork =
+        SavedNetwork(
+            id = id,
+            config =
+                NetworkConfig(
+                    instanceId = id,
+                    networkName = name,
+                    networkSecret = secret,
+                    hostname = hostname,
+                ),
+        )
 
     @Test
     fun unsavedNewNetworkDraftExportsInsteadOfFallingBackToFirstPersistedNetwork() {
-        val persisted = listOf(
-            sampleNetwork(id = "saved-1", name = "office-mesh", secret = "old-secret"),
-            sampleNetwork(id = "saved-2", name = "home-mesh", secret = "home-secret"),
-        )
-        val newDraft = sampleNetwork(
-            id = "unsaved-new-id",
-            name = "brand-new-draft",
-            secret = "draft-secret",
-            hostname = "pixel-draft",
-        )
+        val persisted =
+            listOf(
+                sampleNetwork(id = "saved-1", name = "office-mesh", secret = "old-secret"),
+                sampleNetwork(id = "saved-2", name = "home-mesh", secret = "home-secret"),
+            )
+        val newDraft =
+            sampleNetwork(
+                id = "unsaved-new-id",
+                name = "brand-new-draft",
+                secret = "draft-secret",
+                hostname = "pixel-draft",
+            )
 
         val effective = mergeDraftNetwork(persisted, newDraft)
         val scope = resolveInitialExportScope(effective, newDraft.id)
@@ -54,11 +57,12 @@ class TomlDraftExportTest {
 
     @Test
     fun unsavedNewNetworkDraftExportsWhenPersistedStorageIsEmpty() {
-        val newDraft = sampleNetwork(
-            id = "only-draft-id",
-            name = "first-ever-network",
-            secret = "s3cr3t",
-        )
+        val newDraft =
+            sampleNetwork(
+                id = "only-draft-id",
+                name = "first-ever-network",
+                secret = "s3cr3t",
+            )
 
         val effective = mergeDraftNetwork(emptyList(), newDraft)
         val scope = resolveInitialExportScope(effective, newDraft.id)
@@ -76,13 +80,15 @@ class TomlDraftExportTest {
     fun dirtyExistingNetworkDraftReplacesStalePersistedEntryInPlace() {
         val persistedFirst = sampleNetwork(id = "saved-1", name = "office-mesh", secret = "v1")
         val persistedSecond = sampleNetwork(id = "saved-2", name = "lab-mesh", secret = "lab-v1")
-        val dirtyFirst = persistedFirst.copy(
-            config = persistedFirst.config.copy(
-                networkName = "office-mesh-edited",
-                networkSecret = "v2-unsaved",
-                hostname = "edited-host",
-            ),
-        )
+        val dirtyFirst =
+            persistedFirst.copy(
+                config =
+                    persistedFirst.config.copy(
+                        networkName = "office-mesh-edited",
+                        networkSecret = "v2-unsaved",
+                        hostname = "edited-host",
+                    ),
+            )
 
         val effective = mergeDraftNetwork(listOf(persistedFirst, persistedSecond), dirtyFirst)
         val scope = resolveInitialExportScope(effective, dirtyFirst.id)
@@ -101,10 +107,11 @@ class TomlDraftExportTest {
 
     @Test
     fun nullDraftPreservesExistingPersistedExportBehavior() {
-        val persisted = listOf(
-            sampleNetwork(id = "saved-1", name = "office-mesh"),
-            sampleNetwork(id = "saved-2", name = "home-mesh"),
-        )
+        val persisted =
+            listOf(
+                sampleNetwork(id = "saved-1", name = "office-mesh"),
+                sampleNetwork(id = "saved-2", name = "home-mesh"),
+            )
 
         val effective = mergeDraftNetwork(persisted, draftNetwork = null)
         val scope = resolveInitialExportScope(effective, initialNetworkId = "saved-2")

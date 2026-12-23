@@ -7,22 +7,26 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class TomlHighlightTest {
-
     private val palette = DarkTomlPalette
 
-    private fun coloredRanges(s: String, color: Color) =
-        highlightTomlThemed(s, palette).spanStyles.filter { it.item.color == color }
-            .map { s.substring(it.start, it.end) }
+    private fun coloredRanges(
+        s: String,
+        color: Color,
+    ) = highlightTomlThemed(s, palette)
+        .spanStyles
+        .filter { it.item.color == color }
+        .map { s.substring(it.start, it.end) }
 
     @Test
     fun `string table bool number comment`() {
-        val toml = """
+        val toml =
+            """
             # 注释 comment
             [network_identity]
             network_name = "mesh"
             port = 8080
             latency_first = true
-        """.trimIndent()
+            """.trimIndent()
 
         assertEquals(listOf("# 注释 comment"), coloredRanges(toml, palette.codeMuted))
         assertEquals(listOf("[network_identity]"), coloredRanges(toml, palette.sectionFg))
@@ -30,9 +34,11 @@ class TomlHighlightTest {
         assertEquals(listOf("\"mesh\""), coloredRanges(toml, palette.stringFg))
         assertEquals(listOf("8080"), coloredRanges(toml, palette.numberFg))
 
-        val bool = highlightTomlThemed(toml, palette).spanStyles
-            .filter { it.item.fontWeight == FontWeight.Medium }
-            .map { toml.substring(it.start, it.end) }
+        val bool =
+            highlightTomlThemed(toml, palette)
+                .spanStyles
+                .filter { it.item.fontWeight == FontWeight.Medium }
+                .map { toml.substring(it.start, it.end) }
         assertEquals(listOf("true"), bool)
     }
 

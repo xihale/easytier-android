@@ -29,7 +29,6 @@ import javax.xml.parsers.DocumentBuilderFactory
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class LocalizationVerificationTest {
-
     private fun appDir(): File {
         val cwd = File(System.getProperty("user.dir") ?: ".")
         return when {
@@ -41,9 +40,10 @@ class LocalizationVerificationTest {
 
     private fun localizedContext(locale: Locale): Context {
         val base = ApplicationProvider.getApplicationContext<Context>()
-        val config = Configuration(base.resources.configuration).apply {
-            setLocale(locale)
-        }
+        val config =
+            Configuration(base.resources.configuration).apply {
+                setLocale(locale)
+            }
         return base.createConfigurationContext(config)
     }
 
@@ -60,7 +60,8 @@ class LocalizationVerificationTest {
     fun `compose UI files contain zero hardcoded Chinese string literals`() {
         val uiDir = File(appDir(), "src/main/java/com/easytier/android/ui")
         val findings = mutableListOf<String>()
-        uiDir.walkTopDown()
+        uiDir
+            .walkTopDown()
             .filter { it.isFile && it.extension == "kt" }
             .sortedBy { it.path }
             .forEach { file ->
@@ -78,17 +79,19 @@ class LocalizationVerificationTest {
 
     @Test
     fun `parity audit fails when an English key is missing or format placeholder differs`() {
-        val zhXml = """
+        val zhXml =
+            """
             <resources>
                 <string name="greeting">你好 %1${'$'}s</string>
                 <string name="only_zh">仅中文</string>
             </resources>
-        """.trimIndent()
-        val enXml = """
+            """.trimIndent()
+        val enXml =
+            """
             <resources>
                 <string name="greeting">Hello %1${'$'}d</string>
             </resources>
-        """.trimIndent()
+            """.trimIndent()
 
         val errors = verifyStringXmlParity(zhXml, enXml)
         assertTrue(
@@ -103,7 +106,8 @@ class LocalizationVerificationTest {
 
     @Test
     fun `hardcoded literal audit flags CJK UI text while ignoring comments and debug logs`() {
-        val sampleCompose = """
+        val sampleCompose =
+            """
             package sample
             import android.util.Log
             import androidx.compose.material3.Text
@@ -117,7 +121,7 @@ class LocalizationVerificationTest {
                 android.util.Log.w("Tag", "警告日志也不应报错")
                 Text("未翻译按钮")
             }
-        """.trimIndent()
+            """.trimIndent()
 
         val findings = findHardcodedCjkLiterals(sampleCompose)
         assertEquals(1, findings.size)
@@ -207,7 +211,10 @@ class LocalizationVerificationTest {
         private val FORMAT_SPEC_REGEX = Regex("""%\d+\$[a-zA-Z]""")
         private val DEBUG_LOG_LINE_REGEX = Regex("""^\s*(?:android\.util\.)?Log\.[vdiwe]|^\s*(?:android\.util\.)?Log\.wtf\b""")
 
-        fun verifyStringXmlParity(zhXmlContent: String, enXmlContent: String): List<String> {
+        fun verifyStringXmlParity(
+            zhXmlContent: String,
+            enXmlContent: String,
+        ): List<String> {
             val errors = mutableListOf<String>()
             val zhMap = parseXmlStrings(zhXmlContent, "values/strings.xml", errors)
             val enMap = parseXmlStrings(enXmlContent, "values-en/strings.xml", errors)
@@ -221,8 +228,18 @@ class LocalizationVerificationTest {
                 errors += "Missing in values/strings.xml: ${missingInZh.joinToString(", ")}"
             }
             for (key in (zhMap.keys intersect enMap.keys).sorted()) {
-                val zhSpecs = FORMAT_SPEC_REGEX.findAll(zhMap.getValue(key)).map { it.value }.sorted().toList()
-                val enSpecs = FORMAT_SPEC_REGEX.findAll(enMap.getValue(key)).map { it.value }.sorted().toList()
+                val zhSpecs =
+                    FORMAT_SPEC_REGEX
+                        .findAll(zhMap.getValue(key))
+                        .map { it.value }
+                        .sorted()
+                        .toList()
+                val enSpecs =
+                    FORMAT_SPEC_REGEX
+                        .findAll(enMap.getValue(key))
+                        .map { it.value }
+                        .sorted()
+                        .toList()
                 if (zhSpecs != enSpecs) {
                     errors += "Format specifier mismatch for '$key': values=$zhSpecs vs values-en=$enSpecs"
                 }
@@ -235,9 +252,11 @@ class LocalizationVerificationTest {
             label: String,
             errors: MutableList<String>,
         ): Map<String, String> {
-            val doc = DocumentBuilderFactory.newInstance()
-                .newDocumentBuilder()
-                .parse(xmlContent.byteInputStream(Charsets.UTF_8))
+            val doc =
+                DocumentBuilderFactory
+                    .newInstance()
+                    .newDocumentBuilder()
+                    .parse(xmlContent.byteInputStream(Charsets.UTF_8))
             val result = linkedMapOf<String, String>()
             val children = doc.documentElement.childNodes
             for (i in 0 until children.length) {

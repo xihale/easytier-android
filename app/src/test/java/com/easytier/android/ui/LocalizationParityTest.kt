@@ -14,7 +14,6 @@ import javax.xml.parsers.DocumentBuilderFactory
  * - No hardcoded CJK UI string literals in Compose files under `ui/`
  */
 class LocalizationParityTest {
-
     private val cjkRegex = Regex("""[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]""")
     private val formatSpecifierRegex = Regex("""%(?:(\d+)\$)?[-#+ 0,(]*\d*(?:\.\d+)?[a-zA-Z]""")
 
@@ -75,9 +74,10 @@ class LocalizationParityTest {
         val englishXml = File(moduleDir, "src/main/res/values-en/strings.xml")
         val (englishStrings, _) = parseStringResources(englishXml)
 
-        val violations = englishStrings.entries
-            .filter { (_, value) -> cjkRegex.containsMatchIn(value) }
-            .map { (key, value) -> "$key = \"$value\"" }
+        val violations =
+            englishStrings.entries
+                .filter { (_, value) -> cjkRegex.containsMatchIn(value) }
+                .map { (key, value) -> "$key = \"$value\"" }
 
         assertTrue(
             "Found CJK characters in values-en/strings.xml:\n${violations.joinToString("\n")}",
@@ -115,7 +115,8 @@ class LocalizationParityTest {
         assertTrue("UI source directory not found: ${uiRoot.absolutePath}", uiRoot.isDirectory)
 
         val violations = mutableListOf<String>()
-        uiRoot.walkTopDown()
+        uiRoot
+            .walkTopDown()
             .filter { it.isFile && it.extension == "kt" }
             .sortedBy { it.path }
             .forEach { file ->
@@ -124,11 +125,12 @@ class LocalizationParityTest {
                 if (relPath.endsWith("/EditorSettingRegistry.kt")) return@forEach
 
                 val raw = file.readText(Charsets.UTF_8)
-                val prepared = if (relPath.endsWith("/SettingsScreen.kt")) {
-                    blankOutAppSettingsMeta(raw)
-                } else {
-                    raw
-                }
+                val prepared =
+                    if (relPath.endsWith("/SettingsScreen.kt")) {
+                        blankOutAppSettingsMeta(raw)
+                    } else {
+                        raw
+                    }
                 val literals = extractStringLiterals(prepared)
                 for ((line, literal) in literals) {
                     if (cjkRegex.containsMatchIn(literal)) {
@@ -145,7 +147,8 @@ class LocalizationParityTest {
 
     private fun extractFormatSpecifiers(value: String): Set<String> {
         val withoutEscapedPercent = value.replace("%%", "")
-        return formatSpecifierRegex.findAll(withoutEscapedPercent)
+        return formatSpecifierRegex
+            .findAll(withoutEscapedPercent)
             .map { it.value }
             .toSet()
     }
@@ -175,17 +178,24 @@ class LocalizationParityTest {
                 }
             } else {
                 when (ch) {
-                    '"' -> inString = true
-                    '(' -> depth++
+                    '"' -> {
+                        inString = true
+                    }
+
+                    '(' -> {
+                        depth++
+                    }
+
                     ')' -> {
                         depth--
                         if (depth == 0) {
                             val end = i + 1
-                            val blanked = buildString(end - start) {
-                                for (k in start until end) {
-                                    append(if (source[k] == '\n') '\n' else ' ')
+                            val blanked =
+                                buildString(end - start) {
+                                    for (k in start until end) {
+                                        append(if (source[k] == '\n') '\n' else ' ')
+                                    }
                                 }
-                            }
                             return source.substring(0, start) + blanked + source.substring(end)
                         }
                     }
@@ -216,6 +226,7 @@ class LocalizationParityTest {
                     i += 2
                     while (i < n && source[i] != '\n') i++
                 }
+
                 // Block comment (supports Kotlin nesting)
                 ch == '/' && next == '*' -> {
                     i += 2
@@ -235,6 +246,7 @@ class LocalizationParityTest {
                         }
                     }
                 }
+
                 // Raw triple-quoted string
                 ch == '"' && i + 2 < n && source[i + 1] == '"' && source[i + 2] == '"' -> {
                     val startLine = line
@@ -253,6 +265,7 @@ class LocalizationParityTest {
                     }
                     results.add(startLine to source.substring(startIdx, i))
                 }
+
                 // Standard double-quoted string
                 ch == '"' -> {
                     val startLine = line
@@ -273,6 +286,7 @@ class LocalizationParityTest {
                     }
                     results.add(startLine to source.substring(startIdx, i))
                 }
+
                 // Char literal
                 ch == '\'' -> {
                     i++
@@ -288,6 +302,7 @@ class LocalizationParityTest {
                         }
                     }
                 }
+
                 else -> {
                     if (ch == '\n') line++
                     i++

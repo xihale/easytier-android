@@ -135,64 +135,71 @@ internal data class TomlPalette(
     val errorFg: Color,
 )
 
-private val LightTomlPalette = TomlPalette(
-    codeBg = Color(0xFFF8F9FB),
-    codeFg = Color(0xFF181A1F),
-    codeMuted = Color(0xFF8A919E),
-    lineNumberFg = Color(0xFF9CA3AF),
-    sectionFg = Color(0xFF2E7CF6),
-    stringFg = Color(0xFF0D9488),
-    numberFg = Color(0xFFD97706),
-    boolFg = Color(0xFF4F46E5),
-    trackBg = Color(0xFFEAEDF2),
-    activePillBg = Color(0xFFFFFFFF),
-    secondaryButtonBg = Color(0xFFEAEDF2),
-    validBg = Color(0xFFDCFCE7),
-    validFg = Color(0xFF16A34A),
-    warningBg = Color(0xFFFEF3C7),
-    warningFg = Color(0xFFB45309),
-    errorBg = Color(0xFFFEE2E2),
-    errorFg = Color(0xFFDC2626),
-)
+private val LightTomlPalette =
+    TomlPalette(
+        codeBg = Color(0xFFF8F9FB),
+        codeFg = Color(0xFF181A1F),
+        codeMuted = Color(0xFF8A919E),
+        lineNumberFg = Color(0xFF9CA3AF),
+        sectionFg = Color(0xFF2E7CF6),
+        stringFg = Color(0xFF0D9488),
+        numberFg = Color(0xFFD97706),
+        boolFg = Color(0xFF4F46E5),
+        trackBg = Color(0xFFEAEDF2),
+        activePillBg = Color(0xFFFFFFFF),
+        secondaryButtonBg = Color(0xFFEAEDF2),
+        validBg = Color(0xFFDCFCE7),
+        validFg = Color(0xFF16A34A),
+        warningBg = Color(0xFFFEF3C7),
+        warningFg = Color(0xFFB45309),
+        errorBg = Color(0xFFFEE2E2),
+        errorFg = Color(0xFFDC2626),
+    )
 
-internal val DarkTomlPalette = TomlPalette(
-    codeBg = Color(0xFF1C1F26),
-    codeFg = Color(0xFFE5E7EB),
-    codeMuted = Color(0xFF7D8594),
-    lineNumberFg = Color(0xFF5A606D),
-    sectionFg = Color(0xFF7CB0FF),
-    stringFg = Color(0xFF5EEAD4),
-    numberFg = Color(0xFFFBBF24),
-    boolFg = Color(0xFFA5B4FC),
-    trackBg = Color(0xFF1C1F26),
-    activePillBg = Color(0xFF2B303B),
-    secondaryButtonBg = Color(0xFF232730),
-    validBg = Color(0xFF0D2F22),
-    validFg = Color(0xFF34D399),
-    warningBg = Color(0xFF33250B),
-    warningFg = Color(0xFFFBBF24),
-    errorBg = Color(0xFF331414),
-    errorFg = Color(0xFFF87171),
-)
+internal val DarkTomlPalette =
+    TomlPalette(
+        codeBg = Color(0xFF1C1F26),
+        codeFg = Color(0xFFE5E7EB),
+        codeMuted = Color(0xFF7D8594),
+        lineNumberFg = Color(0xFF5A606D),
+        sectionFg = Color(0xFF7CB0FF),
+        stringFg = Color(0xFF5EEAD4),
+        numberFg = Color(0xFFFBBF24),
+        boolFg = Color(0xFFA5B4FC),
+        trackBg = Color(0xFF1C1F26),
+        activePillBg = Color(0xFF2B303B),
+        secondaryButtonBg = Color(0xFF232730),
+        validBg = Color(0xFF0D2F22),
+        validFg = Color(0xFF34D399),
+        warningBg = Color(0xFF33250B),
+        warningFg = Color(0xFFFBBF24),
+        errorBg = Color(0xFF331414),
+        errorFg = Color(0xFFF87171),
+    )
 
-private val MonoCodeStyle = TextStyle(
-    fontFamily = FontFamily.Monospace,
-    fontSize = 13.sp,
-    lineHeight = 20.sp,
-    letterSpacing = 0.sp,
-    fontFeatureSettings = "tnum",
-)
+private val MonoCodeStyle =
+    TextStyle(
+        fontFamily = FontFamily.Monospace,
+        fontSize = 13.sp,
+        lineHeight = 20.sp,
+        letterSpacing = 0.sp,
+        fontFeatureSettings = "tnum",
+    )
 
 internal const val MAX_IMPORT_TOML_BYTES = 1024 * 1024
 
 internal sealed interface ImportValidation {
     data object Empty : ImportValidation
+
     data class Valid(
         val config: NetworkConfig,
         val networkName: String,
         val warnings: List<String> = emptyList(),
     ) : ImportValidation
-    data class Invalid(val message: String) : ImportValidation
+
+    data class Invalid(
+        val message: String,
+    ) : ImportValidation
 }
 
 /**
@@ -218,7 +225,12 @@ fun TomlIoScreen(
     val clipboard = LocalClipboard.current
     val haptics = rememberHaptics()
     val coroutineScope = rememberCoroutineScope()
-    val importJobHolder = remember { object { var job: Job? = null } }
+    val importJobHolder =
+        remember {
+            object {
+                var job: Job? = null
+            }
+        }
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val palette = if (isDark) DarkTomlPalette else LightTomlPalette
 
@@ -227,12 +239,14 @@ fun TomlIoScreen(
     var showQrExport by remember { mutableStateOf(false) }
 
     // --- Export state ---
-    val effectiveNetworks = remember(networks, draftNetwork) {
-        mergeDraftNetwork(networks, draftNetwork)
-    }
-    val initialScope = remember(effectiveNetworks, initialNetworkId) {
-        resolveInitialExportScope(effectiveNetworks, initialNetworkId)
-    }
+    val effectiveNetworks =
+        remember(networks, draftNetwork) {
+            mergeDraftNetwork(networks, draftNetwork)
+        }
+    val initialScope =
+        remember(effectiveNetworks, initialNetworkId) {
+            resolveInitialExportScope(effectiveNetworks, initialNetworkId)
+        }
     var selectedScope by rememberSaveable { mutableStateOf(initialScope) }
     LaunchedEffect(effectiveNetworks, initialNetworkId) {
         if (effectiveNetworks.isEmpty()) return@LaunchedEffect
@@ -241,17 +255,19 @@ fun TomlIoScreen(
         }
     }
 
-    val exportPayload = remember(effectiveNetworks, selectedScope) {
-        buildExportPayload(effectiveNetworks, selectedScope)
-    }
+    val exportPayload =
+        remember(effectiveNetworks, selectedScope) {
+            buildExportPayload(effectiveNetworks, selectedScope)
+        }
 
     // --- Import state ---
     var importValue by rememberSaveable(stateSaver = TextFieldValue.Saver) {
         mutableStateOf(TextFieldValue(initialImportText))
     }
-    val existingNetworkNames = remember(networks) {
-        networks.map { it.config.networkName.trim() }.toSet()
-    }
+    val existingNetworkNames =
+        remember(networks) {
+            networks.map { it.config.networkName.trim() }.toSet()
+        }
     val parseFailedFallback = stringResource(R.string.toml_parse_failed)
     val validation by produceState<ImportValidation>(
         initialValue = ImportValidation.Empty,
@@ -265,76 +281,81 @@ fun TomlIoScreen(
             return@produceState
         }
         delay(200)
-        val parsed = withContext(Dispatchers.Default) {
-            TomlImporter.parseWithWarnings(raw.trim())
-        }
-        value = buildImportValidation(
-            parseResult = parsed,
-            existingNetworkNames = existingNetworkNames,
-            duplicateError = { name -> context.getString(R.string.networks_import_dup, name) },
-            fallbackError = parseFailedFallback,
-        )
+        val parsed =
+            withContext(Dispatchers.Default) {
+                TomlImporter.parseWithWarnings(raw.trim())
+            }
+        value =
+            buildImportValidation(
+                parseResult = parsed,
+                existingNetworkNames = existingNetworkNames,
+                duplicateError = { name -> context.getString(R.string.networks_import_dup, name) },
+                fallbackError = parseFailedFallback,
+            )
     }
 
-    fun toast(message: String) =
-        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+    fun toast(message: String) = Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
 
     fun shareExport() {
         if (exportPayload.toml.isBlank()) return
-        val send = Intent(Intent.ACTION_SEND).apply {
-            type = "text/plain"
-            putExtra(Intent.EXTRA_SUBJECT, exportPayload.fileName)
-            putExtra(Intent.EXTRA_TEXT, exportPayload.toml)
-        }
+        val send =
+            Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, exportPayload.fileName)
+                putExtra(Intent.EXTRA_TEXT, exportPayload.toml)
+            }
         context.startActivity(
             Intent.createChooser(send, context.getString(R.string.toml_share_chooser)),
         )
     }
 
-    val saveFileLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("text/plain"),
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        val tomlContent = exportPayload.toml
-        val fileName = exportPayload.fileName
-        val writeFailedMessage = context.getString(R.string.toml_write_failed)
-        coroutineScope.launch {
-            writeTomlToStream(
-                content = tomlContent,
-                nullStreamErrorMessage = writeFailedMessage,
-            ) {
-                context.contentResolver.openOutputStream(uri)
-            }.fold(
-                onSuccess = { toast(context.getString(R.string.toml_saved, fileName)) },
-                onFailure = { e -> toast(context.getString(R.string.toml_save_failed, e.message ?: "")) },
-            )
+    val saveFileLauncher =
+        rememberLauncherForActivityResult(
+            ActivityResultContracts.CreateDocument("text/plain"),
+        ) { uri ->
+            if (uri == null) return@rememberLauncherForActivityResult
+            val tomlContent = exportPayload.toml
+            val fileName = exportPayload.fileName
+            val writeFailedMessage = context.getString(R.string.toml_write_failed)
+            coroutineScope.launch {
+                writeTomlToStream(
+                    content = tomlContent,
+                    nullStreamErrorMessage = writeFailedMessage,
+                ) {
+                    context.contentResolver.openOutputStream(uri)
+                }.fold(
+                    onSuccess = { toast(context.getString(R.string.toml_saved, fileName)) },
+                    onFailure = { e -> toast(context.getString(R.string.toml_save_failed, e.message ?: "")) },
+                )
+            }
         }
-    }
 
-    val openFileLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        importJobHolder.job?.cancel()
-        importJobHolder.job = coroutineScope.launch {
-            readTomlFromStream {
-                context.contentResolver.openInputStream(uri)
-            }.fold(
-                onSuccess = { content ->
-                    if (content.isNullOrBlank()) {
-                        haptics.reject()
-                        toast(context.getString(R.string.toml_file_empty))
-                    } else {
-                        importValue = TextFieldValue(content)
-                    }
-                },
-                onFailure = { e ->
-                    haptics.reject()
-                    toast(context.getString(R.string.toml_file_read_failed, e.message ?: ""))
-                },
-            )
+    val openFileLauncher =
+        rememberLauncherForActivityResult(
+            ActivityResultContracts.OpenDocument(),
+        ) { uri ->
+            if (uri == null) return@rememberLauncherForActivityResult
+            importJobHolder.job?.cancel()
+            importJobHolder.job =
+                coroutineScope.launch {
+                    readTomlFromStream {
+                        context.contentResolver.openInputStream(uri)
+                    }.fold(
+                        onSuccess = { content ->
+                            if (content.isNullOrBlank()) {
+                                haptics.reject()
+                                toast(context.getString(R.string.toml_file_empty))
+                            } else {
+                                importValue = TextFieldValue(content)
+                            }
+                        },
+                        onFailure = { e ->
+                            haptics.reject()
+                            toast(context.getString(R.string.toml_file_read_failed, e.message ?: ""))
+                        },
+                    )
+                }
         }
-    }
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -353,12 +374,13 @@ fun TomlIoScreen(
         },
     ) { innerPadding ->
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .navigationBarsPadding()
-                .imePadding()
-                .padding(horizontal = 16.dp),
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(horizontal = 16.dp),
         ) {
             Spacer(Modifier.height(4.dp))
             if (!lockMode) {
@@ -424,11 +446,12 @@ fun TomlIoScreen(
                             onPasteClipboard = {
                                 coroutineScope.launch {
                                     val clipData = clipboard.getClipEntry()?.clipData
-                                    val pasted = if (clipData != null && clipData.itemCount > 0) {
-                                        clipData.getItemAt(0).text?.toString()
-                                    } else {
-                                        null
-                                    }
+                                    val pasted =
+                                        if (clipData != null && clipData.itemCount > 0) {
+                                            clipData.getItemAt(0).text?.toString()
+                                        } else {
+                                            null
+                                        }
                                     if (pasted.isNullOrBlank()) {
                                         toast(context.getString(R.string.toml_clipboard_empty))
                                     } else {
@@ -487,17 +510,19 @@ private fun TomlTopBar(
     onShare: () -> Unit,
     onClear: () -> Unit,
 ) {
-    val title = when {
-        lockMode && mode == TomlIoMode.Import -> stringResource(R.string.common_import)
-        lockMode && mode == TomlIoMode.Export -> stringResource(R.string.editor_export_toml)
-        else -> stringResource(R.string.toml_io_title)
-    }
+    val title =
+        when {
+            lockMode && mode == TomlIoMode.Import -> stringResource(R.string.common_import)
+            lockMode && mode == TomlIoMode.Export -> stringResource(R.string.editor_export_toml)
+            else -> stringResource(R.string.toml_io_title)
+        }
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .statusBarsPadding()
-            .height(56.dp)
-            .padding(horizontal = 4.dp),
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .height(56.dp)
+                .padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IconButton(onClick = onBack) {
@@ -509,17 +534,19 @@ private fun TomlTopBar(
         }
         Text(
             text = title,
-            style = MaterialTheme.typography.titleMedium.copy(
-                fontSize = 18.sp,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = 0.sp,
-            ),
+            style =
+                MaterialTheme.typography.titleMedium.copy(
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.sp,
+                ),
             color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .weight(1f)
-                .padding(horizontal = 4.dp),
+            modifier =
+                Modifier
+                    .weight(1f)
+                    .padding(horizontal = 4.dp),
         )
         when (mode) {
             TomlIoMode.Export -> {
@@ -530,11 +557,12 @@ private fun TomlTopBar(
                     Icon(
                         imageVector = Icons.Filled.Share,
                         contentDescription = stringResource(R.string.toml_share),
-                        tint = if (canShare) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
-                        },
+                        tint =
+                            if (canShare) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+                            },
                         modifier = Modifier.size(20.dp),
                     )
                 }
@@ -548,11 +576,12 @@ private fun TomlTopBar(
                     Icon(
                         imageVector = Icons.Filled.Delete,
                         contentDescription = stringResource(R.string.common_clear),
-                        tint = if (canClear) {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.32f)
-                        },
+                        tint =
+                            if (canClear) {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.32f)
+                            },
                         modifier = Modifier.size(20.dp),
                     )
                 }
@@ -568,11 +597,12 @@ private fun TomlSegmentedControl(
     onModeChange: (TomlIoMode) -> Unit,
 ) {
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(palette.trackBg)
-            .padding(4.dp),
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(palette.trackBg)
+                .padding(4.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         SegmentedPill(
@@ -606,28 +636,31 @@ private fun SegmentedPill(
         label = "segment_bg",
     )
     val textColor by animateColorAsState(
-        targetValue = if (selected) {
-            MaterialTheme.colorScheme.onSurface
-        } else {
-            MaterialTheme.colorScheme.onSurfaceVariant
-        },
+        targetValue =
+            if (selected) {
+                MaterialTheme.colorScheme.onSurface
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
         animationSpec = tween(160),
         label = "segment_fg",
     )
     Box(
-        modifier = modifier
-            .defaultMinSize(minHeight = 48.dp)
-            .clip(RoundedCornerShape(9.dp))
-            .background(bgColor)
-            .clickable(onClick = onClick),
+        modifier =
+            modifier
+                .defaultMinSize(minHeight = 48.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .background(bgColor)
+                .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = label,
-            style = MaterialTheme.typography.bodyMedium.copy(
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                letterSpacing = 0.sp,
-            ),
+            style =
+                MaterialTheme.typography.bodyMedium.copy(
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    letterSpacing = 0.sp,
+                ),
             color = textColor,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -658,9 +691,10 @@ private fun ExportContent(
     Column(modifier = Modifier.fillMaxSize()) {
         if (!lockMode && networks.size > 1) {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -678,18 +712,20 @@ private fun ExportContent(
 
         // Filename & byte size metadata row
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 4.dp),
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
                 text = payload.fileName,
-                style = MonoCodeStyle.copy(
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                ),
+                style =
+                    MonoCodeStyle.copy(
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    ),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false),
@@ -697,10 +733,11 @@ private fun ExportContent(
             Spacer(Modifier.width(12.dp))
             Text(
                 text = stringResource(R.string.toml_export_meta, payload.lineCount, formatBytes(payload.byteCount)),
-                style = MonoCodeStyle.copy(
-                    fontSize = 12.sp,
-                    color = palette.codeMuted,
-                ),
+                style =
+                    MonoCodeStyle.copy(
+                        fontSize = 12.sp,
+                        color = palette.codeMuted,
+                    ),
                 maxLines = 1,
             )
         }
@@ -708,9 +745,10 @@ private fun ExportContent(
 
         // Full-height soft code surface
         Surface(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
+            modifier =
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
             shape = RoundedCornerShape(16.dp),
             color = palette.codeBg,
             tonalElevation = 0.dp,
@@ -728,37 +766,44 @@ private fun ExportContent(
                     )
                 }
             } else {
-                val highlighted = remember(payload.toml, palette) {
-                    highlightTomlThemed(payload.toml, palette)
-                }
+                val highlighted =
+                    remember(payload.toml, palette) {
+                        highlightTomlThemed(payload.toml, palette)
+                    }
                 val linesCount = remember(payload.toml) { payload.lineCount.coerceAtLeast(1) }
-                val gutterWidth = remember(linesCount) {
-                    (linesCount.toString().length * 9 + 14).coerceAtLeast(32).dp
-                }
-                val lineNumbers = remember(linesCount) {
-                    (1..linesCount).joinToString("\n")
-                }
+                val gutterWidth =
+                    remember(linesCount) {
+                        (linesCount.toString().length * 9 + 14).coerceAtLeast(32).dp
+                    }
+                val lineNumbers =
+                    remember(linesCount) {
+                        (1..linesCount).joinToString("\n")
+                    }
                 Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(vertical = 14.dp),
+                    modifier =
+                        Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(vertical = 14.dp),
                 ) {
                     Text(
                         text = lineNumbers,
-                        style = MonoCodeStyle.copy(
-                            color = palette.lineNumberFg,
-                            textAlign = TextAlign.End,
-                        ),
-                        modifier = Modifier
-                            .widthIn(min = gutterWidth)
-                            .padding(start = 10.dp, end = 10.dp),
+                        style =
+                            MonoCodeStyle.copy(
+                                color = palette.lineNumberFg,
+                                textAlign = TextAlign.End,
+                            ),
+                        modifier =
+                            Modifier
+                                .widthIn(min = gutterWidth)
+                                .padding(start = 10.dp, end = 10.dp),
                     )
                     Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .horizontalScroll(rememberScrollState())
-                            .padding(end = 14.dp),
+                        modifier =
+                            Modifier
+                                .weight(1f)
+                                .horizontalScroll(rememberScrollState())
+                                .padding(end = 14.dp),
                     ) {
                         SelectionContainer {
                             Text(
@@ -776,31 +821,35 @@ private fun ExportContent(
 
         // Bottom pinned action bar (QR, Copy, Save)
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 16.dp),
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            val qrTint = if (payload.isSingleNetwork && payload.toml.isNotBlank()) {
-                MaterialTheme.colorScheme.onSurface
-            } else {
-                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
-            }
+            val qrTint =
+                if (payload.isSingleNetwork && payload.toml.isNotBlank()) {
+                    MaterialTheme.colorScheme.onSurface
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                }
             Surface(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(48.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable(enabled = payload.toml.isNotBlank(), onClick = onShowQr),
+                modifier =
+                    Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(enabled = payload.toml.isNotBlank(), onClick = onShowQr),
                 shape = RoundedCornerShape(12.dp),
                 color = palette.secondaryButtonBg,
                 tonalElevation = 0.dp,
                 shadowElevation = 0.dp,
             ) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 8.dp),
+                    modifier =
+                        Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 8.dp),
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -813,10 +862,11 @@ private fun ExportContent(
                     Spacer(Modifier.width(6.dp))
                     Text(
                         text = stringResource(R.string.toml_qr_export_action),
-                        style = MaterialTheme.typography.labelLarge.copy(
-                            fontWeight = FontWeight.Medium,
-                            letterSpacing = 0.sp,
-                        ),
+                        style =
+                            MaterialTheme.typography.labelLarge.copy(
+                                fontWeight = FontWeight.Medium,
+                                letterSpacing = 0.sp,
+                            ),
                         color = qrTint,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -825,23 +875,25 @@ private fun ExportContent(
             }
 
             Surface(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(48.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable(enabled = payload.toml.isNotBlank()) {
-                        onCopy()
-                        copied = true
-                    },
+                modifier =
+                    Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(enabled = payload.toml.isNotBlank()) {
+                            onCopy()
+                            copied = true
+                        },
                 shape = RoundedCornerShape(12.dp),
                 color = palette.secondaryButtonBg,
                 tonalElevation = 0.dp,
                 shadowElevation = 0.dp,
             ) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 8.dp),
+                    modifier =
+                        Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 8.dp),
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -854,10 +906,11 @@ private fun ExportContent(
                     Spacer(Modifier.width(6.dp))
                     Text(
                         text = stringResource(if (copied) R.string.common_copied else R.string.common_copy),
-                        style = MaterialTheme.typography.labelLarge.copy(
-                            fontWeight = FontWeight.Medium,
-                            letterSpacing = 0.sp,
-                        ),
+                        style =
+                            MaterialTheme.typography.labelLarge.copy(
+                                fontWeight = FontWeight.Medium,
+                                letterSpacing = 0.sp,
+                            ),
                         color = if (copied) palette.validFg else MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -870,17 +923,20 @@ private fun ExportContent(
                 enabled = payload.toml.isNotBlank(),
                 shape = RoundedCornerShape(12.dp),
                 contentPadding = PaddingValues(horizontal = 12.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                ),
-                elevation = ButtonDefaults.buttonElevation(
-                    defaultElevation = 0.dp,
-                    pressedElevation = 0.dp,
-                ),
-                modifier = Modifier
-                    .weight(1f)
-                    .height(48.dp),
+                colors =
+                    ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                    ),
+                elevation =
+                    ButtonDefaults.buttonElevation(
+                        defaultElevation = 0.dp,
+                        pressedElevation = 0.dp,
+                    ),
+                modifier =
+                    Modifier
+                        .weight(1f)
+                        .height(48.dp),
             ) {
                 Icon(
                     imageVector = AppIcons.Download,
@@ -890,10 +946,11 @@ private fun ExportContent(
                 Spacer(Modifier.width(6.dp))
                 Text(
                     text = stringResource(R.string.common_save),
-                    style = MaterialTheme.typography.labelLarge.copy(
-                        fontWeight = FontWeight.Medium,
-                        letterSpacing = 0.sp,
-                    ),
+                    style =
+                        MaterialTheme.typography.labelLarge.copy(
+                            fontWeight = FontWeight.Medium,
+                            letterSpacing = 0.sp,
+                        ),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -909,32 +966,36 @@ private fun ScopeChip(
     palette: TomlPalette,
     onClick: () -> Unit,
 ) {
-    val bgColor = if (selected) {
-        MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
-    } else {
-        palette.trackBg
-    }
-    val fgColor = if (selected) {
-        MaterialTheme.colorScheme.primary
-    } else {
-        MaterialTheme.colorScheme.onSurfaceVariant
-    }
+    val bgColor =
+        if (selected) {
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+        } else {
+            palette.trackBg
+        }
+    val fgColor =
+        if (selected) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        }
     Box(
-        modifier = Modifier
-            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-            .clip(CircleShape)
-            .background(bgColor)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp),
+        modifier =
+            Modifier
+                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                .clip(CircleShape)
+                .background(bgColor)
+                .clickable(onClick = onClick)
+                .padding(horizontal = 14.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = label,
-            style = MaterialTheme.typography.bodySmall.copy(
-                fontSize = 13.sp,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                letterSpacing = 0.sp,
-            ),
+            style =
+                MaterialTheme.typography.bodySmall.copy(
+                    fontSize = 13.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    letterSpacing = 0.sp,
+                ),
             color = fgColor,
             maxLines = 1,
         )
@@ -952,32 +1013,36 @@ private fun ImportContent(
     onPasteClipboard: () -> Unit,
     onConfirmImport: () -> Unit,
 ) {
-    val visualTransformation = remember(palette) {
-        var lastRaw: String? = null
-        var lastResult: TransformedText? = null
-        VisualTransformation { text ->
-            val raw = text.text
-            val cached = lastResult
-            if (raw == lastRaw && cached != null) {
-                cached
-            } else {
-                TransformedText(highlightTomlThemed(raw, palette), OffsetMapping.Identity).also {
-                    lastRaw = raw
-                    lastResult = it
+    val visualTransformation =
+        remember(palette) {
+            var lastRaw: String? = null
+            var lastResult: TransformedText? = null
+            VisualTransformation { text ->
+                val raw = text.text
+                val cached = lastResult
+                if (raw == lastRaw && cached != null) {
+                    cached
+                } else {
+                    TransformedText(highlightTomlThemed(raw, palette), OffsetMapping.Identity).also {
+                        lastRaw = raw
+                        lastResult = it
+                    }
                 }
             }
         }
-    }
 
-    val lineCount = remember(value.text) {
-        value.text.count { it == '\n' } + 1
-    }
-    val gutterWidth = remember(lineCount) {
-        (lineCount.toString().length * 9 + 14).coerceAtLeast(32).dp
-    }
-    val lineNumbers = remember(lineCount) {
-        (1..lineCount).joinToString("\n")
-    }
+    val lineCount =
+        remember(value.text) {
+            value.text.count { it == '\n' } + 1
+        }
+    val gutterWidth =
+        remember(lineCount) {
+            (lineCount.toString().length * 9 + 14).coerceAtLeast(32).dp
+        }
+    val lineNumbers =
+        remember(lineCount) {
+            (1..lineCount).joinToString("\n")
+        }
 
     Column(modifier = Modifier.fillMaxSize()) {
         // Top quick actions (Scan QR, Pick file, Paste)
@@ -1012,35 +1077,40 @@ private fun ImportContent(
 
         // Full-height editable monospace TOML input area
         Surface(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
+            modifier =
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
             shape = RoundedCornerShape(16.dp),
             color = palette.codeBg,
             tonalElevation = 0.dp,
             shadowElevation = 0.dp,
         ) {
             Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(vertical = 14.dp),
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(vertical = 14.dp),
             ) {
                 Text(
                     text = lineNumbers,
-                    style = MonoCodeStyle.copy(
-                        color = palette.lineNumberFg,
-                        textAlign = TextAlign.End,
-                    ),
-                    modifier = Modifier
-                        .widthIn(min = gutterWidth)
-                        .padding(start = 10.dp, end = 10.dp),
+                    style =
+                        MonoCodeStyle.copy(
+                            color = palette.lineNumberFg,
+                            textAlign = TextAlign.End,
+                        ),
+                    modifier =
+                        Modifier
+                            .widthIn(min = gutterWidth)
+                            .padding(start = 10.dp, end = 10.dp),
                 )
                 Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .horizontalScroll(rememberScrollState())
-                        .padding(end = 14.dp),
+                    modifier =
+                        Modifier
+                            .weight(1f)
+                            .horizontalScroll(rememberScrollState())
+                            .padding(end = 14.dp),
                 ) {
                     BasicTextField(
                         value = value,
@@ -1048,9 +1118,10 @@ private fun ImportContent(
                         textStyle = MonoCodeStyle.copy(color = palette.codeFg),
                         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                         visualTransformation = visualTransformation,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .widthIn(min = 240.dp),
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .widthIn(min = 240.dp),
                         decorationBox = { innerTextField ->
                             Box {
                                 if (value.text.isEmpty()) {
@@ -1089,11 +1160,12 @@ private fun ImportContent(
                                 dotColor = palette.warningFg,
                                 bgColor = palette.warningBg,
                                 textColor = palette.warningFg,
-                                message = stringResource(
-                                    R.string.toml_import_warnings,
-                                    validation.warnings.size,
-                                    validation.warnings.joinToString("; "),
-                                ),
+                                message =
+                                    stringResource(
+                                        R.string.toml_import_warnings,
+                                        validation.warnings.size,
+                                        validation.warnings.joinToString("; "),
+                                    ),
                                 maxLines = 6,
                             )
                         }
@@ -1109,7 +1181,9 @@ private fun ImportContent(
                     )
                 }
 
-                ImportValidation.Empty -> Unit
+                ImportValidation.Empty -> {
+                    Unit
+                }
             }
         }
 
@@ -1122,26 +1196,30 @@ private fun ImportContent(
             onClick = onConfirmImport,
             enabled = validation is ImportValidation.Valid,
             shape = RoundedCornerShape(12.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
-            ),
-            elevation = ButtonDefaults.buttonElevation(
-                defaultElevation = 0.dp,
-                pressedElevation = 0.dp,
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 16.dp)
-                .height(48.dp),
+            colors =
+                ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                ),
+            elevation =
+                ButtonDefaults.buttonElevation(
+                    defaultElevation = 0.dp,
+                    pressedElevation = 0.dp,
+                ),
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 16.dp)
+                    .height(48.dp),
         ) {
             Text(
                 text = stringResource(R.string.common_import),
-                style = MaterialTheme.typography.labelLarge.copy(
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium,
-                    letterSpacing = 0.sp,
-                ),
+                style =
+                    MaterialTheme.typography.labelLarge.copy(
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        letterSpacing = 0.sp,
+                    ),
             )
         }
     }
@@ -1156,19 +1234,21 @@ private fun QuickActionButton(
     modifier: Modifier = Modifier,
 ) {
     Surface(
-        modifier = modifier
-            .height(48.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick),
+        modifier =
+            modifier
+                .height(48.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .clickable(onClick = onClick),
         shape = RoundedCornerShape(14.dp),
         color = palette.trackBg,
         tonalElevation = 0.dp,
         shadowElevation = 0.dp,
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 8.dp),
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 8.dp),
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -1181,11 +1261,12 @@ private fun QuickActionButton(
             Spacer(Modifier.width(6.dp))
             Text(
                 text = label,
-                style = MaterialTheme.typography.bodySmall.copy(
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    letterSpacing = 0.sp,
-                ),
+                style =
+                    MaterialTheme.typography.bodySmall.copy(
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        letterSpacing = 0.sp,
+                    ),
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -1203,28 +1284,31 @@ private fun ValidationBanner(
     maxLines: Int = 4,
 ) {
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(bgColor)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(bgColor)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.Top,
     ) {
         Box(
-            modifier = Modifier
-                .padding(top = 5.dp)
-                .size(7.dp)
-                .clip(CircleShape)
-                .background(dotColor),
+            modifier =
+                Modifier
+                    .padding(top = 5.dp)
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(dotColor),
         )
         Spacer(Modifier.width(8.dp))
         Text(
             text = message,
-            style = MaterialTheme.typography.bodySmall.copy(
-                fontSize = 12.5.sp,
-                lineHeight = 18.sp,
-                letterSpacing = 0.sp,
-            ),
+            style =
+                MaterialTheme.typography.bodySmall.copy(
+                    fontSize = 12.5.sp,
+                    lineHeight = 18.sp,
+                    letterSpacing = 0.sp,
+                ),
             color = textColor,
             maxLines = maxLines,
             overflow = TextOverflow.Ellipsis,
@@ -1258,12 +1342,17 @@ internal fun mergeDraftNetwork(
 internal fun resolveInitialExportScope(
     networks: List<SavedNetwork>,
     initialNetworkId: String?,
-): String = when {
-    initialNetworkId != null && networks.any { it.id == initialNetworkId } -> initialNetworkId
-    networks.isNotEmpty() -> networks.first().id
-    else -> initialNetworkId.orEmpty()
-}
-internal fun buildExportPayload(networks: List<SavedNetwork>, scope: String): ExportPayload {
+): String =
+    when {
+        initialNetworkId != null && networks.any { it.id == initialNetworkId } -> initialNetworkId
+        networks.isNotEmpty() -> networks.first().id
+        else -> initialNetworkId.orEmpty()
+    }
+
+internal fun buildExportPayload(
+    networks: List<SavedNetwork>,
+    scope: String,
+): ExportPayload {
     if (networks.isEmpty()) {
         return ExportPayload(
             toml = "",
@@ -1291,18 +1380,19 @@ internal suspend fun writeTomlToStream(
     nullStreamErrorMessage: String,
     dispatcher: CoroutineDispatcher = Dispatchers.IO,
     openOutputStream: () -> OutputStream?,
-): Result<Unit> = withContext(dispatcher) {
-    try {
-        openOutputStream()?.use { out ->
-            out.write(content.toByteArray(Charsets.UTF_8))
-        } ?: throw IllegalStateException(nullStreamErrorMessage)
-        Result.success(Unit)
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        Result.failure(e)
+): Result<Unit> =
+    withContext(dispatcher) {
+        try {
+            openOutputStream()?.use { out ->
+                out.write(content.toByteArray(Charsets.UTF_8))
+            } ?: throw IllegalStateException(nullStreamErrorMessage)
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
     }
-}
 
 internal suspend fun readTomlFromStream(
     maxBytes: Int = MAX_IMPORT_TOML_BYTES,
@@ -1312,22 +1402,23 @@ internal suspend fun readTomlFromStream(
     require(maxBytes >= 0) { "maxBytes must be non-negative" }
     return withContext(dispatcher) {
         try {
-            val text = openInputStream()?.use { input ->
-                val out = ByteArrayOutputStream()
-                val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-                var totalRead = 0
-                while (true) {
-                    ensureActive()
-                    val read = input.read(buffer)
-                    if (read == -1) break
-                    if (read > maxBytes - totalRead) {
-                        throw IllegalStateException("File exceeds maximum size of $maxBytes bytes")
+            val text =
+                openInputStream()?.use { input ->
+                    val out = ByteArrayOutputStream()
+                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                    var totalRead = 0
+                    while (true) {
+                        ensureActive()
+                        val read = input.read(buffer)
+                        if (read == -1) break
+                        if (read > maxBytes - totalRead) {
+                            throw IllegalStateException("File exceeds maximum size of $maxBytes bytes")
+                        }
+                        out.write(buffer, 0, read)
+                        totalRead += read
                     }
-                    out.write(buffer, 0, read)
-                    totalRead += read
+                    out.toString(Charsets.UTF_8.name())
                 }
-                out.toString(Charsets.UTF_8.name())
-            }
             Result.success(text)
         } catch (e: CancellationException) {
             throw e
@@ -1342,44 +1433,56 @@ internal fun buildImportValidation(
     existingNetworkNames: Set<String>,
     duplicateError: (String) -> String,
     fallbackError: String,
-): ImportValidation = parseResult.fold(
-    onSuccess = { output ->
-        val normalizedName = output.config.networkName.trim().ifBlank { "default" }
-        if (normalizedName in existingNetworkNames) {
-            ImportValidation.Invalid(duplicateError(normalizedName))
-        } else {
-            ImportValidation.Valid(
-                config = output.config,
-                networkName = normalizedName,
-                warnings = output.warnings,
-            )
-        }
-    },
-    onFailure = { e ->
-        ImportValidation.Invalid(e.message?.takeIf { it.isNotBlank() } ?: fallbackError)
-    },
-)
+): ImportValidation =
+    parseResult.fold(
+        onSuccess = { output ->
+            val normalizedName =
+                output.config.networkName
+                    .trim()
+                    .ifBlank { "default" }
+            if (normalizedName in existingNetworkNames) {
+                ImportValidation.Invalid(duplicateError(normalizedName))
+            } else {
+                ImportValidation.Valid(
+                    config = output.config,
+                    networkName = normalizedName,
+                    warnings = output.warnings,
+                )
+            }
+        },
+        onFailure = { e ->
+            ImportValidation.Invalid(e.message?.takeIf { it.isNotBlank() } ?: fallbackError)
+        },
+    )
 
 private val FILE_NAME_SANITIZE_REGEX = Regex("[\\\\/:*?\"<>|\\s]+")
 
 private fun suggestedTomlFileName(networkName: String): String =
-    networkName.replace(FILE_NAME_SANITIZE_REGEX, "_")
+    networkName
+        .replace(FILE_NAME_SANITIZE_REGEX, "_")
         .trim('_', '.')
         .ifBlank { "easytier" } + ".toml"
 
-private fun isTripleQuoteAt(text: String, idx: Int, quote: Char): Boolean =
-    idx + 2 < text.length && text[idx] == quote && text[idx + 1] == quote && text[idx + 2] == quote
+private fun isTripleQuoteAt(
+    text: String,
+    idx: Int,
+    quote: Char,
+): Boolean = idx + 2 < text.length && text[idx] == quote && text[idx + 1] == quote && text[idx + 2] == quote
 
-private fun formatBytes(bytes: Int): String = when {
-    bytes < 1024 -> "$bytes B"
-    else -> String.format(Locale.US, "%.1f KB", bytes / 1024f)
-}
+private fun formatBytes(bytes: Int): String =
+    when {
+        bytes < 1024 -> "$bytes B"
+        else -> String.format(Locale.US, "%.1f KB", bytes / 1024f)
+    }
 
 /**
  * 主题感知的 TOML 语法高亮（浅色/深色双色板高对比度）。
  * 注释灰斜体、表头主蓝加粗、字符串青绿、数值琥珀、布尔靛蓝。
  */
-internal fun highlightTomlThemed(text: String, palette: TomlPalette): AnnotatedString {
+internal fun highlightTomlThemed(
+    text: String,
+    palette: TomlPalette,
+): AnnotatedString {
     val builder = AnnotatedString.Builder(text.length)
     builder.append(text)
     val n = text.length
@@ -1456,17 +1559,27 @@ internal fun highlightTomlThemed(text: String, palette: TomlPalette): AnnotatedS
                 var j = i
                 while (j < n && (text[j].isLetterOrDigit() || text[j] in "_-.:+")) j++
                 val token = text.substring(i, j)
-                val style = when {
-                    token == "true" || token == "false" ->
-                        SpanStyle(color = palette.boolFg, fontWeight = FontWeight.Medium)
-                    token.any(Char::isDigit) -> SpanStyle(color = palette.numberFg)
-                    else -> null
-                }
+                val style =
+                    when {
+                        token == "true" || token == "false" -> {
+                            SpanStyle(color = palette.boolFg, fontWeight = FontWeight.Medium)
+                        }
+
+                        token.any(Char::isDigit) -> {
+                            SpanStyle(color = palette.numberFg)
+                        }
+
+                        else -> {
+                            null
+                        }
+                    }
                 if (style != null) builder.addStyle(style, i, j)
                 i = j
             }
 
-            else -> i++
+            else -> {
+                i++
+            }
         }
     }
     return builder.toAnnotatedString()

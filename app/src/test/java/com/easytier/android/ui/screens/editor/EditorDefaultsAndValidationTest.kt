@@ -31,7 +31,6 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "en-w411dp-h891dp-xhdpi")
 class EditorDefaultsAndValidationTest {
-
     @get:Rule
     val composeRule = createComposeRule()
 
@@ -61,10 +60,11 @@ class EditorDefaultsAndValidationTest {
 
     @Test
     fun `legacy saved network with null publicServerUrl still deserializes cleanly`() {
-        val json = Json {
-            ignoreUnknownKeys = true
-            encodeDefaults = false
-        }
+        val json =
+            Json {
+                ignoreUnknownKeys = true
+                encodeDefaults = false
+            }
         val legacyJson = """{"id":"legacy-1","config":{"network_name":"legacy"}}"""
         val decoded = json.decodeFromString<SavedNetwork>(legacyJson)
         assertEquals("legacy-1", decoded.id)
@@ -89,7 +89,10 @@ class EditorDefaultsAndValidationTest {
         composeRule.onNodeWithText(errorMsg).assertIsDisplayed()
     }
 
-    private fun waitForMainCondition(timeoutMs: Long = 5_000L, condition: () -> Boolean) {
+    private fun waitForMainCondition(
+        timeoutMs: Long = 5_000L,
+        condition: () -> Boolean,
+    ) {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (!condition()) {
             shadowOf(Looper.getMainLooper()).idle()
@@ -143,8 +146,16 @@ class EditorDefaultsAndValidationTest {
         val vm2 = EditorViewModel(container)
         vm2.load(null)
         waitForMainCondition { vm2.network.value != null }
-        assertEquals("default-2", vm2.network.value!!.config.networkName)
-        assertEquals(NetworkConfig.OFFICIAL_PUBLIC_SERVER, vm2.network.value!!.config.publicServerUrl)
+        assertEquals(
+            "default-2",
+            vm2.network.value!!
+                .config.networkName,
+        )
+        assertEquals(
+            NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+            vm2.network.value!!
+                .config.publicServerUrl,
+        )
 
         var savedId2: String? = null
         vm2.save(startEnabled = false) { savedId2 = it }
@@ -155,7 +166,11 @@ class EditorDefaultsAndValidationTest {
         val vm3 = EditorViewModel(container)
         vm3.load(null)
         waitForMainCondition { vm3.network.value != null }
-        assertEquals("default-3", vm3.network.value!!.config.networkName)
+        assertEquals(
+            "default-3",
+            vm3.network.value!!
+                .config.networkName,
+        )
         vm3.update {
             it.copy(
                 networkingMethod = NetworkingMethod.Standalone,

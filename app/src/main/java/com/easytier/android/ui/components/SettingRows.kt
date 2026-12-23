@@ -1,13 +1,13 @@
 package com.easytier.android.ui.components
 
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
@@ -36,18 +36,19 @@ fun SettingRow(
     trailing: @Composable () -> Unit = {},
     onClick: (() -> Unit)? = null,
 ) {
-    val rowModifier = if (onClick != null) {
-        Modifier
-            .fillMaxWidth()
-            .then(modifier)
-            .clickable(role = clickRole, onClick = onClick)
-            .padding(vertical = 14.dp, horizontal = 16.dp)
-    } else {
-        Modifier
-            .fillMaxWidth()
-            .then(modifier)
-            .padding(vertical = 14.dp, horizontal = 16.dp)
-    }
+    val rowModifier =
+        if (onClick != null) {
+            Modifier
+                .fillMaxWidth()
+                .then(modifier)
+                .clickable(role = clickRole, onClick = onClick)
+                .padding(vertical = 14.dp, horizontal = 16.dp)
+        } else {
+            Modifier
+                .fillMaxWidth()
+                .then(modifier)
+                .padding(vertical = 14.dp, horizontal = 16.dp)
+        }
     Row(
         rowModifier,
         verticalAlignment = Alignment.CenterVertically,
@@ -98,14 +99,15 @@ fun SwitchRow(
         subtitle = subtitle,
         icon = icon,
         // 整行使用 toggleable 暴露 ToggleableState；Switch 只做展示（onCheckedChange = null），避免双触发
-        modifier = modifier.toggleable(
-            value = checked,
-            role = Role.Switch,
-            onValueChange = { next ->
-                haptics.toggle(next)
-                onCheckedChange(next)
-            },
-        ),
+        modifier =
+            modifier.toggleable(
+                value = checked,
+                role = Role.Switch,
+                onValueChange = { next ->
+                    haptics.toggle(next)
+                    onCheckedChange(next)
+                },
+            ),
         trailing = {
             Switch(
                 checked = checked,

@@ -25,7 +25,6 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "en-w411dp-h891dp-xhdpi")
 class DiagnosticLogsComposeTest {
-
     @get:Rule
     val composeRule = createComposeRule()
 

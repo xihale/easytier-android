@@ -20,16 +20,16 @@ import java.util.Locale
  * - APK 与校验和下载/重定向 URL 限定在 GitHub Release 官方白名单域名内。
  */
 internal object UpdateUrlValidator {
-
     private const val GITHUB_HOST = "github.com"
     private const val REPO_PATH_PREFIX = "/xihale/easytier-android/"
 
-    private val ALLOWED_DOWNLOAD_HOSTS = setOf(
-        GITHUB_HOST,
-        "objects.githubusercontent.com",
-        "release-assets.githubusercontent.com",
-        "github-releases.githubusercontent.com",
-    )
+    private val ALLOWED_DOWNLOAD_HOSTS =
+        setOf(
+            GITHUB_HOST,
+            "objects.githubusercontent.com",
+            "release-assets.githubusercontent.com",
+            "github-releases.githubusercontent.com",
+        )
 
     fun isValidReleasePageUrl(url: String?): Boolean {
         val uri = parseStrictHttpsUri(url) ?: return false
@@ -78,8 +78,7 @@ internal object UpdateUrlValidator {
         return true
     }
 
-    private fun hasParentTraversalSegment(path: String): Boolean =
-        path.split('/').any { it == ".." }
+    private fun hasParentTraversalSegment(path: String): Boolean = path.split('/').any { it == ".." }
 }
 
 private val SHA256_HEX_REGEX = Regex("^[0-9a-fA-F]{64}$")
@@ -87,11 +86,12 @@ private val SHA256_HEX_REGEX = Regex("^[0-9a-fA-F]{64}$")
 /** 解析 `sha256:<64位十六进制>` 或纯 `<64位十六进制>` 摘要，规范化为小写。 */
 internal fun parseSha256Digest(raw: String?): String? {
     val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-    val candidate = if (trimmed.startsWith("sha256:", ignoreCase = true)) {
-        trimmed.substring("sha256:".length).trim()
-    } else {
-        trimmed
-    }
+    val candidate =
+        if (trimmed.startsWith("sha256:", ignoreCase = true)) {
+            trimmed.substring("sha256:".length).trim()
+        } else {
+            trimmed
+        }
     return candidate.takeIf { SHA256_HEX_REGEX.matches(it) }?.lowercase(Locale.US)
 }
 
@@ -102,11 +102,16 @@ internal fun parseSha256Digest(raw: String?): String? {
  * - `<64位十六进制>  <文件名>` 或 `<64位十六进制> *<文件名>`
  * - 单独一行 `<64位十六进制>`（仅单行文件时）
  */
-internal fun parseSha256ChecksumFile(content: String, expectedFileName: String? = null): String? {
-    val lines = content.lineSequence()
-        .map { it.trim() }
-        .filter { it.isNotEmpty() && !it.startsWith("#") }
-        .toList()
+internal fun parseSha256ChecksumFile(
+    content: String,
+    expectedFileName: String? = null,
+): String? {
+    val lines =
+        content
+            .lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("#") }
+            .toList()
     if (lines.isEmpty()) return null
 
     val normalizedTarget = expectedFileName?.substringAfterLast('/')?.trim()?.takeIf { it.isNotEmpty() }
@@ -121,10 +126,13 @@ internal fun parseSha256ChecksumFile(content: String, expectedFileName: String? 
         }
         val hashPart = line.substring(0, firstSpace)
         val digest = parseSha256Digest(hashPart) ?: continue
-        val filePart = line.substring(firstSpace).trim()
-            .removePrefix("*")
-            .removePrefix("./")
-            .substringAfterLast('/')
+        val filePart =
+            line
+                .substring(firstSpace)
+                .trim()
+                .removePrefix("*")
+                .removePrefix("./")
+                .substringAfterLast('/')
         if (normalizedTarget == null) {
             if (lines.size == 1) return digest
         } else if (filePart.equals(normalizedTarget, ignoreCase = true)) {
@@ -153,7 +161,10 @@ internal fun sha256Hex(file: File): String {
     return md.digest().toHexString()
 }
 
-internal fun constantTimeHexEquals(a: String, b: String): Boolean {
+internal fun constantTimeHexEquals(
+    a: String,
+    b: String,
+): Boolean {
     val aBytes = a.lowercase(Locale.US).toByteArray(Charsets.US_ASCII)
     val bBytes = b.lowercase(Locale.US).toByteArray(Charsets.US_ASCII)
     return MessageDigest.isEqual(aBytes, bBytes)
@@ -166,23 +177,27 @@ internal fun constantTimeHexEquals(a: String, b: String): Boolean {
  * 既能防止任意包名/签名替换，也能保持 debug 变体（`.debug`）与正式版均可正常自更新。
  */
 internal object ApkVerifier {
-
     @Throws(SecurityException::class)
-    fun verifyApk(context: Context, apkFile: File) {
+    fun verifyApk(
+        context: Context,
+        apkFile: File,
+    ) {
         if (!apkFile.isFile || apkFile.length() <= 0L) {
             throw SecurityException("APK file does not exist or is empty")
         }
         val pm = context.packageManager
         val expectedPackageName = context.packageName
 
-        val archiveInfo = getPackageArchiveInfoCompat(pm, apkFile.absolutePath)
-            ?: throw SecurityException("Failed to parse downloaded APK archive")
+        val archiveInfo =
+            getPackageArchiveInfoCompat(pm, apkFile.absolutePath)
+                ?: throw SecurityException("Failed to parse downloaded APK archive")
 
-        val installedInfo = try {
-            getInstalledPackageInfoCompat(pm, expectedPackageName)
-        } catch (e: Exception) {
-            throw SecurityException("Failed to inspect installed application signature", e)
-        }
+        val installedInfo =
+            try {
+                getInstalledPackageInfoCompat(pm, expectedPackageName)
+            } catch (e: Exception) {
+                throw SecurityException("Failed to inspect installed application signature", e)
+            }
 
         val installedCerts = extractSignerDigests(installedInfo)
         val archiveCerts = extractSignerDigests(archiveInfo)
@@ -215,7 +230,10 @@ internal object ApkVerifier {
         }
     }
 
-    private fun getPackageArchiveInfoCompat(pm: PackageManager, archivePath: String): PackageInfo? =
+    private fun getPackageArchiveInfoCompat(
+        pm: PackageManager,
+        archivePath: String,
+    ): PackageInfo? =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             pm.getPackageArchiveInfo(
                 archivePath,
@@ -229,7 +247,10 @@ internal object ApkVerifier {
             pm.getPackageArchiveInfo(archivePath, PackageManager.GET_SIGNATURES)
         }
 
-    private fun getInstalledPackageInfoCompat(pm: PackageManager, packageName: String): PackageInfo =
+    private fun getInstalledPackageInfoCompat(
+        pm: PackageManager,
+        packageName: String,
+    ): PackageInfo =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             pm.getPackageInfo(
                 packageName,
@@ -244,18 +265,19 @@ internal object ApkVerifier {
         }
 
     private fun extractSignerDigests(packageInfo: PackageInfo): Set<String> {
-        val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            val signingInfo = packageInfo.signingInfo ?: return emptySet()
-            val apkSigners = signingInfo.apkContentsSigners
-            if (!apkSigners.isNullOrEmpty()) {
-                apkSigners
+        val signatures =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val signingInfo = packageInfo.signingInfo ?: return emptySet()
+                val apkSigners = signingInfo.apkContentsSigners
+                if (!apkSigners.isNullOrEmpty()) {
+                    apkSigners
+                } else {
+                    signingInfo.signingCertificateHistory
+                }
             } else {
-                signingInfo.signingCertificateHistory
-            }
-        } else {
-            @Suppress("DEPRECATION")
-            packageInfo.signatures
-        } ?: return emptySet()
+                @Suppress("DEPRECATION")
+                packageInfo.signatures
+            } ?: return emptySet()
 
         return signatures.map { sig -> sha256Hex(sig.toByteArray()) }.toSet()
     }

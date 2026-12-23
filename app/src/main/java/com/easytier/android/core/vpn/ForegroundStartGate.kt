@@ -18,21 +18,24 @@ internal class ForegroundStartGate {
     private var pendingStartForeground = false
     private var stopRequested = false
 
-    fun markStartForegroundCalled() = synchronized(stateLock) {
-        pendingStartForeground = false
-    }
+    fun markStartForegroundCalled() =
+        synchronized(stateLock) {
+            pendingStartForeground = false
+        }
 
-    fun consumePendingStop(): Boolean = synchronized(stateLock) {
-        pendingStartForeground = false
-        val shouldStop = stopRequested
-        stopRequested = false
-        shouldStop
-    }
+    fun consumePendingStop(): Boolean =
+        synchronized(stateLock) {
+            pendingStartForeground = false
+            val shouldStop = stopRequested
+            stopRequested = false
+            shouldStop
+        }
 
-    fun clearPendingStart() = synchronized(stateLock) {
-        pendingStartForeground = false
-        stopRequested = false
-    }
+    fun clearPendingStart() =
+        synchronized(stateLock) {
+            pendingStartForeground = false
+            stopRequested = false
+        }
 
     fun startForegroundService(
         context: Context,
@@ -70,15 +73,16 @@ internal class ForegroundStartGate {
         onFailure: (Throwable) -> Unit = {},
         stopper: () -> Unit,
     ) {
-        val deferStop = synchronized(stateLock) {
-            if (pendingStartForeground) {
-                stopRequested = true
-                true
-            } else {
-                stopRequested = false
-                false
+        val deferStop =
+            synchronized(stateLock) {
+                if (pendingStartForeground) {
+                    stopRequested = true
+                    true
+                } else {
+                    stopRequested = false
+                    false
+                }
             }
-        }
         // 若 startForegroundService 刚发出但 onStartCommand 尚未执行，
         // 直接 stopService 会导致 Android 12+ 抛 ForegroundServiceDidNotStartInTimeException 崩溃；
         // 标记延后停止，由 onStartCommand 在 startForeground 后立即 stopSelf。

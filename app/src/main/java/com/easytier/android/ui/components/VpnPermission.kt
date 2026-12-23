@@ -39,22 +39,26 @@ fun rememberWithVpnPermission(
     var pending by rememberSaveable { mutableStateOf(false) }
     val currentBlock by rememberUpdatedState(block)
     val currentOnDenied by rememberUpdatedState(onDenied)
-    val launcher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult(),
-    ) { result ->
-        val wasPending = pending
-        pending = false
-        if (!wasPending) return@rememberLauncherForActivityResult
-        if (result.resultCode == Activity.RESULT_OK) {
-            currentBlock()
-        } else {
-            currentOnDenied()
+    val launcher =
+        rememberLauncherForActivityResult(
+            ActivityResultContracts.StartActivityForResult(),
+        ) { result ->
+            val wasPending = pending
+            pending = false
+            if (!wasPending) return@rememberLauncherForActivityResult
+            if (result.resultCode == Activity.RESULT_OK) {
+                currentBlock()
+            } else {
+                currentOnDenied()
+            }
         }
-    }
     return {
         when {
             // 仅引擎模式：不建 TUN，无需 VPN 权限
-            !enabled -> currentBlock()
+            !enabled -> {
+                currentBlock()
+            }
+
             else -> {
                 val prepareIntent = VpnService.prepare(context)
                 if (prepareIntent != null) {
@@ -72,30 +76,29 @@ internal fun shouldPromptNotificationPermission(
     sdkInt: Int,
     alreadyGranted: Boolean,
     alreadyPrompted: Boolean,
-): Boolean =
-    sdkInt >= Build.VERSION_CODES.TIRAMISU && !alreadyGranted && !alreadyPrompted
+): Boolean = sdkInt >= Build.VERSION_CODES.TIRAMISU && !alreadyGranted && !alreadyPrompted
 
 /**
  * 首次启动服务时在 Android 13+ 请求通知权限（最多一次）。
  * 无论用户允许或拒绝，都不阻塞服务启动；已请求标记持久化到设置中，避免后续冷启动重复打扰。
  */
 @Composable
-fun rememberFirstStartNotificationRequester(
-    settingsRepository: SettingsRepository,
-): () -> Unit {
+fun rememberFirstStartNotificationRequester(settingsRepository: SettingsRepository): () -> Unit {
     val context: Context = LocalContext.current
     val scope = rememberCoroutineScope()
     var promptedThisSession by rememberSaveable { mutableStateOf(false) }
-    val launcher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { /* 不阻塞服务运行，拒绝后也不再重复弹窗 */ }
+    val launcher =
+        rememberLauncherForActivityResult(
+            ActivityResultContracts.RequestPermission(),
+        ) { /* 不阻塞服务运行，拒绝后也不再重复弹窗 */ }
 
     return {
-        val alreadyGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-            ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.POST_NOTIFICATIONS,
-            ) == PackageManager.PERMISSION_GRANTED
+        val alreadyGranted =
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.POST_NOTIFICATIONS,
+                ) == PackageManager.PERMISSION_GRANTED
         if (shouldPromptNotificationPermission(Build.VERSION.SDK_INT, alreadyGranted, promptedThisSession)) {
             scope.launch {
                 val persistedPrompted = settingsRepository.settings.first().notificationPermissionPrompted

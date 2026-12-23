@@ -4,8 +4,8 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
-import android.os.SystemClock
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.CancellationException
@@ -31,14 +31,24 @@ import java.security.MessageDigest
 
 /** 应用内 APK 下载/校验失败的类型化错误。 */
 sealed interface ApkUpdateError {
-    data class HttpError(val code: Int) : ApkUpdateError
+    data class HttpError(
+        val code: Int,
+    ) : ApkUpdateError
+
     data object NetworkError : ApkUpdateError
+
     data object TooManyRedirects : ApkUpdateError
+
     data object UntrustedUrl : ApkUpdateError
+
     data object ChecksumMissing : ApkUpdateError
+
     data object ChecksumMismatch : ApkUpdateError
+
     data object EmptyFile : ApkUpdateError
+
     data object SignatureMismatch : ApkUpdateError
+
     data object Unknown : ApkUpdateError
 }
 
@@ -48,16 +58,18 @@ internal class ApkUpdateException(
     cause: Throwable? = null,
 ) : IOException(message, cause)
 
-internal fun mapUpdateError(e: Throwable): ApkUpdateError = when (e) {
-    is ApkUpdateException -> e.error
-    is SecurityException -> ApkUpdateError.SignatureMismatch
-    is IOException -> ApkUpdateError.NetworkError
-    else -> ApkUpdateError.Unknown
-}
+internal fun mapUpdateError(e: Throwable): ApkUpdateError =
+    when (e) {
+        is ApkUpdateException -> e.error
+        is SecurityException -> ApkUpdateError.SignatureMismatch
+        is IOException -> ApkUpdateError.NetworkError
+        else -> ApkUpdateError.Unknown
+    }
 
 /** 应用内 APK 下载状态。 */
 sealed interface ApkDownloadState {
     data object Idle : ApkDownloadState
+
     data class Downloading(
         val version: String,
         val downloadedBytes: Long,
@@ -65,11 +77,12 @@ sealed interface ApkDownloadState {
     ) : ApkDownloadState {
         /** 0f..1f；总大小未知时为 null（UI 展示不确定进度条）。 */
         val progress: Float?
-            get() = if (totalBytes > 0L) {
-                (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
-            } else {
-                null
-            }
+            get() =
+                if (totalBytes > 0L) {
+                    (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+                } else {
+                    null
+                }
     }
 
     data class Ready(
@@ -155,7 +168,11 @@ class ApkUpdater internal constructor(
         active?.cancel()
     }
 
-    private fun launchMainThreadProbe(version: String, expectedSize: Long, expectedSha256: String?) {
+    private fun launchMainThreadProbe(
+        version: String,
+        expectedSize: Long,
+        expectedSha256: String?,
+    ) {
         val key = ProbeKey(version, expectedSize, expectedSha256)
         var previousJob: Job? = null
         val newJob: Job
@@ -169,22 +186,23 @@ class ApkUpdater internal constructor(
             }
             probeKey = key
             var jobRef: Job? = null
-            newJob = scope.launch(ioDispatcher, start = CoroutineStart.LAZY) {
-                try {
-                    val file = cachedApkOnDisk(version, expectedSize, expectedSha256)
-                    ensureActive()
-                    file?.let {
-                        cachedApkRef = CachedApk(version, it.length(), expectedSha256, it)
-                    }
-                } finally {
-                    synchronized(probeLock) {
-                        if (probeJob === jobRef) {
-                            probeJob = null
-                            probeKey = null
+            newJob =
+                scope.launch(ioDispatcher, start = CoroutineStart.LAZY) {
+                    try {
+                        val file = cachedApkOnDisk(version, expectedSize, expectedSha256)
+                        ensureActive()
+                        file?.let {
+                            cachedApkRef = CachedApk(version, it.length(), expectedSha256, it)
+                        }
+                    } finally {
+                        synchronized(probeLock) {
+                            if (probeJob === jobRef) {
+                                probeJob = null
+                                probeKey = null
+                            }
                         }
                     }
                 }
-            }
             jobRef = newJob
             probeJob = newJob
         }
@@ -192,15 +210,17 @@ class ApkUpdater internal constructor(
         newJob.start()
     }
 
-    private fun monotonicMillis(): Long =
-        runCatching { SystemClock.elapsedRealtime() }.getOrElse { System.currentTimeMillis() }
+    private fun monotonicMillis(): Long = runCatching { SystemClock.elapsedRealtime() }.getOrElse { System.currentTimeMillis() }
 
     private fun updatesDir(create: Boolean = true): File =
         File(cacheDirProvider(), UPDATES_DIR_NAME).apply {
             if (create) mkdirs()
         }
 
-    private fun targetApkFile(version: String, createDir: Boolean = true): File {
+    private fun targetApkFile(
+        version: String,
+        createDir: Boolean = true,
+    ): File {
         val safe = version.replace(SAFE_VERSION_REGEX, "_")
         return File(updatesDir(create = createDir), "easytier-v$safe.apk")
     }
@@ -278,76 +298,81 @@ class ApkUpdater internal constructor(
 
         clearProbeTracking()
         val prev = downloadJob
-        downloadJob = scope.launch(ioDispatcher) {
-            prev?.cancelAndJoin()
+        downloadJob =
+            scope.launch(ioDispatcher) {
+                prev?.cancelAndJoin()
 
-            var part: File? = null
-            try {
-                // 先校验初始 APK URL 白名单，拒绝明文 HTTP 或非 GitHub 域名，避免写盘或发起连接
-                requireTrustedDownloadUrl(apkUrl)
+                var part: File? = null
+                try {
+                    // 先校验初始 APK URL 白名单，拒绝明文 HTTP 或非 GitHub 域名，避免写盘或发起连接
+                    requireTrustedDownloadUrl(apkUrl)
 
-                val expectedSha256 = resolveExpectedSha256(info, apkUrl)
+                    val expectedSha256 = resolveExpectedSha256(info, apkUrl)
 
-                // 已缓存且通过 SHA-256 与签名校验的完整包直接就绪，无需重复下载
-                cachedApkOnDisk(info.version, info.apkSize, expectedSha256)?.let { existing ->
-                    cachedApkRef = CachedApk(info.version, existing.length(), expectedSha256, existing)
-                    _state.value = ApkDownloadState.Ready(info.version, existing)
-                    return@launch
-                }
+                    // 已缓存且通过 SHA-256 与签名校验的完整包直接就绪，无需重复下载
+                    cachedApkOnDisk(info.version, info.apkSize, expectedSha256)?.let { existing ->
+                        cachedApkRef = CachedApk(info.version, existing.length(), expectedSha256, existing)
+                        _state.value = ApkDownloadState.Ready(info.version, existing)
+                        return@launch
+                    }
 
-                val target = targetApkFile(info.version)
-                val partFile = File(target.parentFile, "${target.name}.part")
-                part = partFile
-                cleanupOldFiles(keepName = target.name)
-                partFile.delete()
-                _state.value = ApkDownloadState.Downloading(
-                    version = info.version,
-                    downloadedBytes = 0L,
-                    totalBytes = info.apkSize,
-                )
-
-                val computedSha256 = downloadWithRedirects(
-                    urlString = apkUrl,
-                    dest = partFile,
-                    fallbackTotal = info.apkSize,
-                ) { downloaded, total ->
-                    _state.value = ApkDownloadState.Downloading(
-                        version = info.version,
-                        downloadedBytes = downloaded,
-                        totalBytes = total,
-                    )
-                }
-
-                ensureActive()
-                if (!constantTimeHexEquals(computedSha256, expectedSha256)) {
-                    throw ApkUpdateException(
-                        ApkUpdateError.ChecksumMismatch,
-                        "APK SHA-256 checksum mismatch",
-                    )
-                }
-                apkVerifier(appContext, partFile)
-
-                if (target.exists()) target.delete()
-                if (!partFile.renameTo(target)) {
-                    partFile.copyTo(target, overwrite = true)
+                    val target = targetApkFile(info.version)
+                    val partFile = File(target.parentFile, "${target.name}.part")
+                    part = partFile
+                    cleanupOldFiles(keepName = target.name)
                     partFile.delete()
+                    _state.value =
+                        ApkDownloadState.Downloading(
+                            version = info.version,
+                            downloadedBytes = 0L,
+                            totalBytes = info.apkSize,
+                        )
+
+                    val computedSha256 =
+                        downloadWithRedirects(
+                            urlString = apkUrl,
+                            dest = partFile,
+                            fallbackTotal = info.apkSize,
+                        ) { downloaded, total ->
+                            _state.value =
+                                ApkDownloadState.Downloading(
+                                    version = info.version,
+                                    downloadedBytes = downloaded,
+                                    totalBytes = total,
+                                )
+                        }
+
+                    ensureActive()
+                    if (!constantTimeHexEquals(computedSha256, expectedSha256)) {
+                        throw ApkUpdateException(
+                            ApkUpdateError.ChecksumMismatch,
+                            "APK SHA-256 checksum mismatch",
+                        )
+                    }
+                    apkVerifier(appContext, partFile)
+
+                    if (target.exists()) target.delete()
+                    if (!partFile.renameTo(target)) {
+                        partFile.copyTo(target, overwrite = true)
+                        partFile.delete()
+                    }
+                    cachedApkRef = CachedApk(info.version, target.length(), expectedSha256, target)
+                    _state.value = ApkDownloadState.Ready(info.version, target)
+                } catch (e: CancellationException) {
+                    part?.delete()
+                    if ((_state.value as? ApkDownloadState.Downloading)?.version == info.version) {
+                        _state.value = ApkDownloadState.Idle
+                    }
+                    throw e
+                } catch (e: Exception) {
+                    part?.delete()
+                    _state.value =
+                        ApkDownloadState.Failed(
+                            version = info.version,
+                            error = mapUpdateError(e),
+                        )
                 }
-                cachedApkRef = CachedApk(info.version, target.length(), expectedSha256, target)
-                _state.value = ApkDownloadState.Ready(info.version, target)
-            } catch (e: CancellationException) {
-                part?.delete()
-                if ((_state.value as? ApkDownloadState.Downloading)?.version == info.version) {
-                    _state.value = ApkDownloadState.Idle
-                }
-                throw e
-            } catch (e: Exception) {
-                part?.delete()
-                _state.value = ApkDownloadState.Failed(
-                    version = info.version,
-                    error = mapUpdateError(e),
-                )
             }
-        }
     }
 
     /** 取消当前下载并异步清理临时文件。 */
@@ -388,14 +413,19 @@ class ApkUpdater internal constructor(
             )
         }
 
-    private suspend fun resolveExpectedSha256(info: ReleaseInfo, apkUrl: String): String {
+    private suspend fun resolveExpectedSha256(
+        info: ReleaseInfo,
+        apkUrl: String,
+    ): String {
         parseSha256Digest(info.apkSha256)?.let { return it }
-        val checksumUrl = info.apkChecksumUrl?.takeIf { it.isNotBlank() }
-            ?: throw ApkUpdateException(ApkUpdateError.ChecksumMissing, "Missing APK SHA-256 checksum")
+        val checksumUrl =
+            info.apkChecksumUrl?.takeIf { it.isNotBlank() }
+                ?: throw ApkUpdateException(ApkUpdateError.ChecksumMissing, "Missing APK SHA-256 checksum")
         val checksumText = downloadTextWithRedirects(checksumUrl, MAX_CHECKSUM_BYTES)
-        val expectedFileName = runCatching {
-            URL(apkUrl).path.substringAfterLast('/').takeIf { it.isNotBlank() }
-        }.getOrNull()
+        val expectedFileName =
+            runCatching {
+                URL(apkUrl).path.substringAfterLast('/').takeIf { it.isNotBlank() }
+            }.getOrNull()
         return parseSha256ChecksumFile(checksumText, expectedFileName)
             ?: throw ApkUpdateException(ApkUpdateError.ChecksumMissing, "Invalid APK SHA-256 checksum file")
     }
@@ -409,19 +439,21 @@ class ApkUpdater internal constructor(
         while (true) {
             currentCoroutineContext().ensureActive()
             val validatedUrl = requireTrustedDownloadUrl(currentUrl)
-            val connection = connectionFactory(validatedUrl).apply {
-                instanceFollowRedirects = false
-                connectTimeout = 15_000
-                readTimeout = 30_000
-                setRequestProperty("User-Agent", "easytier-android")
-                setRequestProperty("Accept", accept)
-            }
-            val code = try {
-                connection.responseCode
-            } catch (e: Exception) {
-                connection.disconnect()
-                throw e
-            }
+            val connection =
+                connectionFactory(validatedUrl).apply {
+                    instanceFollowRedirects = false
+                    connectTimeout = 15_000
+                    readTimeout = 30_000
+                    setRequestProperty("User-Agent", "easytier-android")
+                    setRequestProperty("Accept", accept)
+                }
+            val code =
+                try {
+                    connection.responseCode
+                } catch (e: Exception) {
+                    connection.disconnect()
+                    throw e
+                }
             if (code in REDIRECT_CODES) {
                 val location = connection.getHeaderField("Location")
                 connection.disconnect()
@@ -431,11 +463,12 @@ class ApkUpdater internal constructor(
                 if (++redirects > MAX_REDIRECTS) {
                     throw ApkUpdateException(ApkUpdateError.TooManyRedirects, "Too many redirects")
                 }
-                val resolvedUrl = try {
-                    URL(validatedUrl, location).toString()
-                } catch (e: IOException) {
-                    throw ApkUpdateException(ApkUpdateError.UntrustedUrl, "Invalid redirect URL", e)
-                }
+                val resolvedUrl =
+                    try {
+                        URL(validatedUrl, location).toString()
+                    } catch (e: IOException) {
+                        throw ApkUpdateException(ApkUpdateError.UntrustedUrl, "Invalid redirect URL", e)
+                    }
                 requireTrustedDownloadUrl(resolvedUrl)
                 currentUrl = resolvedUrl
                 continue
@@ -448,7 +481,10 @@ class ApkUpdater internal constructor(
         }
     }
 
-    private suspend fun downloadTextWithRedirects(urlString: String, maxBytes: Int): String {
+    private suspend fun downloadTextWithRedirects(
+        urlString: String,
+        maxBytes: Int,
+    ): String {
         val conn = openValidatedConnectionWithRedirects(urlString, accept = "text/plain, */*")
         try {
             val out = ByteArrayOutputStream()
@@ -481,10 +517,11 @@ class ApkUpdater internal constructor(
         fallbackTotal: Long,
         onProgress: (downloaded: Long, total: Long) -> Unit,
     ): String {
-        val activeConn = openValidatedConnectionWithRedirects(
-            urlString = urlString,
-            accept = "application/octet-stream",
-        )
+        val activeConn =
+            openValidatedConnectionWithRedirects(
+                urlString = urlString,
+                accept = "application/octet-stream",
+            )
         try {
             val contentLength = activeConn.contentLengthLong
             val total = if (contentLength > 0L) contentLength else fallbackTotal
@@ -546,19 +583,25 @@ class ApkUpdater internal constructor(
             )
 
         /** 校验 APK 包名与签名证书后，通过 FileProvider 调起系统原生 APK 安装器。 */
-        fun installApk(context: Context, file: File): Result<Unit> = runCatching {
-            ApkVerifier.verifyApk(context, file)
-            val uri = FileProvider.getUriForFile(
-                context,
-                "${context.packageName}.fileprovider",
-                file,
-            )
-            val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, "application/vnd.android.package-archive")
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        fun installApk(
+            context: Context,
+            file: File,
+        ): Result<Unit> =
+            runCatching {
+                ApkVerifier.verifyApk(context, file)
+                val uri =
+                    FileProvider.getUriForFile(
+                        context,
+                        "${context.packageName}.fileprovider",
+                        file,
+                    )
+                val intent =
+                    Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(uri, "application/vnd.android.package-archive")
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                context.startActivity(intent)
             }
-            context.startActivity(intent)
-        }
     }
 }

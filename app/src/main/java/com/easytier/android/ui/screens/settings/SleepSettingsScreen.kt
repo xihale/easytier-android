@@ -46,14 +46,15 @@ import com.easytier.android.ui.components.RadioChoiceDialog
 import com.easytier.android.ui.components.SettingsSectionLabel
 import com.easytier.android.ui.components.SwitchRow
 
-private val IDLE_SLEEP_OPTIONS = listOf(
-    "0" to R.string.idle_sleep_off,
-    "5" to R.string.sleep_delay_5m,
-    "10" to R.string.sleep_delay_10m,
-    "15" to R.string.sleep_delay_15m,
-    "30" to R.string.idle_sleep_30m,
-    "60" to R.string.idle_sleep_60m,
-)
+private val IDLE_SLEEP_OPTIONS =
+    listOf(
+        "0" to R.string.idle_sleep_off,
+        "5" to R.string.sleep_delay_5m,
+        "10" to R.string.sleep_delay_10m,
+        "15" to R.string.sleep_delay_15m,
+        "30" to R.string.idle_sleep_30m,
+        "60" to R.string.idle_sleep_60m,
+    )
 
 /** 休眠设置页：配置无流量自动休眠时长、生效时段与豁免条件。 */
 @Composable
@@ -64,10 +65,11 @@ fun SleepSettingsScreen(onBack: () -> Unit) {
 
     var showIdleSleepDialog by remember { mutableStateOf(false) }
 
-    val idleSleepLabel = IDLE_SLEEP_OPTIONS
-        .firstOrNull { it.first == s.idleSleepMinutes.toString() }
-        ?.let { stringResource(it.second) }
-        ?: stringResource(R.string.sleep_delay_generic, s.idleSleepMinutes)
+    val idleSleepLabel =
+        IDLE_SLEEP_OPTIONS
+            .firstOrNull { it.first == s.idleSleepMinutes.toString() }
+            ?.let { stringResource(it.second) }
+            ?: stringResource(R.string.sleep_delay_generic, s.idleSleepMinutes)
     val scheduleStartLabel = formatMinutesOfDay(s.sleepScheduleStartMinutes)
     val scheduleEndLabel = formatMinutesOfDay(s.sleepScheduleEndMinutes)
     val enabled = s.idleSleepMinutes > 0
@@ -90,10 +92,11 @@ fun SleepSettingsScreen(onBack: () -> Unit) {
         ) {
             Text(
                 text = stringResource(R.string.sleep_description),
-                style = MaterialTheme.typography.bodySmall.copy(
-                    lineHeight = 19.sp,
-                    letterSpacing = 0.sp,
-                ),
+                style =
+                    MaterialTheme.typography.bodySmall.copy(
+                        lineHeight = 19.sp,
+                        letterSpacing = 0.sp,
+                    ),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
             )
@@ -116,15 +119,16 @@ fun SleepSettingsScreen(onBack: () -> Unit) {
                     Column {
                         SwitchRow(
                             title = stringResource(R.string.settings_sleep_schedule),
-                            subtitle = if (s.sleepScheduleEnabled) {
-                                stringResource(
-                                    R.string.settings_sleep_schedule_on_subtitle,
-                                    scheduleStartLabel,
-                                    scheduleEndLabel,
-                                )
-                            } else {
-                                stringResource(R.string.settings_sleep_schedule_off_subtitle)
-                            },
+                            subtitle =
+                                if (s.sleepScheduleEnabled) {
+                                    stringResource(
+                                        R.string.settings_sleep_schedule_on_subtitle,
+                                        scheduleStartLabel,
+                                        scheduleEndLabel,
+                                    )
+                                } else {
+                                    stringResource(R.string.settings_sleep_schedule_off_subtitle)
+                                },
                             checked = s.sleepScheduleEnabled,
                             onCheckedChange = { vm.setSleepScheduleEnabled(it) },
                         )
@@ -229,38 +233,42 @@ private fun SleepValueRow(
     onClick: () -> Unit,
 ) {
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onClick)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text(
             text = title,
-            style = MaterialTheme.typography.bodyLarge.copy(
-                fontSize = 16.sp,
-                lineHeight = 22.sp,
-                fontWeight = FontWeight.Medium,
-                letterSpacing = 0.sp,
-            ),
+            style =
+                MaterialTheme.typography.bodyLarge.copy(
+                    fontSize = 16.sp,
+                    lineHeight = 22.sp,
+                    fontWeight = FontWeight.Medium,
+                    letterSpacing = 0.sp,
+                ),
             color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.weight(1f),
         )
         Text(
             text = value,
-            style = MaterialTheme.typography.bodyMedium.copy(
-                fontSize = if (monospaceValue) 14.sp else 14.sp,
-                fontWeight = FontWeight.Medium,
-                fontFamily = if (monospaceValue) FontFamily.Monospace else null,
-                fontFeatureSettings = if (monospaceValue) "tnum" else null,
-                letterSpacing = 0.sp,
-            ),
-            color = if (monospaceValue) {
-                MaterialTheme.colorScheme.onSurface
-            } else {
-                MaterialTheme.colorScheme.onSurfaceVariant
-            },
+            style =
+                MaterialTheme.typography.bodyMedium.copy(
+                    fontSize = if (monospaceValue) 14.sp else 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    fontFamily = if (monospaceValue) FontFamily.Monospace else null,
+                    fontFeatureSettings = if (monospaceValue) "tnum" else null,
+                    letterSpacing = 0.sp,
+                ),
+            color =
+                if (monospaceValue) {
+                    MaterialTheme.colorScheme.onSurface
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
         )
     }
 }

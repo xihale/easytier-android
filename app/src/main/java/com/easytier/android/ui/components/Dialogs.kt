@@ -122,19 +122,22 @@ fun TextInputDialog(
                 singleLine = true,
                 isError = errorMessage != null,
                 supportingText = errorMessage?.let { err -> { Text(err) } },
-                textStyle = if (monospace) {
-                    MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace)
-                } else {
-                    MaterialTheme.typography.bodyLarge
-                },
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = keyboardType,
-                    imeAction = ImeAction.Done,
-                ),
+                textStyle =
+                    if (monospace) {
+                        MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace)
+                    } else {
+                        MaterialTheme.typography.bodyLarge
+                    },
+                keyboardOptions =
+                    KeyboardOptions(
+                        keyboardType = keyboardType,
+                        imeAction = ImeAction.Done,
+                    ),
                 keyboardActions = KeyboardActions(onDone = { trySubmit() }),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .focusRequester(focusRequester),
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .focusRequester(focusRequester),
             )
         },
         confirmButton = {
@@ -166,14 +169,14 @@ fun RadioChoiceDialog(
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 options.forEach { (value, labelRes) ->
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .selectable(
-                                selected = value == selected,
-                                onClick = { onSelect(value) },
-                                role = Role.RadioButton,
-                            )
-                            .padding(vertical = 10.dp),
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .selectable(
+                                    selected = value == selected,
+                                    onClick = { onSelect(value) },
+                                    role = Role.RadioButton,
+                                ).padding(vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {

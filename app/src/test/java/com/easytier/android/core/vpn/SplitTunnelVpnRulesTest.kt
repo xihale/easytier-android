@@ -9,7 +9,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SplitTunnelVpnRulesTest {
-
     private val selfPkg = "com.easytier.android.native"
 
     @Test
@@ -103,41 +102,45 @@ class SplitTunnelVpnRulesTest {
 
     @Test
     fun `filterAndSortInstalledApps filters by label or package, hides system apps unless selected, and sorts selected first`() {
-        val apps = listOf(
-            InstalledAppItem("com.zebra.chat", "Zebra Chat", isSystemApp = false),
-            InstalledAppItem("com.alpha.bank", "Alpha Bank", isSystemApp = false),
-            InstalledAppItem("com.android.settings", "Settings", isSystemApp = true),
-            InstalledAppItem("com.android.systemui", "System UI", isSystemApp = true),
-        )
+        val apps =
+            listOf(
+                InstalledAppItem("com.zebra.chat", "Zebra Chat", isSystemApp = false),
+                InstalledAppItem("com.alpha.bank", "Alpha Bank", isSystemApp = false),
+                InstalledAppItem("com.android.settings", "Settings", isSystemApp = true),
+                InstalledAppItem("com.android.systemui", "System UI", isSystemApp = true),
+            )
 
         // Default: hide system apps except already-selected system app; selected apps sorted first
-        val defaultList = filterAndSortInstalledApps(
-            apps = apps,
-            query = "",
-            showSystemApps = false,
-            selectedPackages = setOf("com.zebra.chat", "com.android.settings"),
-        )
+        val defaultList =
+            filterAndSortInstalledApps(
+                apps = apps,
+                query = "",
+                showSystemApps = false,
+                selectedPackages = setOf("com.zebra.chat", "com.android.settings"),
+            )
         assertEquals(
             listOf("com.android.settings", "com.zebra.chat", "com.alpha.bank"),
             defaultList.map { it.packageName },
         )
 
         // Show system apps reveals System UI
-        val withSystem = filterAndSortInstalledApps(
-            apps = apps,
-            query = "",
-            showSystemApps = true,
-            selectedPackages = emptySet(),
-        )
+        val withSystem =
+            filterAndSortInstalledApps(
+                apps = apps,
+                query = "",
+                showSystemApps = true,
+                selectedPackages = emptySet(),
+            )
         assertEquals(4, withSystem.size)
 
         // Search by package name substring
-        val byPkg = filterAndSortInstalledApps(
-            apps = apps,
-            query = "bank",
-            showSystemApps = false,
-            selectedPackages = emptySet(),
-        )
+        val byPkg =
+            filterAndSortInstalledApps(
+                apps = apps,
+                query = "bank",
+                showSystemApps = false,
+                selectedPackages = emptySet(),
+            )
         assertEquals(listOf("com.alpha.bank"), byPkg.map { it.packageName })
     }
 }

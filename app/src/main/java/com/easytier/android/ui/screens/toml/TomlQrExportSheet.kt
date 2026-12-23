@@ -92,13 +92,14 @@ internal fun TomlQrExportSheet(
         key1 = encodeResult,
     ) {
         val success = encodeResult as? TomlQrCodec.EncodeResult.Success
-        value = if (success == null) {
-            null
-        } else {
-            withContext(Dispatchers.Default) {
-                TomlQrImageHelper.renderQrBitmap(success.payload)
+        value =
+            if (success == null) {
+                null
+            } else {
+                withContext(Dispatchers.Default) {
+                    TomlQrImageHelper.renderQrBitmap(success.payload)
+                }
             }
-        }
     }
 
     val currentBitmap = qrBitmapState?.getOrNull()
@@ -108,60 +109,64 @@ internal fun TomlQrExportSheet(
         }
     }
 
-    fun toast(message: String) =
-        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+    fun toast(message: String) = Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
 
-    val savePngLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("image/png"),
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        val bitmap = currentBitmap ?: return@rememberLauncherForActivityResult
-        val writeFailedMsg = context.getString(R.string.toml_write_failed)
-        coroutineScope.launch {
-            TomlQrImageHelper.writeQrPngToStream(
-                bitmap = bitmap,
-                nullStreamErrorMessage = writeFailedMsg,
-            ) {
-                context.contentResolver.openOutputStream(uri)
-            }.fold(
-                onSuccess = {
-                    toast(context.getString(R.string.toml_qr_saved, suggestedPngFileName))
-                },
-                onFailure = { e ->
-                    toast(context.getString(R.string.toml_qr_save_failed, e.message ?: ""))
-                },
-            )
+    val savePngLauncher =
+        rememberLauncherForActivityResult(
+            ActivityResultContracts.CreateDocument("image/png"),
+        ) { uri ->
+            if (uri == null) return@rememberLauncherForActivityResult
+            val bitmap = currentBitmap ?: return@rememberLauncherForActivityResult
+            val writeFailedMsg = context.getString(R.string.toml_write_failed)
+            coroutineScope.launch {
+                TomlQrImageHelper
+                    .writeQrPngToStream(
+                        bitmap = bitmap,
+                        nullStreamErrorMessage = writeFailedMsg,
+                    ) {
+                        context.contentResolver.openOutputStream(uri)
+                    }.fold(
+                        onSuccess = {
+                            toast(context.getString(R.string.toml_qr_saved, suggestedPngFileName))
+                        },
+                        onFailure = { e ->
+                            toast(context.getString(R.string.toml_qr_save_failed, e.message ?: ""))
+                        },
+                    )
+            }
         }
-    }
 
     fun sharePng() {
         val bitmap = currentBitmap ?: return
         coroutineScope.launch {
-            TomlQrImageHelper.writeQrPngToCacheFile(
-                context = context,
-                bitmap = bitmap,
-                fileName = suggestedPngFileName,
-            ).fold(
-                onSuccess = { file ->
-                    val uri = FileProvider.getUriForFile(
-                        context,
-                        "${context.packageName}.fileprovider",
-                        file,
-                    )
-                    val send = Intent(Intent.ACTION_SEND).apply {
-                        type = "image/png"
-                        putExtra(Intent.EXTRA_STREAM, uri)
-                        putExtra(Intent.EXTRA_SUBJECT, suggestedPngFileName)
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    }
-                    context.startActivity(
-                        Intent.createChooser(send, context.getString(R.string.toml_qr_share_chooser)),
-                    )
-                },
-                onFailure = { e ->
-                    toast(context.getString(R.string.toml_qr_share_failed, e.message ?: ""))
-                },
-            )
+            TomlQrImageHelper
+                .writeQrPngToCacheFile(
+                    context = context,
+                    bitmap = bitmap,
+                    fileName = suggestedPngFileName,
+                ).fold(
+                    onSuccess = { file ->
+                        val uri =
+                            FileProvider.getUriForFile(
+                                context,
+                                "${context.packageName}.fileprovider",
+                                file,
+                            )
+                        val send =
+                            Intent(Intent.ACTION_SEND).apply {
+                                type = "image/png"
+                                putExtra(Intent.EXTRA_STREAM, uri)
+                                putExtra(Intent.EXTRA_SUBJECT, suggestedPngFileName)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                        context.startActivity(
+                            Intent.createChooser(send, context.getString(R.string.toml_qr_share_chooser)),
+                        )
+                    },
+                    onFailure = { e ->
+                        toast(context.getString(R.string.toml_qr_share_failed, e.message ?: ""))
+                    },
+                )
         }
     }
 
@@ -179,28 +184,31 @@ internal fun TomlQrExportSheet(
         },
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 24.dp)
-                .padding(bottom = 24.dp)
-                .verticalScroll(rememberScrollState()),
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 24.dp)
+                    .padding(bottom = 24.dp)
+                    .verticalScroll(rememberScrollState()),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Text(
                 text = stringResource(R.string.toml_qr_export_title),
-                style = MaterialTheme.typography.titleMedium.copy(
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.SemiBold,
-                ),
+                style =
+                    MaterialTheme.typography.titleMedium.copy(
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    ),
                 color = MaterialTheme.colorScheme.onSurface,
             )
             Spacer(Modifier.height(4.dp))
             Text(
                 text = networkName.ifBlank { "default" },
-                style = MaterialTheme.typography.bodyMedium.copy(
-                    fontWeight = FontWeight.Medium,
-                ),
+                style =
+                    MaterialTheme.typography.bodyMedium.copy(
+                        fontWeight = FontWeight.Medium,
+                    ),
                 color = MaterialTheme.colorScheme.primary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -210,11 +218,12 @@ internal fun TomlQrExportSheet(
             when (encodeResult) {
                 is TomlQrCodec.EncodeResult.TooLarge -> {
                     Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(palette.errorBg)
-                            .padding(horizontal = 16.dp, vertical = 18.dp),
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(palette.errorBg)
+                                .padding(horizontal = 16.dp, vertical = 18.dp),
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
                             Text(
@@ -236,9 +245,10 @@ internal fun TomlQrExportSheet(
                     Button(
                         onClick = onDismiss,
                         shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp),
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .height(48.dp),
                     ) {
                         Text(text = stringResource(R.string.common_back))
                     }
@@ -255,25 +265,28 @@ internal fun TomlQrExportSheet(
                 is TomlQrCodec.EncodeResult.Success -> {
                     // 高对比度纯白二维码卡片（深色模式下也保持纯白静区）
                     Surface(
-                        modifier = Modifier
-                            .widthIn(max = 240.dp)
-                            .fillMaxWidth()
-                            .aspectRatio(1f),
+                        modifier =
+                            Modifier
+                                .widthIn(max = 240.dp)
+                                .fillMaxWidth()
+                                .aspectRatio(1f),
                         shape = RoundedCornerShape(20.dp),
                         color = Color.White,
                         tonalElevation = 0.dp,
                         shadowElevation = 2.dp,
                     ) {
                         Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(14.dp),
+                            modifier =
+                                Modifier
+                                    .fillMaxSize()
+                                    .padding(14.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             when {
                                 qrBitmapState == null -> {
                                     CircularProgressIndicator(modifier = Modifier.size(32.dp))
                                 }
+
                                 currentBitmap != null -> {
                                     Image(
                                         bitmap = currentBitmap.asImageBitmap(),
@@ -282,6 +295,7 @@ internal fun TomlQrExportSheet(
                                         modifier = Modifier.fillMaxSize(),
                                     )
                                 }
+
                                 else -> {
                                     Text(
                                         text = stringResource(R.string.toml_qr_export_render_failed),
@@ -323,17 +337,20 @@ internal fun TomlQrExportSheet(
                             enabled = currentBitmap != null,
                             shape = RoundedCornerShape(12.dp),
                             contentPadding = PaddingValues(horizontal = 14.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = palette.secondaryButtonBg,
-                                contentColor = MaterialTheme.colorScheme.onSurface,
-                            ),
-                            elevation = ButtonDefaults.buttonElevation(
-                                defaultElevation = 0.dp,
-                                pressedElevation = 0.dp,
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp),
+                            colors =
+                                ButtonDefaults.buttonColors(
+                                    containerColor = palette.secondaryButtonBg,
+                                    contentColor = MaterialTheme.colorScheme.onSurface,
+                                ),
+                            elevation =
+                                ButtonDefaults.buttonElevation(
+                                    defaultElevation = 0.dp,
+                                    pressedElevation = 0.dp,
+                                ),
+                            modifier =
+                                Modifier
+                                    .weight(1f)
+                                    .height(48.dp),
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.Share,
@@ -353,17 +370,20 @@ internal fun TomlQrExportSheet(
                             enabled = currentBitmap != null,
                             shape = RoundedCornerShape(12.dp),
                             contentPadding = PaddingValues(horizontal = 14.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = MaterialTheme.colorScheme.onPrimary,
-                            ),
-                            elevation = ButtonDefaults.buttonElevation(
-                                defaultElevation = 0.dp,
-                                pressedElevation = 0.dp,
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp),
+                            colors =
+                                ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.primary,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                                ),
+                            elevation =
+                                ButtonDefaults.buttonElevation(
+                                    defaultElevation = 0.dp,
+                                    pressedElevation = 0.dp,
+                                ),
+                            modifier =
+                                Modifier
+                                    .weight(1f)
+                                    .height(48.dp),
                         ) {
                             Icon(
                                 imageVector = AppIcons.Download,

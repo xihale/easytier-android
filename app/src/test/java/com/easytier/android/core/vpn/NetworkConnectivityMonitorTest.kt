@@ -1,12 +1,6 @@
 package com.easytier.android.core.vpn
 
 import android.net.ConnectivityManager
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -15,9 +9,14 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 class NetworkConnectivityMonitorTest {
-
     @Test
     fun `constructor performs zero ConnectivityManager calls and updates hasPhysicalNetwork asynchronously`() {
         val callerThread = Thread.currentThread().name
@@ -26,34 +25,40 @@ class NetworkConnectivityMonitorTest {
         val queryCount = AtomicInteger(0)
         val queryThread = AtomicReference<String?>(null)
 
-        val executor = Executors.newSingleThreadExecutor { runnable ->
-            Thread(runnable, "net-monitor-test-io")
-        }
+        val executor =
+            Executors.newSingleThreadExecutor { runnable ->
+                Thread(runnable, "net-monitor-test-io")
+            }
         val scope = CoroutineScope(SupervisorJob() + executor.asCoroutineDispatcher())
         try {
-            val bridge = object : NetworkConnectivityMonitor.SystemBridge {
-                override fun querySystemConnectivity(): NetworkConnectivityMonitor.ConnectivitySnapshot {
-                    gate.await(5, TimeUnit.SECONDS)
-                    queryCount.incrementAndGet()
-                    queryThread.set(Thread.currentThread().name)
-                    refreshed.countDown()
-                    return NetworkConnectivityMonitor.ConnectivitySnapshot(
-                        hasPhysicalNetwork = false,
-                        hasValidatedInternet = false,
-                    )
+            val bridge =
+                object : NetworkConnectivityMonitor.SystemBridge {
+                    override fun querySystemConnectivity(): NetworkConnectivityMonitor.ConnectivitySnapshot {
+                        gate.await(5, TimeUnit.SECONDS)
+                        queryCount.incrementAndGet()
+                        queryThread.set(Thread.currentThread().name)
+                        refreshed.countDown()
+                        return NetworkConnectivityMonitor.ConnectivitySnapshot(
+                            hasPhysicalNetwork = false,
+                            hasValidatedInternet = false,
+                        )
+                    }
+
+                    override fun registerNetworkCallback(callback: ConnectivityManager.NetworkCallback) = Unit
+
+                    override fun unregisterNetworkCallback(callback: ConnectivityManager.NetworkCallback) = Unit
+
+                    override fun isScreenInteractive(): Boolean = true
+
+                    override fun createMulticastLock(): NetworkConnectivityMonitor.MulticastLockHandle? = null
                 }
 
-                override fun registerNetworkCallback(callback: ConnectivityManager.NetworkCallback) = Unit
-                override fun unregisterNetworkCallback(callback: ConnectivityManager.NetworkCallback) = Unit
-                override fun isScreenInteractive(): Boolean = true
-                override fun createMulticastLock(): NetworkConnectivityMonitor.MulticastLockHandle? = null
-            }
-
-            val monitor = NetworkConnectivityMonitor(
-                scope = scope,
-                onPhysicalNetworkChanged = {},
-                bridge = bridge,
-            )
+            val monitor =
+                NetworkConnectivityMonitor(
+                    scope = scope,
+                    onPhysicalNetworkChanged = {},
+                    bridge = bridge,
+                )
 
             // Constructor must not invoke ConnectivityManager synchronously on the caller thread.
             assertEquals(0, queryCount.get())
@@ -83,9 +88,10 @@ class NetworkConnectivityMonitorTest {
 
     @Test
     fun `releases lockGuard before invoking register, unregister, query, and MulticastLock IPCs`() {
-        val executor = Executors.newSingleThreadExecutor { runnable ->
-            Thread(runnable, "net-monitor-lock-test-io")
-        }
+        val executor =
+            Executors.newSingleThreadExecutor { runnable ->
+                Thread(runnable, "net-monitor-lock-test-io")
+            }
         val scope = CoroutineScope(SupervisorJob() + executor.asCoroutineDispatcher())
         try {
             lateinit var monitor: NetworkConnectivityMonitor
@@ -103,59 +109,62 @@ class NetworkConnectivityMonitorTest {
                 }
             }
 
-            val fakeLock = object : NetworkConnectivityMonitor.MulticastLockHandle {
-                override val isHeld: Boolean
-                    get() {
-                        checkLockNotHeld("MulticastLock.isHeld")
-                        return held.get()
+            val fakeLock =
+                object : NetworkConnectivityMonitor.MulticastLockHandle {
+                    override val isHeld: Boolean
+                        get() {
+                            checkLockNotHeld("MulticastLock.isHeld")
+                            return held.get()
+                        }
+
+                    override fun acquire() {
+                        checkLockNotHeld("MulticastLock.acquire")
+                        held.set(true)
+                        acquireCalls.incrementAndGet()
                     }
 
-                override fun acquire() {
-                    checkLockNotHeld("MulticastLock.acquire")
-                    held.set(true)
-                    acquireCalls.incrementAndGet()
+                    override fun release() {
+                        checkLockNotHeld("MulticastLock.release")
+                        held.set(false)
+                        releaseCalls.incrementAndGet()
+                    }
                 }
 
-                override fun release() {
-                    checkLockNotHeld("MulticastLock.release")
-                    held.set(false)
-                    releaseCalls.incrementAndGet()
-                }
-            }
+            val bridge =
+                object : NetworkConnectivityMonitor.SystemBridge {
+                    override fun querySystemConnectivity(): NetworkConnectivityMonitor.ConnectivitySnapshot {
+                        checkLockNotHeld("querySystemConnectivity")
+                        queryCalls.incrementAndGet()
+                        return NetworkConnectivityMonitor.ConnectivitySnapshot(
+                            hasPhysicalNetwork = true,
+                            hasValidatedInternet = true,
+                        )
+                    }
 
-            val bridge = object : NetworkConnectivityMonitor.SystemBridge {
-                override fun querySystemConnectivity(): NetworkConnectivityMonitor.ConnectivitySnapshot {
-                    checkLockNotHeld("querySystemConnectivity")
-                    queryCalls.incrementAndGet()
-                    return NetworkConnectivityMonitor.ConnectivitySnapshot(
-                        hasPhysicalNetwork = true,
-                        hasValidatedInternet = true,
-                    )
-                }
+                    override fun registerNetworkCallback(callback: ConnectivityManager.NetworkCallback) {
+                        checkLockNotHeld("registerNetworkCallback")
+                        registerCalls.incrementAndGet()
+                    }
 
-                override fun registerNetworkCallback(callback: ConnectivityManager.NetworkCallback) {
-                    checkLockNotHeld("registerNetworkCallback")
-                    registerCalls.incrementAndGet()
-                }
+                    override fun unregisterNetworkCallback(callback: ConnectivityManager.NetworkCallback) {
+                        checkLockNotHeld("unregisterNetworkCallback")
+                        unregisterCalls.incrementAndGet()
+                    }
 
-                override fun unregisterNetworkCallback(callback: ConnectivityManager.NetworkCallback) {
-                    checkLockNotHeld("unregisterNetworkCallback")
-                    unregisterCalls.incrementAndGet()
-                }
+                    override fun isScreenInteractive(): Boolean {
+                        checkLockNotHeld("isScreenInteractive")
+                        return true
+                    }
 
-                override fun isScreenInteractive(): Boolean {
-                    checkLockNotHeld("isScreenInteractive")
-                    return true
+                    override fun createMulticastLock(): NetworkConnectivityMonitor.MulticastLockHandle = fakeLock
                 }
 
-                override fun createMulticastLock(): NetworkConnectivityMonitor.MulticastLockHandle = fakeLock
-            }
-
-            monitor = NetworkConnectivityMonitor(
-                scope = scope,
-                onPhysicalNetworkChanged = {},
-                bridge = bridge,
-            )
+            monitor =
+                NetworkConnectivityMonitor(
+                    scope = scope,
+                    onPhysicalNetworkChanged = {},
+                    bridge = bridge,
+                )
 
             // Wait for initial async refresh to complete.
             executor.submit {}.get(5, TimeUnit.SECONDS)

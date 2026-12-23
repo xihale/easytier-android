@@ -105,33 +105,39 @@ private fun <T : Comparable<T>> NumberFieldImpl(
     // 预先解析文案：submit 是普通 lambda，不能调用 Composable stringResource
     val errEmpty = stringResource(R.string.number_err_empty)
     val errNan = stringResource(R.string.number_err_nan)
-    val errRange = range?.let {
-        stringResource(R.string.number_err_range, it.start.toString(), it.endInclusive.toString())
-    }
+    val errRange =
+        range?.let {
+            stringResource(R.string.number_err_range, it.start.toString(), it.endInclusive.toString())
+        }
 
     fun submit(raw: String) {
         val parsed = parse(raw)
         when {
-            raw.isEmpty() -> if (allowEmpty) {
-                localError = null
-                onRawTextChange?.invoke(null)
-                onErrorChange?.invoke(null)
-                onValueChange(null)
-            } else {
-                localError = errEmpty
-                onRawTextChange?.invoke(raw)
-                onErrorChange?.invoke(errEmpty)
+            raw.isEmpty() -> {
+                if (allowEmpty) {
+                    localError = null
+                    onRawTextChange?.invoke(null)
+                    onErrorChange?.invoke(null)
+                    onValueChange(null)
+                } else {
+                    localError = errEmpty
+                    onRawTextChange?.invoke(raw)
+                    onErrorChange?.invoke(errEmpty)
+                }
             }
+
             parsed == null -> {
                 localError = errNan
                 onRawTextChange?.invoke(raw)
                 onErrorChange?.invoke(errNan)
             }
+
             range != null && parsed !in range -> {
                 localError = errRange
                 onRawTextChange?.invoke(raw)
                 onErrorChange?.invoke(errRange)
             }
+
             else -> {
                 localError = null
                 onRawTextChange?.invoke(null)
@@ -154,8 +160,12 @@ private fun <T : Comparable<T>> NumberFieldImpl(
             if (msg != null) {
                 Text(
                     msg,
-                    color = if (displayedError != null) MaterialTheme.colorScheme.error
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    color =
+                        if (displayedError != null) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
                 )
             }
         },

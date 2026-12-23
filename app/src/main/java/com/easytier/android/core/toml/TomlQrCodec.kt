@@ -29,7 +29,6 @@ import kotlin.io.encoding.ExperimentalEncodingApi
  * - 解码端同时兼容纯文本 TOML 与 `ETQR1:` 压缩格式，并在解压时严格执行 [maxBytes] 上限以防 zip-bomb。
  */
 object TomlQrCodec {
-
     /** 版本化压缩载荷前缀：EasyTier QR v1 (gzip + standard Base64)。 */
     const val COMPRESSED_PREFIX = "ETQR1:"
 
@@ -47,15 +46,26 @@ object TomlQrCodec {
 
     sealed interface EncodeResult {
         data object Empty : EncodeResult
-        data class Success(val payload: String, val compressed: Boolean) : EncodeResult
-        data class TooLarge(val plainBytes: Int, val compressedBytes: Int) : EncodeResult
+
+        data class Success(
+            val payload: String,
+            val compressed: Boolean,
+        ) : EncodeResult
+
+        data class TooLarge(
+            val plainBytes: Int,
+            val compressedBytes: Int,
+        ) : EncodeResult
     }
 
-    class PayloadTooLargeException(val maxBytes: Int) :
-        IllegalArgumentException("QR payload exceeds maximum size of $maxBytes bytes")
+    class PayloadTooLargeException(
+        val maxBytes: Int,
+    ) : IllegalArgumentException("QR payload exceeds maximum size of $maxBytes bytes")
 
-    class InvalidPayloadException(message: String, cause: Throwable? = null) :
-        IllegalArgumentException(message, cause)
+    class InvalidPayloadException(
+        message: String,
+        cause: Throwable? = null,
+    ) : IllegalArgumentException(message, cause)
 
     @OptIn(ExperimentalEncodingApi::class)
     fun encode(toml: String): EncodeResult {
@@ -83,49 +93,55 @@ object TomlQrCodec {
     fun decode(
         rawPayload: String,
         maxBytes: Int = DEFAULT_MAX_DECODED_BYTES,
-    ): Result<String> = runCatching {
-        require(maxBytes > 0) { "maxBytes must be positive" }
-        val trimmed = rawPayload.trim()
-        if (trimmed.isEmpty()) {
-            throw InvalidPayloadException("QR payload is empty")
-        }
+    ): Result<String> =
+        runCatching {
+            require(maxBytes > 0) { "maxBytes must be positive" }
+            val trimmed = rawPayload.trim()
+            if (trimmed.isEmpty()) {
+                throw InvalidPayloadException("QR payload is empty")
+            }
 
-        if (trimmed.startsWith(COMPRESSED_PREFIX)) {
-            val encodedBody = trimmed.removePrefix(COMPRESSED_PREFIX).trim()
-            if (encodedBody.isEmpty()) {
-                throw InvalidPayloadException("Compressed QR payload is empty")
+            if (trimmed.startsWith(COMPRESSED_PREFIX)) {
+                val encodedBody = trimmed.removePrefix(COMPRESSED_PREFIX).trim()
+                if (encodedBody.isEmpty()) {
+                    throw InvalidPayloadException("Compressed QR payload is empty")
+                }
+                val compressedBytes =
+                    try {
+                        Base64.decode(encodedBody)
+                    } catch (e: IllegalArgumentException) {
+                        throw InvalidPayloadException("Invalid Base64 in compressed QR payload", e)
+                    }
+                val inflated = gunzipWithLimit(compressedBytes, maxBytes)
+                val decoded = inflated.toString(Charsets.UTF_8)
+                if (decoded.isBlank()) {
+                    throw InvalidPayloadException("Decompressed QR payload is empty")
+                }
+                decoded
+            } else if (VERSIONED_PREFIX_REGEX.containsMatchIn(trimmed)) {
+                throw InvalidPayloadException("Unsupported EasyTier QR payload version")
+            } else {
+                val plainSize = rawPayload.toByteArray(Charsets.UTF_8).size
+                if (plainSize > maxBytes) {
+                    throw PayloadTooLargeException(maxBytes)
+                }
+                rawPayload
             }
-            val compressedBytes = try {
-                Base64.decode(encodedBody)
-            } catch (e: IllegalArgumentException) {
-                throw InvalidPayloadException("Invalid Base64 in compressed QR payload", e)
-            }
-            val inflated = gunzipWithLimit(compressedBytes, maxBytes)
-            val decoded = inflated.toString(Charsets.UTF_8)
-            if (decoded.isBlank()) {
-                throw InvalidPayloadException("Decompressed QR payload is empty")
-            }
-            decoded
-        } else if (VERSIONED_PREFIX_REGEX.containsMatchIn(trimmed)) {
-            throw InvalidPayloadException("Unsupported EasyTier QR payload version")
-        } else {
-            val plainSize = rawPayload.toByteArray(Charsets.UTF_8).size
-            if (plainSize > maxBytes) {
-                throw PayloadTooLargeException(maxBytes)
-            }
-            rawPayload
         }
-    }
 
     /** 使用 ZXing 将载荷编码为 QR 矩阵；短载荷用 EC-M 提升容错，长载荷用 EC-L 提升容量。 */
-    fun encodeQrMatrix(payload: String, sizePx: Int = 768): BitMatrix {
+    fun encodeQrMatrix(
+        payload: String,
+        sizePx: Int = 768,
+    ): BitMatrix {
         val byteLen = payload.toByteArray(Charsets.UTF_8).size
         val ecLevel = if (byteLen <= 1200) ErrorCorrectionLevel.M else ErrorCorrectionLevel.L
-        val hints = EnumMap<EncodeHintType, Any>(EncodeHintType::class.java).apply {
-            put(EncodeHintType.CHARACTER_SET, Charsets.UTF_8.name())
-            put(EncodeHintType.ERROR_CORRECTION, ecLevel)
-            put(EncodeHintType.MARGIN, 2)
-        }
+        val hints =
+            EnumMap<EncodeHintType, Any>(EncodeHintType::class.java).apply {
+                put(EncodeHintType.CHARACTER_SET, Charsets.UTF_8.name())
+                put(EncodeHintType.ERROR_CORRECTION, ecLevel)
+                put(EncodeHintType.MARGIN, 2)
+            }
         return QRCodeWriter().encode(payload, BarcodeFormat.QR_CODE, sizePx, sizePx, hints)
     }
 
@@ -134,21 +150,23 @@ object TomlQrCodec {
         source: LuminanceSource,
         tryInverted: Boolean = false,
     ): String? {
-        val hints = EnumMap<DecodeHintType, Any>(DecodeHintType::class.java).apply {
-            put(DecodeHintType.POSSIBLE_FORMATS, listOf(BarcodeFormat.QR_CODE))
-            put(DecodeHintType.CHARACTER_SET, Charsets.UTF_8.name())
-            put(DecodeHintType.TRY_HARDER, true)
-        }
-        val reader = QRCodeReader()
-        val candidates = buildList {
-            add(BinaryBitmap(HybridBinarizer(source)))
-            add(BinaryBitmap(GlobalHistogramBinarizer(source)))
-            if (tryInverted) {
-                val inverted = source.invert()
-                add(BinaryBitmap(HybridBinarizer(inverted)))
-                add(BinaryBitmap(GlobalHistogramBinarizer(inverted)))
+        val hints =
+            EnumMap<DecodeHintType, Any>(DecodeHintType::class.java).apply {
+                put(DecodeHintType.POSSIBLE_FORMATS, listOf(BarcodeFormat.QR_CODE))
+                put(DecodeHintType.CHARACTER_SET, Charsets.UTF_8.name())
+                put(DecodeHintType.TRY_HARDER, true)
             }
-        }
+        val reader = QRCodeReader()
+        val candidates =
+            buildList {
+                add(BinaryBitmap(HybridBinarizer(source)))
+                add(BinaryBitmap(GlobalHistogramBinarizer(source)))
+                if (tryInverted) {
+                    val inverted = source.invert()
+                    add(BinaryBitmap(HybridBinarizer(inverted)))
+                    add(BinaryBitmap(GlobalHistogramBinarizer(inverted)))
+                }
+            }
         for (bitmap in candidates) {
             try {
                 val result = reader.decode(bitmap, hints)
@@ -172,7 +190,10 @@ object TomlQrCodec {
         return out.toByteArray()
     }
 
-    private fun gunzipWithLimit(compressed: ByteArray, maxBytes: Int): ByteArray {
+    private fun gunzipWithLimit(
+        compressed: ByteArray,
+        maxBytes: Int,
+    ): ByteArray {
         val out = ByteArrayOutputStream()
         val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
         var totalRead = 0

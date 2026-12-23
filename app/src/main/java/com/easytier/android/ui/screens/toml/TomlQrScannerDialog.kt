@@ -103,48 +103,51 @@ internal fun TomlQrScannerDialog(
     val imageReadFailedMsg = stringResource(R.string.toml_qr_image_read_failed)
     val cameraUnavailableMsg = stringResource(R.string.toml_qr_camera_unavailable)
 
-    val permissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        hasCameraPermission = granted
-        permissionRequested = true
-    }
-
-    val pickImageLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.PickVisualMedia(),
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        inlineError = null
-        isDecodingImage = true
-        coroutineScope.launch {
-            val rawResult = TomlQrImageHelper.decodeQrFromUri(context, uri)
-            isDecodingImage = false
-            rawResult.fold(
-                onSuccess = { raw ->
-                    if (raw.isNullOrBlank()) {
-                        inlineError = imageNotFoundMsg
-                        return@fold
-                    }
-                    TomlQrCodec.decode(raw, maxBytes = MAX_IMPORT_TOML_BYTES).fold(
-                        onSuccess = { decodedToml ->
-                            if (hasCompleted.compareAndSet(false, true)) {
-                                onDecodedToml(decodedToml)
-                            }
-                        },
-                        onFailure = { err ->
-                            inlineError = when (err) {
-                                is TomlQrCodec.PayloadTooLargeException -> payloadTooLargeMsg
-                                else -> invalidPayloadMsg
-                            }
-                        },
-                    )
-                },
-                onFailure = {
-                    inlineError = imageReadFailedMsg
-                },
-            )
+    val permissionLauncher =
+        rememberLauncherForActivityResult(
+            ActivityResultContracts.RequestPermission(),
+        ) { granted ->
+            hasCameraPermission = granted
+            permissionRequested = true
         }
-    }
+
+    val pickImageLauncher =
+        rememberLauncherForActivityResult(
+            ActivityResultContracts.PickVisualMedia(),
+        ) { uri ->
+            if (uri == null) return@rememberLauncherForActivityResult
+            inlineError = null
+            isDecodingImage = true
+            coroutineScope.launch {
+                val rawResult = TomlQrImageHelper.decodeQrFromUri(context, uri)
+                isDecodingImage = false
+                rawResult.fold(
+                    onSuccess = { raw ->
+                        if (raw.isNullOrBlank()) {
+                            inlineError = imageNotFoundMsg
+                            return@fold
+                        }
+                        TomlQrCodec.decode(raw, maxBytes = MAX_IMPORT_TOML_BYTES).fold(
+                            onSuccess = { decodedToml ->
+                                if (hasCompleted.compareAndSet(false, true)) {
+                                    onDecodedToml(decodedToml)
+                                }
+                            },
+                            onFailure = { err ->
+                                inlineError =
+                                    when (err) {
+                                        is TomlQrCodec.PayloadTooLargeException -> payloadTooLargeMsg
+                                        else -> invalidPayloadMsg
+                                    }
+                            },
+                        )
+                    },
+                    onFailure = {
+                        inlineError = imageReadFailedMsg
+                    },
+                )
+            }
+        }
 
     LaunchedEffect(Unit) {
         if (!hasCameraPermission && !permissionRequested) {
@@ -161,15 +164,17 @@ internal fun TomlQrScannerDialog(
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false,
-        ),
+        properties =
+            DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false,
+            ),
     ) {
         Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black),
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .background(Color.Black),
         ) {
             if (hasCameraPermission && cameraError == null) {
                 CameraQrPreview(
@@ -187,10 +192,11 @@ internal fun TomlQrScannerDialog(
                                 }
                             },
                             onFailure = { err ->
-                                inlineError = when (err) {
-                                    is TomlQrCodec.PayloadTooLargeException -> payloadTooLargeMsg
-                                    else -> invalidPayloadMsg
-                                }
+                                inlineError =
+                                    when (err) {
+                                        is TomlQrCodec.PayloadTooLargeException -> payloadTooLargeMsg
+                                        else -> invalidPayloadMsg
+                                    }
                             },
                         )
                     },
@@ -211,10 +217,11 @@ internal fun TomlQrScannerDialog(
             } else {
                 // 相机权限被拒绝或设备无可用相机时的回退视图
                 Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(MaterialTheme.colorScheme.background)
-                        .padding(horizontal = 28.dp),
+                    modifier =
+                        Modifier
+                            .fillMaxSize()
+                            .background(MaterialTheme.colorScheme.background)
+                            .padding(horizontal = 28.dp),
                     verticalArrangement = Arrangement.Center,
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
@@ -227,9 +234,10 @@ internal fun TomlQrScannerDialog(
                     Spacer(Modifier.height(16.dp))
                     Text(
                         text = stringResource(R.string.toml_qr_camera_permission_title),
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontWeight = FontWeight.SemiBold,
-                        ),
+                        style =
+                            MaterialTheme.typography.titleMedium.copy(
+                                fontWeight = FontWeight.SemiBold,
+                            ),
                         color = MaterialTheme.colorScheme.onSurface,
                         textAlign = TextAlign.Center,
                     )
@@ -244,9 +252,10 @@ internal fun TomlQrScannerDialog(
                     Button(
                         onClick = ::launchGalleryPicker,
                         shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp),
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .height(48.dp),
                     ) {
                         Icon(
                             imageVector = AppIcons.PhotoLibrary,
@@ -261,9 +270,10 @@ internal fun TomlQrScannerDialog(
                         OutlinedButton(
                             onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) },
                             shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp),
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp),
                         ) {
                             Text(text = stringResource(R.string.toml_qr_grant_camera))
                         }
@@ -275,13 +285,14 @@ internal fun TomlQrScannerDialog(
             val darkOverlay = hasCameraPermission && cameraError == null
             val topFg = if (darkOverlay) Color.White else MaterialTheme.colorScheme.onSurface
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.TopCenter)
-                    .background(if (darkOverlay) Color.Black.copy(alpha = 0.45f) else Color.Transparent)
-                    .statusBarsPadding()
-                    .height(56.dp)
-                    .padding(horizontal = 4.dp),
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.TopCenter)
+                        .background(if (darkOverlay) Color.Black.copy(alpha = 0.45f) else Color.Transparent)
+                        .statusBarsPadding()
+                        .height(56.dp)
+                        .padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(onClick = onDismiss) {
@@ -293,10 +304,11 @@ internal fun TomlQrScannerDialog(
                 }
                 Text(
                     text = stringResource(R.string.toml_qr_scanner_title),
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    ),
+                    style =
+                        MaterialTheme.typography.titleMedium.copy(
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
                     color = topFg,
                     modifier = Modifier.padding(start = 4.dp),
                 )
@@ -304,11 +316,12 @@ internal fun TomlQrScannerDialog(
 
             // 底部提示、错误信息与相册导入入口
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(horizontal = 20.dp, vertical = 20.dp),
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(horizontal = 20.dp, vertical = 20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 if (isDecodingImage) {
@@ -322,11 +335,12 @@ internal fun TomlQrScannerDialog(
 
                 inlineError?.let { errText ->
                     Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color(0xE6B91C1C))
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color(0xE6B91C1C))
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
                     ) {
                         Text(
                             text = errText,
@@ -351,10 +365,11 @@ internal fun TomlQrScannerDialog(
                         onClick = ::launchGalleryPicker,
                         shape = RoundedCornerShape(14.dp),
                         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Color.White.copy(alpha = 0.18f),
-                            contentColor = Color.White,
-                        ),
+                        colors =
+                            ButtonDefaults.buttonColors(
+                                containerColor = Color.White.copy(alpha = 0.18f),
+                                contentColor = Color.White,
+                            ),
                     ) {
                         Icon(
                             imageVector = AppIcons.PhotoLibrary,
@@ -378,11 +393,12 @@ private fun CameraQrPreview(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val previewView = remember {
-        PreviewView(context).apply {
-            scaleType = PreviewView.ScaleType.FILL_CENTER
+    val previewView =
+        remember {
+            PreviewView(context).apply {
+                scaleType = PreviewView.ScaleType.FILL_CENTER
+            }
         }
-    }
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
     val mainExecutor = remember(context) { ContextCompat.getMainExecutor(context) }
     val lastInvalidRaw = remember { AtomicReference<String?>(null) }
@@ -390,46 +406,50 @@ private fun CameraQrPreview(
     DisposableEffect(lifecycleOwner) {
         val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
         var boundProvider: ProcessCameraProvider? = null
-        val listener = Runnable {
-            try {
-                val provider = cameraProviderFuture.get()
-                boundProvider = provider
+        val listener =
+            Runnable {
+                try {
+                    val provider = cameraProviderFuture.get()
+                    boundProvider = provider
 
-                val preview = Preview.Builder().build().also {
-                    it.surfaceProvider = previewView.surfaceProvider
-                }
-                val imageAnalysis = ImageAnalysis.Builder()
-                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                    .build()
+                    val preview =
+                        Preview.Builder().build().also {
+                            it.surfaceProvider = previewView.surfaceProvider
+                        }
+                    val imageAnalysis =
+                        ImageAnalysis
+                            .Builder()
+                            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                            .build()
 
-                imageAnalysis.setAnalyzer(analysisExecutor) { imageProxy ->
-                    try {
-                        if (hasCompleted.get()) return@setAnalyzer
-                        val raw = TomlQrImageHelper.decodeQrFromImageProxy(imageProxy)
-                        if (raw != null && raw != lastInvalidRaw.get()) {
-                            lastInvalidRaw.set(raw)
-                            mainExecutor.execute {
-                                if (!hasCompleted.get()) {
-                                    onLiveQrPayload(raw)
+                    imageAnalysis.setAnalyzer(analysisExecutor) { imageProxy ->
+                        try {
+                            if (hasCompleted.get()) return@setAnalyzer
+                            val raw = TomlQrImageHelper.decodeQrFromImageProxy(imageProxy)
+                            if (raw != null && raw != lastInvalidRaw.get()) {
+                                lastInvalidRaw.set(raw)
+                                mainExecutor.execute {
+                                    if (!hasCompleted.get()) {
+                                        onLiveQrPayload(raw)
+                                    }
                                 }
                             }
+                        } finally {
+                            imageProxy.close()
                         }
-                    } finally {
-                        imageProxy.close()
                     }
-                }
 
-                provider.unbindAll()
-                provider.bindToLifecycle(
-                    lifecycleOwner,
-                    CameraSelector.DEFAULT_BACK_CAMERA,
-                    preview,
-                    imageAnalysis,
-                )
-            } catch (_: Exception) {
-                onCameraError()
+                    provider.unbindAll()
+                    provider.bindToLifecycle(
+                        lifecycleOwner,
+                        CameraSelector.DEFAULT_BACK_CAMERA,
+                        preview,
+                        imageAnalysis,
+                    )
+                } catch (_: Exception) {
+                    onCameraError()
+                }
             }
-        }
 
         cameraProviderFuture.addListener(listener, mainExecutor)
 

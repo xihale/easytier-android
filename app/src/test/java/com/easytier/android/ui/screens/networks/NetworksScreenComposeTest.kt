@@ -32,7 +32,6 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "en-w411dp-h891dp-xhdpi")
 class NetworksScreenComposeTest {
-
     @get:Rule
     val composeRule = createComposeRule()
 
@@ -73,15 +72,19 @@ class NetworksScreenComposeTest {
         // Zero service switches when empty
         composeRule.onAllNodes(isToggleable()).assertCountEquals(0)
         // Header Import IconButton hidden
-        composeRule.onAllNodesWithContentDescription(context.getString(R.string.common_import))
+        composeRule
+            .onAllNodesWithContentDescription(context.getString(R.string.common_import))
             .assertCountEquals(0)
         // Icon-only FAB hidden; only one primary "New network" button in the empty state
-        composeRule.onAllNodesWithContentDescription(context.getString(R.string.networks_new))
+        composeRule
+            .onAllNodesWithContentDescription(context.getString(R.string.networks_new))
             .assertCountEquals(0)
-        composeRule.onAllNodesWithText(context.getString(R.string.networks_new))
+        composeRule
+            .onAllNodesWithText(context.getString(R.string.networks_new))
             .assertCountEquals(1)
         // Exactly one Import action in the empty state
-        composeRule.onAllNodesWithText(context.getString(R.string.networks_import_toml))
+        composeRule
+            .onAllNodesWithText(context.getString(R.string.networks_import_toml))
             .assertCountEquals(1)
 
         val emptyHint = context.getString(R.string.networks_empty_hint)
@@ -97,12 +100,13 @@ class NetworksScreenComposeTest {
     @Test
     fun `snackbar on non-empty screen appears strictly above the floating action button without overlap`() {
         val snackbar = SnackbarHostState()
-        val saved = NetworksRepository.newNetwork(
-            NetworkConfig(
-                networkName = "default",
-                publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
-            ),
-        )
+        val saved =
+            NetworksRepository.newNetwork(
+                NetworkConfig(
+                    networkName = "default",
+                    publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+                ),
+            )
 
         composeRule.setContent {
             EasyTierTheme {
@@ -130,7 +134,8 @@ class NetworksScreenComposeTest {
         }
 
         // Non-empty screen shows header import icon and FAB
-        composeRule.onAllNodesWithContentDescription(context.getString(R.string.common_import))
+        composeRule
+            .onAllNodesWithContentDescription(context.getString(R.string.common_import))
             .assertCountEquals(1)
         val fabNode = composeRule.onNodeWithContentDescription(context.getString(R.string.networks_new))
         fabNode.assertIsDisplayed()
@@ -138,11 +143,12 @@ class NetworksScreenComposeTest {
         composeRule.runOnIdle {
             // Trigger snackbar without blocking main thread
         }
-        val snackbarThread = Thread {
-            runBlocking {
-                snackbar.showSnackbar("Service error message")
+        val snackbarThread =
+            Thread {
+                runBlocking {
+                    snackbar.showSnackbar("Service error message")
+                }
             }
-        }
         snackbarThread.start()
 
         composeRule.waitUntil(timeoutMillis = 5_000) {

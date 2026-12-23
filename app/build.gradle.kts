@@ -9,47 +9,58 @@ plugins {
 // versionName = git describe 去 v 前缀——精确打在 tag 上时是干净 semver（如 0.1.2），
 //   tag 之后形如 0.1.2-1-g<sha>，工作区有未提交改动再加 -dirty；
 // versionCode = major*1_000_000 + minor*10_000 + patch*100 + tag 后提交数（封顶 99），单调递增
-fun runGit(vararg args: String): String? = runCatching {
-    val execOutput = providers.exec {
-        commandLine("git", *args)
-        workingDir = rootDir
-        isIgnoreExitValue = true
-    }
-    val exitCode = execOutput.result.get().exitValue
-    execOutput.standardOutput.asText.get().trim().takeIf { exitCode == 0 }
-}.getOrNull()
+fun runGit(vararg args: String): String? =
+    runCatching {
+        val execOutput =
+            providers.exec {
+                commandLine("git", *args)
+                workingDir = rootDir
+                isIgnoreExitValue = true
+            }
+        val exitCode = execOutput.result.get().exitValue
+        execOutput.standardOutput.asText
+            .get()
+            .trim()
+            .takeIf { exitCode == 0 }
+    }.getOrNull()
 
-val appVersion: Pair<String, Int> = run {
-    val describe = runGit("describe", "--tags", "--long", "--dirty", "--always")
-    val match = Regex("""^v?(\d+)\.(\d+)\.(\d+)(?:-(?:alpha|beta|rc)(?:\.\d+)?)?(?:-(\d+)-g[0-9a-f]+)?(-dirty)?$""")
-        .find(describe.orEmpty())
-    if (match == null) {
-        logger.warn("无法从 git describe 解析版本号（describe=$describe），回退 0.0.0")
-        "0.0.0" to 1
-    } else {
-        val (major, minor, patch) = match.destructured
-        val commitsAfter = match.groupValues[4].toIntOrNull() ?: 0
-        // 精确在 tag 上时去掉 --long 的 -0-g<sha> 尾巴，发布产物拿到干净 semver
-        val name = describe!!.removePrefix("v").let {
-            if (commitsAfter == 0) it.replace(Regex("""-0-g[0-9a-f]+"""), "") else it
+val appVersion: Pair<String, Int> =
+    run {
+        val describe = runGit("describe", "--tags", "--long", "--dirty", "--always")
+        val match =
+            Regex("""^v?(\d+)\.(\d+)\.(\d+)(?:-(?:alpha|beta|rc)(?:\.\d+)?)?(?:-(\d+)-g[0-9a-f]+)?(-dirty)?$""")
+                .find(describe.orEmpty())
+        if (match == null) {
+            logger.warn("无法从 git describe 解析版本号（describe=$describe），回退 0.0.0")
+            "0.0.0" to 1
+        } else {
+            val (major, minor, patch) = match.destructured
+            val commitsAfter = match.groupValues[4].toIntOrNull() ?: 0
+            // 精确在 tag 上时去掉 --long 的 -0-g<sha> 尾巴，发布产物拿到干净 semver
+            val name =
+                describe!!.removePrefix("v").let {
+                    if (commitsAfter == 0) it.replace(Regex("""-0-g[0-9a-f]+"""), "") else it
+                }
+            val code =
+                major.toInt() * 1_000_000 + minor.toInt() * 10_000 +
+                    patch.toInt() * 100 + commitsAfter.coerceAtMost(99)
+            name to code
         }
-        val code = major.toInt() * 1_000_000 + minor.toInt() * 10_000 +
-            patch.toInt() * 100 + commitsAfter.coerceAtMost(99)
-        name to code
     }
-}
 
 // 正式签名必须从环境变量提供；缺失时 release 构建直接失败，不再回退 debug 签名。
 // debug 签名包与正式包签名不同，会被系统视为另一个发布者，后续无法覆盖安装。
-val signingEnvVars = listOf(
-    "SIGNING_KEYSTORE_FILE",
-    "SIGNING_KEYSTORE_PASSWORD",
-    "SIGNING_KEY_ALIAS",
-    "SIGNING_KEY_PASSWORD",
-)
-val signingEnv = signingEnvVars.associateWith { name ->
-    providers.environmentVariable(name).orNull?.takeIf { it.isNotBlank() }
-}
+val signingEnvVars =
+    listOf(
+        "SIGNING_KEYSTORE_FILE",
+        "SIGNING_KEYSTORE_PASSWORD",
+        "SIGNING_KEY_ALIAS",
+        "SIGNING_KEY_PASSWORD",
+    )
+val signingEnv =
+    signingEnvVars.associateWith { name ->
+        providers.environmentVariable(name).orNull?.takeIf { it.isNotBlank() }
+    }
 val missingSigningEnv = signingEnvVars.filter { signingEnv[it] == null }
 val hasReleaseSigning = missingSigningEnv.isEmpty()
 
@@ -91,11 +102,12 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             // 未配置签名时产物不带签名，由下方 taskGraph 校验直接报错
-            signingConfig = if (hasReleaseSigning) {
-                signingConfigs.getByName("release")
-            } else {
-                null
-            }
+            signingConfig =
+                if (hasReleaseSigning) {
+                    signingConfigs.getByName("release")
+                } else {
+                    null
+                }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
@@ -143,12 +155,13 @@ android {
     }
 
     packaging {
-        resources.excludes += listOf(
-            "/META-INF/{AL2.0,LGPL2.1}",
-            "/META-INF/**/LICENSE.txt",
-            "/META-INF/*.version",
-            "DebugProbesKt.bin",
-        )
+        resources.excludes +=
+            listOf(
+                "/META-INF/{AL2.0,LGPL2.1}",
+                "/META-INF/**/LICENSE.txt",
+                "/META-INF/*.version",
+                "DebugProbesKt.bin",
+            )
         // 压缩 .so（默认 Stored 直读），APK 减 ~1/3；安装后解压到本地，运行时无差异
         jniLibs.useLegacyPackaging = true
     }
@@ -158,10 +171,11 @@ android {
 val projectPathPrefix = if (path == ":") ":" else "$path:"
 gradle.taskGraph.whenReady {
     if (hasReleaseSigning) return@whenReady
-    val releaseTask = allTasks.firstOrNull { task ->
-        task.path.startsWith(projectPathPrefix) && task.name.contains("Release") &&
-            listOf("assemble", "bundle", "package", "sign").any { task.name.startsWith(it) }
-    }
+    val releaseTask =
+        allTasks.firstOrNull { task ->
+            task.path.startsWith(projectPathPrefix) && task.name.contains("Release") &&
+                listOf("assemble", "bundle", "package", "sign").any { task.name.startsWith(it) }
+        }
     if (releaseTask != null) {
         throw GradleException(
             "缺少签名环境变量：${missingSigningEnv.joinToString("、")}。" +
@@ -205,15 +219,26 @@ abstract class VerifyLocalizationTask : DefaultTask() {
 
         val formatSpecRegex = Regex("""%\d+\$[a-zA-Z]""")
         for (key in (zhStrings.keys intersect enStrings.keys).sorted()) {
-            val zhSpecs = formatSpecRegex.findAll(zhStrings.getValue(key)).map { it.value }.sorted().toList()
-            val enSpecs = formatSpecRegex.findAll(enStrings.getValue(key)).map { it.value }.sorted().toList()
+            val zhSpecs =
+                formatSpecRegex
+                    .findAll(zhStrings.getValue(key))
+                    .map { it.value }
+                    .sorted()
+                    .toList()
+            val enSpecs =
+                formatSpecRegex
+                    .findAll(enStrings.getValue(key))
+                    .map { it.value }
+                    .sorted()
+                    .toList()
             if (zhSpecs != enSpecs) {
                 errors += "Format specifier mismatch for '$key': values=$zhSpecs vs values-en=$enSpecs"
             }
         }
 
         val uiRoot = uiSourceDir.get().asFile
-        uiRoot.walkTopDown()
+        uiRoot
+            .walkTopDown()
             .filter { it.isFile && it.extension == "kt" }
             .sortedBy { it.path }
             .forEach { file ->
@@ -234,10 +259,15 @@ abstract class VerifyLocalizationTask : DefaultTask() {
         }
     }
 
-    private fun parseStringResources(file: File, errors: MutableList<String>): Map<String, String> {
-        val doc = javax.xml.parsers.DocumentBuilderFactory.newInstance()
-            .newDocumentBuilder()
-            .parse(file)
+    private fun parseStringResources(
+        file: File,
+        errors: MutableList<String>,
+    ): Map<String, String> {
+        val doc =
+            javax.xml.parsers.DocumentBuilderFactory
+                .newInstance()
+                .newDocumentBuilder()
+                .parse(file)
         val result = linkedMapOf<String, String>()
         val root = doc.documentElement
         val children = root.childNodes
@@ -347,7 +377,8 @@ abstract class VerifyLocalizationTask : DefaultTask() {
 
 val verifyLocalization by tasks.registering(VerifyLocalizationTask::class) {
     group = "verification"
-    description = "Verifies string key parity between values/strings.xml and values-en/strings.xml and checks Compose UI files for hardcoded Chinese literals."
+    description =
+        "Verifies string key parity between values/strings.xml and values-en/strings.xml and checks Compose UI files for hardcoded Chinese literals."
     defaultStringsXml.set(layout.projectDirectory.file("src/main/res/values/strings.xml"))
     englishStringsXml.set(layout.projectDirectory.file("src/main/res/values-en/strings.xml"))
     uiSourceDir.set(layout.projectDirectory.dir("src/main/java/com/easytier/android/ui"))

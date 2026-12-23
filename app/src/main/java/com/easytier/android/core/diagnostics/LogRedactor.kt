@@ -13,28 +13,39 @@ object LogRedactor {
     const val MAX_LINE_LENGTH = 1024
 
     // TOML / KV / JSON 键值对中的敏感字段（含引号包裹值与无引号值）
-    private val QUOTED_SECRET_REGEX = Regex(
-        pattern = """(?i)(["']?(?:network[_-]?secret|password|passwd|secret|token|api[_-]?key|private[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret)["']?\s*[:=]\s*)(["'])(?:\\.|(?!\2).)*\2""",
-    )
+    private val QUOTED_SECRET_REGEX =
+        Regex(
+            pattern =
+                """(?i)(["']?(?:network[_-]?secret|password|passwd|secret|token|api[_-]?key|""" +
+                    """private[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret)["']?\s*[:=]\s*)""" +
+                    """(["'])(?:\\.|(?!\2).)*\2""",
+        )
 
-    private val UNQUOTED_SECRET_REGEX = Regex(
-        pattern = """(?i)((?:network[_-]?secret|password|passwd|secret|token|api[_-]?key|private[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret)\s*[:=]\s*)([^\s,;}\]'"`]+)""",
-    )
+    private val UNQUOTED_SECRET_REGEX =
+        Regex(
+            pattern =
+                """(?i)((?:network[_-]?secret|password|passwd|secret|token|api[_-]?key|""" +
+                    """private[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret)\s*[:=]\s*)""" +
+                    """([^\s,;}\]'"`]+)""",
+        )
 
     // CLI 参数形式：--network-secret <value> / --secret <value>
-    private val CLI_SECRET_REGEX = Regex(
-        pattern = """(?i)(--(?:network[_-]?secret|password|passwd|secret|token|api[_-]?key|private[_-]?key)\s+)([^\s]+)""",
-    )
+    private val CLI_SECRET_REGEX =
+        Regex(
+            pattern = """(?i)(--(?:network[_-]?secret|password|passwd|secret|token|api[_-]?key|private[_-]?key)\s+)([^\s]+)""",
+        )
 
     // Authorization: Bearer <token>
-    private val BEARER_REGEX = Regex(
-        pattern = """(?i)(bearer\s+)([A-Za-z0-9._~+/=-]+)""",
-    )
+    private val BEARER_REGEX =
+        Regex(
+            pattern = """(?i)(bearer\s+)([A-Za-z0-9._~+/=-]+)""",
+        )
 
     // URL 内嵌凭据：scheme://user:pass@host
-    private val URL_CREDENTIALS_REGEX = Regex(
-        pattern = """([A-Za-z][A-Za-z0-9+.-]*://)([^/\s:@]+:[^/\s@]+)(@)""",
-    )
+    private val URL_CREDENTIALS_REGEX =
+        Regex(
+            pattern = """([A-Za-z][A-Za-z0-9+.-]*://)([^/\s:@]+:[^/\s@]+)(@)""",
+        )
 
     /**
      * 对日志文本执行密钥脱敏并按需截断。
@@ -54,12 +65,13 @@ object LogRedactor {
 
         // 先按长度降序替换已知明文密钥，避免短子串提前截断长密钥匹配
         if (knownSecrets.isNotEmpty()) {
-            val orderedSecrets = knownSecrets
-                .asSequence()
-                .filter { it.isNotBlank() }
-                .distinct()
-                .sortedByDescending { it.length }
-                .toList()
+            val orderedSecrets =
+                knownSecrets
+                    .asSequence()
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                    .sortedByDescending { it.length }
+                    .toList()
             for (secret in orderedSecrets) {
                 if (result.contains(secret)) {
                     result = result.replace(secret, REDACTED)
@@ -67,29 +79,37 @@ object LogRedactor {
             }
         }
 
-        result = QUOTED_SECRET_REGEX.replace(result) { match ->
-            "${match.groupValues[1]}${match.groupValues[2]}$REDACTED${match.groupValues[2]}"
-        }
-        result = UNQUOTED_SECRET_REGEX.replace(result) { match ->
-            val rawValue = match.groupValues[2]
-            if (rawValue == REDACTED) match.value else "${match.groupValues[1]}$REDACTED"
-        }
-        result = CLI_SECRET_REGEX.replace(result) { match ->
-            val rawValue = match.groupValues[2]
-            if (rawValue == REDACTED) match.value else "${match.groupValues[1]}$REDACTED"
-        }
-        result = BEARER_REGEX.replace(result) { match ->
-            "${match.groupValues[1]}$REDACTED"
-        }
-        result = URL_CREDENTIALS_REGEX.replace(result) { match ->
-            "${match.groupValues[1]}$REDACTED${match.groupValues[3]}"
-        }
+        result =
+            QUOTED_SECRET_REGEX.replace(result) { match ->
+                "${match.groupValues[1]}${match.groupValues[2]}$REDACTED${match.groupValues[2]}"
+            }
+        result =
+            UNQUOTED_SECRET_REGEX.replace(result) { match ->
+                val rawValue = match.groupValues[2]
+                if (rawValue == REDACTED) match.value else "${match.groupValues[1]}$REDACTED"
+            }
+        result =
+            CLI_SECRET_REGEX.replace(result) { match ->
+                val rawValue = match.groupValues[2]
+                if (rawValue == REDACTED) match.value else "${match.groupValues[1]}$REDACTED"
+            }
+        result =
+            BEARER_REGEX.replace(result) { match ->
+                "${match.groupValues[1]}$REDACTED"
+            }
+        result =
+            URL_CREDENTIALS_REGEX.replace(result) { match ->
+                "${match.groupValues[1]}$REDACTED${match.groupValues[3]}"
+            }
 
         return if (maxLength > 0) truncate(result, maxLength) else result
     }
 
     /** 将单条日志消息截断至 [maxLength] 字符以内（含省略号）。 */
-    fun truncate(input: String, maxLength: Int = MAX_LINE_LENGTH): String {
+    fun truncate(
+        input: String,
+        maxLength: Int = MAX_LINE_LENGTH,
+    ): String {
         if (maxLength <= 0 || input.length <= maxLength) return input
         return if (maxLength == 1) {
             "…"

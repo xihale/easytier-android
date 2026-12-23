@@ -35,34 +35,38 @@ fun RateChart(
     val baselineColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
 
     val strokeWidthPx = with(LocalDensity.current) { 2.dp.toPx() }
-    val lineStroke = remember(strokeWidthPx) {
-        Stroke(width = strokeWidthPx, cap = StrokeCap.Round, join = StrokeJoin.Round)
-    }
+    val lineStroke =
+        remember(strokeWidthPx) {
+            Stroke(width = strokeWidthPx, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        }
     val linePath = remember { Path() }
     val areaPath = remember { Path() }
-    val rxBrush = remember(lineColor) {
-        Brush.verticalGradient(listOf(lineColor.copy(alpha = 0.16f), Color.Transparent))
-    }
-    val txBrush = remember(secondary) {
-        Brush.verticalGradient(listOf(secondary.copy(alpha = 0.09f), Color.Transparent))
-    }
+    val rxBrush =
+        remember(lineColor) {
+            Brush.verticalGradient(listOf(lineColor.copy(alpha = 0.16f), Color.Transparent))
+        }
+    val txBrush =
+        remember(secondary) {
+            Brush.verticalGradient(listOf(secondary.copy(alpha = 0.09f), Color.Transparent))
+        }
 
     // 两条曲线共用一个量程（取各自最大值的较大者），平滑过渡量程跳变
-    val rawMax = remember(rxHistory, txHistory, maxPoints) {
-        val rxOffset = (rxHistory.size - maxPoints).coerceAtLeast(0)
-        var rxMax = 0L
-        for (i in rxOffset until rxHistory.size) {
-            val v = rxHistory[i]
-            if (v > rxMax) rxMax = v
+    val rawMax =
+        remember(rxHistory, txHistory, maxPoints) {
+            val rxOffset = (rxHistory.size - maxPoints).coerceAtLeast(0)
+            var rxMax = 0L
+            for (i in rxOffset until rxHistory.size) {
+                val v = rxHistory[i]
+                if (v > rxMax) rxMax = v
+            }
+            val txOffset = (txHistory.size - maxPoints).coerceAtLeast(0)
+            var txMax = 0L
+            for (i in txOffset until txHistory.size) {
+                val v = txHistory[i]
+                if (v > txMax) txMax = v
+            }
+            maxOf(rxMax, txMax).coerceAtLeast(1024L).toFloat()
         }
-        val txOffset = (txHistory.size - maxPoints).coerceAtLeast(0)
-        var txMax = 0L
-        for (i in txOffset until txHistory.size) {
-            val v = txHistory[i]
-            if (v > txMax) txMax = v
-        }
-        maxOf(rxMax, txMax).coerceAtLeast(1024L).toFloat()
-    }
     val maxV by animateFloatAsState(
         targetValue = rawMax,
         animationSpec = tween(durationMillis = 400, easing = FastOutSlowInEasing),
@@ -161,24 +165,27 @@ fun LatencySparkline(
 ) {
     val baselineColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
     val strokeWidthPx = with(LocalDensity.current) { 2.dp.toPx() }
-    val lineStroke = remember(strokeWidthPx) {
-        Stroke(width = strokeWidthPx, cap = StrokeCap.Round, join = StrokeJoin.Round)
-    }
+    val lineStroke =
+        remember(strokeWidthPx) {
+            Stroke(width = strokeWidthPx, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        }
     val linePath = remember { Path() }
     val areaPath = remember { Path() }
-    val areaBrush = remember(lineColor) {
-        Brush.verticalGradient(listOf(lineColor.copy(alpha = 0.18f), Color.Transparent))
-    }
-
-    val rawMax = remember(samples, maxPoints) {
-        val offset = (samples.size - maxPoints).coerceAtLeast(0)
-        var peak = 0L
-        for (i in offset until samples.size) {
-            val v = samples[i]
-            if (v > peak) peak = v
+    val areaBrush =
+        remember(lineColor) {
+            Brush.verticalGradient(listOf(lineColor.copy(alpha = 0.18f), Color.Transparent))
         }
-        peak.coerceAtLeast(20L).toFloat()
-    }
+
+    val rawMax =
+        remember(samples, maxPoints) {
+            val offset = (samples.size - maxPoints).coerceAtLeast(0)
+            var peak = 0L
+            for (i in offset until samples.size) {
+                val v = samples[i]
+                if (v > peak) peak = v
+            }
+            peak.coerceAtLeast(20L).toFloat()
+        }
     val maxV by animateFloatAsState(
         targetValue = rawMax,
         animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing),

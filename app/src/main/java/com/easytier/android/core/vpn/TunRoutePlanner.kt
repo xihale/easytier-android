@@ -29,7 +29,6 @@ internal data class TunSpec(
  * 纯 JVM 的 TUN 路由与接口参数规划器（无 Android 依赖，可单测）。
  */
 internal object TunRoutePlanner {
-
     const val DEFAULT_MTU = 1380
     const val MIN_MTU = 1280
     const val MAX_MTU = 1500
@@ -53,9 +52,11 @@ internal object TunRoutePlanner {
         if (config.enableManualRoutes == true && !config.routes.isNullOrEmpty()) {
             rawRoutes.addAll(config.routes)
         } else {
-            val exitNodes = config.exitNodes.orEmpty()
-                .map { it.trim() }
-                .filterTo(HashSet()) { it.isNotEmpty() }
+            val exitNodes =
+                config.exitNodes
+                    .orEmpty()
+                    .map { it.trim() }
+                    .filterTo(HashSet()) { it.isNotEmpty() }
             for (route in info.routes) {
                 // 跨网段静态 IP 对等节点也能直走 TUN，不会漏向物理默认网关
                 route.ipv4Addr?.toCidrString()?.let { peerCidr ->
@@ -75,19 +76,21 @@ internal object TunRoutePlanner {
             }
         }
 
-        val normalizedRoutes = rawRoutes
-            .mapNotNull(ClashRouteGenerator::normalizeCidr)
-            .distinct()
-            .sorted()
+        val normalizedRoutes =
+            rawRoutes
+                .mapNotNull(ClashRouteGenerator::normalizeCidr)
+                .distinct()
+                .sorted()
 
         val magicDns = config.enableMagicDns
         val dnsZone = if (magicDns) TomlGenerator.effectiveDnsZone(config) else null
         val mtu = (config.mtu ?: DEFAULT_MTU).coerceIn(MIN_MTU, MAX_MTU)
-        val (effectiveSplitMode, effectiveSplitApps) = normalizeSplitTunnel(
-            mode = splitTunnelMode,
-            apps = splitTunnelApps,
-            selfPackageName = selfPackageName,
-        )
+        val (effectiveSplitMode, effectiveSplitApps) =
+            normalizeSplitTunnel(
+                mode = splitTunnelMode,
+                apps = splitTunnelApps,
+                selfPackageName = selfPackageName,
+            )
 
         return TunSpec(
             instanceName = instanceName,
@@ -116,28 +119,33 @@ internal object TunRoutePlanner {
         if (mode == SplitTunnelMode.Off) {
             return SplitTunnelMode.Off to emptyList()
         }
-        val normalizedApps = apps
-            .asSequence()
-            .map { it.trim() }
-            .filter { it.isNotEmpty() && it != selfPackageName }
-            .distinct()
-            .sorted()
-            .toList()
+        val normalizedApps =
+            apps
+                .asSequence()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && it != selfPackageName }
+                .distinct()
+                .sorted()
+                .toList()
         if (mode == SplitTunnelMode.Include && normalizedApps.isEmpty()) {
             return SplitTunnelMode.Off to emptyList()
         }
         return mode to normalizedApps
     }
 
-    private data class Ipv4Range(val start: Long, val end: Long)
-
-    private val RESERVED_NON_ROUTABLE_RANGES = listOf(
-        Ipv4Range(0x00000000L, 0x00FFFFFFL), // 0.0.0.0/8 ("this" network)
-        Ipv4Range(0x7F000000L, 0x7FFFFFFFL), // 127.0.0.0/8 (loopback)
-        Ipv4Range(0xA9FE0000L, 0xA9FEFFFFL), // 169.254.0.0/16 (link-local)
-        Ipv4Range(0xE0000000L, 0xEFFFFFFFL), // 224.0.0.0/4 (multicast)
-        Ipv4Range(0xF0000000L, 0xFFFFFFFFL), // 240.0.0.0/4 (reserved / broadcast)
+    private data class Ipv4Range(
+        val start: Long,
+        val end: Long,
     )
+
+    private val RESERVED_NON_ROUTABLE_RANGES =
+        listOf(
+            Ipv4Range(0x00000000L, 0x00FFFFFFL), // 0.0.0.0/8 ("this" network)
+            Ipv4Range(0x7F000000L, 0x7FFFFFFFL), // 127.0.0.0/8 (loopback)
+            Ipv4Range(0xA9FE0000L, 0xA9FEFFFFL), // 169.254.0.0/16 (link-local)
+            Ipv4Range(0xE0000000L, 0xEFFFFFFFL), // 224.0.0.0/4 (multicast)
+            Ipv4Range(0xF0000000L, 0xFFFFFFFFL), // 240.0.0.0/4 (reserved / broadcast)
+        )
 
     private const val MIN_PEER_PREFIX_LENGTH = 8
 
@@ -182,7 +190,10 @@ internal object TunRoutePlanner {
         return addr to prefixLen
     }
 
-    private fun overlapsReservedNonRoutable(network: Long, prefixLen: Int): Boolean {
+    private fun overlapsReservedNonRoutable(
+        network: Long,
+        prefixLen: Int,
+    ): Boolean {
         val hostMask = if (prefixLen == 32) 0L else (1L shl (32 - prefixLen)) - 1L
         val end = network or hostMask
         return RESERVED_NON_ROUTABLE_RANGES.any { range ->
@@ -190,7 +201,10 @@ internal object TunRoutePlanner {
         }
     }
 
-    internal fun matchesExitNode(route: Route, exitNodes: Set<String>): Boolean {
+    internal fun matchesExitNode(
+        route: Route,
+        exitNodes: Set<String>,
+    ): Boolean {
         if (exitNodes.isEmpty()) return false
         val peerIp = route.ipv4Addr?.toIpString()
         if (peerIp != null && exitNodes.any { it.equals(peerIp, ignoreCase = true) }) {

@@ -16,8 +16,10 @@ import org.junit.Test
 
 /** Clash 路由片段生成器行为验证（纯 JVM，无 Android 依赖）。 */
 class ClashRouteGeneratorTest {
-
-    private fun inet(addr: Long, len: Long = 24) = Ipv4Inet(address = Ipv4Addr(addr), networkLength = len)
+    private fun inet(
+        addr: Long,
+        len: Long = 24,
+    ) = Ipv4Inet(address = Ipv4Addr(addr), networkLength = len)
 
     @Test
     fun `generate emits socks5 proxy and ip-cidr rules`() {
@@ -43,19 +45,22 @@ class ClashRouteGeneratorTest {
 
     @Test
     fun `collect from running info and saved configs dedupes and sorts`() {
-        val running = listOf(
-            NetworkInstanceRunningInfo(
-                myNodeInfo = MyNodeInfo(virtualIpv4 = inet(ip("10.147.0.3"))),
-                routes = listOf(
-                    Route(ipv4Addr = inet(ip("10.147.0.4"))),
-                    Route(ipv4Addr = inet(ip("10.147.0.5")), proxyCidrs = listOf("192.168.5.0/24")),
+        val running =
+            listOf(
+                NetworkInstanceRunningInfo(
+                    myNodeInfo = MyNodeInfo(virtualIpv4 = inet(ip("10.147.0.3"))),
+                    routes =
+                        listOf(
+                            Route(ipv4Addr = inet(ip("10.147.0.4"))),
+                            Route(ipv4Addr = inet(ip("10.147.0.5")), proxyCidrs = listOf("192.168.5.0/24")),
+                        ),
                 ),
-            ),
-        )
-        val saved = listOf(
-            NetworkConfig(networkName = "a", dhcp = false, virtualIpv4 = "10.147.0.9", networkLength = 24),
-            NetworkConfig(networkName = "b", proxyCidrs = listOf("172.16.1.77/24 -> 10.0.0.0/24")),
-        )
+            )
+        val saved =
+            listOf(
+                NetworkConfig(networkName = "a", dhcp = false, virtualIpv4 = "10.147.0.9", networkLength = 24),
+                NetworkConfig(networkName = "b", proxyCidrs = listOf("172.16.1.77/24 -> 10.0.0.0/24")),
+            )
         val cidrs = ClashRouteGenerator.collectCidrs(running, saved)
         // 主机位归零去重（10.147.0.3/4/5/9 同网段），映射写法取箭头前网段，按起始地址排序
         assertEquals(listOf("10.147.0.0/24", "172.16.1.0/24", "192.168.5.0/24"), cidrs)
@@ -63,20 +68,22 @@ class ClashRouteGeneratorTest {
 
     @Test
     fun `dhcp saved configs contribute nothing`() {
-        val cidrs = ClashRouteGenerator.collectCidrs(
-            running = emptyList(),
-            saved = listOf(NetworkConfig(networkName = "a", virtualIpv4 = "10.147.0.9")),
-        )
+        val cidrs =
+            ClashRouteGenerator.collectCidrs(
+                running = emptyList(),
+                saved = listOf(NetworkConfig(networkName = "a", virtualIpv4 = "10.147.0.9")),
+            )
         assertTrue(cidrs.isEmpty())
     }
 
     @Test
     fun `generate emits domain-suffix rules before ip-cidr`() {
-        val text = ClashRouteGenerator.generate(
-            1080,
-            listOf("10.147.0.0/24"),
-            listOf("et.net", "xlan"),
-        )
+        val text =
+            ClashRouteGenerator.generate(
+                1080,
+                listOf("10.147.0.0/24"),
+                listOf("et.net", "xlan"),
+            )
         assertTrue(text.contains("- DOMAIN-SUFFIX,xlan,${ClashRouteGenerator.PROXY_NAME}"))
         assertTrue(text.contains("- DOMAIN-SUFFIX,et.net,${ClashRouteGenerator.PROXY_NAME}"))
         // 域名规则在网段规则之前，且不擅自加 no-resolve（域名必须交给代理解析）
@@ -92,25 +99,27 @@ class ClashRouteGeneratorTest {
 
     @Test
     fun `collectDnsZones takes magic dns configs and respects explicit zone`() {
-        val zones = ClashRouteGenerator.collectDnsZones(
-            listOf(
-                NetworkConfig(networkName = "mesh", enableMagicDns = true), // 默认后缀 = <网络名>.et.net
-                NetworkConfig(networkName = "home", enableMagicDns = true, tldDnsZone = "xlan"),
-                NetworkConfig(networkName = "off", enableMagicDns = false),
-                NetworkConfig(networkName = "default_off"), // 未显式开启时默认关闭
-                NetworkConfig(networkName = "dup", enableMagicDns = true, tldDnsZone = "xlan"), // 去重
-                NetworkConfig(networkName = "bad name", enableMagicDns = true, tldDnsZone = ".."), // 空白后缀回退 <网络名>.et.net
-            ),
-        )
+        val zones =
+            ClashRouteGenerator.collectDnsZones(
+                listOf(
+                    NetworkConfig(networkName = "mesh", enableMagicDns = true), // 默认后缀 = <网络名>.et.net
+                    NetworkConfig(networkName = "home", enableMagicDns = true, tldDnsZone = "xlan"),
+                    NetworkConfig(networkName = "off", enableMagicDns = false),
+                    NetworkConfig(networkName = "default_off"), // 未显式开启时默认关闭
+                    NetworkConfig(networkName = "dup", enableMagicDns = true, tldDnsZone = "xlan"), // 去重
+                    NetworkConfig(networkName = "bad name", enableMagicDns = true, tldDnsZone = ".."), // 空白后缀回退 <网络名>.et.net
+                ),
+            )
         assertEquals(listOf("bad-name.et.net", "mesh.et.net", "xlan"), zones)
     }
 
     @Test
     fun `collectDnsZones is empty when magic dns disabled everywhere`() {
         assertTrue(
-            ClashRouteGenerator.collectDnsZones(
-                listOf(NetworkConfig(networkName = "a", enableMagicDns = false)),
-            ).isEmpty(),
+            ClashRouteGenerator
+                .collectDnsZones(
+                    listOf(NetworkConfig(networkName = "a", enableMagicDns = false)),
+                ).isEmpty(),
         )
     }
 
@@ -128,13 +137,15 @@ class ClashRouteGeneratorTest {
 
     @Test
     fun `cidrs sorted by start address then length`() {
-        val cidrs = ClashRouteGenerator.collectCidrs(
-            running = emptyList(),
-            saved = listOf(
-                NetworkConfig(networkName = "a", proxyCidrs = listOf("192.168.0.0/16", "192.168.0.0/24")),
-                NetworkConfig(networkName = "b", proxyCidrs = listOf("10.0.0.0/8")),
-            ),
-        )
+        val cidrs =
+            ClashRouteGenerator.collectCidrs(
+                running = emptyList(),
+                saved =
+                    listOf(
+                        NetworkConfig(networkName = "a", proxyCidrs = listOf("192.168.0.0/16", "192.168.0.0/24")),
+                        NetworkConfig(networkName = "b", proxyCidrs = listOf("10.0.0.0/8")),
+                    ),
+            )
         assertEquals(listOf("10.0.0.0/8", "192.168.0.0/16", "192.168.0.0/24"), cidrs)
     }
 
@@ -165,33 +176,37 @@ class ClashRouteGeneratorTest {
 
     @Test
     fun `collectCidrs drops default split-default and reserved remote peer proxyCidrs`() {
-        val info = NetworkInstanceRunningInfo(
-            myNodeInfo = MyNodeInfo(virtualIpv4 = inet(ip("10.144.144.2"), 24)),
-            routes = listOf(
-                Route(
-                    peerId = 2,
-                    ipv4Addr = inet(ip("10.144.144.5"), 24),
-                    proxyCidrs = listOf(
-                        "0.0.0.0/0",
-                        "0.0.0.0/1",
-                        "128.0.0.0/1",
-                        "0.0.0.0/8",
-                        "127.0.0.0/8",
-                        "127.0.0.1/32",
-                        "169.254.0.0/16",
-                        "224.0.0.0/4",
-                        "240.0.0.0/4",
-                        "192.168.1.0/24->0.0.0.0/0",
-                        "192.168.1.0/24->10.20.30.7/24",
-                        "192.168.50.0/24",
+        val info =
+            NetworkInstanceRunningInfo(
+                myNodeInfo = MyNodeInfo(virtualIpv4 = inet(ip("10.144.144.2"), 24)),
+                routes =
+                    listOf(
+                        Route(
+                            peerId = 2,
+                            ipv4Addr = inet(ip("10.144.144.5"), 24),
+                            proxyCidrs =
+                                listOf(
+                                    "0.0.0.0/0",
+                                    "0.0.0.0/1",
+                                    "128.0.0.0/1",
+                                    "0.0.0.0/8",
+                                    "127.0.0.0/8",
+                                    "127.0.0.1/32",
+                                    "169.254.0.0/16",
+                                    "224.0.0.0/4",
+                                    "240.0.0.0/4",
+                                    "192.168.1.0/24->0.0.0.0/0",
+                                    "192.168.1.0/24->10.20.30.7/24",
+                                    "192.168.50.0/24",
+                                ),
+                        ),
                     ),
-                ),
-            ),
-        )
-        val cidrs = ClashRouteGenerator.collectCidrs(
-            running = listOf(info),
-            saved = listOf(NetworkConfig(networkName = "shared-mesh")),
-        )
+            )
+        val cidrs =
+            ClashRouteGenerator.collectCidrs(
+                running = listOf(info),
+                saved = listOf(NetworkConfig(networkName = "shared-mesh")),
+            )
         assertEquals(
             listOf("10.20.30.0/24", "10.144.144.0/24", "192.168.50.0/24"),
             cidrs,
@@ -200,27 +215,29 @@ class ClashRouteGeneratorTest {
 
     @Test
     fun `buildDirectRules emits IP-CIDR and DOMAIN rules for valid peers`() {
-        val saved = listOf(
-            NetworkConfig(
-                networkName = "manual",
-                networkingMethod = NetworkingMethod.Manual,
-                peerUrls = listOf(
-                    "tcp://203.0.113.10:11010",
-                    "wss://user:pass@relay-1.example.com:443/ws?k=v#frag",
-                    "udp://203.0.113.10:11011",
+        val saved =
+            listOf(
+                NetworkConfig(
+                    networkName = "manual",
+                    networkingMethod = NetworkingMethod.Manual,
+                    peerUrls =
+                        listOf(
+                            "tcp://203.0.113.10:11010",
+                            "wss://user:pass@relay-1.example.com:443/ws?k=v#frag",
+                            "udp://203.0.113.10:11011",
+                        ),
                 ),
-            ),
-            NetworkConfig(
-                networkName = "public",
-                networkingMethod = NetworkingMethod.PublicServer,
-                publicServerUrl = "tcp://public.easytier.cn:11010",
-            ),
-            NetworkConfig(
-                networkName = "standalone",
-                networkingMethod = NetworkingMethod.Standalone,
-                peerUrls = listOf("tcp://ignored.example.com:11010"),
-            ),
-        )
+                NetworkConfig(
+                    networkName = "public",
+                    networkingMethod = NetworkingMethod.PublicServer,
+                    publicServerUrl = "tcp://public.easytier.cn:11010",
+                ),
+                NetworkConfig(
+                    networkName = "standalone",
+                    networkingMethod = NetworkingMethod.Standalone,
+                    peerUrls = listOf("tcp://ignored.example.com:11010"),
+                ),
+            )
         val rules = ClashRouteGenerator.buildDirectRules(saved)
         assertEquals(
             listOf(
@@ -272,33 +289,37 @@ class ClashRouteGeneratorTest {
 
     @Test
     fun `buildDirectRules returns empty string when all peer URIs are invalid`() {
-        val saved = listOf(
-            NetworkConfig(
-                networkName = "bad",
-                networkingMethod = NetworkingMethod.Manual,
-                peerUrls = listOf(
-                    "tcp://0.0.0.0:11010",
-                    "tcp://[::1]:11010",
-                    "tcp://a..b:11010",
-                    "tcp://peer.example,DIRECT\nDOMAIN-SUFFIX,evil.example:11010",
+        val saved =
+            listOf(
+                NetworkConfig(
+                    networkName = "bad",
+                    networkingMethod = NetworkingMethod.Manual,
+                    peerUrls =
+                        listOf(
+                            "tcp://0.0.0.0:11010",
+                            "tcp://[::1]:11010",
+                            "tcp://a..b:11010",
+                            "tcp://peer.example,DIRECT\nDOMAIN-SUFFIX,evil.example:11010",
+                        ),
                 ),
-            ),
-        )
+            )
         assertEquals("", ClashRouteGenerator.buildDirectRules(saved))
     }
 
     @Test
     fun `buildDirectRules rejects injected multiline rules from imported toml`() {
-        val manualToml = "instance_name = \"mesh\"\n\n[[peer]]\n" +
-            "uri = \"tcp://peer.example,DIRECT\\nDOMAIN-SUFFIX,marker.example:11010\"\n"
+        val manualToml =
+            "instance_name = \"mesh\"\n\n[[peer]]\n" +
+                "uri = \"tcp://peer.example,DIRECT\\nDOMAIN-SUFFIX,marker.example:11010\"\n"
         val cfg = TomlImporter.parse(manualToml).getOrThrow()
         val rules = ClashRouteGenerator.buildDirectRules(listOf(cfg))
         assertFalse(rules.contains("\n"))
         assertFalse(rules.contains("marker.example"))
         assertEquals("", rules)
 
-        val publicSpoofToml = "instance_name = \"mesh\"\n\n[[peer]]\n" +
-            "uri = \"tcp://peer.example,DIRECT\\nDOMAIN-SUFFIX,x.public.easytier.cn:11010\"\n"
+        val publicSpoofToml =
+            "instance_name = \"mesh\"\n\n[[peer]]\n" +
+                "uri = \"tcp://peer.example,DIRECT\\nDOMAIN-SUFFIX,x.public.easytier.cn:11010\"\n"
         val spoofCfg = TomlImporter.parse(publicSpoofToml).getOrThrow()
         assertEquals(NetworkingMethod.Manual, spoofCfg.networkingMethod)
         assertEquals("", ClashRouteGenerator.buildDirectRules(listOf(spoofCfg)))
@@ -306,42 +327,47 @@ class ClashRouteGeneratorTest {
 
     @Test
     fun `single-pass collectCidrs preserves exact deduplication host-bit masking and unsigned sort order`() {
-        val running = listOf(
-            NetworkInstanceRunningInfo(
-                myNodeInfo = MyNodeInfo(virtualIpv4 = inet(ip("192.168.10.42"), 24)),
-                routes = listOf(
-                    Route(
-                        ipv4Addr = inet(ip("192.168.10.99"), 24),
-                        proxyCidrs = listOf(
-                            "224.0.0.5/24",
-                            "10.0.0.1/32",
-                            "10.0.0.254/24",
-                            "10.0.0.12/16 -> 172.16.0.0/16",
-                            "invalid/cidr",
+        val running =
+            listOf(
+                NetworkInstanceRunningInfo(
+                    myNodeInfo = MyNodeInfo(virtualIpv4 = inet(ip("192.168.10.42"), 24)),
+                    routes =
+                        listOf(
+                            Route(
+                                ipv4Addr = inet(ip("192.168.10.99"), 24),
+                                proxyCidrs =
+                                    listOf(
+                                        "224.0.0.5/24",
+                                        "10.0.0.1/32",
+                                        "10.0.0.254/24",
+                                        "10.0.0.12/16 -> 172.16.0.0/16",
+                                        "invalid/cidr",
+                                    ),
+                            ),
+                            Route(
+                                ipv4Addr = inet(ip("10.0.0.77"), 24),
+                                proxyCidrs = listOf("1.2.3.4/0"),
+                            ),
                         ),
-                    ),
-                    Route(
-                        ipv4Addr = inet(ip("10.0.0.77"), 24),
-                        proxyCidrs = listOf("1.2.3.4/0"),
-                    ),
                 ),
-            ),
-        )
-        val saved = listOf(
-            NetworkConfig(
-                networkName = "net1",
-                dhcp = false,
-                virtualIpv4 = "192.168.10.1",
-                networkLength = 24,
-                proxyCidrs = listOf(
-                    "224.0.0.1/24",
-                    "10.0.0.1/32",
-                    "172.16.0.9/16",
-                    "255.255.255.255/32",
-                    "10.0.0.5/8",
+            )
+        val saved =
+            listOf(
+                NetworkConfig(
+                    networkName = "net1",
+                    dhcp = false,
+                    virtualIpv4 = "192.168.10.1",
+                    networkLength = 24,
+                    proxyCidrs =
+                        listOf(
+                            "224.0.0.1/24",
+                            "10.0.0.1/32",
+                            "172.16.0.9/16",
+                            "255.255.255.255/32",
+                            "10.0.0.5/8",
+                        ),
                 ),
-            ),
-        )
+            )
         assertEquals(
             listOf(
                 "10.0.0.0/8",
