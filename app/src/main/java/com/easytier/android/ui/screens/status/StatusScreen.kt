@@ -1,5 +1,6 @@
 package com.easytier.android.ui.screens.status
 
+import android.content.ClipData
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -58,11 +59,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -90,6 +90,7 @@ import com.easytier.android.data.model.publicListeners
 import com.easytier.android.ui.components.AppCard
 import com.easytier.android.ui.components.AppSnackbarHost
 import com.easytier.android.ui.components.EmptyState
+import com.easytier.android.ui.components.GroupedListItemSurface
 import com.easytier.android.ui.components.InfoRow
 import com.easytier.android.ui.components.PillBadge
 import com.easytier.android.ui.components.RateChart
@@ -246,10 +247,6 @@ internal fun projectStatusUiStateFlow(
 /** 测试用重组观察点：生产环境恒为 null，无运行时订阅开销。 */
 internal val LocalPeerRowCompositionObserver = staticCompositionLocalOf<((String) -> Unit)?> { null }
 
-private val PeerRowShapeSingle = RoundedCornerShape(16.dp)
-private val PeerRowShapeTop = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
-private val PeerRowShapeBottom = RoundedCornerShape(bottomStart = 16.dp, bottomEnd = 16.dp)
-
 /** 状态页 ViewModel：汇总全部运行中实例的流量并在后台线程投影不可变 UI 状态。 */
 class StatusViewModel(
     val container: AppContainer,
@@ -394,12 +391,14 @@ internal fun StatusScreenContent(
     onOpenNetworks: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
-    val clipboard = LocalClipboardManager.current
+    val clipboard = LocalClipboard.current
     val copiedLabel = stringResource(R.string.common_copied)
-    val copyIpToClipboard: (String) -> Unit = remember(clipboard, copiedLabel) {
+    val copyIpToClipboard: (String) -> Unit = remember(clipboard, copiedLabel, scope, snackbarHostState) {
         { ip ->
-            clipboard.setText(AnnotatedString(ip))
-            scope.launch { snackbarHostState.showSnackbar(copiedLabel) }
+            scope.launch {
+                clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("ip", ip)))
+                snackbarHostState.showSnackbar(copiedLabel)
+            }
         }
     }
 
@@ -503,25 +502,13 @@ internal fun StatusScreenContent(
 
                     if (uiState.peers.isEmpty()) {
                         item(key = "peers_empty", contentType = "peers_empty") {
-                            Surface(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = PeerRowShapeSingle,
-                                color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                                tonalElevation = 0.dp,
-                                shadowElevation = 0.dp,
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 4.dp),
-                                ) {
-                                    Text(
-                                        stringResource(R.string.status_peers_empty),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 20.dp),
-                                    )
-                                }
+                            GroupedListItemSurface(isFirst = true, isLast = true) {
+                                Text(
+                                    stringResource(R.string.status_peers_empty),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 20.dp),
+                                )
                             }
                         }
                     } else {
@@ -533,12 +520,6 @@ internal fun StatusScreenContent(
                         ) { index, peer ->
                             val isFirst = index == 0
                             val isLast = index == lastIndex
-                            val shape = when {
-                                isFirst && isLast -> PeerRowShapeSingle
-                                isFirst -> PeerRowShapeTop
-                                isLast -> PeerRowShapeBottom
-                                else -> RectangleShape
-                            }
                             val onPeerClick = remember(peer.network, peer.peerId) {
                                 { selectedPeerKey = peer.network to peer.peerId }
                             }
@@ -548,27 +529,15 @@ internal fun StatusScreenContent(
                                     Unit
                                 }
                             }
-                            Surface(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = shape,
-                                color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                                tonalElevation = 0.dp,
-                                shadowElevation = 0.dp,
+                            GroupedListItemSurface(
+                                isFirst = isFirst,
+                                isLast = isLast,
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(
-                                            top = if (isFirst) 4.dp else 0.dp,
-                                            bottom = if (isLast) 4.dp else 0.dp,
-                                        ),
-                                ) {
-                                    PeerRow(
-                                        peer = peer,
-                                        onClick = onPeerClick,
-                                        onLongClick = onPeerLongClick,
-                                    )
-                                }
+                                PeerRow(
+                                    peer = peer,
+                                    onClick = onPeerClick,
+                                    onLongClick = onPeerLongClick,
+                                )
                             }
                         }
                     }
@@ -1319,7 +1288,7 @@ private fun PeerDetailDialog(
                     }
                     IconButton(
                         onClick = onDismiss,
-                        modifier = Modifier.size(36.dp),
+                        modifier = Modifier.size(48.dp),
                     ) {
                         Icon(
                             AppIcons.Close,
