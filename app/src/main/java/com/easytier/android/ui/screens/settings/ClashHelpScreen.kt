@@ -1,5 +1,6 @@
 package com.easytier.android.ui.screens.settings
 
+import android.content.ClipData
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
@@ -48,7 +49,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
@@ -100,7 +102,7 @@ fun ClashHelpScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
-    val clipboard = LocalClipboardManager.current
+    val clipboard = LocalClipboard.current
 
     var batteryWhitelisted by rememberSaveable { mutableStateOf(true) }
     LaunchedEffect(Unit) {
@@ -157,8 +159,10 @@ fun ClashHelpScreen(onBack: () -> Unit) {
     }
 
     fun copy(text: String, message: String) {
-        clipboard.setText(AnnotatedString(text))
-        scope.launch { snackbar.showSnackbar(message) }
+        scope.launch {
+            clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("clash", text)))
+            snackbar.showSnackbar(message)
+        }
     }
 
     Scaffold(

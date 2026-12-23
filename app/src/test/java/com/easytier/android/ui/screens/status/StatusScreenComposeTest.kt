@@ -1,5 +1,7 @@
 package com.easytier.android.ui.screens.status
 
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -16,6 +18,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.Clipboard
+import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.NativeClipboard
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -26,7 +32,6 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
-import android.content.Context
 import com.easytier.android.R
 import com.easytier.android.core.engine.InstanceState
 import com.easytier.android.data.model.Ipv4Addr
@@ -197,6 +202,50 @@ class StatusScreenComposeTest {
 
         composeRule.onNodeWithText("所属网络").assertIsDisplayed()
         composeRule.onNodeWithText("mesh").assertIsDisplayed()
+    }
+
+    @Test
+    fun `copying local node IP writes plain text to LocalClipboard and shows copied snackbar`() {
+        val rxHistory = MutableStateFlow(listOf(0L))
+        val txHistory = MutableStateFlow(listOf(0L))
+        val uiState = projectStatusUiState(
+            buildSyntheticMeshState(peerCount = 2, changedPeerIndex = 0, changedLatencyMs = 20L, tick = 0),
+        )
+        var writtenEntry: ClipEntry? = null
+        val fakeClipboard = object : Clipboard {
+            override suspend fun getClipEntry(): ClipEntry? = writtenEntry
+            override suspend fun setClipEntry(clipEntry: ClipEntry?) {
+                writtenEntry = clipEntry
+            }
+            override val nativeClipboard: NativeClipboard
+                get() = ApplicationProvider.getApplicationContext<Context>()
+                    .getSystemService(ClipboardManager::class.java)
+        }
+        val context = ApplicationProvider.getApplicationContext<Context>()
+
+        composeRule.setContent {
+            EasyTierTheme {
+                CompositionLocalProvider(LocalClipboard provides fakeClipboard) {
+                    androidx.compose.foundation.layout.Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                        StatusScreenContent(
+                            uiState = uiState,
+                            serviceRunning = true,
+                            isNetworkAvailable = true,
+                            rxRateHistory = rxHistory,
+                            txRateHistory = txHistory,
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithContentDescription(context.getString(R.string.common_copy_ip)).performClick()
+        composeRule.waitForIdle()
+
+        val copiedIp = writtenEntry?.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
+        assertEquals("10.144.0.255", copiedIp)
+        composeRule.onNodeWithText(context.getString(R.string.common_copied)).assertIsDisplayed()
     }
 
     @Test
