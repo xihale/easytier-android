@@ -35,37 +35,39 @@ class NetworksRepository(
     private val context: Context,
     scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
 ) : NetworksSource {
-
-    private val json = Json {
-        ignoreUnknownKeys = true
-        encodeDefaults = false
-    }
-
-    override val networks: Flow<List<SavedNetwork>> = context.networksDataStore.data
-        // DataStore 读取中途文件损坏/IO 异常会让整个 Flow 永久报错，UI 卡死在加载态；
-        // 这里降级为空配置并记日志，让用户至少还能新建/重建网络。
-        .catch { e ->
-            if (e is IOException) {
-                Log.w(TAG, "Failed to read networks prefs", e)
-                emit(emptyPreferences())
-            } else {
-                throw e
-            }
+    private val json =
+        Json {
+            ignoreUnknownKeys = true
+            encodeDefaults = false
         }
-        .map { prefs ->
-            prefs.asMap().values.mapNotNull { v ->
-                (v as? String)?.let {
-                    runCatching { json.decodeFromString<SavedNetwork>(it) }
-                        .onFailure { e -> Log.w(TAG, "Skipping corrupt network entry", e) }
-                        .getOrNull()
+
+    override val networks: Flow<List<SavedNetwork>> =
+        context.networksDataStore.data
+            // DataStore 读取中途文件损坏/IO 异常会让整个 Flow 永久报错，UI 卡死在加载态；
+            // 这里降级为空配置并记日志，让用户至少还能新建/重建网络。
+            .catch { e ->
+                if (e is IOException) {
+                    Log.w(TAG, "Failed to read networks prefs", e)
+                    emit(emptyPreferences())
+                } else {
+                    throw e
                 }
-            }.sortedBy { it.createdAt }
-        }
-        .shareIn(
-            scope = scope,
-            started = SharingStarted.WhileSubscribed(stopTimeoutMillis = 5_000L, replayExpirationMillis = 0L),
-            replay = 1,
-        )
+            }.map { prefs ->
+                prefs
+                    .asMap()
+                    .values
+                    .mapNotNull { v ->
+                        (v as? String)?.let {
+                            runCatching { json.decodeFromString<SavedNetwork>(it) }
+                                .onFailure { e -> Log.w(TAG, "Skipping corrupt network entry", e) }
+                                .getOrNull()
+                        }
+                    }.sortedBy { it.createdAt }
+            }.shareIn(
+                scope = scope,
+                started = SharingStarted.WhileSubscribed(stopTimeoutMillis = 5_000L, replayExpirationMillis = 0L),
+                replay = 1,
+            )
 
     suspend fun save(network: SavedNetwork) {
         context.networksDataStore.edit { prefs ->
@@ -80,14 +82,18 @@ class NetworksRepository(
     }
 
     suspend fun get(id: String): SavedNetwork? =
-        context.networksDataStore.data.first()[stringPreferencesKey(id)]
+        context.networksDataStore.data
+            .first()[stringPreferencesKey(id)]
             ?.let { runCatching { json.decodeFromString<SavedNetwork>(it) }.getOrNull() }
 
     companion object {
         private const val TAG = "NetworksRepository"
 
         fun newNetwork(config: NetworkConfig = NetworkConfig()): SavedNetwork {
-            val id = config.instanceId ?: java.util.UUID.randomUUID().toString()
+            val id =
+                config.instanceId ?: java.util.UUID
+                    .randomUUID()
+                    .toString()
             return SavedNetwork(
                 id = id,
                 config = if (config.instanceId == null) config.copy(instanceId = id) else config,

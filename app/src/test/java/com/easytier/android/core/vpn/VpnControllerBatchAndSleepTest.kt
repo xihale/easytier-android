@@ -10,10 +10,6 @@ import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.data.store.AppSettings
 import com.easytier.android.data.store.NetworksSource
 import com.easytier.android.data.store.SettingsSource
-import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -28,18 +24,26 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 class VpnControllerBatchAndSleepTest {
-
-    private class FakeSettingsSource(initial: AppSettings) : SettingsSource {
+    private class FakeSettingsSource(
+        initial: AppSettings,
+    ) : SettingsSource {
         val state = MutableStateFlow(initial)
         override val settings: Flow<AppSettings> = state
+
         override suspend fun setServiceDesiredRunning(running: Boolean) {
             state.value = state.value.copy(serviceDesiredRunning = running)
         }
     }
 
-    private class FakeNetworksSource(initial: List<SavedNetwork> = emptyList()) : NetworksSource {
+    private class FakeNetworksSource(
+        initial: List<SavedNetwork> = emptyList(),
+    ) : NetworksSource {
         val state = MutableStateFlow(initial)
         override val networks: Flow<List<SavedNetwork>> = state
     }
@@ -77,18 +81,22 @@ class VpnControllerBatchAndSleepTest {
     ) : ScreenSleepMonitorPort {
         @Volatile
         override var isStarted: Boolean = false
+
         @Volatile
         override var screenInteractive: Boolean = initialInteractive
+
         @Volatile
         var isCharging: Boolean = false
+
         @Volatile
         var isWirelessDebugging: Boolean = false
 
-        override fun currentSnapshot() = ScreenSleepSnapshot(
-            screenInteractive = screenInteractive,
-            isCharging = isCharging,
-            isWirelessDebugging = isWirelessDebugging,
-        )
+        override fun currentSnapshot() =
+            ScreenSleepSnapshot(
+                screenInteractive = screenInteractive,
+                isCharging = isCharging,
+                isWirelessDebugging = isWirelessDebugging,
+            )
 
         override fun refresh(): ScreenSleepSnapshot = currentSnapshot()
 
@@ -112,7 +120,9 @@ class VpnControllerBatchAndSleepTest {
         var simulatedFgStartDelayMs: Long = 0L
 
         override fun prepareVpn(): Intent? = null
+
         override fun startVpnTun(spec: TunSpec) = Unit
+
         override fun stopVpnTun() {
             vpnStopTunCalls.incrementAndGet()
         }
@@ -130,15 +140,35 @@ class VpnControllerBatchAndSleepTest {
 
         override fun showToast(message: String) = Unit
 
-        override fun getString(resId: Int, vararg formatArgs: Any): String =
-            if (formatArgs.isEmpty()) "res:$resId" else "res:$resId:${formatArgs.joinToString(",")}"
+        override fun getString(
+            resId: Int,
+            vararg formatArgs: Any,
+        ): String = if (formatArgs.isEmpty()) "res:$resId" else "res:$resId:${formatArgs.joinToString(",")}"
 
         override fun currentElapsedRealtimeMs(): Long = elapsedMs.get()
+
         override fun currentTimeMillis(): Long = 1_700_000_000_000L
-        override fun logD(tag: String, msg: String) = Unit
-        override fun logI(tag: String, msg: String) = Unit
-        override fun logW(tag: String, msg: String) = Unit
-        override fun logE(tag: String, msg: String, throwable: Throwable?) = Unit
+
+        override fun logD(
+            tag: String,
+            msg: String,
+        ) = Unit
+
+        override fun logI(
+            tag: String,
+            msg: String,
+        ) = Unit
+
+        override fun logW(
+            tag: String,
+            msg: String,
+        ) = Unit
+
+        override fun logE(
+            tag: String,
+            msg: String,
+            throwable: Throwable?,
+        ) = Unit
     }
 
     private class CountingNativeBridge(
@@ -174,20 +204,28 @@ class VpnControllerBatchAndSleepTest {
         }
 
         override fun collectNetworkInfos(maxLength: Int): String? = null
+
         override fun getLastError(): String = "simulated error for $failingName"
     }
 
-    private fun network(name: String, enabled: Boolean = true) = SavedNetwork(
+    private fun network(
+        name: String,
+        enabled: Boolean = true,
+    ) = SavedNetwork(
         id = name,
-        config = NetworkConfig(
-            networkName = name,
-            networkingMethod = NetworkingMethod.Standalone,
-            listenerUrls = listOf("tcp://0.0.0.0:11010", "udp://0.0.0.0:11010"),
-        ),
+        config =
+            NetworkConfig(
+                networkName = name,
+                networkingMethod = NetworkingMethod.Standalone,
+                listenerUrls = listOf("tcp://0.0.0.0:11010", "udp://0.0.0.0:11010"),
+            ),
         enabled = enabled,
     )
 
-    private suspend fun awaitCondition(timeoutMs: Long = 3_000L, predicate: () -> Boolean) {
+    private suspend fun awaitCondition(
+        timeoutMs: Long = 3_000L,
+        predicate: () -> Boolean,
+    ) {
         withTimeout(timeoutMs) {
             while (!predicate()) {
                 delay(10L)
@@ -201,36 +239,39 @@ class VpnControllerBatchAndSleepTest {
             val bridge = CountingNativeBridge()
             val pollWakes = AtomicInteger(0)
             val elapsedMs = AtomicLong(1_000L)
-            val engine = EasyTierEngine(
-                appContext = null,
-                nativeBridge = bridge,
-                ioDispatcher = Dispatchers.IO,
-                onPollWake = { pollWakes.incrementAndGet() },
-                clockMs = { elapsedMs.get() },
-            )
-            val settingsSource = FakeSettingsSource(
-                AppSettings(
-                    enableVpn = false,
-                    enableSocks5 = true,
-                    socks5Port = 1080,
-                    idleSleepMinutes = 0,
-                ),
-            )
+            val engine =
+                EasyTierEngine(
+                    appContext = null,
+                    nativeBridge = bridge,
+                    ioDispatcher = Dispatchers.IO,
+                    onPollWake = { pollWakes.incrementAndGet() },
+                    clockMs = { elapsedMs.get() },
+                )
+            val settingsSource =
+                FakeSettingsSource(
+                    AppSettings(
+                        enableVpn = false,
+                        enableSocks5 = true,
+                        socks5Port = 1080,
+                        idleSleepMinutes = 0,
+                    ),
+                )
             val networksSource = FakeNetworksSource()
             val platform = FakePlatformBridge(elapsedMs)
             val connectivity = FakeConnectivityMonitor()
             val sleepMonitor = FakeScreenSleepMonitor(initialInteractive = true)
 
-            val controller = VpnController(
-                engine = engine,
-                settingsSource = settingsSource,
-                networksSource = networksSource,
-                platform = platform,
-                connectivityMonitorFactory = { _, _ -> connectivity },
-                screenSleepMonitorFactory = { _ -> sleepMonitor },
-                dispatcher = Dispatchers.IO,
-                globalNetReloadDebounceMs = 20L,
-            )
+            val controller =
+                VpnController(
+                    engine = engine,
+                    settingsSource = settingsSource,
+                    networksSource = networksSource,
+                    platform = platform,
+                    connectivityMonitorFactory = { _, _ -> connectivity },
+                    screenSleepMonitorFactory = { _ -> sleepMonitor },
+                    dispatcher = Dispatchers.IO,
+                    globalNetReloadDebounceMs = 20L,
+                )
             try {
                 // Allow initial settings collector to apply enableVpn = false.
                 delay(50L)
@@ -267,9 +308,14 @@ class VpnControllerBatchAndSleepTest {
                 val socks5Ports = configs.values.mapNotNull { it.socks5Port }.toSet()
                 assertEquals(4, socks5Ports.size)
                 assertEquals(setOf(1080, 1081, 1082, 1083), socks5Ports)
-                val tcpListenerPorts = configs.values.map { cfg ->
-                    cfg.listenerUrls.first { it.startsWith("tcp://") }.substringAfterLast(':').toInt()
-                }.toSet()
+                val tcpListenerPorts =
+                    configs.values
+                        .map { cfg ->
+                            cfg.listenerUrls
+                                .first { it.startsWith("tcp://") }
+                                .substringAfterLast(':')
+                                .toInt()
+                        }.toSet()
                 assertEquals(4, tcpListenerPorts.size)
             } finally {
                 controller.shutdown()
@@ -283,38 +329,41 @@ class VpnControllerBatchAndSleepTest {
             val bridge = CountingNativeBridge()
             val pollWakes = AtomicInteger(0)
             val elapsedMs = AtomicLong(1_000L)
-            val engine = EasyTierEngine(
-                appContext = null,
-                nativeBridge = bridge,
-                ioDispatcher = Dispatchers.IO,
-                onPollWake = { pollWakes.incrementAndGet() },
-                clockMs = { elapsedMs.get() },
-            )
-            val settingsSource = FakeSettingsSource(
-                AppSettings(
-                    enableVpn = false,
-                    enableSocks5 = false,
-                    socks5Port = 1080,
-                    dnsServers = listOf("udp://1.1.1.1:53"),
-                    idleSleepMinutes = 0,
-                ),
-            )
+            val engine =
+                EasyTierEngine(
+                    appContext = null,
+                    nativeBridge = bridge,
+                    ioDispatcher = Dispatchers.IO,
+                    onPollWake = { pollWakes.incrementAndGet() },
+                    clockMs = { elapsedMs.get() },
+                )
+            val settingsSource =
+                FakeSettingsSource(
+                    AppSettings(
+                        enableVpn = false,
+                        enableSocks5 = false,
+                        socks5Port = 1080,
+                        dnsServers = listOf("udp://1.1.1.1:53"),
+                        idleSleepMinutes = 0,
+                    ),
+                )
             val fourNetworks = (1..4).map { network("net-$it") }
             val networksSource = FakeNetworksSource(fourNetworks)
             val platform = FakePlatformBridge(elapsedMs)
             val connectivity = FakeConnectivityMonitor()
             val sleepMonitor = FakeScreenSleepMonitor(initialInteractive = true)
 
-            val controller = VpnController(
-                engine = engine,
-                settingsSource = settingsSource,
-                networksSource = networksSource,
-                platform = platform,
-                connectivityMonitorFactory = { _, _ -> connectivity },
-                screenSleepMonitorFactory = { _ -> sleepMonitor },
-                dispatcher = Dispatchers.IO,
-                globalNetReloadDebounceMs = 20L,
-            )
+            val controller =
+                VpnController(
+                    engine = engine,
+                    settingsSource = settingsSource,
+                    networksSource = networksSource,
+                    platform = platform,
+                    connectivityMonitorFactory = { _, _ -> connectivity },
+                    screenSleepMonitorFactory = { _ -> sleepMonitor },
+                    dispatcher = Dispatchers.IO,
+                    globalNetReloadDebounceMs = 20L,
+                )
             try {
                 delay(50L)
                 assertTrue(controller.startServiceWithNetworksAndAwait(fourNetworks).isSuccess)
@@ -327,11 +376,12 @@ class VpnControllerBatchAndSleepTest {
                 connectivity.discoveryBurstCalls.set(0)
                 platform.fgStartCalls.set(0)
 
-                settingsSource.state.value = settingsSource.state.value.copy(
-                    enableSocks5 = true,
-                    socks5Port = 2080,
-                    dnsServers = listOf("tls://223.5.5.5:853"),
-                )
+                settingsSource.state.value =
+                    settingsSource.state.value.copy(
+                        enableSocks5 = true,
+                        socks5Port = 2080,
+                        dnsServers = listOf("tls://223.5.5.5:853"),
+                    )
 
                 awaitCondition {
                     platform.fgStartCalls.get() == 1 &&
@@ -360,12 +410,13 @@ class VpnControllerBatchAndSleepTest {
         runBlocking {
             val bridge = CountingNativeBridge(failingName = "net-2")
             val elapsedMs = AtomicLong(1_000L)
-            val engine = EasyTierEngine(
-                appContext = null,
-                nativeBridge = bridge,
-                ioDispatcher = Dispatchers.IO,
-                clockMs = { elapsedMs.get() },
-            )
+            val engine =
+                EasyTierEngine(
+                    appContext = null,
+                    nativeBridge = bridge,
+                    ioDispatcher = Dispatchers.IO,
+                    clockMs = { elapsedMs.get() },
+                )
             val settingsSource = FakeSettingsSource(AppSettings(enableVpn = false, idleSleepMinutes = 0))
             val networks = (1..3).map { network("net-$it") }
             val networksSource = FakeNetworksSource(networks)
@@ -373,21 +424,23 @@ class VpnControllerBatchAndSleepTest {
             val connectivity = FakeConnectivityMonitor()
             val sleepMonitor = FakeScreenSleepMonitor(initialInteractive = true)
 
-            val controller = VpnController(
-                engine = engine,
-                settingsSource = settingsSource,
-                networksSource = networksSource,
-                platform = platform,
-                connectivityMonitorFactory = { _, _ -> connectivity },
-                screenSleepMonitorFactory = { _ -> sleepMonitor },
-                dispatcher = Dispatchers.IO,
-            )
+            val controller =
+                VpnController(
+                    engine = engine,
+                    settingsSource = settingsSource,
+                    networksSource = networksSource,
+                    platform = platform,
+                    connectivityMonitorFactory = { _, _ -> connectivity },
+                    screenSleepMonitorFactory = { _ -> sleepMonitor },
+                    dispatcher = Dispatchers.IO,
+                )
             try {
                 delay(50L)
                 val errors = CopyOnWriteArrayList<String>()
-                val errorJob = async(Dispatchers.IO) {
-                    controller.serviceErrors.collect { errors.add(it) }
-                }
+                val errorJob =
+                    async(Dispatchers.IO) {
+                        controller.serviceErrors.collect { errors.add(it) }
+                    }
                 delay(20L)
 
                 assertTrue(controller.startService(networks).isSuccess)
@@ -414,44 +467,48 @@ class VpnControllerBatchAndSleepTest {
             val allowStopAllFinish = CompletableDeferred<Unit>()
             val blockNextStopAll = AtomicBoolean(false)
 
-            val bridge = CountingNativeBridge(
-                onStopAll = {
-                    if (blockNextStopAll.compareAndSet(true, false)) {
-                        stopAllEntered.complete(Unit)
-                        runBlocking { allowStopAllFinish.await() }
-                    }
-                },
-            )
+            val bridge =
+                CountingNativeBridge(
+                    onStopAll = {
+                        if (blockNextStopAll.compareAndSet(true, false)) {
+                            stopAllEntered.complete(Unit)
+                            runBlocking { allowStopAllFinish.await() }
+                        }
+                    },
+                )
             val elapsedMs = AtomicLong(1_000L)
-            val engine = EasyTierEngine(
-                appContext = null,
-                nativeBridge = bridge,
-                ioDispatcher = Dispatchers.IO,
-                clockMs = { elapsedMs.get() },
-            )
-            val settingsSource = FakeSettingsSource(
-                AppSettings(
-                    enableVpn = false,
-                    idleSleepMinutes = 1,
-                    keepAwakeWhileCharging = false,
-                    keepAwakeOnWirelessDebugging = false,
-                ),
-            )
+            val engine =
+                EasyTierEngine(
+                    appContext = null,
+                    nativeBridge = bridge,
+                    ioDispatcher = Dispatchers.IO,
+                    clockMs = { elapsedMs.get() },
+                )
+            val settingsSource =
+                FakeSettingsSource(
+                    AppSettings(
+                        enableVpn = false,
+                        idleSleepMinutes = 1,
+                        keepAwakeWhileCharging = false,
+                        keepAwakeOnWirelessDebugging = false,
+                    ),
+                )
             val networks = listOf(network("wake-1"), network("wake-2"))
             val networksSource = FakeNetworksSource(networks)
             val platform = FakePlatformBridge(elapsedMs)
             val connectivity = FakeConnectivityMonitor()
             val sleepMonitor = FakeScreenSleepMonitor(initialInteractive = true)
 
-            val controller = VpnController(
-                engine = engine,
-                settingsSource = settingsSource,
-                networksSource = networksSource,
-                platform = platform,
-                connectivityMonitorFactory = { _, _ -> connectivity },
-                screenSleepMonitorFactory = { _ -> sleepMonitor },
-                dispatcher = Dispatchers.IO,
-            )
+            val controller =
+                VpnController(
+                    engine = engine,
+                    settingsSource = settingsSource,
+                    networksSource = networksSource,
+                    platform = platform,
+                    connectivityMonitorFactory = { _, _ -> connectivity },
+                    screenSleepMonitorFactory = { _ -> sleepMonitor },
+                    dispatcher = Dispatchers.IO,
+                )
             try {
                 delay(50L)
                 assertTrue(controller.startServiceWithNetworksAndAwait(networks).isSuccess)
@@ -505,20 +562,22 @@ class VpnControllerBatchAndSleepTest {
 
             val bridge = CountingNativeBridge()
             val elapsedMs = AtomicLong(1_000L)
-            val engine = EasyTierEngine(
-                appContext = null,
-                nativeBridge = bridge,
-                ioDispatcher = Dispatchers.IO,
-                clockMs = { elapsedMs.get() },
-            )
-            val settingsSource = FakeSettingsSource(
-                AppSettings(
-                    enableVpn = false,
-                    idleSleepMinutes = 1,
-                    keepAwakeWhileCharging = false,
-                    keepAwakeOnWirelessDebugging = false,
-                ),
-            )
+            val engine =
+                EasyTierEngine(
+                    appContext = null,
+                    nativeBridge = bridge,
+                    ioDispatcher = Dispatchers.IO,
+                    clockMs = { elapsedMs.get() },
+                )
+            val settingsSource =
+                FakeSettingsSource(
+                    AppSettings(
+                        enableVpn = false,
+                        idleSleepMinutes = 1,
+                        keepAwakeWhileCharging = false,
+                        keepAwakeOnWirelessDebugging = false,
+                    ),
+                )
             val networks = listOf(network("wake-a"), network("wake-b"))
             val networksSource = FakeNetworksSource(networks)
             val platform = FakePlatformBridge(elapsedMs)
@@ -531,15 +590,16 @@ class VpnControllerBatchAndSleepTest {
             val connectivity = FakeConnectivityMonitor()
             val sleepMonitor = FakeScreenSleepMonitor(initialInteractive = true)
 
-            val controller = VpnController(
-                engine = engine,
-                settingsSource = settingsSource,
-                networksSource = networksSource,
-                platform = platform,
-                connectivityMonitorFactory = { _, _ -> connectivity },
-                screenSleepMonitorFactory = { _ -> sleepMonitor },
-                dispatcher = Dispatchers.IO,
-            )
+            val controller =
+                VpnController(
+                    engine = engine,
+                    settingsSource = settingsSource,
+                    networksSource = networksSource,
+                    platform = platform,
+                    connectivityMonitorFactory = { _, _ -> connectivity },
+                    screenSleepMonitorFactory = { _ -> sleepMonitor },
+                    dispatcher = Dispatchers.IO,
+                )
             try {
                 delay(50L)
                 assertTrue(controller.startServiceWithNetworksAndAwait(networks).isSuccess)
@@ -574,152 +634,166 @@ class VpnControllerBatchAndSleepTest {
         }
 
     @Test
-    fun `benchmark simulated N=5 network start and global reload before vs after`() = runBlocking {
-        val n = 5
-        val k = 2
-        val retainDelayMs = 15L
-        val runDelayMs = 10L
-        val fgStartDelayMs = 10L
+    fun `benchmark simulated N=5 network start and global reload before vs after`() =
+        runBlocking {
+            val n = 5
+            val k = 2
+            val retainDelayMs = 15L
+            val runDelayMs = 10L
+            val fgStartDelayMs = 10L
 
-        // --- Baseline simulation (sequential per-network stop/start/fgStart) ---
-        val baselineBridge = CountingNativeBridge(
-            simulatedRunDelayMs = runDelayMs,
-            simulatedRetainDelayMs = retainDelayMs,
-        )
-        val baselineStartNs = System.nanoTime()
-        // K deselected stops + N sequential starts (each with syncCoreInstances + run + fgStart) + 1 trailing fgStart
-        repeat(k) { baselineBridge.retainNetworkInstance(arrayOf("kept")) }
-        repeat(n) { i ->
-            baselineBridge.retainNetworkInstance(arrayOf("kept"))
-            baselineBridge.runNetworkInstance("instance_name = \"net-$i\"")
-            Thread.sleep(fgStartDelayMs)
-        }
-        Thread.sleep(fgStartDelayMs) // trailing no-TUN startForegroundService
-        val baselineStartMs = (System.nanoTime() - baselineStartNs) / 1_000_000L
-        val baselineStartRetains = baselineBridge.retainCalls.get()
-        val baselineStartFgStarts = n + 1
-
-        baselineBridge.retainCalls.set(0)
-        baselineBridge.runCalls.set(0)
-        val baselineReloadNs = System.nanoTime()
-        repeat(n) { i ->
-            baselineBridge.retainNetworkInstance(arrayOf("other")) // engine.stop
-            baselineBridge.retainNetworkInstance(arrayOf("other")) // engine.start syncCore
-            baselineBridge.runNetworkInstance("instance_name = \"net-$i\"")
-            Thread.sleep(fgStartDelayMs)
-        }
-        val baselineReloadMs = (System.nanoTime() - baselineReloadNs) / 1_000_000L
-        val baselineReloadRetains = baselineBridge.retainCalls.get()
-        val baselineReloadFgStarts = n
-
-        // --- Batched implementation (actual VpnController + EasyTierEngine) ---
-        val batchedBridge = CountingNativeBridge(
-            simulatedRunDelayMs = runDelayMs,
-            simulatedRetainDelayMs = retainDelayMs,
-        )
-        val pollWakes = AtomicInteger(0)
-        val elapsedMs = AtomicLong(1_000L)
-        val engine = EasyTierEngine(
-            appContext = null,
-            nativeBridge = batchedBridge,
-            ioDispatcher = Dispatchers.IO,
-            onPollWake = { pollWakes.incrementAndGet() },
-            clockMs = { elapsedMs.get() },
-        )
-        val settingsSource = FakeSettingsSource(
-            AppSettings(
-                enableVpn = false,
-                enableSocks5 = false,
-                socks5Port = 1080,
-                idleSleepMinutes = 0,
-            ),
-        )
-        val networksSource = FakeNetworksSource()
-        val platform = FakePlatformBridge(elapsedMs).apply {
-            simulatedFgStartDelayMs = fgStartDelayMs
-        }
-        val connectivity = FakeConnectivityMonitor()
-        val sleepMonitor = FakeScreenSleepMonitor(initialInteractive = true)
-        val controller = VpnController(
-            engine = engine,
-            settingsSource = settingsSource,
-            networksSource = networksSource,
-            platform = platform,
-            connectivityMonitorFactory = { _, _ -> connectivity },
-            screenSleepMonitorFactory = { _ -> sleepMonitor },
-            dispatcher = Dispatchers.IO,
-            globalNetReloadDebounceMs = 10L,
-        )
-        try {
-            delay(50L)
-            // Seed K=2 running networks before measuring deselect-2 + start-5.
-            val oldTwo = (1..k).map { network("old-$it") }
-            assertTrue(controller.startServiceWithNetworksAndAwait(oldTwo).isSuccess)
-
-            batchedBridge.retainCalls.set(0)
-            batchedBridge.runCalls.set(0)
-            pollWakes.set(0)
-            connectivity.discoveryBurstCalls.set(0)
-            platform.fgStartCalls.set(0)
-
-            val fiveNetworks = (1..n).map { network("bench-$it") }
-            val batchedStartNs = System.nanoTime()
-            assertTrue(controller.startServiceWithNetworksAndAwait(fiveNetworks).isSuccess)
-            val batchedStartMs = (System.nanoTime() - batchedStartNs) / 1_000_000L
-            val batchedStartRetains = batchedBridge.retainCalls.get()
-            val batchedStartFgStarts = platform.fgStartCalls.get()
-            val batchedStartPolls = pollWakes.get()
-            val batchedStartBursts = connectivity.discoveryBurstCalls.get()
-
-            assertEquals(1, batchedStartRetains)
-            assertEquals(1, batchedStartFgStarts)
-            assertEquals(1, batchedStartPolls)
-            assertEquals(1, batchedStartBursts)
-
-            // Measure global SOCKS5 reload across N=5 running networks.
-            batchedBridge.retainCalls.set(0)
-            batchedBridge.runCalls.set(0)
-            pollWakes.set(0)
-            connectivity.discoveryBurstCalls.set(0)
-            platform.fgStartCalls.set(0)
-
-            val batchedReloadNs = System.nanoTime()
-            settingsSource.state.value = settingsSource.state.value.copy(
-                enableSocks5 = true,
-                socks5Port = 3080,
-            )
-            awaitCondition {
-                platform.fgStartCalls.get() == 1 &&
-                    controller.runningConfigsSnapshot().values.all { it.enableSocks5 == true }
+            // --- Baseline simulation (sequential per-network stop/start/fgStart) ---
+            val baselineBridge =
+                CountingNativeBridge(
+                    simulatedRunDelayMs = runDelayMs,
+                    simulatedRetainDelayMs = retainDelayMs,
+                )
+            val baselineStartNs = System.nanoTime()
+            // K deselected stops + N sequential starts (each with syncCoreInstances + run + fgStart) + 1 trailing fgStart
+            repeat(k) { baselineBridge.retainNetworkInstance(arrayOf("kept")) }
+            repeat(n) { i ->
+                baselineBridge.retainNetworkInstance(arrayOf("kept"))
+                baselineBridge.runNetworkInstance("instance_name = \"net-$i\"")
+                Thread.sleep(fgStartDelayMs)
             }
-            val batchedReloadMs = (System.nanoTime() - batchedReloadNs) / 1_000_000L
-            val batchedReloadRetains = batchedBridge.retainCalls.get()
-            val batchedReloadFgStarts = platform.fgStartCalls.get()
+            Thread.sleep(fgStartDelayMs) // trailing no-TUN startForegroundService
+            val baselineStartMs = (System.nanoTime() - baselineStartNs) / 1_000_000L
+            val baselineStartRetains = baselineBridge.retainCalls.get()
+            val baselineStartFgStarts = n + 1
 
-            assertEquals(1, batchedReloadRetains)
-            assertEquals(1, batchedReloadFgStarts)
+            baselineBridge.retainCalls.set(0)
+            baselineBridge.runCalls.set(0)
+            val baselineReloadNs = System.nanoTime()
+            repeat(n) { i ->
+                baselineBridge.retainNetworkInstance(arrayOf("other")) // engine.stop
+                baselineBridge.retainNetworkInstance(arrayOf("other")) // engine.start syncCore
+                baselineBridge.runNetworkInstance("instance_name = \"net-$i\"")
+                Thread.sleep(fgStartDelayMs)
+            }
+            val baselineReloadMs = (System.nanoTime() - baselineReloadNs) / 1_000_000L
+            val baselineReloadRetains = baselineBridge.retainCalls.get()
+            val baselineReloadFgStarts = n
 
-            println(
-                "BENCHMARK N=$n (K=$k deselected) start: " +
-                    "before=${baselineStartMs}ms (retain=$baselineStartRetains, fgStart=$baselineStartFgStarts, pollWake=$n, burst=$n) -> " +
-                    "after=${batchedStartMs}ms (retain=$batchedStartRetains, fgStart=$batchedStartFgStarts, pollWake=$batchedStartPolls, burst=$batchedStartBursts)",
-            )
-            println(
-                "BENCHMARK N=$n global reload: " +
-                    "before=${baselineReloadMs}ms (retain=$baselineReloadRetains, fgStart=$baselineReloadFgStarts, pollWake=$n, burst=$n) -> " +
-                    "after=${batchedReloadMs}ms (retain=$batchedReloadRetains, fgStart=$batchedReloadFgStarts, pollWake=${pollWakes.get()}, burst=${connectivity.discoveryBurstCalls.get()})",
-            )
-            assertTrue(
-                "Batched start (${batchedStartMs}ms) should be faster than baseline (${baselineStartMs}ms)",
-                batchedStartMs < baselineStartMs,
-            )
-            assertTrue(
-                "Batched reload (${batchedReloadMs}ms) should be faster than baseline (${baselineReloadMs}ms)",
-                batchedReloadMs < baselineReloadMs,
-            )
-        } finally {
-            controller.shutdown()
-            engine.shutdown()
+            // --- Batched implementation (actual VpnController + EasyTierEngine) ---
+            val batchedBridge =
+                CountingNativeBridge(
+                    simulatedRunDelayMs = runDelayMs,
+                    simulatedRetainDelayMs = retainDelayMs,
+                )
+            val pollWakes = AtomicInteger(0)
+            val elapsedMs = AtomicLong(1_000L)
+            val engine =
+                EasyTierEngine(
+                    appContext = null,
+                    nativeBridge = batchedBridge,
+                    ioDispatcher = Dispatchers.IO,
+                    onPollWake = { pollWakes.incrementAndGet() },
+                    clockMs = { elapsedMs.get() },
+                )
+            val settingsSource =
+                FakeSettingsSource(
+                    AppSettings(
+                        enableVpn = false,
+                        enableSocks5 = false,
+                        socks5Port = 1080,
+                        idleSleepMinutes = 0,
+                    ),
+                )
+            val networksSource = FakeNetworksSource()
+            val platform =
+                FakePlatformBridge(elapsedMs).apply {
+                    simulatedFgStartDelayMs = fgStartDelayMs
+                }
+            val connectivity = FakeConnectivityMonitor()
+            val sleepMonitor = FakeScreenSleepMonitor(initialInteractive = true)
+            val controller =
+                VpnController(
+                    engine = engine,
+                    settingsSource = settingsSource,
+                    networksSource = networksSource,
+                    platform = platform,
+                    connectivityMonitorFactory = { _, _ -> connectivity },
+                    screenSleepMonitorFactory = { _ -> sleepMonitor },
+                    dispatcher = Dispatchers.IO,
+                    globalNetReloadDebounceMs = 10L,
+                )
+            try {
+                delay(50L)
+                // Seed K=2 running networks before measuring deselect-2 + start-5.
+                val oldTwo = (1..k).map { network("old-$it") }
+                assertTrue(controller.startServiceWithNetworksAndAwait(oldTwo).isSuccess)
+
+                batchedBridge.retainCalls.set(0)
+                batchedBridge.runCalls.set(0)
+                pollWakes.set(0)
+                connectivity.discoveryBurstCalls.set(0)
+                platform.fgStartCalls.set(0)
+
+                val fiveNetworks = (1..n).map { network("bench-$it") }
+                val batchedStartNs = System.nanoTime()
+                assertTrue(controller.startServiceWithNetworksAndAwait(fiveNetworks).isSuccess)
+                val batchedStartMs = (System.nanoTime() - batchedStartNs) / 1_000_000L
+                val batchedStartRetains = batchedBridge.retainCalls.get()
+                val batchedStartFgStarts = platform.fgStartCalls.get()
+                val batchedStartPolls = pollWakes.get()
+                val batchedStartBursts = connectivity.discoveryBurstCalls.get()
+
+                assertEquals(1, batchedStartRetains)
+                assertEquals(1, batchedStartFgStarts)
+                assertEquals(1, batchedStartPolls)
+                assertEquals(1, batchedStartBursts)
+
+                // Measure global SOCKS5 reload across N=5 running networks.
+                batchedBridge.retainCalls.set(0)
+                batchedBridge.runCalls.set(0)
+                pollWakes.set(0)
+                connectivity.discoveryBurstCalls.set(0)
+                platform.fgStartCalls.set(0)
+
+                val batchedReloadNs = System.nanoTime()
+                settingsSource.state.value =
+                    settingsSource.state.value.copy(
+                        enableSocks5 = true,
+                        socks5Port = 3080,
+                    )
+                awaitCondition {
+                    platform.fgStartCalls.get() == 1 &&
+                        controller.runningConfigsSnapshot().values.all { it.enableSocks5 == true }
+                }
+                val batchedReloadMs = (System.nanoTime() - batchedReloadNs) / 1_000_000L
+                val batchedReloadRetains = batchedBridge.retainCalls.get()
+                val batchedReloadFgStarts = platform.fgStartCalls.get()
+
+                assertEquals(1, batchedReloadRetains)
+                assertEquals(1, batchedReloadFgStarts)
+
+                println(
+                    "BENCHMARK N=$n (K=$k deselected) start: " +
+                        "before=${baselineStartMs}ms (retain=$baselineStartRetains, " +
+                        "fgStart=$baselineStartFgStarts, pollWake=$n, burst=$n) -> " +
+                        "after=${batchedStartMs}ms (retain=$batchedStartRetains, " +
+                        "fgStart=$batchedStartFgStarts, pollWake=$batchedStartPolls, " +
+                        "burst=$batchedStartBursts)",
+                )
+                println(
+                    "BENCHMARK N=$n global reload: " +
+                        "before=${baselineReloadMs}ms (retain=$baselineReloadRetains, " +
+                        "fgStart=$baselineReloadFgStarts, pollWake=$n, burst=$n) -> " +
+                        "after=${batchedReloadMs}ms (retain=$batchedReloadRetains, " +
+                        "fgStart=$batchedReloadFgStarts, pollWake=${pollWakes.get()}, " +
+                        "burst=${connectivity.discoveryBurstCalls.get()})",
+                )
+                assertTrue(
+                    "Batched start (${batchedStartMs}ms) should be faster than baseline (${baselineStartMs}ms)",
+                    batchedStartMs < baselineStartMs,
+                )
+                assertTrue(
+                    "Batched reload (${batchedReloadMs}ms) should be faster than baseline (${baselineReloadMs}ms)",
+                    batchedReloadMs < baselineReloadMs,
+                )
+            } finally {
+                controller.shutdown()
+                engine.shutdown()
+            }
         }
-    }
 }

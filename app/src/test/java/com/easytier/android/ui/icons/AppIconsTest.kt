@@ -9,15 +9,15 @@ import java.lang.reflect.Modifier
  * 官方数据被误改导致解析失败时在此暴露，而不是用户点开界面时崩溃。
  */
 class AppIconsTest {
-
     @Test
     fun allIconPathsParse() {
-        val icons = AppIcons::class.java.declaredFields
-            .filter { Modifier.isStatic(it.modifiers) && it.type == Lazy::class.java }
-            .map {
-                it.isAccessible = true
-                it.get(null) as Lazy<*>
-            }
+        val icons =
+            AppIcons::class.java.declaredFields
+                .filter { Modifier.isStatic(it.modifiers) && it.type == Lazy::class.java }
+                .map {
+                    it.isAccessible = true
+                    it.get(null) as Lazy<*>
+                }
         check(icons.size >= 20) { "应至少有 20 个图标（logo + 19 个 Material 图标），实际发现 ${icons.size}" }
         // 触发全部 lazy 初始化 = 执行 PathParser().parsePathString(...)，失败即抛异常
         icons.forEach { it.value }

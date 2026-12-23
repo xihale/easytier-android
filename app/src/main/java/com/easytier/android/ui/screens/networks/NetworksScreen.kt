@@ -107,30 +107,32 @@ private val GroupFirstShape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.d
 private val GroupLastShape = RoundedCornerShape(bottomStart = 16.dp, bottomEnd = 16.dp)
 
 /** 首页 ViewModel：网络列表 + 投影状态 + 服务开关状态。 */
-class NetworksViewModel(val container: AppContainer) : ViewModel() {
-
-    val networks = container.networksRepository.networks
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+class NetworksViewModel(
+    val container: AppContainer,
+) : ViewModel() {
+    val networks =
+        container.networksRepository.networks
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     /** Hero 卡片聚合指标（后台线程计算，仅汇总结果变化时发射）。 */
-    val heroSummary: StateFlow<NetworksHeroSummary> = combine(
-        networks,
-        container.engine.states,
-        ::computeNetworksHeroSummary,
-    )
-        .flowOn(Dispatchers.Default)
-        .distinctUntilChanged()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), NetworksHeroSummary())
+    val heroSummary: StateFlow<NetworksHeroSummary> =
+        combine(
+            networks,
+            container.engine.states,
+            ::computeNetworksHeroSummary,
+        ).flowOn(Dispatchers.Default)
+            .distinctUntilChanged()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), NetworksHeroSummary())
 
     /** 按 network.id 投影的行级状态（稳态流量跳动时不发射，避免列表行无效重组）。 */
-    val rowStatuses: StateFlow<Map<String, NetworkRowStatus>> = combine(
-        networks,
-        container.engine.states,
-        ::projectNetworkRowStatuses,
-    )
-        .flowOn(Dispatchers.Default)
-        .distinctUntilChanged()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+    val rowStatuses: StateFlow<Map<String, NetworkRowStatus>> =
+        combine(
+            networks,
+            container.engine.states,
+            ::projectNetworkRowStatuses,
+        ).flowOn(Dispatchers.Default)
+            .distinctUntilChanged()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
     /** 服务（引擎 + TUN）开关状态。 */
     val serviceRunning = container.vpnController.serviceRunning
@@ -142,17 +144,22 @@ class NetworksViewModel(val container: AppContainer) : ViewModel() {
     val serviceErrors = container.vpnController.serviceErrors
 
     /** 勾选/取消勾选网络：持久化 + 服务运行中同步引擎。 */
-    fun setEnabled(network: SavedNetwork, enabled: Boolean) =
-        viewModelScope.launch {
-            container.networksRepository.save(
-                network.copy(enabled = enabled, updatedAt = System.currentTimeMillis()),
-            )
-            container.vpnController.onEnabledChanged(network, enabled)
-        }
+    fun setEnabled(
+        network: SavedNetwork,
+        enabled: Boolean,
+    ) = viewModelScope.launch {
+        container.networksRepository.save(
+            network.copy(enabled = enabled, updatedAt = System.currentTimeMillis()),
+        )
+        container.vpnController.onEnabledChanged(network, enabled)
+    }
 
     /** 启动服务（引擎 + 勾选网络）；没有勾选的网络时报错并不启动。 */
     fun startService(enabledNetworks: List<SavedNetwork>): String? =
-        container.vpnController.startService(enabledNetworks).exceptionOrNull()?.message
+        container.vpnController
+            .startService(enabledNetworks)
+            .exceptionOrNull()
+            ?.message
 
     /** 停止服务（引擎 + TUN 全停）。 */
     fun stopService() = container.vpnController.stopService()
@@ -203,16 +210,19 @@ fun NetworksScreen(
 
     // VPN 关闭（仅引擎模式）时无需系统 VPN 权限
     val enableVpn by remember(container) {
-        container.settingsRepository.settings.map { it.enableVpn }.distinctUntilChanged()
+        container.settingsRepository.settings
+            .map { it.enableVpn }
+            .distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = true)
 
     // 开启服务（引擎）前先确保 VPN 已授权；授权通过后再真正启动
-    val startServiceWithPermission = rememberWithVpnPermission(enabled = enableVpn) {
-        vm.startService(networks.filter { it.enabled })?.let {
-            haptics.reject()
-            showSnack(it)
+    val startServiceWithPermission =
+        rememberWithVpnPermission(enabled = enableVpn) {
+            vm.startService(networks.filter { it.enabled })?.let {
+                haptics.reject()
+                showSnack(it)
+            }
         }
-    }
 
     Box(Modifier.fillMaxSize()) {
         LazyColumn(
@@ -275,22 +285,26 @@ fun NetworksScreen(
                 ) { index, network ->
                     val isFirst = index == 0
                     val isLast = index == networks.lastIndex
-                    val shape = when {
-                        isFirst && isLast -> GroupSingleShape
-                        isFirst -> GroupFirstShape
-                        isLast -> GroupLastShape
-                        else -> RectangleShape
-                    }
+                    val shape =
+                        when {
+                            isFirst && isLast -> GroupSingleShape
+                            isFirst -> GroupFirstShape
+                            isLast -> GroupLastShape
+                            else -> RectangleShape
+                        }
                     val currentNetwork by rememberUpdatedState(network)
-                    val onToggleEnabled: (Boolean) -> Unit = remember(network.id, vm) {
-                        { on -> vm.setEnabled(currentNetwork, on) }
-                    }
-                    val onEdit = remember(network.id, onEditNetwork) {
-                        { onEditNetwork(network.id) }
-                    }
-                    val onDelete = remember(network.id) {
-                        { pendingDelete = currentNetwork }
-                    }
+                    val onToggleEnabled: (Boolean) -> Unit =
+                        remember(network.id, vm) {
+                            { on -> vm.setEnabled(currentNetwork, on) }
+                        }
+                    val onEdit =
+                        remember(network.id, onEditNetwork) {
+                            { onEditNetwork(network.id) }
+                        }
+                    val onDelete =
+                        remember(network.id) {
+                            { pendingDelete = currentNetwork }
+                        }
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
                         shape = shape,
@@ -299,12 +313,13 @@ fun NetworksScreen(
                         shadowElevation = 0.dp,
                     ) {
                         Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(
-                                    top = if (isFirst) 4.dp else 0.dp,
-                                    bottom = if (isLast) 4.dp else 0.dp,
-                                ),
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(
+                                        top = if (isFirst) 4.dp else 0.dp,
+                                        bottom = if (isLast) 4.dp else 0.dp,
+                                    ),
                         ) {
                             NetworkRow(
                                 network = network,
@@ -371,10 +386,11 @@ fun NetworksScreen(
             shape = CircleShape,
             containerColor = MaterialTheme.colorScheme.primary,
             contentColor = MaterialTheme.colorScheme.onPrimary,
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(16.dp)
-                .size(56.dp),
+            modifier =
+                Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(16.dp)
+                    .size(56.dp),
         ) {
             Icon(
                 imageVector = Icons.Filled.Add,
@@ -403,27 +419,41 @@ private fun NetworksHeroItem(
 
     ServiceHeroCard(
         running = serviceRunning,
-        statusText = when {
-            !serviceRunning && summary.enabledCount == 0 ->
-                stringResource(R.string.networks_hero_not_running_no_selection)
-            !serviceRunning ->
-                stringResource(R.string.networks_hero_not_running, summary.enabledCount)
-            offlineWarning ->
-                stringResource(R.string.networks_hero_offline)
-            else ->
-                stringResource(R.string.networks_hero_running, summary.activeCount, summary.totalCount)
-        },
-        headline = when {
-            summary.runningCount == 0 -> null
-            summary.runningCount == 1 -> summary.singleRunningIp
-            else -> stringResource(R.string.networks_hero_multi_running, summary.runningCount)
-        },
+        statusText =
+            when {
+                !serviceRunning && summary.enabledCount == 0 -> {
+                    stringResource(R.string.networks_hero_not_running_no_selection)
+                }
+
+                !serviceRunning -> {
+                    stringResource(R.string.networks_hero_not_running, summary.enabledCount)
+                }
+
+                offlineWarning -> {
+                    stringResource(R.string.networks_hero_offline)
+                }
+
+                else -> {
+                    stringResource(R.string.networks_hero_running, summary.activeCount, summary.totalCount)
+                }
+            },
+        headline =
+            when {
+                summary.runningCount == 0 -> null
+                summary.runningCount == 1 -> summary.singleRunningIp
+                else -> stringResource(R.string.networks_hero_multi_running, summary.runningCount)
+            },
         // 箭头方向由 Hero 卡内图标表达，字符串不再带 ↑/↓ 前缀避免双重箭头
-        stats = if (!serviceRunning || summary.runningCount == 0) emptyList() else buildList {
-            add(stringResource(R.string.networks_hero_nodes, summary.nodeCount))
-            add(Format.bytes(summary.txTotal))
-            add(Format.bytes(summary.rxTotal))
-        },
+        stats =
+            if (!serviceRunning || summary.runningCount == 0) {
+                emptyList()
+            } else {
+                buildList {
+                    add(stringResource(R.string.networks_hero_nodes, summary.nodeCount))
+                    add(Format.bytes(summary.txTotal))
+                    add(Format.bytes(summary.rxTotal))
+                }
+            },
         offlineWarning = offlineWarning,
         onToggle = { on ->
             if (on) {
@@ -457,61 +487,75 @@ private fun NetworkRow(
 
     val runningIp = (status as? NetworkRowStatus.Running)?.virtualIp
     val runningIpText = runningIp?.let { stringResource(R.string.networks_state_running_ip, it) }
-    val rawSubtitleColor = when (status) {
-        NetworkRowStatus.Connecting -> statusColors.warning
-        is NetworkRowStatus.Running -> statusColors.success
-        NetworkRowStatus.Starting -> statusColors.warning
-        is NetworkRowStatus.Error -> MaterialTheme.colorScheme.error
-        NetworkRowStatus.Stopped -> MaterialTheme.colorScheme.onSurfaceVariant
-    }
+    val rawSubtitleColor =
+        when (status) {
+            NetworkRowStatus.Connecting -> statusColors.warning
+            is NetworkRowStatus.Running -> statusColors.success
+            NetworkRowStatus.Starting -> statusColors.warning
+            is NetworkRowStatus.Error -> MaterialTheme.colorScheme.error
+            NetworkRowStatus.Stopped -> MaterialTheme.colorScheme.onSurfaceVariant
+        }
     val subtitleColor by animateColorAsState(
         targetValue = rawSubtitleColor,
         animationSpec = tween(durationMillis = 250),
         label = "networkRowSubtitleColor",
     )
-    val subtitleFallback = when (status) {
-        NetworkRowStatus.Connecting -> stringResource(R.string.state_connecting)
-        is NetworkRowStatus.Running -> stringResource(R.string.networks_state_running)
-        NetworkRowStatus.Starting -> stringResource(R.string.state_starting)
-        is NetworkRowStatus.Error -> status.message
-        NetworkRowStatus.Stopped -> stringResource(network.config.networkingMethod.labelRes)
-    }
-    val subtitleAnnotated = remember(runningIp, runningIpText, subtitleFallback) {
-        if (runningIp != null && runningIpText != null) {
-            buildAnnotatedString {
-                val ipStart = runningIpText.indexOf(runningIp)
-                if (ipStart >= 0) {
-                    append(runningIpText.substring(0, ipStart))
-                    withStyle(
-                        SpanStyle(
-                            fontFamily = FontFamily.Monospace,
-                            fontFeatureSettings = "tnum",
-                        ),
-                    ) {
-                        append(runningIp)
-                    }
-                    append(runningIpText.substring(ipStart + runningIp.length))
-                } else {
-                    append(runningIpText)
-                }
-            }
-        } else {
-            buildAnnotatedString { append(subtitleFallback) }
+    val subtitleFallback =
+        when (status) {
+            NetworkRowStatus.Connecting -> stringResource(R.string.state_connecting)
+            is NetworkRowStatus.Running -> stringResource(R.string.networks_state_running)
+            NetworkRowStatus.Starting -> stringResource(R.string.state_starting)
+            is NetworkRowStatus.Error -> status.message
+            NetworkRowStatus.Stopped -> stringResource(network.config.networkingMethod.labelRes)
         }
-    }
+    val subtitleAnnotated =
+        remember(runningIp, runningIpText, subtitleFallback) {
+            if (runningIp != null && runningIpText != null) {
+                buildAnnotatedString {
+                    val ipStart = runningIpText.indexOf(runningIp)
+                    if (ipStart >= 0) {
+                        append(runningIpText.substring(0, ipStart))
+                        withStyle(
+                            SpanStyle(
+                                fontFamily = FontFamily.Monospace,
+                                fontFeatureSettings = "tnum",
+                            ),
+                        ) {
+                            append(runningIp)
+                        }
+                        append(runningIpText.substring(ipStart + runningIp.length))
+                    } else {
+                        append(runningIpText)
+                    }
+                }
+            } else {
+                buildAnnotatedString { append(subtitleFallback) }
+            }
+        }
 
     val currentOnEdit by rememberUpdatedState(onEdit)
     val currentOnDelete by rememberUpdatedState(onDelete)
     // 确认阈值即触发动作；返回 false 表示不停留在 dismissed，松手自动回弹
-    val dismissState = rememberSwipeToDismissBoxState(
-        confirmValueChange = { v ->
-            when (v) {
-                SwipeToDismissBoxValue.StartToEnd -> { currentOnEdit(); false }
-                SwipeToDismissBoxValue.EndToStart -> { currentOnDelete(); false }
-                else -> false
-            }
-        },
-    )
+    val dismissState =
+        rememberSwipeToDismissBoxState(
+            confirmValueChange = { v ->
+                when (v) {
+                    SwipeToDismissBoxValue.StartToEnd -> {
+                        currentOnEdit()
+                        false
+                    }
+
+                    SwipeToDismissBoxValue.EndToStart -> {
+                        currentOnDelete()
+                        false
+                    }
+
+                    else -> {
+                        false
+                    }
+                }
+            },
+        )
     LaunchedEffect(dismissState) {
         snapshotFlow { dismissState.targetValue }
             .filter { it != SwipeToDismissBoxValue.Settled }
@@ -519,75 +563,98 @@ private fun NetworkRow(
     }
 
     Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .semantics {
-                customActions = listOf(
-                    CustomAccessibilityAction(editAction) { onEdit(); true },
-                    CustomAccessibilityAction(deleteAction) { onDelete(); true },
-                )
-            },
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .semantics {
+                    customActions =
+                        listOf(
+                            CustomAccessibilityAction(editAction) {
+                                onEdit()
+                                true
+                            },
+                            CustomAccessibilityAction(deleteAction) {
+                                onDelete()
+                                true
+                            },
+                        )
+                },
     ) {
         SwipeToDismissBox(
             state = dismissState,
             backgroundContent = {
                 val direction = dismissState.dismissDirection
-                val isSwiping = direction != SwipeToDismissBoxValue.Settled ||
-                    dismissState.targetValue != SwipeToDismissBoxValue.Settled
+                val isSwiping =
+                    direction != SwipeToDismissBoxValue.Settled ||
+                        dismissState.targetValue != SwipeToDismissBoxValue.Settled
                 val armed = dismissState.targetValue != SwipeToDismissBoxValue.Settled
-                val iconScale = if (isSwiping) {
-                    animateFloatAsState(
-                        targetValue = if (armed) 1.15f else 0.88f,
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioMediumBouncy,
-                            stiffness = Spring.StiffnessMedium,
-                        ),
-                        label = "swipeIconScale",
-                    ).value
-                } else {
-                    0.88f
-                }
-                val bgColor = when (direction) {
-                    SwipeToDismissBoxValue.StartToEnd -> MaterialTheme.colorScheme.primaryContainer
-                    SwipeToDismissBoxValue.EndToStart -> MaterialTheme.colorScheme.errorContainer
-                    SwipeToDismissBoxValue.Settled -> Color.Transparent
-                }
+                val iconScale =
+                    if (isSwiping) {
+                        animateFloatAsState(
+                            targetValue = if (armed) 1.15f else 0.88f,
+                            animationSpec =
+                                spring(
+                                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                                    stiffness = Spring.StiffnessMedium,
+                                ),
+                            label = "swipeIconScale",
+                        ).value
+                    } else {
+                        0.88f
+                    }
+                val bgColor =
+                    when (direction) {
+                        SwipeToDismissBoxValue.StartToEnd -> MaterialTheme.colorScheme.primaryContainer
+                        SwipeToDismissBoxValue.EndToStart -> MaterialTheme.colorScheme.errorContainer
+                        SwipeToDismissBoxValue.Settled -> Color.Transparent
+                    }
                 Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(bgColor)
-                        .padding(horizontal = 22.dp),
-                    contentAlignment = when (direction) {
-                        SwipeToDismissBoxValue.StartToEnd -> Alignment.CenterStart
-                        SwipeToDismissBoxValue.EndToStart -> Alignment.CenterEnd
-                        SwipeToDismissBoxValue.Settled -> Alignment.Center
-                    },
+                    modifier =
+                        Modifier
+                            .fillMaxSize()
+                            .background(bgColor)
+                            .padding(horizontal = 22.dp),
+                    contentAlignment =
+                        when (direction) {
+                            SwipeToDismissBoxValue.StartToEnd -> Alignment.CenterStart
+                            SwipeToDismissBoxValue.EndToStart -> Alignment.CenterEnd
+                            SwipeToDismissBoxValue.Settled -> Alignment.Center
+                        },
                 ) {
                     when (direction) {
-                        SwipeToDismissBoxValue.StartToEnd -> Icon(
-                            imageVector = Icons.Filled.Edit,
-                            contentDescription = swipeEditLabel,
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.scale(iconScale),
-                        )
-                        SwipeToDismissBoxValue.EndToStart -> Icon(
-                            imageVector = Icons.Filled.Delete,
-                            contentDescription = swipeDeleteLabel,
-                            tint = MaterialTheme.colorScheme.onErrorContainer,
-                            modifier = Modifier.scale(iconScale),
-                        )
-                        SwipeToDismissBoxValue.Settled -> Unit
+                        SwipeToDismissBoxValue.StartToEnd -> {
+                            Icon(
+                                imageVector = Icons.Filled.Edit,
+                                contentDescription = swipeEditLabel,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.scale(iconScale),
+                            )
+                        }
+
+                        SwipeToDismissBoxValue.EndToStart -> {
+                            Icon(
+                                imageVector = Icons.Filled.Delete,
+                                contentDescription = swipeDeleteLabel,
+                                tint = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.scale(iconScale),
+                            )
+                        }
+
+                        SwipeToDismissBoxValue.Settled -> {
+                            Unit
+                        }
                     }
                 }
             },
         ) {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surfaceContainerLowest)
-                    .clickable(onClick = onEdit)
-                    .heightIn(min = 68.dp)
-                    .padding(start = 6.dp, end = 14.dp, top = 12.dp, bottom = 12.dp),
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surfaceContainerLowest)
+                        .clickable(onClick = onEdit)
+                        .heightIn(min = 68.dp)
+                        .padding(start = 6.dp, end = 14.dp, top = 12.dp, bottom = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 RoundCheckbox(
@@ -595,9 +662,10 @@ private fun NetworkRow(
                     onCheckedChange = onToggleEnabled,
                 )
                 Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(start = 6.dp, end = 8.dp),
+                    modifier =
+                        Modifier
+                            .weight(1f)
+                            .padding(start = 6.dp, end = 8.dp),
                 ) {
                     Text(
                         text = network.config.networkName,
@@ -675,12 +743,13 @@ private fun RoundCheckbox(
         ) {
             AnimatedVisibility(
                 visible = checked,
-                enter = scaleIn(
-                    spring(
-                        dampingRatio = 0.65f,
-                        stiffness = 500f,
-                    ),
-                ) + fadeIn(tween(120)),
+                enter =
+                    scaleIn(
+                        spring(
+                            dampingRatio = 0.65f,
+                            stiffness = 500f,
+                        ),
+                    ) + fadeIn(tween(120)),
                 exit = scaleOut(tween(110)) + fadeOut(tween(90)),
             ) {
                 Icon(

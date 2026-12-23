@@ -35,21 +35,22 @@ private data class OssLicense(
     val textRes: Int,
 )
 
-private val OSS_LICENSES = listOf(
-    // EasyTier 核心以预编译 .so 形式动态链接，LGPLv3 §4a 要求随分发副本附带显著声明与许可全文
-    OssLicense(
-        nameRes = R.string.lic_core_name,
-        license = "LGPL-3.0",
-        url = "github.com/EasyTier/EasyTier",
-        textRes = R.raw.license_lgpl_3,
-    ),
-    OssLicense(
-        nameRes = R.string.lic_app_name,
-        license = "MIT",
-        url = "github.com/xihale/easytier-android",
-        textRes = R.raw.license_mit,
-    ),
-)
+private val OSS_LICENSES =
+    listOf(
+        // EasyTier 核心以预编译 .so 形式动态链接，LGPLv3 §4a 要求随分发副本附带显著声明与许可全文
+        OssLicense(
+            nameRes = R.string.lic_core_name,
+            license = "LGPL-3.0",
+            url = "github.com/EasyTier/EasyTier",
+            textRes = R.raw.license_lgpl_3,
+        ),
+        OssLicense(
+            nameRes = R.string.lic_app_name,
+            license = "MIT",
+            url = "github.com/xihale/easytier-android",
+            textRes = R.raw.license_mit,
+        ),
+    )
 
 /** 开源许可对话框：先列组件清单，点进查看许可证全文。 */
 @Composable
@@ -98,11 +99,18 @@ fun OssLicensesDialog(onDismiss: () -> Unit) {
 
 /** 许可证全文查看：限高滚动；文本 ≤ 42KB，一次性读入无压力。 */
 @Composable
-private fun LicenseTextDialog(entry: OssLicense, onBack: () -> Unit) {
+private fun LicenseTextDialog(
+    entry: OssLicense,
+    onBack: () -> Unit,
+) {
     val context = LocalContext.current
-    val text = remember(entry.textRes) {
-        context.resources.openRawResource(entry.textRes).bufferedReader().use { it.readText() }
-    }
+    val text =
+        remember(entry.textRes) {
+            context.resources
+                .openRawResource(entry.textRes)
+                .bufferedReader()
+                .use { it.readText() }
+        }
     AlertDialog(
         onDismissRequest = onBack,
         title = {
@@ -119,9 +127,10 @@ private fun LicenseTextDialog(entry: OssLicense, onBack: () -> Unit) {
             Text(
                 text,
                 style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier
-                    .heightIn(max = 420.dp)
-                    .verticalScroll(rememberScrollState()),
+                modifier =
+                    Modifier
+                        .heightIn(max = 420.dp)
+                        .verticalScroll(rememberScrollState()),
             )
         },
         confirmButton = {

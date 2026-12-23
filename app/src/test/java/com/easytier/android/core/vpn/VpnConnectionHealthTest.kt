@@ -13,18 +13,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VpnConnectionHealthTest {
-
     private fun network(
         name: String = "net",
         method: NetworkingMethod = NetworkingMethod.PublicServer,
         peers: List<String> = emptyList(),
     ) = SavedNetwork(
         id = name,
-        config = NetworkConfig(
-            networkName = name,
-            networkingMethod = method,
-            peerUrls = peers,
-        ),
+        config =
+            NetworkConfig(
+                networkName = name,
+                networkingMethod = method,
+                peerUrls = peers,
+            ),
     )
 
     @Test
@@ -90,10 +90,11 @@ class VpnConnectionHealthTest {
             VpnController.evaluateUnconnectedFailure(pubCfg, hasPhysicalNetwork = true, hasValidatedInternet = true),
         )
 
-        val remoteManual = NetworkConfig(
-            networkingMethod = NetworkingMethod.Manual,
-            peerUrls = listOf("tcp://peer.example.com:11010"),
-        )
+        val remoteManual =
+            NetworkConfig(
+                networkingMethod = NetworkingMethod.Manual,
+                peerUrls = listOf("tcp://peer.example.com:11010"),
+            )
         assertEquals(
             VpnController.ConnectionFailureReason.NO_NETWORK,
             VpnController.evaluateUnconnectedFailure(remoteManual, hasPhysicalNetwork = false, hasValidatedInternet = false),
@@ -106,10 +107,11 @@ class VpnConnectionHealthTest {
             VpnController.evaluateUnconnectedFailure(remoteManual, hasPhysicalNetwork = true, hasValidatedInternet = true),
         )
 
-        val lanManual = NetworkConfig(
-            networkingMethod = NetworkingMethod.Manual,
-            peerUrls = listOf("tcp://192.168.1.50:11010"),
-        )
+        val lanManual =
+            NetworkConfig(
+                networkingMethod = NetworkingMethod.Manual,
+                peerUrls = listOf("tcp://192.168.1.50:11010"),
+            )
         assertNull(
             VpnController.evaluateUnconnectedFailure(lanManual, hasPhysicalNetwork = true, hasValidatedInternet = false),
         )

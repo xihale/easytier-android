@@ -82,8 +82,9 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /** 编辑页 ViewModel。 */
-class EditorViewModel(val container: AppContainer) : ViewModel() {
-
+class EditorViewModel(
+    val container: AppContainer,
+) : ViewModel() {
     /** 非 Composable 作用域取本地化文案用。 */
     private val appContext = container.appContext
 
@@ -111,7 +112,7 @@ class EditorViewModel(val container: AppContainer) : ViewModel() {
     fun load(id: String?) {
         viewModelScope.launch {
             if (id == null) {
-                val created = NetworksRepository_newNetwork()
+                val created = createNewNetwork()
                 _network.value = created
                 _original.value = created
                 _notFound.value = false
@@ -124,8 +125,9 @@ class EditorViewModel(val container: AppContainer) : ViewModel() {
         }
     }
 
-    private fun NetworksRepository_newNetwork(): SavedNetwork =
-        com.easytier.android.data.store.NetworksRepository.newNetwork()
+    private fun createNewNetwork(): SavedNetwork =
+        com.easytier.android.data.store.NetworksRepository
+            .newNetwork()
 
     fun update(transform: (NetworkConfig) -> NetworkConfig) {
         _network.value = _network.value?.let { it.copy(config = transform(it.config)) }
@@ -135,7 +137,10 @@ class EditorViewModel(val container: AppContainer) : ViewModel() {
      * 保存（可选同时启用）。全部跑在 viewModelScope：
      * 保存后立刻 popBackStack 也不会取消 DataStore 写入（UI 的 rememberCoroutineScope 会随页面销毁被取消）。
      */
-    fun save(startEnabled: Boolean, onSaved: (String) -> Unit) {
+    fun save(
+        startEnabled: Boolean,
+        onSaved: (String) -> Unit,
+    ) {
         val current = _network.value ?: return
         viewModelScope.launch {
             // 引擎按 network_name 组织实例：空名/与其他网络重名都会冲突，统一在落库前拦截
@@ -145,17 +150,20 @@ class EditorViewModel(val container: AppContainer) : ViewModel() {
                     _saveError.value = appContext.getString(R.string.editor_err_empty_name)
                     return@launch
                 }
-                container.networksRepository.networks.first()
+
+                container.networksRepository.networks
+                    .first()
                     .any { it.id != current.id && it.config.networkName == name } -> {
                     _saveError.value = appContext.getString(R.string.editor_err_dup_name, name)
                     return@launch
                 }
             }
-            val updated = current.copy(
-                config = current.config.copy(networkName = name),
-                enabled = current.enabled || startEnabled,
-                updatedAt = System.currentTimeMillis(),
-            )
+            val updated =
+                current.copy(
+                    config = current.config.copy(networkName = name),
+                    enabled = current.enabled || startEnabled,
+                    updatedAt = System.currentTimeMillis(),
+                )
             _saveError.value = null
             container.networksRepository.save(updated)
             _network.value = updated
@@ -165,9 +173,12 @@ class EditorViewModel(val container: AppContainer) : ViewModel() {
                     container.vpnController.onEnabledChanged(updated, true)
                 } else {
                     // 服务未运行时 onEnabledChanged 是空操作：直接拉起服务（含刚保存的此网络）
-                    val enabledNetworks = container.networksRepository.networks.first()
-                        .filter { it.enabled }
-                    container.vpnController.startService(enabledNetworks)
+                    val enabledNetworks =
+                        container.networksRepository.networks
+                            .first()
+                            .filter { it.enabled }
+                    container.vpnController
+                        .startService(enabledNetworks)
                         .onFailure {
                             _saveError.value = it.message
                                 ?: appContext.getString(R.string.editor_err_start_failed)
@@ -220,6 +231,7 @@ fun NetworkEditorScreen(
     var showDiscardDialog by remember { mutableStateOf(false) }
 
     val dirty = network != null && network != original
+
     fun attemptBack() {
         if (dirty) {
             haptics.reject()
@@ -241,12 +253,15 @@ fun NetworkEditorScreen(
     }
 
     val enableVpn by remember(container) {
-        container.settingsRepository.settings.map { it.enableVpn }.distinctUntilChanged()
+        container.settingsRepository.settings
+            .map { it.enableVpn }
+            .distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = true)
 
-    val saveAndEnableWithPermission = rememberWithVpnPermission(enabled = enableVpn) {
-        vm.save(true) { id -> onSaved(id) }
-    }
+    val saveAndEnableWithPermission =
+        rememberWithVpnPermission(enabled = enableVpn) {
+            vm.save(true) { id -> onSaved(id) }
+        }
 
     fun saveOnly() {
         vm.save(false) { id -> onSaved(id) }
@@ -294,11 +309,12 @@ fun NetworkEditorScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Text(
-                                    text = if (networkId == null) {
-                                        stringResource(R.string.editor_new)
-                                    } else {
-                                        stringResource(R.string.editor_edit)
-                                    },
+                                    text =
+                                        if (networkId == null) {
+                                            stringResource(R.string.editor_new)
+                                        } else {
+                                            stringResource(R.string.editor_edit)
+                                        },
                                     style = MaterialTheme.typography.titleLarge,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -404,29 +420,33 @@ fun NetworkEditorScreen(
             }
 
             when {
-                notFound -> Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        EmptyState(
-                            icon = AppIcons.CloudOff,
-                            title = stringResource(R.string.editor_not_found_title),
-                            hint = stringResource(R.string.editor_not_found_hint),
-                        )
-                        TextButton(onClick = onBack) { Text(stringResource(R.string.common_back)) }
+                notFound -> {
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            EmptyState(
+                                icon = AppIcons.CloudOff,
+                                title = stringResource(R.string.editor_not_found_title),
+                                hint = stringResource(R.string.editor_not_found_hint),
+                            )
+                            TextButton(onClick = onBack) { Text(stringResource(R.string.common_back)) }
+                        }
                     }
                 }
 
-                saved == null -> Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    CircularProgressIndicator()
+                saved == null -> {
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CircularProgressIndicator()
+                    }
                 }
 
                 else -> {
@@ -448,32 +468,40 @@ fun NetworkEditorScreen(
                                 modifier = Modifier.fillMaxSize(),
                             ) { page ->
                                 when (page) {
-                                    0 -> Column(
-                                        Modifier
-                                            .fillMaxSize()
-                                            .verticalScroll(basicScroll)
-                                            .padding(horizontal = 16.dp),
-                                    ) {
-                                        BasicTab(saved.config, vm::update)
-                                        Spacer(Modifier.height(24.dp))
+                                    0 -> {
+                                        Column(
+                                            Modifier
+                                                .fillMaxSize()
+                                                .verticalScroll(basicScroll)
+                                                .padding(horizontal = 16.dp),
+                                        ) {
+                                            BasicTab(saved.config, vm::update)
+                                            Spacer(Modifier.height(24.dp))
+                                        }
                                     }
-                                    1 -> Column(
-                                        Modifier
-                                            .fillMaxSize()
-                                            .verticalScroll(advancedScroll)
-                                            .padding(horizontal = 16.dp),
-                                    ) {
-                                        AdvancedTab(saved.config, vm::update)
-                                        Spacer(Modifier.height(24.dp))
+
+                                    1 -> {
+                                        Column(
+                                            Modifier
+                                                .fillMaxSize()
+                                                .verticalScroll(advancedScroll)
+                                                .padding(horizontal = 16.dp),
+                                        ) {
+                                            AdvancedTab(saved.config, vm::update)
+                                            Spacer(Modifier.height(24.dp))
+                                        }
                                     }
-                                    2 -> Column(
-                                        Modifier
-                                            .fillMaxSize()
-                                            .verticalScroll(pfScroll)
-                                            .padding(horizontal = 16.dp),
-                                    ) {
-                                        PortForwardTab(saved.config, vm::update)
-                                        Spacer(Modifier.height(24.dp))
+
+                                    2 -> {
+                                        Column(
+                                            Modifier
+                                                .fillMaxSize()
+                                                .verticalScroll(pfScroll)
+                                                .padding(horizontal = 16.dp),
+                                        ) {
+                                            PortForwardTab(saved.config, vm::update)
+                                            Spacer(Modifier.height(24.dp))
+                                        }
                                     }
                                 }
                             }
@@ -504,11 +532,12 @@ fun NetworkEditorScreen(
                             ) {
                                 Icon(Icons.Filled.PlayArrow, null, Modifier.size(18.dp))
                                 Text(
-                                    text = if (saved.enabled && serviceRunning) {
-                                        stringResource(R.string.editor_save_and_apply)
-                                    } else {
-                                        stringResource(R.string.editor_save_and_enable)
-                                    },
+                                    text =
+                                        if (saved.enabled && serviceRunning) {
+                                            stringResource(R.string.editor_save_and_apply)
+                                        } else {
+                                            stringResource(R.string.editor_save_and_enable)
+                                        },
                                     Modifier.padding(start = 6.dp),
                                 )
                             }

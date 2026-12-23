@@ -19,7 +19,10 @@ object EasyTierJNI {
     }
 
     /** 设置 TUN 文件描述符。返回 0 成功。 */
-    @JvmStatic external fun setTunFd(instanceName: String, fd: Int): Int
+    @JvmStatic external fun setTunFd(
+        instanceName: String,
+        fd: Int,
+    ): Int
 
     /** 解析 TOML 配置字符串，返回 0 成功。 */
     @JvmStatic external fun parseConfig(config: String): Int
@@ -66,8 +69,11 @@ object EasyTierJNI {
     ): String?
 
     @JvmStatic
-    fun callJsonRpc(serviceName: String, methodName: String, payloadJson: String): String? =
-        callJsonRpc(serviceName, methodName, null, payloadJson)
+    fun callJsonRpc(
+        serviceName: String,
+        methodName: String,
+        payloadJson: String,
+    ): String? = callJsonRpc(serviceName, methodName, null, payloadJson)
 
     /** 最近一次错误信息。 */
     @JvmStatic external fun getLastError(): String?
@@ -76,6 +82,5 @@ object EasyTierJNI {
     @JvmStatic fun stopAllInstances(): Int = retainNetworkInstance(null)
 
     /** 仅保留单个实例。 */
-    @JvmStatic fun retainSingleInstance(instanceName: String): Int =
-        retainNetworkInstance(arrayOf(instanceName))
+    @JvmStatic fun retainSingleInstance(instanceName: String): Int = retainNetworkInstance(arrayOf(instanceName))
 }

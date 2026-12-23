@@ -26,6 +26,28 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Check commit messages
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+          AFTER_SHA: ${{ github.sha }}
+        run: |
+          set -eu
+          if [ -n "${BEFORE_SHA:-}" ] && [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+            commits="$(git rev-list "${BEFORE_SHA}..${AFTER_SHA}")"
+          else
+            commits="$(git rev-list -n 1 HEAD)"
+          fi
+          tmp_msg="$(mktemp)"
+          trap 'rm -f "$tmp_msg"' EXIT
+          for sha in $commits; do
+            echo "Checking commit $sha..."
+            git log -1 --format=%B "$sha" > "$tmp_msg"
+            .githooks/commit-msg "$tmp_msg"
+          done
+
+      - name: Check Kotlin formatting
+        run: ./gradlew spotlessCheck
+
       - name: Build EasyTier JNI .so from upstream source
         uses: ./.github/actions/fetch-jni
 

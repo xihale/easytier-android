@@ -17,7 +17,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class EasyTierEnginePollingTest {
-
     @Test
     fun `fast bootstrap window uses 500ms until all instances settle`() {
         assertEquals(
@@ -77,32 +76,48 @@ class EasyTierEnginePollingTest {
         val ip1 = Ipv4Inet(Ipv4Addr(0x0A909002L), 24)
         val ip2 = Ipv4Inet(Ipv4Addr(0x0A909009L), 24)
 
-        val s1 = InstanceState.Running(
-            NetworkInstanceRunningInfo(
-                running = true,
-                myNodeInfo = MyNodeInfo(virtualIpv4 = ip1),
-                routes = listOf(Route(peerId = 10, proxyCidrs = listOf("192.168.1.0/24"), pathLatency = 20)),
-                peers = listOf(PeerInfo(peerId = 10, conns = listOf(PeerConnInfo(stats = PeerConnStats("100", "200", "9000"))))),
-            ),
-        )
-        val s2 = InstanceState.Running(
-            NetworkInstanceRunningInfo(
-                running = true,
-                myNodeInfo = MyNodeInfo(virtualIpv4 = ip1),
-                routes = listOf(Route(peerId = 10, proxyCidrs = listOf("192.168.1.0/24"), pathLatency = 45)),
-                peers = listOf(PeerInfo(peerId = 10, conns = listOf(PeerConnInfo(stats = PeerConnStats("88888", "99999", "12000"), lossRate = 0.05f)))),
-            ),
-        )
+        val s1 =
+            InstanceState.Running(
+                NetworkInstanceRunningInfo(
+                    running = true,
+                    myNodeInfo = MyNodeInfo(virtualIpv4 = ip1),
+                    routes = listOf(Route(peerId = 10, proxyCidrs = listOf("192.168.1.0/24"), pathLatency = 20)),
+                    peers = listOf(PeerInfo(peerId = 10, conns = listOf(PeerConnInfo(stats = PeerConnStats("100", "200", "9000"))))),
+                ),
+            )
+        val s2 =
+            InstanceState.Running(
+                NetworkInstanceRunningInfo(
+                    running = true,
+                    myNodeInfo = MyNodeInfo(virtualIpv4 = ip1),
+                    routes = listOf(Route(peerId = 10, proxyCidrs = listOf("192.168.1.0/24"), pathLatency = 45)),
+                    peers =
+                        listOf(
+                            PeerInfo(
+                                peerId = 10,
+                                conns =
+                                    listOf(
+                                        PeerConnInfo(
+                                            stats = PeerConnStats("88888", "99999", "12000"),
+                                            lossRate = 0.05f,
+                                        ),
+                                    ),
+                            ),
+                        ),
+                ),
+            )
         assertTrue(EasyTierEngine.isSameTopologyState(s1, s2))
 
-        val s3 = InstanceState.Running(
-            s1.info.copy(myNodeInfo = MyNodeInfo(virtualIpv4 = ip2)),
-        )
+        val s3 =
+            InstanceState.Running(
+                s1.info.copy(myNodeInfo = MyNodeInfo(virtualIpv4 = ip2)),
+            )
         assertFalse(EasyTierEngine.isSameTopologyState(s1, s3))
 
-        val s4 = InstanceState.Running(
-            s1.info.copy(routes = listOf(Route(peerId = 10, proxyCidrs = listOf("192.168.1.0/24", "10.8.0.0/16")))),
-        )
+        val s4 =
+            InstanceState.Running(
+                s1.info.copy(routes = listOf(Route(peerId = 10, proxyCidrs = listOf("192.168.1.0/24", "10.8.0.0/16")))),
+            )
         assertFalse(EasyTierEngine.isSameTopologyState(s1, s4))
     }
 
@@ -150,67 +165,75 @@ class EasyTierEnginePollingTest {
     @Test
     fun `isSameTopologyState treats reordered identical routes as unchanged and detects content diff`() {
         val ip = Ipv4Inet(Ipv4Addr(0x0A909002L), 24)
-        val r1 = Route(
-            peerId = 1,
-            ipv4Addr = Ipv4Inet(Ipv4Addr(0x0A909003L), 24),
-            nextHopPeerId = 1,
-            cost = 1,
-            proxyCidrs = listOf("10.1.0.0/16"),
-            pathLatency = 12,
-        )
-        val r2 = Route(
-            peerId = 2,
-            ipv4Addr = Ipv4Inet(Ipv4Addr(0x0A909004L), 24),
-            nextHopPeerId = 1,
-            cost = 2,
-            proxyCidrs = listOf("192.168.10.0/24"),
-            pathLatency = 35,
-        )
-        val r3 = Route(
-            peerId = 3,
-            ipv4Addr = Ipv4Inet(Ipv4Addr(0x0A909005L), 24),
-            nextHopPeerId = 3,
-            cost = 1,
-            proxyCidrs = emptyList(),
-            pathLatency = 8,
-        )
+        val r1 =
+            Route(
+                peerId = 1,
+                ipv4Addr = Ipv4Inet(Ipv4Addr(0x0A909003L), 24),
+                nextHopPeerId = 1,
+                cost = 1,
+                proxyCidrs = listOf("10.1.0.0/16"),
+                pathLatency = 12,
+            )
+        val r2 =
+            Route(
+                peerId = 2,
+                ipv4Addr = Ipv4Inet(Ipv4Addr(0x0A909004L), 24),
+                nextHopPeerId = 1,
+                cost = 2,
+                proxyCidrs = listOf("192.168.10.0/24"),
+                pathLatency = 35,
+            )
+        val r3 =
+            Route(
+                peerId = 3,
+                ipv4Addr = Ipv4Inet(Ipv4Addr(0x0A909005L), 24),
+                nextHopPeerId = 3,
+                cost = 1,
+                proxyCidrs = emptyList(),
+                pathLatency = 8,
+            )
 
-        val base = InstanceState.Running(
-            NetworkInstanceRunningInfo(
-                running = true,
-                myNodeInfo = MyNodeInfo(virtualIpv4 = ip),
-                routes = listOf(r1, r2, r3),
-            ),
-        )
-        val reordered = InstanceState.Running(
-            NetworkInstanceRunningInfo(
-                running = true,
-                myNodeInfo = MyNodeInfo(virtualIpv4 = ip),
-                routes = listOf(
-                    r1.copy(pathLatency = 99),
-                    r3.copy(hostname = "node-3"),
-                    r2.copy(pathLatency = 10),
+        val base =
+            InstanceState.Running(
+                NetworkInstanceRunningInfo(
+                    running = true,
+                    myNodeInfo = MyNodeInfo(virtualIpv4 = ip),
+                    routes = listOf(r1, r2, r3),
                 ),
-            ),
-        )
+            )
+        val reordered =
+            InstanceState.Running(
+                NetworkInstanceRunningInfo(
+                    running = true,
+                    myNodeInfo = MyNodeInfo(virtualIpv4 = ip),
+                    routes =
+                        listOf(
+                            r1.copy(pathLatency = 99),
+                            r3.copy(hostname = "node-3"),
+                            r2.copy(pathLatency = 10),
+                        ),
+                ),
+            )
         assertTrue(EasyTierEngine.isSameTopologyState(base, reordered))
 
-        val changedCost = InstanceState.Running(
-            NetworkInstanceRunningInfo(
-                running = true,
-                myNodeInfo = MyNodeInfo(virtualIpv4 = ip),
-                routes = listOf(r1, r3, r2.copy(cost = 3)),
-            ),
-        )
+        val changedCost =
+            InstanceState.Running(
+                NetworkInstanceRunningInfo(
+                    running = true,
+                    myNodeInfo = MyNodeInfo(virtualIpv4 = ip),
+                    routes = listOf(r1, r3, r2.copy(cost = 3)),
+                ),
+            )
         assertFalse(EasyTierEngine.isSameTopologyState(base, changedCost))
 
-        val duplicateMismatch = InstanceState.Running(
-            NetworkInstanceRunningInfo(
-                running = true,
-                myNodeInfo = MyNodeInfo(virtualIpv4 = ip),
-                routes = listOf(r1, r1, r2),
-            ),
-        )
+        val duplicateMismatch =
+            InstanceState.Running(
+                NetworkInstanceRunningInfo(
+                    running = true,
+                    myNodeInfo = MyNodeInfo(virtualIpv4 = ip),
+                    routes = listOf(r1, r1, r2),
+                ),
+            )
         assertFalse(EasyTierEngine.isSameTopologyState(base, duplicateMismatch))
     }
 
@@ -285,10 +308,11 @@ class EasyTierEnginePollingTest {
             try {
                 val ip1 = Ipv4Inet(Ipv4Addr(0x0A909002L), 24)
                 val ip2 = Ipv4Inet(Ipv4Addr(0x0A909009L), 24)
-                val baseInfo = NetworkInstanceRunningInfo(
-                    running = true,
-                    myNodeInfo = MyNodeInfo(virtualIpv4 = ip1),
-                )
+                val baseInfo =
+                    NetworkInstanceRunningInfo(
+                        running = true,
+                        myNodeInfo = MyNodeInfo(virtualIpv4 = ip1),
+                    )
 
                 engine.setForeground(true)
                 engine.setLiveTelemetryActive(true)
@@ -296,61 +320,70 @@ class EasyTierEnginePollingTest {
 
                 val stateEmissions = mutableListOf<Map<String, InstanceState>>()
                 val topologyEmissions = mutableListOf<Map<String, InstanceState>>()
-                val stateJob = launch(Dispatchers.Unconfined) {
-                    engine.states.collect { stateEmissions.add(it) }
-                }
-                val topologyJob = launch(Dispatchers.Unconfined) {
-                    engine.topologyStates.collect { topologyEmissions.add(it) }
-                }
+                val stateJob =
+                    launch(Dispatchers.Unconfined) {
+                        engine.states.collect { stateEmissions.add(it) }
+                    }
+                val topologyJob =
+                    launch(Dispatchers.Unconfined) {
+                        engine.topologyStates.collect { topologyEmissions.add(it) }
+                    }
 
                 // Initial replay = 1 emission each
                 assertEquals(1, stateEmissions.size)
                 assertEquals(1, topologyEmissions.size)
 
                 // 1. Initial peer connection (peers empty -> non-empty): must emit on both flows
-                val peerConnected = baseInfo.copy(
-                    peers = listOf(
-                        PeerInfo(
-                            peerId = 10,
-                            conns = listOf(PeerConnInfo(stats = PeerConnStats("100", "200", "9000"))),
-                        ),
-                    ),
-                )
+                val peerConnected =
+                    baseInfo.copy(
+                        peers =
+                            listOf(
+                                PeerInfo(
+                                    peerId = 10,
+                                    conns = listOf(PeerConnInfo(stats = PeerConnStats("100", "200", "9000"))),
+                                ),
+                            ),
+                    )
                 engine.applyPolledInfos(mapOf("mesh" to peerConnected), nowElapsed = 1_000L)
                 assertEquals(2, stateEmissions.size)
                 assertEquals(2, topologyEmissions.size)
 
                 // 2. Only rxBytesLong / txBytesLong change: states emits, topologyStates suppresses
-                val trafficTick = peerConnected.copy(
-                    peers = listOf(
-                        PeerInfo(
-                            peerId = 10,
-                            conns = listOf(PeerConnInfo(stats = PeerConnStats("50000", "80000", "9500"))),
-                        ),
-                    ),
-                )
+                val trafficTick =
+                    peerConnected.copy(
+                        peers =
+                            listOf(
+                                PeerInfo(
+                                    peerId = 10,
+                                    conns = listOf(PeerConnInfo(stats = PeerConnStats("50000", "80000", "9500"))),
+                                ),
+                            ),
+                    )
                 engine.applyPolledInfos(mapOf("mesh" to trafficTick), nowElapsed = 3_000L)
                 assertEquals(3, stateEmissions.size)
                 assertEquals(2, topologyEmissions.size)
 
                 // 3. Route added: topologyStates emits
-                val withRoute = trafficTick.copy(
-                    routes = listOf(Route(peerId = 10, proxyCidrs = listOf("192.168.1.0/24"), pathLatency = 15)),
-                )
+                val withRoute =
+                    trafficTick.copy(
+                        routes = listOf(Route(peerId = 10, proxyCidrs = listOf("192.168.1.0/24"), pathLatency = 15)),
+                    )
                 engine.applyPolledInfos(mapOf("mesh" to withRoute), nowElapsed = 5_000L)
                 assertEquals(4, stateEmissions.size)
                 assertEquals(3, topologyEmissions.size)
 
                 // 4. Only pathLatency and traffic counters change: states emits, topologyStates suppresses
-                val latencyTick = withRoute.copy(
-                    routes = listOf(Route(peerId = 10, proxyCidrs = listOf("192.168.1.0/24"), pathLatency = 88)),
-                    peers = listOf(
-                        PeerInfo(
-                            peerId = 10,
-                            conns = listOf(PeerConnInfo(stats = PeerConnStats("60000", "90000", "11000"))),
-                        ),
-                    ),
-                )
+                val latencyTick =
+                    withRoute.copy(
+                        routes = listOf(Route(peerId = 10, proxyCidrs = listOf("192.168.1.0/24"), pathLatency = 88)),
+                        peers =
+                            listOf(
+                                PeerInfo(
+                                    peerId = 10,
+                                    conns = listOf(PeerConnInfo(stats = PeerConnStats("60000", "90000", "11000"))),
+                                ),
+                            ),
+                    )
                 engine.applyPolledInfos(mapOf("mesh" to latencyTick), nowElapsed = 7_000L)
                 assertEquals(5, stateEmissions.size)
                 assertEquals(3, topologyEmissions.size)
@@ -379,11 +412,12 @@ class EasyTierEnginePollingTest {
     fun `leaving live telemetry route backs off to 30s and 60s and returning wakes immediately`() {
         val engine = EasyTierEngine()
         try {
-            val settled = NetworkInstanceRunningInfo(
-                running = true,
-                myNodeInfo = MyNodeInfo(virtualIpv4 = Ipv4Inet(Ipv4Addr(0x0A909002L), 24)),
-                routes = listOf(Route(peerId = 1, proxyCidrs = listOf("10.0.0.0/24"), pathLatency = 10)),
-            )
+            val settled =
+                NetworkInstanceRunningInfo(
+                    running = true,
+                    myNodeInfo = MyNodeInfo(virtualIpv4 = Ipv4Inet(Ipv4Addr(0x0A909002L), 24)),
+                    routes = listOf(Route(peerId = 1, proxyCidrs = listOf("10.0.0.0/24"), pathLatency = 10)),
+                )
             engine.setForeground(true)
             engine.setLiveTelemetryActive(true)
             engine.registerRunningInstance("mesh", settled)

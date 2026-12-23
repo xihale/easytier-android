@@ -29,10 +29,18 @@ data class NetworksHeroSummary(
 @Immutable
 sealed interface NetworkRowStatus {
     data object Stopped : NetworkRowStatus
+
     data object Starting : NetworkRowStatus
+
     data object Connecting : NetworkRowStatus
-    data class Running(val virtualIp: String?) : NetworkRowStatus
-    data class Error(val message: String) : NetworkRowStatus
+
+    data class Running(
+        val virtualIp: String?,
+    ) : NetworkRowStatus
+
+    data class Error(
+        val message: String,
+    ) : NetworkRowStatus
 }
 
 /**
@@ -42,9 +50,10 @@ fun computeNetworksHeroSummary(
     networks: List<SavedNetwork>,
     states: Map<String, InstanceState>,
 ): NetworksHeroSummary {
-    val activeCount = states.values.count {
-        it is InstanceState.Running || it is InstanceState.Starting
-    }
+    val activeCount =
+        states.values.count {
+            it is InstanceState.Running || it is InstanceState.Starting
+        }
     var enabledCount = 0
     var runningCount = 0
     var singleRunningIp: String? = null
@@ -63,11 +72,12 @@ fun computeNetworksHeroSummary(
         val running = states[network.config.networkName] as? InstanceState.Running ?: continue
         val info = running.info
         runningCount++
-        singleRunningIp = if (runningCount == 1) {
-            info.myNodeInfo?.virtualIpv4?.toIpString()
-        } else {
-            null
-        }
+        singleRunningIp =
+            if (runningCount == 1) {
+                info.myNodeInfo?.virtualIpv4?.toIpString()
+            } else {
+                null
+            }
         val peers = info.peers
         if (peers.isNotEmpty()) {
             val seen = seenPeerIds ?: HashSet<Long>().also { seenPeerIds = it }
@@ -82,11 +92,12 @@ fun computeNetworksHeroSummary(
         }
     }
 
-    val nodeCount = if (runningCount == 0) {
-        0
-    } else {
-        (seenPeerIds?.size ?: 0) + 1 // 含本机节点，对齐官方客户端口径
-    }
+    val nodeCount =
+        if (runningCount == 0) {
+            0
+        } else {
+            (seenPeerIds?.size ?: 0) + 1 // 含本机节点，对齐官方客户端口径
+        }
 
     return NetworksHeroSummary(
         activeCount = activeCount,
@@ -108,25 +119,36 @@ fun computeNetworksHeroSummary(
 fun projectNetworkRowStatus(
     state: InstanceState?,
     networkingMethod: NetworkingMethod,
-): NetworkRowStatus = when (state) {
-    null, InstanceState.Stopped -> NetworkRowStatus.Stopped
-    InstanceState.Starting -> NetworkRowStatus.Starting
-    is InstanceState.Error -> NetworkRowStatus.Error(state.message)
-    is InstanceState.Running -> {
-        val info = state.info
-        val isConnecting = networkingMethod != NetworkingMethod.Standalone &&
-            info.peers.isEmpty() &&
-            info.routes.isEmpty() &&
-            info.myNodeInfo?.virtualIpv4 == null
-        if (isConnecting) {
-            NetworkRowStatus.Connecting
-        } else {
-            NetworkRowStatus.Running(
-                virtualIp = info.myNodeInfo?.virtualIpv4?.toIpString(),
-            )
+): NetworkRowStatus =
+    when (state) {
+        null, InstanceState.Stopped -> {
+            NetworkRowStatus.Stopped
+        }
+
+        InstanceState.Starting -> {
+            NetworkRowStatus.Starting
+        }
+
+        is InstanceState.Error -> {
+            NetworkRowStatus.Error(state.message)
+        }
+
+        is InstanceState.Running -> {
+            val info = state.info
+            val isConnecting =
+                networkingMethod != NetworkingMethod.Standalone &&
+                    info.peers.isEmpty() &&
+                    info.routes.isEmpty() &&
+                    info.myNodeInfo?.virtualIpv4 == null
+            if (isConnecting) {
+                NetworkRowStatus.Connecting
+            } else {
+                NetworkRowStatus.Running(
+                    virtualIp = info.myNodeInfo?.virtualIpv4?.toIpString(),
+                )
+            }
         }
     }
-}
 
 /** 按 `network.id` 投影所有已保存网络的行级状态，避免同名或不同组网方式相互覆盖。 */
 fun projectNetworkRowStatuses(
@@ -136,10 +158,11 @@ fun projectNetworkRowStatuses(
     if (networks.isEmpty()) return emptyMap()
     val result = HashMap<String, NetworkRowStatus>(networks.size)
     for (network in networks) {
-        result[network.id] = projectNetworkRowStatus(
-            state = states[network.config.networkName],
-            networkingMethod = network.config.networkingMethod,
-        )
+        result[network.id] =
+            projectNetworkRowStatus(
+                state = states[network.config.networkName],
+                networkingMethod = network.config.networkingMethod,
+            )
     }
     return result
 }

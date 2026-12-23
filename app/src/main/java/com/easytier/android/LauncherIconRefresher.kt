@@ -15,8 +15,10 @@ import android.content.res.Configuration
  * 按当前配置重新渲染应用图标。组件 exported 且无 intent-filter，翻转无功能影响。
  */
 class LauncherIconRefresher : BroadcastReceiver() {
-
-    override fun onReceive(context: Context, intent: Intent) = Unit
+    override fun onReceive(
+        context: Context,
+        intent: Intent,
+    ) = Unit
 
     companion object {
         private const val PREFS = "launcher_icon_sync"
@@ -50,12 +52,16 @@ class LauncherIconRefresher : BroadcastReceiver() {
             }
             val pm = appContext.packageManager
             val comp = ComponentName(appContext, LauncherIconRefresher::class.java)
-            val enable = pm.getComponentEnabledSetting(comp) !=
-                PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+            val enable =
+                pm.getComponentEnabledSetting(comp) !=
+                    PackageManager.COMPONENT_ENABLED_STATE_ENABLED
             pm.setComponentEnabledSetting(
                 comp,
-                if (enable) PackageManager.COMPONENT_ENABLED_STATE_ENABLED
-                else PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                if (enable) {
+                    PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+                } else {
+                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+                },
                 PackageManager.DONT_KILL_APP,
             )
             prefs.edit().putBoolean(KEY_LAST_NIGHT, night).apply()

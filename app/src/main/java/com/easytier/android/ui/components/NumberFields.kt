@@ -78,21 +78,31 @@ private fun <T : Comparable<T>> NumberFieldImpl(
     // 预先解析文案：submit 是普通 lambda，不能调用 Composable stringResource
     val errEmpty = stringResource(R.string.number_err_empty)
     val errNan = stringResource(R.string.number_err_nan)
-    val errRange = range?.let {
-        stringResource(R.string.number_err_range, it.start.toString(), it.endInclusive.toString())
-    }
+    val errRange =
+        range?.let {
+            stringResource(R.string.number_err_range, it.start.toString(), it.endInclusive.toString())
+        }
 
     fun submit(raw: String) {
         val parsed = parse(raw)
         when {
-            raw.isEmpty() -> if (allowEmpty) {
-                error = null
-                onValueChange(null)
-            } else {
-                error = errEmpty
+            raw.isEmpty() -> {
+                if (allowEmpty) {
+                    error = null
+                    onValueChange(null)
+                } else {
+                    error = errEmpty
+                }
             }
-            parsed == null -> error = errNan
-            range != null && parsed !in range -> error = errRange
+
+            parsed == null -> {
+                error = errNan
+            }
+
+            range != null && parsed !in range -> {
+                error = errRange
+            }
+
             else -> {
                 error = null
                 onValueChange(parsed)
@@ -113,8 +123,12 @@ private fun <T : Comparable<T>> NumberFieldImpl(
             if (msg != null) {
                 Text(
                     msg,
-                    color = if (error != null) MaterialTheme.colorScheme.error
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    color =
+                        if (error != null) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
                 )
             }
         },

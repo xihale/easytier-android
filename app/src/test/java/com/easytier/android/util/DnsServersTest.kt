@@ -6,7 +6,6 @@ import org.junit.Test
 
 /** 上游 DNS URL 校验：与核心 parse_dns_forward_server 的 scheme/host/port 口径对齐。 */
 class DnsServersTest {
-
     @Test
     fun `accepts supported schemes with host and optional port`() {
         assertTrue(DnsServers.isValid(DnsServers.DEFAULT_SERVER))

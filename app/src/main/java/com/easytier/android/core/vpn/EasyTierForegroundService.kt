@@ -35,7 +35,6 @@ import kotlinx.coroutines.launch
  * 不再在此处无期限常驻持有，避免息屏后阻碍 Wi-Fi 芯片进入 802.11 省电休眠。
  */
 class EasyTierForegroundService : Service() {
-
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var recoveryJob: Job? = null
 
@@ -46,7 +45,11 @@ class EasyTierForegroundService : Service() {
         createNotificationChannel()
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    override fun onStartCommand(
+        intent: Intent?,
+        flags: Int,
+        startId: Int,
+    ): Int {
         when (intent?.action) {
             ACTION_STOP -> {
                 Log.i(TAG, "收到通知栏停止指令")
@@ -74,31 +77,35 @@ class EasyTierForegroundService : Service() {
                 return START_NOT_STICKY
             }
             if (controller != null && controller.serviceRunning.value) {
-                val textRes = if (controller.isSleeping.value) {
-                    controller.currentSleepNotificationTextRes()
-                } else {
-                    R.string.fg_state_running_default
-                }
+                val textRes =
+                    if (controller.isSleeping.value) {
+                        controller.currentSleepNotificationTextRes()
+                    } else {
+                        R.string.fg_state_running_default
+                    }
                 safeStartForeground(buildNotification(getString(textRes)))
                 return START_STICKY
             }
             safeStartForeground(buildNotification(getString(R.string.vpn_state_starting)))
             recoveryJob?.cancel()
-            recoveryJob = scope.launch {
-                val recovered = runCatching {
-                    controller?.recoverFromSystemRestart(isAlwaysOnVpn = false) ?: false
-                }.getOrDefault(false)
-                if (!recovered) {
-                    stopSelf()
+            recoveryJob =
+                scope.launch {
+                    val recovered =
+                        runCatching {
+                            controller?.recoverFromSystemRestart(isAlwaysOnVpn = false) ?: false
+                        }.getOrDefault(false)
+                    if (!recovered) {
+                        stopSelf()
+                    }
                 }
-            }
             return START_STICKY
         }
 
         recoveryJob?.cancel()
         recoveryJob = null
-        val text = intent.getStringExtra(EXTRA_TEXT)
-            ?: getString(R.string.fg_state_running_default)
+        val text =
+            intent.getStringExtra(EXTRA_TEXT)
+                ?: getString(R.string.fg_state_running_default)
         safeStartForeground(buildNotification(text))
         return START_STICKY
     }
@@ -130,15 +137,23 @@ class EasyTierForegroundService : Service() {
     }
 
     private fun stopAllExternally() {
-        runCatching { EasyTierApp.get().container.vpnController.onStoppedExternally() }
-            .onFailure { Log.w(TAG, "获取容器失败，跳过停止核心实例", it) }
+        runCatching {
+            EasyTierApp
+                .get()
+                .container.vpnController
+                .onStoppedExternally()
+        }.onFailure { Log.w(TAG, "获取容器失败，跳过停止核心实例", it) }
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         super.onTaskRemoved(rootIntent)
-        val shouldRecover = runCatching {
-            EasyTierApp.get().container.vpnController.shouldAutoRecover()
-        }.getOrDefault(false)
+        val shouldRecover =
+            runCatching {
+                EasyTierApp
+                    .get()
+                    .container.vpnController
+                    .shouldAutoRecover()
+            }.getOrDefault(false)
         if (!shouldRecover) return
         EasyTierVpnService.scheduleServiceRecoveryAlarm(
             context = applicationContext,
@@ -159,32 +174,36 @@ class EasyTierForegroundService : Service() {
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                getString(R.string.fg_channel_name),
-                NotificationManager.IMPORTANCE_LOW,
-            ).apply {
-                description = getString(R.string.fg_channel_desc)
-                setShowBadge(false)
-            }
+            val channel =
+                NotificationChannel(
+                    CHANNEL_ID,
+                    getString(R.string.fg_channel_name),
+                    NotificationManager.IMPORTANCE_LOW,
+                ).apply {
+                    description = getString(R.string.fg_channel_desc)
+                    setShowBadge(false)
+                }
             getSystemService(NotificationManager::class.java)?.createNotificationChannel(channel)
         }
     }
 
     private fun buildNotification(text: String): Notification {
-        val contentIntent = PendingIntent.getActivity(
-            this,
-            0,
-            Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-        val stopIntent = PendingIntent.getService(
-            this,
-            1,
-            Intent(this, EasyTierForegroundService::class.java).setAction(ACTION_STOP),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val contentIntent =
+            PendingIntent.getActivity(
+                this,
+                0,
+                Intent(this, MainActivity::class.java),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        val stopIntent =
+            PendingIntent.getService(
+                this,
+                1,
+                Intent(this, EasyTierForegroundService::class.java).setAction(ACTION_STOP),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        return NotificationCompat
+            .Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_vpn)
             .setContentTitle(getString(R.string.app_name))
             .setContentText(text)
@@ -208,26 +227,33 @@ class EasyTierForegroundService : Service() {
         private var pendingStartForeground = false
         private var stopRequested = false
 
-        private fun markStartForegroundCalled() = synchronized(stateLock) {
-            pendingStartForeground = false
-        }
-
-        private fun consumePendingStop(): Boolean = synchronized(stateLock) {
-            pendingStartForeground = false
-            val shouldStop = stopRequested
-            stopRequested = false
-            shouldStop
-        }
-
-        private fun clearPendingStart() = synchronized(stateLock) {
-            pendingStartForeground = false
-            stopRequested = false
-        }
-
-        fun start(context: Context, text: String) {
-            val intent = Intent(context, EasyTierForegroundService::class.java).apply {
-                putExtra(EXTRA_TEXT, text)
+        private fun markStartForegroundCalled() =
+            synchronized(stateLock) {
+                pendingStartForeground = false
             }
+
+        private fun consumePendingStop(): Boolean =
+            synchronized(stateLock) {
+                pendingStartForeground = false
+                val shouldStop = stopRequested
+                stopRequested = false
+                shouldStop
+            }
+
+        private fun clearPendingStart() =
+            synchronized(stateLock) {
+                pendingStartForeground = false
+                stopRequested = false
+            }
+
+        fun start(
+            context: Context,
+            text: String,
+        ) {
+            val intent =
+                Intent(context, EasyTierForegroundService::class.java).apply {
+                    putExtra(EXTRA_TEXT, text)
+                }
             synchronized(stateLock) {
                 stopRequested = false
                 pendingStartForeground = true
@@ -241,15 +267,16 @@ class EasyTierForegroundService : Service() {
         }
 
         fun stop(context: Context) {
-            val deferStop = synchronized(stateLock) {
-                if (pendingStartForeground) {
-                    stopRequested = true
-                    true
-                } else {
-                    stopRequested = false
-                    false
+            val deferStop =
+                synchronized(stateLock) {
+                    if (pendingStartForeground) {
+                        stopRequested = true
+                        true
+                    } else {
+                        stopRequested = false
+                        false
+                    }
                 }
-            }
             // 若 startForegroundService 刚发出但 onStartCommand 尚未执行，
             // 直接 stopService 会导致 Android 12+ 抛 ForegroundServiceDidNotStartInTimeException 崩溃；
             // 标记延后停止，由 onStartCommand 在 startForeground 后立即 stopSelf。

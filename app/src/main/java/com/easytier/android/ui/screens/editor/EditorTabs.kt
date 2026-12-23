@@ -73,14 +73,18 @@ private const val OFFICIAL_PUBLIC_SERVER = "tcp://public.easytier.cn:11010"
 private val PEER_PROTOCOL_PREFIXES = listOf("tcp://", "udp://", "wg://", "ws://", "wss://")
 private val LISTENER_PROTOCOL_PREFIXES = listOf("tcp://", "udp://", "wg://", "ws://", "wss://")
 
-private val CardInnerModifier = Modifier
-    .fillMaxWidth()
-    .padding(horizontal = 16.dp)
+private val CardInnerModifier =
+    Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 16.dp)
 
 // ---------- Basic 标签 ----------
 
 @Composable
-internal fun BasicTab(config: NetworkConfig, update: ((NetworkConfig) -> NetworkConfig) -> Unit) {
+internal fun BasicTab(
+    config: NetworkConfig,
+    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+) {
     SectionHeader(
         stringResource(R.string.editor_section_basic),
         modifier = Modifier.padding(horizontal = 4.dp),
@@ -125,14 +129,22 @@ internal fun BasicTab(config: NetworkConfig, update: ((NetworkConfig) -> Network
                 label = "networkingMethodInput",
             ) { method ->
                 when (method) {
-                    NetworkingMethod.PublicServer -> PublicServerField(config.publicServerUrl, update)
-                    NetworkingMethod.Manual -> PeerUrlsField(config.peerUrls, update)
-                    NetworkingMethod.Standalone -> Text(
-                        stringResource(R.string.editor_standalone_desc),
-                        modifier = CardInnerModifier,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    NetworkingMethod.PublicServer -> {
+                        PublicServerField(config.publicServerUrl, update)
+                    }
+
+                    NetworkingMethod.Manual -> {
+                        PeerUrlsField(config.peerUrls, update)
+                    }
+
+                    NetworkingMethod.Standalone -> {
+                        Text(
+                            stringResource(R.string.editor_standalone_desc),
+                            modifier = CardInnerModifier,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
         }
@@ -152,13 +164,17 @@ internal fun BasicTab(config: NetworkConfig, update: ((NetworkConfig) -> Network
 // ---------- Advanced 标签 ----------
 
 @Composable
-internal fun AdvancedTab(config: NetworkConfig, update: ((NetworkConfig) -> NetworkConfig) -> Unit) {
+internal fun AdvancedTab(
+    config: NetworkConfig,
+    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+) {
     var expandP2p by rememberSaveable { mutableStateOf(false) }
     var expandTransport by rememberSaveable { mutableStateOf(false) }
     var expandSecurity by rememberSaveable { mutableStateOf(false) }
-    val effectiveDnsZone = remember(config.tldDnsZone, config.networkName) {
-        TomlGenerator.effectiveDnsZone(config)
-    }
+    val effectiveDnsZone =
+        remember(config.tldDnsZone, config.networkName) {
+            TomlGenerator.effectiveDnsZone(config)
+        }
 
     SectionHeader(
         stringResource(R.string.editor_section_details),
@@ -291,7 +307,10 @@ internal fun AdvancedTab(config: NetworkConfig, update: ((NetworkConfig) -> Netw
 // ---------- Port Forward 标签 ----------
 
 @Composable
-internal fun PortForwardTab(config: NetworkConfig, update: ((NetworkConfig) -> NetworkConfig) -> Unit) {
+internal fun PortForwardTab(
+    config: NetworkConfig,
+    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+) {
     SectionHeader(
         stringResource(R.string.editor_section_pf),
         modifier = Modifier.padding(horizontal = 4.dp),
@@ -316,24 +335,27 @@ internal fun EditorSearchResults(
     update: ((NetworkConfig) -> NetworkConfig) -> Unit,
 ) {
     val context = LocalContext.current
-    val staticHaystacks = remember(context) {
-        ALL_EDITOR_SETTINGS.associate { meta ->
-            val title = context.getString(meta.titleRes)
-            val subtitle = meta.subtitleRes?.let { context.getString(it) }.orEmpty()
-            meta.id to "$title $subtitle".lowercase()
+    val staticHaystacks =
+        remember(context) {
+            ALL_EDITOR_SETTINGS.associate { meta ->
+                val title = context.getString(meta.titleRes)
+                val subtitle = meta.subtitleRes?.let { context.getString(it) }.orEmpty()
+                meta.id to "$title $subtitle".lowercase()
+            }
         }
-    }
-    val matches = remember(query, staticHaystacks) {
-        filterEditorSettings(query, config) { meta ->
-            staticHaystacks[meta.id].orEmpty()
+    val matches =
+        remember(query, staticHaystacks) {
+            filterEditorSettings(query, config) { meta ->
+                staticHaystacks[meta.id].orEmpty()
+            }
         }
-    }
 
     if (matches.isEmpty()) {
         Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(bottom = 32.dp),
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .padding(bottom = 32.dp),
             contentAlignment = Alignment.Center,
         ) {
             EmptyState(
@@ -349,19 +371,21 @@ internal fun EditorSearchResults(
     val scrollState = rememberScrollState()
 
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(scrollState)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+        modifier =
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(scrollState)
+                .padding(horizontal = 16.dp, vertical = 8.dp),
     ) {
         grouped.forEach { (category, metas) ->
-            val tabLabel = stringResource(
-                when (category.tabIndex) {
-                    0 -> R.string.editor_tab_basic
-                    1 -> R.string.editor_tab_advanced
-                    else -> R.string.editor_tab_port_forward
-                },
-            )
+            val tabLabel =
+                stringResource(
+                    when (category.tabIndex) {
+                        0 -> R.string.editor_tab_basic
+                        1 -> R.string.editor_tab_advanced
+                        else -> R.string.editor_tab_port_forward
+                    },
+                )
             SectionHeader(
                 title = stringResource(category.titleRes),
                 modifier = Modifier.padding(horizontal = 4.dp),
@@ -396,29 +420,66 @@ private fun RenderSearchSettingItem(
     update: ((NetworkConfig) -> NetworkConfig) -> Unit,
 ) {
     when (id) {
-        EditorSettingId.NetworkName -> NetworkNameField(config.networkName, update)
-        EditorSettingId.NetworkSecret -> NetworkSecretField(config.networkSecret, update)
-        EditorSettingId.Dhcp -> DhcpControl(
-            dhcp = config.dhcp,
-            isStandalone = config.networkingMethod == NetworkingMethod.Standalone,
-            virtualIpv4 = config.virtualIpv4,
-            networkLength = config.networkLength,
-            update = update,
-            showDividerWhenExpanded = false,
-        )
-        EditorSettingId.VirtualIpv4 -> VirtualIpv4Fields(config.virtualIpv4, config.networkLength, update)
-        EditorSettingId.NetworkingMethod -> NetworkingMethodControl(config.networkingMethod, update)
-        EditorSettingId.PublicServerUrl -> PublicServerField(config.publicServerUrl, update)
-        EditorSettingId.PeerUrls -> PeerUrlsField(config.peerUrls, update)
-        EditorSettingId.EnableExitNode -> ExitNodeSwitch(config.enableExitNode, update)
-        EditorSettingId.Hostname -> HostnameField(config.hostname, update)
-        EditorSettingId.DevName -> DevNameField(config.devName, update)
-        EditorSettingId.Mtu -> MtuField(config.mtu, update)
-        EditorSettingId.ListenerUrls -> ListenerUrlsField(config.listenerUrls, update)
+        EditorSettingId.NetworkName -> {
+            NetworkNameField(config.networkName, update)
+        }
+
+        EditorSettingId.NetworkSecret -> {
+            NetworkSecretField(config.networkSecret, update)
+        }
+
+        EditorSettingId.Dhcp -> {
+            DhcpControl(
+                dhcp = config.dhcp,
+                isStandalone = config.networkingMethod == NetworkingMethod.Standalone,
+                virtualIpv4 = config.virtualIpv4,
+                networkLength = config.networkLength,
+                update = update,
+                showDividerWhenExpanded = false,
+            )
+        }
+
+        EditorSettingId.VirtualIpv4 -> {
+            VirtualIpv4Fields(config.virtualIpv4, config.networkLength, update)
+        }
+
+        EditorSettingId.NetworkingMethod -> {
+            NetworkingMethodControl(config.networkingMethod, update)
+        }
+
+        EditorSettingId.PublicServerUrl -> {
+            PublicServerField(config.publicServerUrl, update)
+        }
+
+        EditorSettingId.PeerUrls -> {
+            PeerUrlsField(config.peerUrls, update)
+        }
+
+        EditorSettingId.EnableExitNode -> {
+            ExitNodeSwitch(config.enableExitNode, update)
+        }
+
+        EditorSettingId.Hostname -> {
+            HostnameField(config.hostname, update)
+        }
+
+        EditorSettingId.DevName -> {
+            DevNameField(config.devName, update)
+        }
+
+        EditorSettingId.Mtu -> {
+            MtuField(config.mtu, update)
+        }
+
+        EditorSettingId.ListenerUrls -> {
+            ListenerUrlsField(config.listenerUrls, update)
+        }
+
         EditorSettingId.MagicDns -> {
-            val effectiveDnsZone = remember(config.tldDnsZone, config.networkName) {
-                TomlGenerator.effectiveDnsZone(config)
-            }
+            val effectiveDnsZone =
+                remember(config.tldDnsZone, config.networkName) {
+                    TomlGenerator.effectiveDnsZone(config)
+                }
             MagicDnsControl(
                 enableMagicDns = config.enableMagicDns,
                 tldDnsZone = config.tldDnsZone,
@@ -427,53 +488,148 @@ private fun RenderSearchSettingItem(
                 update = update,
             )
         }
+
         EditorSettingId.DnsZone -> {
-            val effectiveDnsZone = remember(config.tldDnsZone, config.networkName) {
-                TomlGenerator.effectiveDnsZone(config)
-            }
+            val effectiveDnsZone =
+                remember(config.tldDnsZone, config.networkName) {
+                    TomlGenerator.effectiveDnsZone(config)
+                }
             DnsZoneField(config.tldDnsZone, config.networkName, effectiveDnsZone, update)
         }
-        EditorSettingId.LatencyFirst -> LatencyFirstSwitch(config.latencyFirst, update)
-        EditorSettingId.EnablePrivateMode -> PrivateModeSwitch(config.enablePrivateMode, update)
-        EditorSettingId.DisableIpv6 -> DisableIpv6Switch(config.disableIpv6, update)
-        EditorSettingId.MultiThread -> MultiThreadSwitch(config.multiThread, update)
-        EditorSettingId.NoTun -> NoTunSwitch(config.noTun, update)
-        EditorSettingId.DisableP2p -> DisableP2pSwitch(config.disableP2p, update)
-        EditorSettingId.P2pOnly -> P2pOnlySwitch(config.p2pOnly, update)
-        EditorSettingId.LazyP2p -> LazyP2pSwitch(config.lazyP2p, update)
-        EditorSettingId.NeedP2p -> NeedP2pSwitch(config.needP2p, update)
-        EditorSettingId.DisableUdpHolePunching -> DisableUdpHolePunchingSwitch(config.disableUdpHolePunching, update)
-        EditorSettingId.DisableTcpHolePunching -> DisableTcpHolePunchingSwitch(config.disableTcpHolePunching, update)
-        EditorSettingId.DisableSymHolePunching -> DisableSymHolePunchingSwitch(config.disableSymHolePunching, update)
-        EditorSettingId.DisableUpnp -> DisableUpnpSwitch(config.disableUpnp, update)
-        EditorSettingId.DisableRelayData -> DisableRelayDataSwitch(config.disableRelayData, update)
-        EditorSettingId.RelayAllPeerRpc -> RelayAllPeerRpcSwitch(config.relayAllPeerRpc, update)
-        EditorSettingId.EnableKcpProxy -> KcpProxySwitch(config.enableKcpProxy, update)
-        EditorSettingId.DisableKcpInput -> DisableKcpInputSwitch(config.disableKcpInput, update)
-        EditorSettingId.EnableQuicProxy -> QuicProxySwitch(config.enableQuicProxy, update)
-        EditorSettingId.DisableQuicInput -> DisableQuicInputSwitch(config.disableQuicInput, update)
-        EditorSettingId.UseSmoltcp -> SmoltcpSwitch(config.useSmoltcp, update)
-        EditorSettingId.EnableUdpBroadcastRelay -> UdpBroadcastRelaySwitch(config.enableUdpBroadcastRelay, update)
-        EditorSettingId.DisableEncryption -> DisableEncryptionSwitch(config.disableEncryption, update)
-        EditorSettingId.BindDevice -> BindDeviceSwitch(config.bindDevice, update)
-        EditorSettingId.ProxyForwardBySystem -> ProxyForwardBySystemSwitch(config.proxyForwardBySystem, update)
-        EditorSettingId.ProxyCidrs -> ProxyCidrsField(config.proxyCidrs, update)
-        EditorSettingId.ManualRoutes -> ManualRoutesControl(config.enableManualRoutes, config.routes, update)
-        EditorSettingId.RelayWhitelist -> RelayWhitelistControl(
-            config.enableRelayNetworkWhitelist,
-            config.relayNetworkWhitelist,
-            update,
-        )
-        EditorSettingId.ExitNodes -> ExitNodesField(config.exitNodes, update)
-        EditorSettingId.RecvBpsLimit -> RecvBpsLimitField(config.instanceRecvBpsLimit, update)
-        EditorSettingId.PortForwards -> PortForwardsControl(config.portForwards, update)
+
+        EditorSettingId.LatencyFirst -> {
+            LatencyFirstSwitch(config.latencyFirst, update)
+        }
+
+        EditorSettingId.EnablePrivateMode -> {
+            PrivateModeSwitch(config.enablePrivateMode, update)
+        }
+
+        EditorSettingId.DisableIpv6 -> {
+            DisableIpv6Switch(config.disableIpv6, update)
+        }
+
+        EditorSettingId.MultiThread -> {
+            MultiThreadSwitch(config.multiThread, update)
+        }
+
+        EditorSettingId.NoTun -> {
+            NoTunSwitch(config.noTun, update)
+        }
+
+        EditorSettingId.DisableP2p -> {
+            DisableP2pSwitch(config.disableP2p, update)
+        }
+
+        EditorSettingId.P2pOnly -> {
+            P2pOnlySwitch(config.p2pOnly, update)
+        }
+
+        EditorSettingId.LazyP2p -> {
+            LazyP2pSwitch(config.lazyP2p, update)
+        }
+
+        EditorSettingId.NeedP2p -> {
+            NeedP2pSwitch(config.needP2p, update)
+        }
+
+        EditorSettingId.DisableUdpHolePunching -> {
+            DisableUdpHolePunchingSwitch(config.disableUdpHolePunching, update)
+        }
+
+        EditorSettingId.DisableTcpHolePunching -> {
+            DisableTcpHolePunchingSwitch(config.disableTcpHolePunching, update)
+        }
+
+        EditorSettingId.DisableSymHolePunching -> {
+            DisableSymHolePunchingSwitch(config.disableSymHolePunching, update)
+        }
+
+        EditorSettingId.DisableUpnp -> {
+            DisableUpnpSwitch(config.disableUpnp, update)
+        }
+
+        EditorSettingId.DisableRelayData -> {
+            DisableRelayDataSwitch(config.disableRelayData, update)
+        }
+
+        EditorSettingId.RelayAllPeerRpc -> {
+            RelayAllPeerRpcSwitch(config.relayAllPeerRpc, update)
+        }
+
+        EditorSettingId.EnableKcpProxy -> {
+            KcpProxySwitch(config.enableKcpProxy, update)
+        }
+
+        EditorSettingId.DisableKcpInput -> {
+            DisableKcpInputSwitch(config.disableKcpInput, update)
+        }
+
+        EditorSettingId.EnableQuicProxy -> {
+            QuicProxySwitch(config.enableQuicProxy, update)
+        }
+
+        EditorSettingId.DisableQuicInput -> {
+            DisableQuicInputSwitch(config.disableQuicInput, update)
+        }
+
+        EditorSettingId.UseSmoltcp -> {
+            SmoltcpSwitch(config.useSmoltcp, update)
+        }
+
+        EditorSettingId.EnableUdpBroadcastRelay -> {
+            UdpBroadcastRelaySwitch(config.enableUdpBroadcastRelay, update)
+        }
+
+        EditorSettingId.DisableEncryption -> {
+            DisableEncryptionSwitch(config.disableEncryption, update)
+        }
+
+        EditorSettingId.BindDevice -> {
+            BindDeviceSwitch(config.bindDevice, update)
+        }
+
+        EditorSettingId.ProxyForwardBySystem -> {
+            ProxyForwardBySystemSwitch(config.proxyForwardBySystem, update)
+        }
+
+        EditorSettingId.ProxyCidrs -> {
+            ProxyCidrsField(config.proxyCidrs, update)
+        }
+
+        EditorSettingId.ManualRoutes -> {
+            ManualRoutesControl(config.enableManualRoutes, config.routes, update)
+        }
+
+        EditorSettingId.RelayWhitelist -> {
+            RelayWhitelistControl(
+                config.enableRelayNetworkWhitelist,
+                config.relayNetworkWhitelist,
+                update,
+            )
+        }
+
+        EditorSettingId.ExitNodes -> {
+            ExitNodesField(config.exitNodes, update)
+        }
+
+        EditorSettingId.RecvBpsLimit -> {
+            RecvBpsLimitField(config.instanceRecvBpsLimit, update)
+        }
+
+        EditorSettingId.PortForwards -> {
+            PortForwardsControl(config.portForwards, update)
+        }
     }
 }
 
 // ---------- 可复用原子控件 ----------
 
 @Composable
-private fun NetworkNameField(networkName: String, update: ((NetworkConfig) -> NetworkConfig) -> Unit) {
+private fun NetworkNameField(
+    networkName: String,
+    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+) {
     OutlinedTextField(
         value = networkName,
         onValueChange = { v -> update { it.copy(networkName = v) } },
@@ -484,7 +640,10 @@ private fun NetworkNameField(networkName: String, update: ((NetworkConfig) -> Ne
 }
 
 @Composable
-private fun NetworkSecretField(networkSecret: String?, update: ((NetworkConfig) -> NetworkConfig) -> Unit) {
+private fun NetworkSecretField(
+    networkSecret: String?,
+    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+) {
     var showSecret by remember { mutableStateOf(false) }
     val hideLabel = stringResource(R.string.editor_hide)
     val showLabel = stringResource(R.string.editor_show)
@@ -531,9 +690,10 @@ private fun DhcpControl(
         Surface(
             color = MaterialTheme.colorScheme.errorContainer,
             shape = RoundedCornerShape(12.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
         ) {
             Text(
                 stringResource(R.string.editor_standalone_dhcp_warn),
@@ -575,10 +735,11 @@ private fun VirtualIpv4Fields(
             onValueChange = { v -> update { it.copy(virtualIpv4 = v) } },
             label = { Text(stringResource(R.string.editor_virtual_ipv4)) },
             placeholder = { Text("10.126.126.1") },
-            textStyle = MaterialTheme.typography.bodyLarge.copy(
-                fontFamily = FontFamily.Monospace,
-                fontFeatureSettings = "tnum",
-            ),
+            textStyle =
+                MaterialTheme.typography.bodyLarge.copy(
+                    fontFamily = FontFamily.Monospace,
+                    fontFeatureSettings = "tnum",
+                ),
             singleLine = true,
             modifier = Modifier.weight(2f),
         )
@@ -612,17 +773,21 @@ private fun NetworkingMethodControl(
 }
 
 @Composable
-private fun PublicServerField(publicServerUrl: String?, update: ((NetworkConfig) -> NetworkConfig) -> Unit) {
+private fun PublicServerField(
+    publicServerUrl: String?,
+    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+) {
     Column(CardInnerModifier) {
         OutlinedTextField(
             value = publicServerUrl ?: "",
             onValueChange = { v -> update { it.copy(publicServerUrl = v) } },
             label = { Text(stringResource(R.string.editor_public_server_url)) },
             placeholder = { Text(OFFICIAL_PUBLIC_SERVER) },
-            textStyle = MaterialTheme.typography.bodyLarge.copy(
-                fontFamily = FontFamily.Monospace,
-                fontFeatureSettings = "tnum",
-            ),
+            textStyle =
+                MaterialTheme.typography.bodyLarge.copy(
+                    fontFamily = FontFamily.Monospace,
+                    fontFeatureSettings = "tnum",
+                ),
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
@@ -638,7 +803,10 @@ private fun PublicServerField(publicServerUrl: String?, update: ((NetworkConfig)
 }
 
 @Composable
-private fun PeerUrlsField(peerUrls: List<String>, update: ((NetworkConfig) -> NetworkConfig) -> Unit) {
+private fun PeerUrlsField(
+    peerUrls: List<String>,
+    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+) {
     StringListEditor(
         label = stringResource(R.string.editor_initial_peers),
         items = peerUrls,
@@ -653,7 +821,10 @@ private fun PeerUrlsField(peerUrls: List<String>, update: ((NetworkConfig) -> Ne
 }
 
 @Composable
-private fun ExitNodeSwitch(enableExitNode: Boolean?, update: ((NetworkConfig) -> NetworkConfig) -> Unit) {
+private fun ExitNodeSwitch(
+    enableExitNode: Boolean?,
+    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+) {
     SwitchRow(
         title = stringResource(R.string.editor_exit_node),
         subtitle = stringResource(R.string.editor_exit_node_subtitle),
@@ -663,7 +834,10 @@ private fun ExitNodeSwitch(enableExitNode: Boolean?, update: ((NetworkConfig) ->
 }
 
 @Composable
-private fun HostnameField(hostname: String?, update: ((NetworkConfig) -> NetworkConfig) -> Unit) {
+private fun HostnameField(
+    hostname: String?,
+    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+) {
     OutlinedTextField(
         value = hostname ?: "",
         onValueChange = { v -> update { it.copy(hostname = v.ifBlank { null }) } },
@@ -674,7 +848,10 @@ private fun HostnameField(hostname: String?, update: ((NetworkConfig) -> Network
 }
 
 @Composable
-private fun DevNameField(devName: String?, update: ((NetworkConfig) -> NetworkConfig) -> Unit) {
+private fun DevNameField(
+    devName: String?,
+    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+) {
     OutlinedTextField(
         value = devName ?: "",
         onValueChange = { v -> update { it.copy(devName = v.ifBlank { null }) } },
@@ -685,7 +862,10 @@ private fun DevNameField(devName: String?, update: ((NetworkConfig) -> NetworkCo
 }
 
 @Composable
-private fun MtuField(mtu: Int?, update: ((NetworkConfig) -> NetworkConfig) -> Unit) {
+private fun MtuField(
+    mtu: Int?,
+    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+) {
     IntField(
         value = mtu,
         onValueChange = { v -> update { it.copy(mtu = v) } },
@@ -698,7 +878,10 @@ private fun MtuField(mtu: Int?, update: ((NetworkConfig) -> NetworkConfig) -> Un
 }
 
 @Composable
-private fun ListenerUrlsField(listenerUrls: List<String>, update: ((NetworkConfig) -> NetworkConfig) -> Unit) {
+private fun ListenerUrlsField(
+    listenerUrls: List<String>,
+    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+) {
     StringListEditor(
         label = stringResource(R.string.editor_listeners),
         items = listenerUrls,
@@ -760,76 +943,94 @@ private fun DnsZoneField(
 }
 
 @Composable
-private fun LatencyFirstSwitch(latencyFirst: Boolean?, update: ((NetworkConfig) -> NetworkConfig) -> Unit) =
-    SwitchRow(
-        title = stringResource(R.string.flag_latency_first),
-        subtitle = stringResource(R.string.flag_latency_first_subtitle),
-        checked = latencyFirst ?: false,
-    ) { v -> update { it.copy(latencyFirst = v) } }
+private fun LatencyFirstSwitch(
+    latencyFirst: Boolean?,
+    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+) = SwitchRow(
+    title = stringResource(R.string.flag_latency_first),
+    subtitle = stringResource(R.string.flag_latency_first_subtitle),
+    checked = latencyFirst ?: false,
+) { v -> update { it.copy(latencyFirst = v) } }
 
 @Composable
-private fun PrivateModeSwitch(enablePrivateMode: Boolean?, update: ((NetworkConfig) -> NetworkConfig) -> Unit) =
-    SwitchRow(
-        title = stringResource(R.string.flag_private_mode),
-        subtitle = stringResource(R.string.flag_private_mode_subtitle),
-        checked = enablePrivateMode ?: false,
-    ) { v -> update { it.copy(enablePrivateMode = v) } }
+private fun PrivateModeSwitch(
+    enablePrivateMode: Boolean?,
+    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+) = SwitchRow(
+    title = stringResource(R.string.flag_private_mode),
+    subtitle = stringResource(R.string.flag_private_mode_subtitle),
+    checked = enablePrivateMode ?: false,
+) { v -> update { it.copy(enablePrivateMode = v) } }
 
 @Composable
-private fun DisableIpv6Switch(disableIpv6: Boolean?, update: ((NetworkConfig) -> NetworkConfig) -> Unit) =
-    SwitchRow(
-        title = stringResource(R.string.flag_disable_ipv6),
-        subtitle = stringResource(R.string.flag_disable_ipv6_subtitle),
-        checked = disableIpv6 ?: false,
-    ) { v -> update { it.copy(disableIpv6 = v) } }
+private fun DisableIpv6Switch(
+    disableIpv6: Boolean?,
+    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+) = SwitchRow(
+    title = stringResource(R.string.flag_disable_ipv6),
+    subtitle = stringResource(R.string.flag_disable_ipv6_subtitle),
+    checked = disableIpv6 ?: false,
+) { v -> update { it.copy(disableIpv6 = v) } }
 
 @Composable
-private fun MultiThreadSwitch(multiThread: Boolean?, update: ((NetworkConfig) -> NetworkConfig) -> Unit) =
-    SwitchRow(
-        title = stringResource(R.string.flag_multi_thread),
-        subtitle = stringResource(R.string.flag_multi_thread_subtitle),
-        checked = multiThread ?: true,
-    ) { v -> update { it.copy(multiThread = v) } }
+private fun MultiThreadSwitch(
+    multiThread: Boolean?,
+    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+) = SwitchRow(
+    title = stringResource(R.string.flag_multi_thread),
+    subtitle = stringResource(R.string.flag_multi_thread_subtitle),
+    checked = multiThread ?: true,
+) { v -> update { it.copy(multiThread = v) } }
 
 @Composable
-private fun NoTunSwitch(noTun: Boolean?, update: ((NetworkConfig) -> NetworkConfig) -> Unit) =
-    SwitchRow(
-        title = stringResource(R.string.flag_no_tun),
-        subtitle = stringResource(R.string.flag_no_tun_subtitle),
-        checked = noTun ?: false,
-    ) { v -> update { it.copy(noTun = v) } }
+private fun NoTunSwitch(
+    noTun: Boolean?,
+    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+) = SwitchRow(
+    title = stringResource(R.string.flag_no_tun),
+    subtitle = stringResource(R.string.flag_no_tun_subtitle),
+    checked = noTun ?: false,
+) { v -> update { it.copy(noTun = v) } }
 
 @Composable
-private fun DisableP2pSwitch(disableP2p: Boolean?, update: ((NetworkConfig) -> NetworkConfig) -> Unit) =
-    SwitchRow(
-        title = stringResource(R.string.flag_disable_p2p),
-        subtitle = stringResource(R.string.flag_disable_p2p_subtitle),
-        checked = disableP2p ?: false,
-    ) { v -> update { it.copy(disableP2p = v) } }
+private fun DisableP2pSwitch(
+    disableP2p: Boolean?,
+    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+) = SwitchRow(
+    title = stringResource(R.string.flag_disable_p2p),
+    subtitle = stringResource(R.string.flag_disable_p2p_subtitle),
+    checked = disableP2p ?: false,
+) { v -> update { it.copy(disableP2p = v) } }
 
 @Composable
-private fun P2pOnlySwitch(p2pOnly: Boolean?, update: ((NetworkConfig) -> NetworkConfig) -> Unit) =
-    SwitchRow(
-        title = stringResource(R.string.flag_p2p_only),
-        subtitle = stringResource(R.string.flag_p2p_only_subtitle),
-        checked = p2pOnly ?: false,
-    ) { v -> update { it.copy(p2pOnly = v) } }
+private fun P2pOnlySwitch(
+    p2pOnly: Boolean?,
+    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+) = SwitchRow(
+    title = stringResource(R.string.flag_p2p_only),
+    subtitle = stringResource(R.string.flag_p2p_only_subtitle),
+    checked = p2pOnly ?: false,
+) { v -> update { it.copy(p2pOnly = v) } }
 
 @Composable
-private fun LazyP2pSwitch(lazyP2p: Boolean?, update: ((NetworkConfig) -> NetworkConfig) -> Unit) =
-    SwitchRow(
-        title = stringResource(R.string.flag_lazy_p2p),
-        subtitle = stringResource(R.string.flag_lazy_p2p_subtitle),
-        checked = lazyP2p ?: true,
-    ) { v -> update { it.copy(lazyP2p = v) } }
+private fun LazyP2pSwitch(
+    lazyP2p: Boolean?,
+    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+) = SwitchRow(
+    title = stringResource(R.string.flag_lazy_p2p),
+    subtitle = stringResource(R.string.flag_lazy_p2p_subtitle),
+    checked = lazyP2p ?: true,
+) { v -> update { it.copy(lazyP2p = v) } }
 
 @Composable
-private fun NeedP2pSwitch(needP2p: Boolean?, update: ((NetworkConfig) -> NetworkConfig) -> Unit) =
-    SwitchRow(
-        title = stringResource(R.string.flag_need_p2p),
-        subtitle = stringResource(R.string.flag_need_p2p_subtitle),
-        checked = needP2p ?: false,
-    ) { v -> update { it.copy(needP2p = v) } }
+private fun NeedP2pSwitch(
+    needP2p: Boolean?,
+    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+) = SwitchRow(
+    title = stringResource(R.string.flag_need_p2p),
+    subtitle = stringResource(R.string.flag_need_p2p_subtitle),
+    checked = needP2p ?: false,
+) { v -> update { it.copy(needP2p = v) } }
 
 @Composable
 private fun DisableUdpHolePunchingSwitch(
@@ -862,68 +1063,84 @@ private fun DisableSymHolePunchingSwitch(
 ) { v -> update { it.copy(disableSymHolePunching = v) } }
 
 @Composable
-private fun DisableUpnpSwitch(disableUpnp: Boolean?, update: ((NetworkConfig) -> NetworkConfig) -> Unit) =
-    SwitchRow(
-        title = stringResource(R.string.flag_disable_upnp),
-        subtitle = stringResource(R.string.flag_disable_upnp_subtitle),
-        checked = disableUpnp ?: false,
-    ) { v -> update { it.copy(disableUpnp = v) } }
+private fun DisableUpnpSwitch(
+    disableUpnp: Boolean?,
+    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+) = SwitchRow(
+    title = stringResource(R.string.flag_disable_upnp),
+    subtitle = stringResource(R.string.flag_disable_upnp_subtitle),
+    checked = disableUpnp ?: false,
+) { v -> update { it.copy(disableUpnp = v) } }
 
 @Composable
-private fun DisableRelayDataSwitch(disableRelayData: Boolean?, update: ((NetworkConfig) -> NetworkConfig) -> Unit) =
-    SwitchRow(
-        title = stringResource(R.string.flag_disable_relay_data),
-        subtitle = stringResource(R.string.flag_disable_relay_data_subtitle),
-        checked = disableRelayData ?: false,
-    ) { v -> update { it.copy(disableRelayData = v) } }
+private fun DisableRelayDataSwitch(
+    disableRelayData: Boolean?,
+    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+) = SwitchRow(
+    title = stringResource(R.string.flag_disable_relay_data),
+    subtitle = stringResource(R.string.flag_disable_relay_data_subtitle),
+    checked = disableRelayData ?: false,
+) { v -> update { it.copy(disableRelayData = v) } }
 
 @Composable
-private fun RelayAllPeerRpcSwitch(relayAllPeerRpc: Boolean?, update: ((NetworkConfig) -> NetworkConfig) -> Unit) =
-    SwitchRow(
-        title = stringResource(R.string.flag_relay_all_peer_rpc),
-        subtitle = stringResource(R.string.flag_relay_all_peer_rpc_subtitle),
-        checked = relayAllPeerRpc ?: false,
-    ) { v -> update { it.copy(relayAllPeerRpc = v) } }
+private fun RelayAllPeerRpcSwitch(
+    relayAllPeerRpc: Boolean?,
+    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+) = SwitchRow(
+    title = stringResource(R.string.flag_relay_all_peer_rpc),
+    subtitle = stringResource(R.string.flag_relay_all_peer_rpc_subtitle),
+    checked = relayAllPeerRpc ?: false,
+) { v -> update { it.copy(relayAllPeerRpc = v) } }
 
 @Composable
-private fun KcpProxySwitch(enableKcpProxy: Boolean?, update: ((NetworkConfig) -> NetworkConfig) -> Unit) =
-    SwitchRow(
-        title = stringResource(R.string.flag_kcp_proxy),
-        subtitle = stringResource(R.string.flag_kcp_proxy_subtitle),
-        checked = enableKcpProxy ?: false,
-    ) { v -> update { it.copy(enableKcpProxy = v) } }
+private fun KcpProxySwitch(
+    enableKcpProxy: Boolean?,
+    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+) = SwitchRow(
+    title = stringResource(R.string.flag_kcp_proxy),
+    subtitle = stringResource(R.string.flag_kcp_proxy_subtitle),
+    checked = enableKcpProxy ?: false,
+) { v -> update { it.copy(enableKcpProxy = v) } }
 
 @Composable
-private fun DisableKcpInputSwitch(disableKcpInput: Boolean?, update: ((NetworkConfig) -> NetworkConfig) -> Unit) =
-    SwitchRow(
-        title = stringResource(R.string.flag_disable_kcp_input),
-        subtitle = stringResource(R.string.flag_disable_kcp_input_subtitle),
-        checked = disableKcpInput ?: false,
-    ) { v -> update { it.copy(disableKcpInput = v) } }
+private fun DisableKcpInputSwitch(
+    disableKcpInput: Boolean?,
+    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+) = SwitchRow(
+    title = stringResource(R.string.flag_disable_kcp_input),
+    subtitle = stringResource(R.string.flag_disable_kcp_input_subtitle),
+    checked = disableKcpInput ?: false,
+) { v -> update { it.copy(disableKcpInput = v) } }
 
 @Composable
-private fun QuicProxySwitch(enableQuicProxy: Boolean?, update: ((NetworkConfig) -> NetworkConfig) -> Unit) =
-    SwitchRow(
-        title = stringResource(R.string.flag_quic_proxy),
-        subtitle = stringResource(R.string.flag_quic_proxy_subtitle),
-        checked = enableQuicProxy ?: false,
-    ) { v -> update { it.copy(enableQuicProxy = v) } }
+private fun QuicProxySwitch(
+    enableQuicProxy: Boolean?,
+    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+) = SwitchRow(
+    title = stringResource(R.string.flag_quic_proxy),
+    subtitle = stringResource(R.string.flag_quic_proxy_subtitle),
+    checked = enableQuicProxy ?: false,
+) { v -> update { it.copy(enableQuicProxy = v) } }
 
 @Composable
-private fun DisableQuicInputSwitch(disableQuicInput: Boolean?, update: ((NetworkConfig) -> NetworkConfig) -> Unit) =
-    SwitchRow(
-        title = stringResource(R.string.flag_disable_quic_input),
-        subtitle = stringResource(R.string.flag_disable_quic_input_subtitle),
-        checked = disableQuicInput ?: false,
-    ) { v -> update { it.copy(disableQuicInput = v) } }
+private fun DisableQuicInputSwitch(
+    disableQuicInput: Boolean?,
+    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+) = SwitchRow(
+    title = stringResource(R.string.flag_disable_quic_input),
+    subtitle = stringResource(R.string.flag_disable_quic_input_subtitle),
+    checked = disableQuicInput ?: false,
+) { v -> update { it.copy(disableQuicInput = v) } }
 
 @Composable
-private fun SmoltcpSwitch(useSmoltcp: Boolean?, update: ((NetworkConfig) -> NetworkConfig) -> Unit) =
-    SwitchRow(
-        title = stringResource(R.string.flag_smoltcp),
-        subtitle = stringResource(R.string.flag_smoltcp_subtitle),
-        checked = useSmoltcp ?: false,
-    ) { v -> update { it.copy(useSmoltcp = v) } }
+private fun SmoltcpSwitch(
+    useSmoltcp: Boolean?,
+    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+) = SwitchRow(
+    title = stringResource(R.string.flag_smoltcp),
+    subtitle = stringResource(R.string.flag_smoltcp_subtitle),
+    checked = useSmoltcp ?: false,
+) { v -> update { it.copy(useSmoltcp = v) } }
 
 @Composable
 private fun UdpBroadcastRelaySwitch(
@@ -936,20 +1153,24 @@ private fun UdpBroadcastRelaySwitch(
 ) { v -> update { it.copy(enableUdpBroadcastRelay = v) } }
 
 @Composable
-private fun DisableEncryptionSwitch(disableEncryption: Boolean?, update: ((NetworkConfig) -> NetworkConfig) -> Unit) =
-    SwitchRow(
-        title = stringResource(R.string.flag_disable_encryption),
-        subtitle = stringResource(R.string.flag_disable_encryption_subtitle),
-        checked = disableEncryption ?: false,
-    ) { v -> update { it.copy(disableEncryption = v) } }
+private fun DisableEncryptionSwitch(
+    disableEncryption: Boolean?,
+    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+) = SwitchRow(
+    title = stringResource(R.string.flag_disable_encryption),
+    subtitle = stringResource(R.string.flag_disable_encryption_subtitle),
+    checked = disableEncryption ?: false,
+) { v -> update { it.copy(disableEncryption = v) } }
 
 @Composable
-private fun BindDeviceSwitch(bindDevice: Boolean?, update: ((NetworkConfig) -> NetworkConfig) -> Unit) =
-    SwitchRow(
-        title = stringResource(R.string.flag_bind_device),
-        subtitle = stringResource(R.string.flag_bind_device_subtitle),
-        checked = bindDevice ?: true,
-    ) { v -> update { it.copy(bindDevice = v) } }
+private fun BindDeviceSwitch(
+    bindDevice: Boolean?,
+    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+) = SwitchRow(
+    title = stringResource(R.string.flag_bind_device),
+    subtitle = stringResource(R.string.flag_bind_device_subtitle),
+    checked = bindDevice ?: true,
+) { v -> update { it.copy(bindDevice = v) } }
 
 @Composable
 private fun ProxyForwardBySystemSwitch(
@@ -962,7 +1183,10 @@ private fun ProxyForwardBySystemSwitch(
 ) { v -> update { it.copy(proxyForwardBySystem = v) } }
 
 @Composable
-private fun ProxyCidrsField(proxyCidrs: List<String>, update: ((NetworkConfig) -> NetworkConfig) -> Unit) {
+private fun ProxyCidrsField(
+    proxyCidrs: List<String>,
+    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+) {
     StringListEditor(
         label = stringResource(R.string.editor_proxy_cidrs),
         items = proxyCidrs,
@@ -1038,7 +1262,10 @@ private fun RelayWhitelistControl(
 }
 
 @Composable
-private fun ExitNodesField(exitNodes: List<String>?, update: ((NetworkConfig) -> NetworkConfig) -> Unit) {
+private fun ExitNodesField(
+    exitNodes: List<String>?,
+    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+) {
     StringListEditor(
         label = stringResource(R.string.editor_exit_nodes),
         items = exitNodes ?: emptyList(),
@@ -1052,10 +1279,14 @@ private fun ExitNodesField(exitNodes: List<String>?, update: ((NetworkConfig) ->
 }
 
 @Composable
-private fun RecvBpsLimitField(instanceRecvBpsLimit: Long?, update: ((NetworkConfig) -> NetworkConfig) -> Unit) {
-    val supporting = instanceRecvBpsLimit?.takeIf { it > 0L }?.let { bps ->
-        stringResource(R.string.editor_bps_support_preview, formatBitratePreview(bps))
-    } ?: stringResource(R.string.editor_bps_support_empty)
+private fun RecvBpsLimitField(
+    instanceRecvBpsLimit: Long?,
+    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+) {
+    val supporting =
+        instanceRecvBpsLimit?.takeIf { it > 0L }?.let { bps ->
+            stringResource(R.string.editor_bps_support_preview, formatBitratePreview(bps))
+        } ?: stringResource(R.string.editor_bps_support_empty)
     LongField(
         value = instanceRecvBpsLimit,
         onValueChange = { v -> update { it.copy(instanceRecvBpsLimit = v) } },
@@ -1075,9 +1306,10 @@ private fun PortForwardsControl(
         if (portForwards.isEmpty()) {
             GroupedSection {
                 Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 24.dp, vertical = 28.dp),
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp, vertical = 28.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
@@ -1147,10 +1379,11 @@ private fun PortForwardEditor(
             ) {
                 Text(
                     "${pf.bindIp}:${pf.bindPort} → $dstPreview",
-                    style = MaterialTheme.typography.titleSmall.copy(
-                        fontFamily = FontFamily.Monospace,
-                        fontFeatureSettings = "tnum",
-                    ),
+                    style =
+                        MaterialTheme.typography.titleSmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontFeatureSettings = "tnum",
+                        ),
                     fontWeight = FontWeight.Medium,
                     modifier = Modifier.weight(1f),
                 )
@@ -1164,10 +1397,11 @@ private fun PortForwardEditor(
                     value = pf.bindIp,
                     onValueChange = { v -> onChange(pf.copy(bindIp = v)) },
                     label = { Text(stringResource(R.string.editor_pf_bind_ip)) },
-                    textStyle = MaterialTheme.typography.bodyLarge.copy(
-                        fontFamily = FontFamily.Monospace,
-                        fontFeatureSettings = "tnum",
-                    ),
+                    textStyle =
+                        MaterialTheme.typography.bodyLarge.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontFeatureSettings = "tnum",
+                        ),
                     singleLine = true,
                     modifier = Modifier.weight(2f),
                 )
@@ -1186,10 +1420,11 @@ private fun PortForwardEditor(
                     value = pf.dstIp,
                     onValueChange = { v -> onChange(pf.copy(dstIp = v)) },
                     label = { Text(stringResource(R.string.editor_pf_dst_ip)) },
-                    textStyle = MaterialTheme.typography.bodyLarge.copy(
-                        fontFamily = FontFamily.Monospace,
-                        fontFeatureSettings = "tnum",
-                    ),
+                    textStyle =
+                        MaterialTheme.typography.bodyLarge.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontFeatureSettings = "tnum",
+                        ),
                     singleLine = true,
                     modifier = Modifier.weight(2f),
                 )

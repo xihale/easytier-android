@@ -23,17 +23,17 @@ import kotlinx.coroutines.launch
  * 2. 未获授权时拉起系统 VPN 授权框，用户同意后自动启动服务，取消或完成后均立即 finish()。
  */
 class VpnGrantTrampolineActivity : ComponentActivity() {
-
     /** 授权框结果：通过则自动启动服务，拒绝/取消则立即退场。 */
-    private val vpnGrantLauncher = registerForActivityResult(
-        ActivityResultContracts.StartActivityForResult(),
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            startServiceAfterVpnGrant()
-        } else {
-            finish()
+    private val vpnGrantLauncher =
+        registerForActivityResult(
+            ActivityResultContracts.StartActivityForResult(),
+        ) { result ->
+            if (result.resultCode == Activity.RESULT_OK) {
+                startServiceAfterVpnGrant()
+            } else {
+                finish()
+            }
         }
-    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -56,13 +56,17 @@ class VpnGrantTrampolineActivity : ComponentActivity() {
         lifecycleScope.launch {
             try {
                 val container = (application as? EasyTierApp)?.container ?: return@launch
-                val enabled = container.networksRepository.networks.first().filter { it.enabled }
+                val enabled =
+                    container.networksRepository.networks
+                        .first()
+                        .filter { it.enabled }
                 container.vpnController.startService(enabled).onFailure { err ->
-                    Toast.makeText(
-                        applicationContext,
-                        err.message ?: getString(R.string.editor_err_start_failed),
-                        Toast.LENGTH_LONG,
-                    ).show()
+                    Toast
+                        .makeText(
+                            applicationContext,
+                            err.message ?: getString(R.string.editor_err_start_failed),
+                            Toast.LENGTH_LONG,
+                        ).show()
                 }
             } finally {
                 finish()

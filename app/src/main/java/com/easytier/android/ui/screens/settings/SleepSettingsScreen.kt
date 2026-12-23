@@ -55,14 +55,15 @@ import com.easytier.android.R
 import com.easytier.android.core.vpn.formatMinutesOfDay
 import com.easytier.android.ui.components.rememberHaptics
 
-private val IDLE_SLEEP_OPTIONS = listOf(
-    "0" to R.string.idle_sleep_off,
-    "5" to R.string.sleep_delay_5m,
-    "10" to R.string.sleep_delay_10m,
-    "15" to R.string.sleep_delay_15m,
-    "30" to R.string.idle_sleep_30m,
-    "60" to R.string.idle_sleep_60m,
-)
+private val IDLE_SLEEP_OPTIONS =
+    listOf(
+        "0" to R.string.idle_sleep_off,
+        "5" to R.string.sleep_delay_5m,
+        "10" to R.string.sleep_delay_10m,
+        "15" to R.string.sleep_delay_15m,
+        "30" to R.string.idle_sleep_30m,
+        "60" to R.string.idle_sleep_60m,
+    )
 
 /** 休眠设置页：配置无流量自动休眠时长、生效时段与豁免条件。 */
 @Composable
@@ -73,10 +74,11 @@ fun SleepSettingsScreen(onBack: () -> Unit) {
 
     var showIdleSleepDialog by remember { mutableStateOf(false) }
 
-    val idleSleepLabel = IDLE_SLEEP_OPTIONS
-        .firstOrNull { it.first == s.idleSleepMinutes.toString() }
-        ?.let { stringResource(it.second) }
-        ?: stringResource(R.string.sleep_delay_generic, s.idleSleepMinutes)
+    val idleSleepLabel =
+        IDLE_SLEEP_OPTIONS
+            .firstOrNull { it.first == s.idleSleepMinutes.toString() }
+            ?.let { stringResource(it.second) }
+            ?: stringResource(R.string.sleep_delay_generic, s.idleSleepMinutes)
     val scheduleStartLabel = formatMinutesOfDay(s.sleepScheduleStartMinutes)
     val scheduleEndLabel = formatMinutesOfDay(s.sleepScheduleEndMinutes)
     val enabled = s.idleSleepMinutes > 0
@@ -115,10 +117,11 @@ fun SleepSettingsScreen(onBack: () -> Unit) {
         ) {
             Text(
                 text = "息屏且无流量达到设定时长后自动进入休眠，以降低后台耗电；有流量或唤醒屏幕时自动恢复。",
-                style = MaterialTheme.typography.bodySmall.copy(
-                    lineHeight = 19.sp,
-                    letterSpacing = 0.sp,
-                ),
+                style =
+                    MaterialTheme.typography.bodySmall.copy(
+                        lineHeight = 19.sp,
+                        letterSpacing = 0.sp,
+                    ),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
             )
@@ -141,15 +144,16 @@ fun SleepSettingsScreen(onBack: () -> Unit) {
                     Column {
                         SleepSwitchRow(
                             title = stringResource(R.string.settings_sleep_schedule),
-                            subtitle = if (s.sleepScheduleEnabled) {
-                                stringResource(
-                                    R.string.settings_sleep_schedule_on_subtitle,
-                                    scheduleStartLabel,
-                                    scheduleEndLabel,
-                                )
-                            } else {
-                                stringResource(R.string.settings_sleep_schedule_off_subtitle)
-                            },
+                            subtitle =
+                                if (s.sleepScheduleEnabled) {
+                                    stringResource(
+                                        R.string.settings_sleep_schedule_on_subtitle,
+                                        scheduleStartLabel,
+                                        scheduleEndLabel,
+                                    )
+                                } else {
+                                    stringResource(R.string.settings_sleep_schedule_off_subtitle)
+                                },
                             checked = s.sleepScheduleEnabled,
                             onCheckedChange = { vm.setSleepScheduleEnabled(it) },
                         )
@@ -249,12 +253,13 @@ fun SleepSettingsScreen(onBack: () -> Unit) {
 private fun SleepSectionLabel(title: String) {
     Text(
         text = title,
-        style = MaterialTheme.typography.labelLarge.copy(
-            fontSize = 13.sp,
-            lineHeight = 18.sp,
-            fontWeight = FontWeight.Medium,
-            letterSpacing = 0.2.sp,
-        ),
+        style =
+            MaterialTheme.typography.labelLarge.copy(
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                fontWeight = FontWeight.Medium,
+                letterSpacing = 0.2.sp,
+            ),
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(start = 4.dp, bottom = 8.dp),
     )
@@ -284,38 +289,42 @@ private fun SleepValueRow(
     onClick: () -> Unit,
 ) {
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onClick)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text(
             text = title,
-            style = MaterialTheme.typography.bodyLarge.copy(
-                fontSize = 16.sp,
-                lineHeight = 22.sp,
-                fontWeight = FontWeight.Medium,
-                letterSpacing = 0.sp,
-            ),
+            style =
+                MaterialTheme.typography.bodyLarge.copy(
+                    fontSize = 16.sp,
+                    lineHeight = 22.sp,
+                    fontWeight = FontWeight.Medium,
+                    letterSpacing = 0.sp,
+                ),
             color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.weight(1f),
         )
         Text(
             text = value,
-            style = MaterialTheme.typography.bodyMedium.copy(
-                fontSize = if (monospaceValue) 14.sp else 14.sp,
-                fontWeight = FontWeight.Medium,
-                fontFamily = if (monospaceValue) FontFamily.Monospace else null,
-                fontFeatureSettings = if (monospaceValue) "tnum" else null,
-                letterSpacing = 0.sp,
-            ),
-            color = if (monospaceValue) {
-                MaterialTheme.colorScheme.onSurface
-            } else {
-                MaterialTheme.colorScheme.onSurfaceVariant
-            },
+            style =
+                MaterialTheme.typography.bodyMedium.copy(
+                    fontSize = if (monospaceValue) 14.sp else 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    fontFamily = if (monospaceValue) FontFamily.Monospace else null,
+                    fontFeatureSettings = if (monospaceValue) "tnum" else null,
+                    letterSpacing = 0.sp,
+                ),
+            color =
+                if (monospaceValue) {
+                    MaterialTheme.colorScheme.onSurface
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
         )
     }
 }
@@ -329,35 +338,37 @@ private fun SleepSwitchRow(
 ) {
     val haptics = rememberHaptics()
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(role = Role.Switch) {
-                haptics.toggle(!checked)
-                onCheckedChange(!checked)
-            }
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clickable(role = Role.Switch) {
+                    haptics.toggle(!checked)
+                    onCheckedChange(!checked)
+                }.padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.bodyLarge.copy(
-                    fontSize = 16.sp,
-                    lineHeight = 22.sp,
-                    fontWeight = FontWeight.Medium,
-                    letterSpacing = 0.sp,
-                ),
+                style =
+                    MaterialTheme.typography.bodyLarge.copy(
+                        fontSize = 16.sp,
+                        lineHeight = 22.sp,
+                        fontWeight = FontWeight.Medium,
+                        letterSpacing = 0.sp,
+                    ),
                 color = MaterialTheme.colorScheme.onSurface,
             )
             if (subtitle != null) {
                 Text(
                     text = subtitle,
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        fontSize = 13.sp,
-                        lineHeight = 18.sp,
-                        letterSpacing = 0.sp,
-                    ),
+                    style =
+                        MaterialTheme.typography.bodySmall.copy(
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp,
+                            letterSpacing = 0.sp,
+                        ),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
@@ -382,10 +393,11 @@ private fun SleepChoiceDialog(
         title = {
             Text(
                 text = title,
-                style = MaterialTheme.typography.titleMedium.copy(
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 0.sp,
-                ),
+                style =
+                    MaterialTheme.typography.titleMedium.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.sp,
+                    ),
             )
         },
         text = {
@@ -398,8 +410,7 @@ private fun SleepChoiceDialog(
                                 selected = value == selected,
                                 onClick = { onSelect(value) },
                                 role = Role.RadioButton,
-                            )
-                            .padding(vertical = 10.dp),
+                            ).padding(vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         RadioButton(selected = value == selected, onClick = null)

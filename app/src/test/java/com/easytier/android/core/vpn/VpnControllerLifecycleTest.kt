@@ -9,29 +9,32 @@ import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.NetworkingMethod
 import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.data.store.AppSettings
-import java.util.Collections
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 class VpnControllerLifecycleTest {
-
-    private data class IpcEvent(val op: String, val threadName: String)
+    private data class IpcEvent(
+        val op: String,
+        val threadName: String,
+    )
 
     private class TestHarness {
         val callerThreadName: String = Thread.currentThread().name
         val ioThreadName = "vpn-lifecycle-test-io"
-        val ioExecutor = Executors.newSingleThreadExecutor { runnable ->
-            Thread(runnable, ioThreadName)
-        }
+        val ioExecutor =
+            Executors.newSingleThreadExecutor { runnable ->
+                Thread(runnable, ioThreadName)
+            }
         val ioDispatcher = ioExecutor.asCoroutineDispatcher()
 
         val events: MutableList<IpcEvent> = Collections.synchronizedList(mutableListOf())
@@ -47,118 +50,131 @@ class VpnControllerLifecycleTest {
         val settingsFlow = MutableStateFlow(AppSettings())
         val networksFlow = MutableStateFlow<List<SavedNetwork>>(emptyList())
 
-        val sleepMonitor = object : ScreenSleepController {
-            @Volatile
-            override var isStarted: Boolean = false
-                private set
+        val sleepMonitor =
+            object : ScreenSleepController {
+                @Volatile
+                override var isStarted: Boolean = false
+                    private set
 
-            override val screenInteractive: Boolean = true
+                override val screenInteractive: Boolean = true
 
-            override fun start() {
-                events.add(IpcEvent("sleep.start", Thread.currentThread().name))
-                isStarted = true
-                sleepStartCount.incrementAndGet()
+                override fun start() {
+                    events.add(IpcEvent("sleep.start", Thread.currentThread().name))
+                    isStarted = true
+                    sleepStartCount.incrementAndGet()
+                }
+
+                override fun stop() {
+                    events.add(IpcEvent("sleep.stop", Thread.currentThread().name))
+                    isStarted = false
+                    sleepStopCount.incrementAndGet()
+                }
+
+                override fun currentSnapshot() =
+                    ScreenSleepSnapshot(
+                        screenInteractive = true,
+                        isCharging = false,
+                        isWirelessDebugging = false,
+                    )
+
+                override fun refresh() = currentSnapshot()
             }
 
-            override fun stop() {
-                events.add(IpcEvent("sleep.stop", Thread.currentThread().name))
-                isStarted = false
-                sleepStopCount.incrementAndGet()
+        val connectivityBridge =
+            object : NetworkConnectivityMonitor.SystemBridge {
+                private val lock =
+                    object : NetworkConnectivityMonitor.MulticastLockHandle {
+                        override val isHeld: Boolean get() = multicastHeld.get()
+
+                        override fun acquire() {
+                            events.add(IpcEvent("multicast.acquire", Thread.currentThread().name))
+                            multicastHeld.set(true)
+                        }
+
+                        override fun release() {
+                            events.add(IpcEvent("multicast.release", Thread.currentThread().name))
+                            multicastHeld.set(false)
+                        }
+                    }
+
+                override fun querySystemConnectivity(): NetworkConnectivityMonitor.ConnectivitySnapshot {
+                    events.add(IpcEvent("connectivity.query", Thread.currentThread().name))
+                    val isOnline = online.get()
+                    return NetworkConnectivityMonitor.ConnectivitySnapshot(
+                        hasPhysicalNetwork = isOnline,
+                        hasValidatedInternet = isOnline,
+                    )
+                }
+
+                override fun registerNetworkCallback(callback: ConnectivityManager.NetworkCallback) {
+                    events.add(IpcEvent("connectivity.register", Thread.currentThread().name))
+                }
+
+                override fun unregisterNetworkCallback(callback: ConnectivityManager.NetworkCallback) {
+                    events.add(IpcEvent("connectivity.unregister", Thread.currentThread().name))
+                }
+
+                override fun isScreenInteractive(): Boolean {
+                    events.add(IpcEvent("power.isInteractive", Thread.currentThread().name))
+                    return true
+                }
+
+                override fun createMulticastLock(): NetworkConnectivityMonitor.MulticastLockHandle = lock
             }
 
-            override fun currentSnapshot() = ScreenSleepSnapshot(
-                screenInteractive = true,
-                isCharging = false,
-                isWirelessDebugging = false,
+        val serviceActions =
+            object : VpnServiceActions {
+                override fun startVpn(
+                    context: Context,
+                    spec: TunSpec,
+                ) {
+                    events.add(IpcEvent("service.startVpn", Thread.currentThread().name))
+                }
+
+                override fun stopTun(context: Context) {
+                    events.add(IpcEvent("service.stopTun", Thread.currentThread().name))
+                    stopTunCount.incrementAndGet()
+                }
+
+                override fun startForeground(
+                    context: Context,
+                    text: String,
+                ) {
+                    events.add(IpcEvent("service.startForeground", Thread.currentThread().name))
+                }
+
+                override fun stopForeground(context: Context) {
+                    events.add(IpcEvent("service.stopForeground", Thread.currentThread().name))
+                    stopForegroundCount.incrementAndGet()
+                }
+            }
+
+        val controller: VpnController =
+            VpnController(
+                context = ContextWrapper(null),
+                engine = EasyTierEngine(null),
+                settingsFlow = settingsFlow,
+                networksFlow = networksFlow,
+                setServiceDesiredRunning = { desired -> desiredRunningHistory.add(desired) },
+                ioDispatcher = ioDispatcher,
+                connectivityBridge = connectivityBridge,
+                sleepMonitorFactory = { _, _ -> sleepMonitor },
+                serviceActions = serviceActions,
+                startEngineInstance = { _, _ -> Result.success(Unit) },
+                stopEngineInstance = {},
+                stopAllEngineInstances = {
+                    events.add(IpcEvent("engine.stopAll", Thread.currentThread().name))
+                    stopAllEngineCount.incrementAndGet()
+                },
+                stringProvider = { resId ->
+                    when (resId) {
+                        R.string.error_no_network -> "error_no_network"
+                        R.string.error_no_enabled_networks -> "error_no_enabled_networks"
+                        R.string.vpn_state_starting -> "vpn_state_starting"
+                        else -> "res_$resId"
+                    }
+                },
             )
-
-            override fun refresh() = currentSnapshot()
-        }
-
-        val connectivityBridge = object : NetworkConnectivityMonitor.SystemBridge {
-            private val lock = object : NetworkConnectivityMonitor.MulticastLockHandle {
-                override val isHeld: Boolean get() = multicastHeld.get()
-                override fun acquire() {
-                    events.add(IpcEvent("multicast.acquire", Thread.currentThread().name))
-                    multicastHeld.set(true)
-                }
-
-                override fun release() {
-                    events.add(IpcEvent("multicast.release", Thread.currentThread().name))
-                    multicastHeld.set(false)
-                }
-            }
-
-            override fun querySystemConnectivity(): NetworkConnectivityMonitor.ConnectivitySnapshot {
-                events.add(IpcEvent("connectivity.query", Thread.currentThread().name))
-                val isOnline = online.get()
-                return NetworkConnectivityMonitor.ConnectivitySnapshot(
-                    hasPhysicalNetwork = isOnline,
-                    hasValidatedInternet = isOnline,
-                )
-            }
-
-            override fun registerNetworkCallback(callback: ConnectivityManager.NetworkCallback) {
-                events.add(IpcEvent("connectivity.register", Thread.currentThread().name))
-            }
-
-            override fun unregisterNetworkCallback(callback: ConnectivityManager.NetworkCallback) {
-                events.add(IpcEvent("connectivity.unregister", Thread.currentThread().name))
-            }
-
-            override fun isScreenInteractive(): Boolean {
-                events.add(IpcEvent("power.isInteractive", Thread.currentThread().name))
-                return true
-            }
-
-            override fun createMulticastLock(): NetworkConnectivityMonitor.MulticastLockHandle = lock
-        }
-
-        val serviceActions = object : VpnServiceActions {
-            override fun startVpn(context: Context, spec: TunSpec) {
-                events.add(IpcEvent("service.startVpn", Thread.currentThread().name))
-            }
-
-            override fun stopTun(context: Context) {
-                events.add(IpcEvent("service.stopTun", Thread.currentThread().name))
-                stopTunCount.incrementAndGet()
-            }
-
-            override fun startForeground(context: Context, text: String) {
-                events.add(IpcEvent("service.startForeground", Thread.currentThread().name))
-            }
-
-            override fun stopForeground(context: Context) {
-                events.add(IpcEvent("service.stopForeground", Thread.currentThread().name))
-                stopForegroundCount.incrementAndGet()
-            }
-        }
-
-        val controller: VpnController = VpnController(
-            context = ContextWrapper(null),
-            engine = EasyTierEngine(null),
-            settingsFlow = settingsFlow,
-            networksFlow = networksFlow,
-            setServiceDesiredRunning = { desired -> desiredRunningHistory.add(desired) },
-            ioDispatcher = ioDispatcher,
-            connectivityBridge = connectivityBridge,
-            sleepMonitorFactory = { _, _ -> sleepMonitor },
-            serviceActions = serviceActions,
-            startEngineInstance = { _, _ -> Result.success(Unit) },
-            stopEngineInstance = {},
-            stopAllEngineInstances = {
-                events.add(IpcEvent("engine.stopAll", Thread.currentThread().name))
-                stopAllEngineCount.incrementAndGet()
-            },
-            stringProvider = { resId ->
-                when (resId) {
-                    R.string.error_no_network -> "error_no_network"
-                    R.string.error_no_enabled_networks -> "error_no_enabled_networks"
-                    R.string.vpn_state_starting -> "vpn_state_starting"
-                    else -> "res_$resId"
-                }
-            },
-        )
 
         fun drainIo() {
             // Submit twice to cover coroutines resumed on the same single-thread executor.
@@ -168,9 +184,10 @@ class VpnControllerLifecycleTest {
         }
 
         fun assertZeroCallerThreadIpcs() {
-            val callerIpcs = synchronized(events) {
-                events.filter { it.threadName == callerThreadName }
-            }
+            val callerIpcs =
+                synchronized(events) {
+                    events.filter { it.threadName == callerThreadName }
+                }
             assertEquals("Expected 0 IPCs on caller thread, found: $callerIpcs", emptyList<IpcEvent>(), callerIpcs)
         }
 
@@ -181,14 +198,16 @@ class VpnControllerLifecycleTest {
         }
     }
 
-    private fun sampleNetwork(name: String = "mesh-1"): SavedNetwork = SavedNetwork(
-        id = name,
-        enabled = true,
-        config = NetworkConfig(
-            networkName = name,
-            networkingMethod = NetworkingMethod.PublicServer,
-        ),
-    )
+    private fun sampleNetwork(name: String = "mesh-1"): SavedNetwork =
+        SavedNetwork(
+            id = name,
+            enabled = true,
+            config =
+                NetworkConfig(
+                    networkName = name,
+                    networkingMethod = NetworkingMethod.PublicServer,
+                ),
+        )
 
     @Test
     fun `start, foreground resume, stop, external stop, and shutdown run all IPCs on IO and stop services once`() {
@@ -254,9 +273,10 @@ class VpnControllerLifecycleTest {
             assertEquals(3, harness.stopAllEngineCount.get())
 
             // Verify every recorded IPC ran on the IO dispatcher thread.
-            val nonIoEvents = synchronized(harness.events) {
-                harness.events.filter { !it.threadName.startsWith(harness.ioThreadName) }
-            }
+            val nonIoEvents =
+                synchronized(harness.events) {
+                    harness.events.filter { !it.threadName.startsWith(harness.ioThreadName) }
+                }
             assertEquals("All IPCs must run on IO dispatcher, found: $nonIoEvents", emptyList<IpcEvent>(), nonIoEvents)
         } finally {
             harness.close()

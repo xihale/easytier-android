@@ -11,11 +11,13 @@ val Secondary = Color(0xFF2E7CF6)
 val OnSecondary = Color(0xFFFFFFFF)
 val SecondaryContainer = Color(0xFFE8EEF8)
 val OnSecondaryContainer = Color(0xFF173A7A)
+
 // 青绿：上行/tx 专用语义
 val Tertiary = Color(0xFF0D9488)
 val OnTertiary = Color(0xFFFFFFFF)
 val TertiaryContainer = Color(0xFFCCFBF1)
 val OnTertiaryContainer = Color(0xFF064E3B)
+
 // 语义错误色
 val ErrorC = Color(0xFFDC2626)
 val OnError = Color(0xFFFFFFFF)

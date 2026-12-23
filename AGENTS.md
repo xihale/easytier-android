@@ -5,6 +5,12 @@
 - Follow Conventional Commits: `<type>(<scope>): <subject>` (e.g. `feat(ui): ...`, `fix(vpn): ...`, `ci(release): ...`, `refactor(core): ...`, `docs: ...`).
 - Keep the subject imperative, lowercase, without a trailing period, and under 70 characters; keep body lines under 100 characters.
 
+## Code Style & Local Setup
+
+- Enable the repository Git hooks once per clone: `git config core.hooksPath .githooks` (activates `.githooks/pre-commit` for Spotless checks and `.githooks/commit-msg` for Conventional Commits validation).
+- Format Kotlin and Gradle Kotlin DSL files: `./gradlew spotlessApply`
+- Run the same local checks enforced by `.github/workflows/ci.yml`: `./gradlew spotlessCheck` and `./gradlew :app:testDebugUnitTest`
+
 ## Release
 
 - Every release tag (`v*`) MUST be an annotated tag with a non-empty release message (`git tag -a vX.Y.Z -m "..."`), never a lightweight tag or an empty annotation.

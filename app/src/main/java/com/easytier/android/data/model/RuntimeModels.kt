@@ -1,5 +1,7 @@
 package com.easytier.android.data.model
 
+import androidx.annotation.StringRes
+import com.easytier.android.R
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -9,8 +11,6 @@ import kotlinx.serialization.descriptors.SerialDescriptor
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.Json
-import androidx.annotation.StringRes
-import com.easytier.android.R
 
 /**
  * 运行时网络信息模型，与 NetworkInstanceRunningInfoMap 的 pbjson 输出对齐。
@@ -18,29 +18,52 @@ import com.easytier.android.R
  * 多词字段必须加 @SerialName，否则被 ignoreUnknownKeys 静默丢弃、全部读到默认值。
  */
 object RuntimeJson {
-    val json: Json = Json {
-        ignoreUnknownKeys = true
-        isLenient = true
-        coerceInputValues = true
-    }
+    val json: Json =
+        Json {
+            ignoreUnknownKeys = true
+            isLenient = true
+            coerceInputValues = true
+        }
 }
 
 /** 是否本地/内网地址（不对外展示为公网 IP）。 */
 fun isLocalAddress(ip: String): Boolean {
     val v = ip.trim().substringBefore('%').lowercase()
     return when {
-        v == "::1" || v == "::" || v == "localhost" -> true
-        v.startsWith("127.") -> true
-        v.startsWith("10.") -> true
-        v.startsWith("192.168.") -> true
-        v.startsWith("169.254.") || isIpv6LinkLocal(v) -> true
+        v == "::1" || v == "::" || v == "localhost" -> {
+            true
+        }
+
+        v.startsWith("127.") -> {
+            true
+        }
+
+        v.startsWith("10.") -> {
+            true
+        }
+
+        v.startsWith("192.168.") -> {
+            true
+        }
+
+        v.startsWith("169.254.") || isIpv6LinkLocal(v) -> {
+            true
+        }
+
         v.startsWith("172.") -> {
             val secondEnd = v.indexOf('.', startIndex = 4)
             val second = (if (secondEnd > 4) v.substring(4, secondEnd) else v.substring(4)).toIntOrNull() ?: 0
             second in 16..31
         }
-        v.startsWith("fc") || v.startsWith("fd") -> true // IPv6 ULA
-        else -> false
+
+        v.startsWith("fc") || v.startsWith("fd") -> {
+            true
+        }
+
+        // IPv6 ULA
+        else -> {
+            false
+        }
     }
 }
 
@@ -59,8 +82,9 @@ private fun isIpv6LinkLocal(v: String): Boolean {
 }
 
 /** 公网 IP 列表：过滤本地/内网地址（::1、127.x、192.168.x 等不展示）。 */
-fun StunInfo.publicIps(): List<String> = publicIp
-    .filter { it.isNotBlank() && !isLocalAddress(it) }
+fun StunInfo.publicIps(): List<String> =
+    publicIp
+        .filter { it.isNotBlank() && !isLocalAddress(it) }
 
 @Serializable
 data class NetworkInstanceRunningInfoMap(
@@ -100,9 +124,10 @@ data class Ipv4Inet(
 }
 
 @Serializable
-data class Ipv4Addr(val addr: Long = 0) {
-    fun toDottedString(): String =
-        "${(addr shr 24) and 0xFF}.${(addr shr 16) and 0xFF}.${(addr shr 8) and 0xFF}.${addr and 0xFF}"
+data class Ipv4Addr(
+    val addr: Long = 0,
+) {
+    fun toDottedString(): String = "${(addr shr 24) and 0xFF}.${(addr shr 16) and 0xFF}.${(addr shr 8) and 0xFF}.${addr and 0xFF}"
 }
 
 @Serializable
@@ -120,7 +145,10 @@ object NatTypeSerializer : KSerializer<NatType> {
     override val descriptor: SerialDescriptor =
         PrimitiveSerialDescriptor("NatType", PrimitiveKind.STRING)
 
-    override fun serialize(encoder: Encoder, value: NatType) = encoder.encodeString(value.name)
+    override fun serialize(
+        encoder: Encoder,
+        value: NatType,
+    ) = encoder.encodeString(value.name)
 
     override fun deserialize(decoder: Decoder): NatType {
         val raw = decoder.decodeString()
@@ -131,23 +159,33 @@ object NatTypeSerializer : KSerializer<NatType> {
 
 @Serializable(with = NatTypeSerializer::class)
 enum class NatType {
-    Unknown, OpenInternet, NoPAT, FullCone, Restricted, PortRestricted,
-    Symmetric, SymUdpFirewall, SymmetricEasyInc, SymmetricEasyDec;
+    Unknown,
+    OpenInternet,
+    NoPAT,
+    FullCone,
+    Restricted,
+    PortRestricted,
+    Symmetric,
+    SymUdpFirewall,
+    SymmetricEasyInc,
+    SymmetricEasyDec,
+    ;
 
     /** 展示名资源，UI 侧用 stringResource 解析（i18n）。 */
     val labelRes: Int
-        @StringRes get() = when (this) {
-            Unknown -> R.string.nat_unknown
-            OpenInternet -> R.string.nat_open_internet
-            NoPAT -> R.string.nat_nopat
-            FullCone -> R.string.nat_full_cone
-            Restricted -> R.string.nat_restricted
-            PortRestricted -> R.string.nat_port_restricted
-            Symmetric -> R.string.nat_symmetric
-            SymUdpFirewall -> R.string.nat_sym_udp_firewall
-            SymmetricEasyInc -> R.string.nat_easy_inc
-            SymmetricEasyDec -> R.string.nat_easy_dec
-        }
+        @StringRes get() =
+            when (this) {
+                Unknown -> R.string.nat_unknown
+                OpenInternet -> R.string.nat_open_internet
+                NoPAT -> R.string.nat_nopat
+                FullCone -> R.string.nat_full_cone
+                Restricted -> R.string.nat_restricted
+                PortRestricted -> R.string.nat_port_restricted
+                Symmetric -> R.string.nat_symmetric
+                SymUdpFirewall -> R.string.nat_sym_udp_firewall
+                SymmetricEasyInc -> R.string.nat_easy_inc
+                SymmetricEasyDec -> R.string.nat_easy_dec
+            }
 }
 
 @Serializable
@@ -191,7 +229,11 @@ fun NetworkInstanceRunningInfo.peerRoutePairs(): List<PeerRoutePair> {
         .map { route -> PeerRoutePair(route = route, peer = peerById[route.peerId]) }
         .sortedWith(
             compareBy<PeerRoutePair> { !it.route.isPublicServer }
-                .thenBy { it.route.ipv4Addr?.address?.addr ?: Long.MAX_VALUE },
+                .thenBy {
+                    it.route.ipv4Addr
+                        ?.address
+                        ?.addr ?: Long.MAX_VALUE
+                },
         )
 }
 
@@ -239,20 +281,29 @@ data class PeerConnStats(
 }
 
 @Serializable
-data class UrlValue(val url: String = "")
+data class UrlValue(
+    val url: String = "",
+)
 
 /** 延迟徽标配色档位：NEUTRAL 用于「连接中」等未知状态。 */
 enum class LatencyTier { NEUTRAL, GOOD, FAIR, BAD }
 
 /** 对等节点延迟徽标：connecting 时 latencyMs 为 null，文案由 UI 按语言组装。 */
-data class PeerLatencyBadge(val connecting: Boolean, val latencyMs: Long?, val tier: LatencyTier)
+data class PeerLatencyBadge(
+    val connecting: Boolean,
+    val latencyMs: Long?,
+    val tier: LatencyTier,
+)
 
 /**
  * 对等节点延迟展示规则：
  * EasyTier 用 ≥1000ms（或 0）表示尚未测得延迟，此时回退到路径延迟；
  * 两者都不可用则视为「连接中」。测得值 <80 良好、<200 一般、其余较差。
  */
-fun peerLatencyBadge(connLatencyMs: Long?, pathLatency: Long): PeerLatencyBadge {
+fun peerLatencyBadge(
+    connLatencyMs: Long?,
+    pathLatency: Long,
+): PeerLatencyBadge {
     val measured = connLatencyMs?.takeIf { it in 1 until 1000 }
     val effective = measured ?: pathLatency.takeIf { it > 0 }
     return when {
@@ -274,5 +325,4 @@ fun publicListenerUrl(url: String): String? {
     return trimmed
 }
 
-fun MyNodeInfo.publicListeners(): List<String> =
-    listeners.mapNotNull { publicListenerUrl(it.url) }
+fun MyNodeInfo.publicListeners(): List<String> = listeners.mapNotNull { publicListenerUrl(it.url) }

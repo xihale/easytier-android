@@ -8,7 +8,6 @@ import org.junit.Test
 
 /** 公网 IP 过滤与监听标签分组的纯函数测试。 */
 class RuntimeDisplayTest {
-
     @Test
     fun `local addresses are filtered from public ips`() {
         val stun = StunInfo(publicIp = listOf("::1", "127.0.0.1", "192.168.1.5", "10.0.0.2", "203.0.113.10"))
@@ -17,17 +16,19 @@ class RuntimeDisplayTest {
 
     @Test
     fun `ipv6 local and ula addresses are filtered`() {
-        val stun = StunInfo(
-            publicIp = listOf(
-                "::1",
-                "fe80::1%wlan0",
-                "fd00::1",
-                "fc00::2",
-                "169.254.1.1",
-                "172.16.0.1",
-                "2001:db8::1",
-            ),
-        )
+        val stun =
+            StunInfo(
+                publicIp =
+                    listOf(
+                        "::1",
+                        "fe80::1%wlan0",
+                        "fd00::1",
+                        "fc00::2",
+                        "169.254.1.1",
+                        "172.16.0.1",
+                        "2001:db8::1",
+                    ),
+            )
         assertEquals(listOf("2001:db8::1"), stun.publicIps())
     }
 
@@ -86,7 +87,6 @@ class RuntimeDisplayTest {
 }
 
 class PeerLatencyBadgeTest {
-
     @Test
     fun `unmeasured latency shows connecting`() {
         // EasyTier 用 1000ms（1000000us）表示未测得

@@ -62,26 +62,29 @@ fun ServiceHeroCard(
     val serviceLabel = stringResource(R.string.hero_service_cd)
     val statusColors = LocalStatusColors.current
     val shape = MaterialTheme.shapes.large
-    val dotColor = when {
-        running && offlineWarning -> statusColors.warning
-        running -> statusColors.success
-        else -> MaterialTheme.colorScheme.outline
-    }
+    val dotColor =
+        when {
+            running && offlineWarning -> statusColors.warning
+            running -> statusColors.success
+            else -> MaterialTheme.colorScheme.outline
+        }
 
     Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
         shape = shape,
         color = MaterialTheme.colorScheme.surface,
         tonalElevation = 0.dp,
         shadowElevation = 0.dp,
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 16.dp),
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 16.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -107,11 +110,12 @@ fun ServiceHeroCard(
                             text = text,
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.Medium,
-                            color = if (running) {
-                                MaterialTheme.colorScheme.onSurface
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
+                            color =
+                                if (running) {
+                                    MaterialTheme.colorScheme.onSurface
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -139,14 +143,15 @@ fun ServiceHeroCard(
                     Spacer(Modifier.height(12.dp))
                     Text(
                         text = displayHeadline,
-                        style = MaterialTheme.typography.headlineSmall.copy(
-                            fontSize = 24.sp,
-                            lineHeight = 30.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            letterSpacing = (-0.2).sp,
-                            fontFamily = if (isIpLike) FontFamily.Monospace else null,
-                            fontFeatureSettings = if (isIpLike) "tnum" else null,
-                        ),
+                        style =
+                            MaterialTheme.typography.headlineSmall.copy(
+                                fontSize = 24.sp,
+                                lineHeight = 30.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = (-0.2).sp,
+                                fontFamily = if (isIpLike) FontFamily.Monospace else null,
+                                fontFeatureSettings = if (isIpLike) "tnum" else null,
+                            ),
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -160,9 +165,10 @@ fun ServiceHeroCard(
                 exit = shrinkVertically(tween(180, easing = FastOutSlowInEasing)) + fadeOut(tween(120)),
             ) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 14.dp),
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(top = 14.dp),
                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -180,12 +186,13 @@ fun ServiceHeroCard(
 }
 
 /** 按顺序为统计列配图标：[Work、ArrowUpward、ArrowDownward]，超出数量不配。 */
-private fun heroStatIcon(index: Int): ImageVector? = when (index) {
-    0 -> AppIcons.Work
-    1 -> AppIcons.ArrowUpward
-    2 -> AppIcons.ArrowDownward
-    else -> null
-}
+private fun heroStatIcon(index: Int): ImageVector? =
+    when (index) {
+        0 -> AppIcons.Work
+        1 -> AppIcons.ArrowUpward
+        2 -> AppIcons.ArrowDownward
+        else -> null
+    }
 
 /** 单列轻量遥测指标：单色小图标 + 等宽 tnum 文本，无竖线分隔。 */
 @Composable
@@ -209,11 +216,12 @@ private fun HeroStatColumn(
         }
         Text(
             text = text,
-            style = MaterialTheme.typography.bodySmall.copy(
-                fontFamily = FontFamily.Monospace,
-                fontWeight = FontWeight.Medium,
-                fontFeatureSettings = "tnum",
-            ),
+            style =
+                MaterialTheme.typography.bodySmall.copy(
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Medium,
+                    fontFeatureSettings = "tnum",
+                ),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,

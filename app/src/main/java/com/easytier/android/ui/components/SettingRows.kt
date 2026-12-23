@@ -35,18 +35,19 @@ fun SettingRow(
     trailing: @Composable () -> Unit = {},
     onClick: (() -> Unit)? = null,
 ) {
-    val rowModifier = if (onClick != null) {
-        Modifier
-            .fillMaxWidth()
-            .then(modifier)
-            .clickable(role = clickRole, onClick = onClick)
-            .padding(vertical = 14.dp, horizontal = 16.dp)
-    } else {
-        Modifier
-            .fillMaxWidth()
-            .then(modifier)
-            .padding(vertical = 14.dp, horizontal = 16.dp)
-    }
+    val rowModifier =
+        if (onClick != null) {
+            Modifier
+                .fillMaxWidth()
+                .then(modifier)
+                .clickable(role = clickRole, onClick = onClick)
+                .padding(vertical = 14.dp, horizontal = 16.dp)
+        } else {
+            Modifier
+                .fillMaxWidth()
+                .then(modifier)
+                .padding(vertical = 14.dp, horizontal = 16.dp)
+        }
     Row(
         rowModifier,
         verticalAlignment = Alignment.CenterVertically,

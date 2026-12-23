@@ -1,0 +1,117 @@
+#!/bin/sh
+set -eu
+
+if [ "$#" -lt 1 ] || [ ! -r "$1" ]; then
+    echo "commit-msg: missing or unreadable commit message file." >&2
+    exit 1
+fi
+
+msg_file="$1"
+
+fail() {
+    echo "Commit message rejected: $1" >&2
+    echo "Expected format: <type>(<scope>): <subject> or <type>: <subject>" >&2
+    echo "Rules (AGENTS.md):" >&2
+    echo "  - type: feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert (lowercase)" >&2
+    echo "  - subject: lowercase imperative, no trailing period, max 70 characters" >&2
+    echo "  - body: blank line after subject, max 100 characters per line" >&2
+    exit 1
+}
+
+cr="$(printf '\r')"
+header=""
+header_found=0
+line_num=0
+body_started=0
+
+while IFS= read -r raw_line || [ -n "$raw_line" ]; do
+    line="${raw_line%"$cr"}"
+
+    # Stop at Git scissors line.
+    case "$line" in
+        "# ------------------------ >8 ------------------------")
+            break
+            ;;
+        \#*)
+            continue
+            ;;
+    esac
+
+    if [ "$header_found" -eq 0 ]; then
+        if [ -z "$line" ]; then
+            continue
+        fi
+        header="$line"
+        header_found=1
+        line_num=1
+
+        # Exclude merge, revert, and release tag commits.
+        case "$header" in
+            Merge\ *|Revert\ *)
+                exit 0
+                ;;
+        esac
+        if printf '%s\n' "$header" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+([-.].*)?(:.*)?$'; then
+            exit 0
+        fi
+
+        # Validate "<prefix>: <subject>" separator.
+        case "$header" in
+            *:\ *)
+                prefix="${header%%: *}"
+                subject="${header#*: }"
+                ;;
+            *)
+                fail "Header must follow Conventional Commits format '<type>(<scope>): <subject>' or '<type>: <subject>'."
+                ;;
+        esac
+
+        # Validate type (and optional scope / breaking change '!').
+        type_part="${prefix%%\(*}"
+        type_part="${type_part%!}"
+        if printf '%s\n' "$type_part" | grep -q '[A-Z]'; then
+            fail "Commit type '$type_part' must be lowercase."
+        fi
+        if ! printf '%s\n' "$prefix" | grep -qE '^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([a-z0-9][a-z0-9._/-]*\))?!?$'; then
+            fail "Invalid Conventional Commits prefix '$prefix'."
+        fi
+
+        # Validate subject text.
+        if [ -z "$subject" ]; then
+            fail "Commit subject must not be empty."
+        fi
+        case "$subject" in
+            [[:space:]]*)
+                fail "Commit subject must not start with whitespace."
+                ;;
+            [A-Z]*)
+                fail "Commit subject must start with lowercase imperative text."
+                ;;
+            *.)
+                fail "Commit subject must not end with a trailing period."
+                ;;
+        esac
+        if [ "${#subject}" -gt 70 ]; then
+            fail "Commit subject is ${#subject} characters (must be 70 characters or fewer)."
+        fi
+    else
+        line_num=$((line_num + 1))
+        if [ "$line_num" -eq 2 ]; then
+            if [ -n "$line" ]; then
+                fail "A blank line must separate the subject from the commit body."
+            fi
+            body_started=1
+            continue
+        fi
+
+        if [ "$body_started" -eq 1 ] && [ "${#line}" -gt 100 ]; then
+            fail "Body line $line_num is ${#line} characters (must be 100 characters or fewer)."
+        fi
+    fi
+done < "$msg_file"
+
+if [ "$header_found" -eq 0 ]; then
+    fail "Commit message must not be empty."
+fi
+
+exit 0

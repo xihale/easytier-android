@@ -1,0 +1,19 @@
+#!/bin/sh
+set -eu
+
+repo_root="$(git rev-parse --show-toplevel)"
+cd "$repo_root"
+
+staged_kotlin_files="$(git diff --cached --name-only --diff-filter=ACMR | grep -E '\.(kt|kts)$' || true)"
+
+if [ -z "$staged_kotlin_files" ]; then
+    exit 0
+fi
+
+echo "Running ./gradlew spotlessCheck for staged Kotlin/Gradle files..."
+if ! ./gradlew spotlessCheck; then
+    echo "" >&2
+    echo "Commit rejected: Kotlin/Gradle formatting violations detected by Spotless." >&2
+    echo "Run './gradlew spotlessApply', re-stage your changes, and commit again." >&2
+    exit 1
+fi

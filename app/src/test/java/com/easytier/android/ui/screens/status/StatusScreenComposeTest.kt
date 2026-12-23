@@ -50,7 +50,6 @@ import java.util.concurrent.atomic.AtomicInteger
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w411dp-h891dp-xhdpi")
 class StatusScreenComposeTest {
-
     @get:Rule
     val composeRule = createComposeRule()
 
@@ -60,48 +59,54 @@ class StatusScreenComposeTest {
         changedLatencyMs: Long = 20L,
         tick: Int = 0,
     ): Map<String, InstanceState> {
-        val routes = List(peerCount) { idx ->
-            val peerId = (idx + 1).toLong()
-            Route(
-                peerId = peerId,
-                ipv4Addr = Ipv4Inet(address = Ipv4Addr(0x0A900000L + peerId), networkLength = 24),
-                nextHopPeerId = if (idx == 1) 1L else peerId,
-                cost = if (idx == 1) 2L else 1L,
-                pathLatency = 15L,
-                hostname = "peer-node-${idx.toString().padStart(3, '0')}",
-            )
-        }
-        val peers = List(peerCount) { idx ->
-            val peerId = (idx + 1).toLong()
-            val latencyMs = if (idx == changedPeerIndex) changedLatencyMs else 20L
-            PeerInfo(
-                peerId = peerId,
-                conns = listOf(
-                    PeerConnInfo(
-                        connId = "c-$peerId",
-                        tunnel = TunnelInfo(tunnelType = "udp"),
-                        stats = PeerConnStats(
-                            rxBytes = (1024L * (tick + 1) + idx).toString(),
-                            txBytes = (512L * (tick + 1) + idx).toString(),
-                            latencyUs = (latencyMs * 1000L).toString(),
+        val routes =
+            List(peerCount) { idx ->
+                val peerId = (idx + 1).toLong()
+                Route(
+                    peerId = peerId,
+                    ipv4Addr = Ipv4Inet(address = Ipv4Addr(0x0A900000L + peerId), networkLength = 24),
+                    nextHopPeerId = if (idx == 1) 1L else peerId,
+                    cost = if (idx == 1) 2L else 1L,
+                    pathLatency = 15L,
+                    hostname = "peer-node-${idx.toString().padStart(3, '0')}",
+                )
+            }
+        val peers =
+            List(peerCount) { idx ->
+                val peerId = (idx + 1).toLong()
+                val latencyMs = if (idx == changedPeerIndex) changedLatencyMs else 20L
+                PeerInfo(
+                    peerId = peerId,
+                    conns =
+                        listOf(
+                            PeerConnInfo(
+                                connId = "c-$peerId",
+                                tunnel = TunnelInfo(tunnelType = "udp"),
+                                stats =
+                                    PeerConnStats(
+                                        rxBytes = (1024L * (tick + 1) + idx).toString(),
+                                        txBytes = (512L * (tick + 1) + idx).toString(),
+                                        latencyUs = (latencyMs * 1000L).toString(),
+                                    ),
+                            ),
                         ),
-                    ),
-                ),
-            )
-        }
+                )
+            }
         return mapOf(
-            "mesh" to InstanceState.Running(
-                NetworkInstanceRunningInfo(
-                    myNodeInfo = MyNodeInfo(
-                        virtualIpv4 = Ipv4Inet(address = Ipv4Addr(0x0A9000FFL), networkLength = 24),
-                        hostname = "local-android",
-                        peerId = 9999L,
+            "mesh" to
+                InstanceState.Running(
+                    NetworkInstanceRunningInfo(
+                        myNodeInfo =
+                            MyNodeInfo(
+                                virtualIpv4 = Ipv4Inet(address = Ipv4Addr(0x0A9000FFL), networkLength = 24),
+                                hostname = "local-android",
+                                peerId = 9999L,
+                            ),
+                        routes = routes,
+                        peers = peers,
+                        running = true,
                     ),
-                    routes = routes,
-                    peers = peers,
-                    running = true,
                 ),
-            ),
         )
     }
 
@@ -147,9 +152,10 @@ class StatusScreenComposeTest {
 
         // Reset counters after initial composition and emit a poll tick where ONLY peer 0 changes latency.
         composedCounts.clear()
-        uiState = projectStatusUiState(
-            buildSyntheticMeshState(peerCount = 200, changedPeerIndex = 0, changedLatencyMs = 45L, tick = 1),
-        )
+        uiState =
+            projectStatusUiState(
+                buildSyntheticMeshState(peerCount = 200, changedPeerIndex = 0, changedLatencyMs = 45L, tick = 1),
+            )
         composeRule.waitForIdle()
 
         // 2. Recomposition skipping: only peer 0 ("mesh-1") should recompose; unchanged visible rows must skip.
@@ -165,9 +171,10 @@ class StatusScreenComposeTest {
     fun `clicking a peer opens PeerDetailDialog with resolved next-hop hostname`() {
         val rxHistory = MutableStateFlow(listOf(0L))
         val txHistory = MutableStateFlow(listOf(0L))
-        val uiState = projectStatusUiState(
-            buildSyntheticMeshState(peerCount = 5, changedPeerIndex = 0, changedLatencyMs = 25L, tick = 0),
-        )
+        val uiState =
+            projectStatusUiState(
+                buildSyntheticMeshState(peerCount = 5, changedPeerIndex = 0, changedLatencyMs = 25L, tick = 0),
+            )
 
         composeRule.setContent {
             EasyTierTheme {
@@ -198,14 +205,15 @@ class StatusScreenComposeTest {
         val ticks = 50
 
         // Pre-generate 50 poll snapshots (2s cadence simulation) where only peer 0 changes latency each tick.
-        val snapshots = List(ticks + 1) { t ->
-            buildSyntheticMeshState(
-                peerCount = peerCount,
-                changedPeerIndex = 0,
-                changedLatencyMs = 20L + t,
-                tick = t,
-            )
-        }
+        val snapshots =
+            List(ticks + 1) { t ->
+                buildSyntheticMeshState(
+                    peerCount = peerCount,
+                    changedPeerIndex = 0,
+                    changedLatencyMs = 20L + t,
+                    tick = t,
+                )
+            }
 
         // --- Baseline main-thread derivation benchmark (legacy StatusScreen.kt L204-L234) ---
         var baselineDerivationNs = 0L
@@ -213,24 +221,30 @@ class StatusScreenComposeTest {
         for (t in 1..ticks) {
             val states = snapshots[t]
             val start = System.nanoTime()
-            val running = states.entries
-                .mapNotNull { (name, state) -> (state as? InstanceState.Running)?.let { name to it.info } }
-                .sortedBy { it.first }
-            val taggedPeers = running.flatMap { (name, info) ->
-                info.peerRoutePairs().map { name to it }
-            }
-            val hasDirect = taggedPeers.any { it.second.route.isDirect }
-            val hostnameByPeer = running.associate { (name, info) ->
-                name to info.routes.associate { r ->
-                    r.peerId to (r.hostname.takeIf { it.isNotBlank() } ?: "peer-${r.peerId}")
+            val running =
+                states.entries
+                    .mapNotNull { (name, state) -> (state as? InstanceState.Running)?.let { name to it.info } }
+                    .sortedBy { it.first }
+            val taggedPeers =
+                running.flatMap { (name, info) ->
+                    info.peerRoutePairs().map { name to it }
                 }
-            }
-            val rxTotal = running.sumOf { (_, info) ->
-                info.peers.sumOf { p -> p.conns.sumOf { c -> c.stats?.rxBytesLong ?: 0L } }
-            }
-            val txTotal = running.sumOf { (_, info) ->
-                info.peers.sumOf { p -> p.conns.sumOf { c -> c.stats?.txBytesLong ?: 0L } }
-            }
+            val hasDirect = taggedPeers.any { it.second.route.isDirect }
+            val hostnameByPeer =
+                running.associate { (name, info) ->
+                    name to
+                        info.routes.associate { r ->
+                            r.peerId to (r.hostname.takeIf { it.isNotBlank() } ?: "peer-${r.peerId}")
+                        }
+                }
+            val rxTotal =
+                running.sumOf { (_, info) ->
+                    info.peers.sumOf { p -> p.conns.sumOf { c -> c.stats?.rxBytesLong ?: 0L } }
+                }
+            val txTotal =
+                running.sumOf { (_, info) ->
+                    info.peers.sumOf { p -> p.conns.sumOf { c -> c.stats?.txBytesLong ?: 0L } }
+                }
             baselineDerivationNs += System.nanoTime() - start
             baselineSink += rxTotal + txTotal + hostnameByPeer.size + if (hasDirect) 1 else 0
         }
@@ -335,14 +349,16 @@ private fun LegacyEagerPeerList(
     states: Map<String, InstanceState>,
     onRowComposed: (String) -> Unit,
 ) {
-    val running = remember(states) {
-        states.entries
-            .mapNotNull { (name, state) -> (state as? InstanceState.Running)?.let { name to it.info } }
-            .sortedBy { it.first }
-    }
-    val taggedPeers = remember(running) {
-        running.flatMap { (name, info) -> info.peerRoutePairs().map { name to it } }
-    }
+    val running =
+        remember(states) {
+            states.entries
+                .mapNotNull { (name, state) -> (state as? InstanceState.Running)?.let { name to it.info } }
+                .sortedBy { it.first }
+        }
+    val taggedPeers =
+        remember(running) {
+            running.flatMap { (name, info) -> info.peerRoutePairs().map { name to it } }
+        }
     LazyColumn(
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 28.dp),

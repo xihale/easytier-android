@@ -113,19 +113,22 @@ fun TextInputDialog(
                 singleLine = true,
                 isError = errorMessage != null,
                 supportingText = errorMessage?.let { err -> { Text(err) } },
-                textStyle = if (monospace) {
-                    MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace)
-                } else {
-                    MaterialTheme.typography.bodyLarge
-                },
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = keyboardType,
-                    imeAction = ImeAction.Done,
-                ),
+                textStyle =
+                    if (monospace) {
+                        MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace)
+                    } else {
+                        MaterialTheme.typography.bodyLarge
+                    },
+                keyboardOptions =
+                    KeyboardOptions(
+                        keyboardType = keyboardType,
+                        imeAction = ImeAction.Done,
+                    ),
                 keyboardActions = KeyboardActions(onDone = { trySubmit() }),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .focusRequester(focusRequester),
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .focusRequester(focusRequester),
             )
         },
         confirmButton = {

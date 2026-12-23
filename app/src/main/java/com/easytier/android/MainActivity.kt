@@ -9,7 +9,6 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -35,10 +34,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
@@ -54,8 +54,8 @@ import com.easytier.android.ui.screens.editor.NetworkEditorScreen
 import com.easytier.android.ui.screens.networks.NetworksScreen
 import com.easytier.android.ui.screens.settings.ClashHelpScreen
 import com.easytier.android.ui.screens.settings.DnsSettingsScreen
-import com.easytier.android.ui.screens.settings.SleepSettingsScreen
 import com.easytier.android.ui.screens.settings.SettingsScreen
+import com.easytier.android.ui.screens.settings.SleepSettingsScreen
 import com.easytier.android.ui.screens.status.StatusScreen
 import com.easytier.android.ui.screens.toml.TomlIoMode
 import com.easytier.android.ui.screens.toml.TomlIoScreen
@@ -65,10 +65,10 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
-
-    private val notificationPermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { /* no-op */ }
+    private val notificationPermissionLauncher =
+        registerForActivityResult(
+            ActivityResultContracts.RequestPermission(),
+        ) { /* no-op */ }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -89,11 +89,12 @@ class MainActivity : ComponentActivity() {
                     .map { it.themeMode }
                     .distinctUntilChanged()
             }.collectAsStateWithLifecycle(initialValue = initialSettings.themeMode)
-            val dark = when (themeMode) {
-                "light" -> false
-                "dark" -> true
-                else -> androidx.compose.foundation.isSystemInDarkTheme()
-            }
+            val dark =
+                when (themeMode) {
+                    "light" -> false
+                    "dark" -> true
+                    else -> androidx.compose.foundation.isSystemInDarkTheme()
+                }
             // onCreate 里的 enableEdgeToEdge 只按系统深浅色定图标色；
             // 应用内切主题时需按已解析的 dark 重设，否则浅色主题+系统深色会白图标叠浅底
             LaunchedEffect(dark) {
@@ -128,22 +129,25 @@ private fun EasyTierAppNavHost(container: AppContainer) {
             // 进出编辑页时底栏滑入/滑出而非瞬间消失，避免内容区跳变带来的顿挫感
             AnimatedVisibility(
                 visible = currentRoute in TOP_LEVEL_ROUTES,
-                enter = fadeIn(tween(220, easing = FastOutSlowInEasing)) +
-                    slideInVertically(tween(220, easing = FastOutSlowInEasing)) { it / 2 },
-                exit = fadeOut(tween(160, easing = FastOutSlowInEasing)) +
-                    slideOutVertically(tween(160, easing = FastOutSlowInEasing)) { it / 2 },
+                enter =
+                    fadeIn(tween(220, easing = FastOutSlowInEasing)) +
+                        slideInVertically(tween(220, easing = FastOutSlowInEasing)) { it / 2 },
+                exit =
+                    fadeOut(tween(160, easing = FastOutSlowInEasing)) +
+                        slideOutVertically(tween(160, easing = FastOutSlowInEasing)) { it / 2 },
             ) {
                 NavigationBar(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
                     tonalElevation = 0.dp,
                 ) {
-                    val itemColors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = MaterialTheme.colorScheme.primary,
-                        selectedTextColor = MaterialTheme.colorScheme.primary,
-                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
-                    )
+                    val itemColors =
+                        NavigationBarItemDefaults.colors(
+                            selectedIconColor = MaterialTheme.colorScheme.primary,
+                            selectedTextColor = MaterialTheme.colorScheme.primary,
+                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
+                        )
                     TopDestination.entries.forEach { dest ->
                         val route = dest.name.lowercase()
                         NavigationBarItem(
@@ -244,21 +248,22 @@ private fun EasyTierAppNavHost(container: AppContainer) {
             }
             composable(
                 route = "toml_io?mode={mode}&networkId={networkId}&locked={locked}",
-                arguments = listOf(
-                    navArgument("mode") {
-                        type = NavType.StringType
-                        defaultValue = "import"
-                    },
-                    navArgument("networkId") {
-                        type = NavType.StringType
-                        nullable = true
-                        defaultValue = null
-                    },
-                    navArgument("locked") {
-                        type = NavType.BoolType
-                        defaultValue = false
-                    },
-                ),
+                arguments =
+                    listOf(
+                        navArgument("mode") {
+                            type = NavType.StringType
+                            defaultValue = "import"
+                        },
+                        navArgument("networkId") {
+                            type = NavType.StringType
+                            nullable = true
+                            defaultValue = null
+                        },
+                        navArgument("locked") {
+                            type = NavType.BoolType
+                            defaultValue = false
+                        },
+                    ),
             ) { entry ->
                 val modeArg = entry.arguments?.getString("mode")
                 val networkIdArg = entry.arguments?.getString("networkId")

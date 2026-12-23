@@ -11,7 +11,6 @@ import com.easytier.android.data.model.Route
 import com.easytier.android.data.model.RuntimeJson
 import com.easytier.android.data.model.SavedNetwork
 import com.easytier.jni.EasyTierJNI
-import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -28,13 +27,21 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.ConcurrentHashMap
 
 /** 单实例运行状态。 */
 sealed interface InstanceState {
     data object Stopped : InstanceState
+
     data object Starting : InstanceState
-    data class Running(val info: NetworkInstanceRunningInfo) : InstanceState
-    data class Error(val message: String) : InstanceState
+
+    data class Running(
+        val info: NetworkInstanceRunningInfo,
+    ) : InstanceState
+
+    data class Error(
+        val message: String,
+    ) : InstanceState
 }
 
 /** 引擎事件日志条目。 */
@@ -46,18 +53,25 @@ data class EngineEvent(
 /** 原生 JNI 桥接接口（供 JVM 单元测试注入计数桩，生产默认直连 [EasyTierJNI]）。 */
 internal interface NativeEngineBridge {
     fun runNetworkInstance(config: String): Int
+
     fun retainNetworkInstance(instanceNames: Array<String>?): Int
+
     fun stopAllInstances(): Int = retainNetworkInstance(null)
+
     fun collectNetworkInfos(maxLength: Int): String?
+
     fun getLastError(): String?
 }
 
 internal object JniNativeEngineBridge : NativeEngineBridge {
     override fun runNetworkInstance(config: String): Int = EasyTierJNI.runNetworkInstance(config)
-    override fun retainNetworkInstance(instanceNames: Array<String>?): Int =
-        EasyTierJNI.retainNetworkInstance(instanceNames)
+
+    override fun retainNetworkInstance(instanceNames: Array<String>?): Int = EasyTierJNI.retainNetworkInstance(instanceNames)
+
     override fun stopAllInstances(): Int = EasyTierJNI.stopAllInstances()
+
     override fun collectNetworkInfos(maxLength: Int): String? = EasyTierJNI.collectNetworkInfos(maxLength)
+
     override fun getLastError(): String? = EasyTierJNI.getLastError()
 }
 
@@ -195,16 +209,16 @@ class EasyTierEngine internal constructor(
     private fun currentElapsedMs(): Long = clockMs()
 
     /** 启动单个网络实例。 */
-    suspend fun start(network: SavedNetwork, toml: String): Result<Unit> =
-        startBatch(listOf(network to toml)).getValue(network.config.networkName)
+    suspend fun start(
+        network: SavedNetwork,
+        toml: String,
+    ): Result<Unit> = startBatch(listOf(network to toml)).getValue(network.config.networkName)
 
     /**
      * 批量启动网络实例：单次持锁，必要时仅在循环前同步一次核心实例集，
      * 串行调用 `runNetworkInstance` 并合并状态发射、轮询启动与单次唤醒信号。
      */
-    suspend fun startBatch(
-        entries: List<Pair<SavedNetwork, String>>,
-    ): Map<String, Result<Unit>> {
+    suspend fun startBatch(entries: List<Pair<SavedNetwork, String>>): Map<String, Result<Unit>> {
         if (entries.isEmpty()) return emptyMap()
         return mutex.withLock {
             withContext(ioDispatcher) {
@@ -229,24 +243,25 @@ class EasyTierEngine internal constructor(
                 val finalUpdates = LinkedHashMap<String, InstanceState>(entries.size)
                 for ((network, toml) in entries) {
                     val name = network.config.networkName
-                    val result = runCatching {
-                        val rc = nativeBridge.runNetworkInstance(toml)
-                        if (rc != 0) {
-                            val err = nativeBridge.getLastError() ?: "unknown error (rc=$rc)"
-                            throw IllegalStateException(err)
+                    val result =
+                        runCatching {
+                            val rc = nativeBridge.runNetworkInstance(toml)
+                            if (rc != 0) {
+                                val err = nativeBridge.getLastError() ?: "unknown error (rc=$rc)"
+                                throw IllegalStateException(err)
+                            }
+                            runningInstances.add(name)
+                            startedAny = true
+                            Unit
+                        }.onSuccess {
+                            finalUpdates[name] = InstanceState.Running(NetworkInstanceRunningInfo())
+                            emitEvent("实例 $name 已启动")
+                        }.onFailure { err ->
+                            coreSynced = false
+                            val msg = err.message ?: "start failed"
+                            finalUpdates[name] = InstanceState.Error(msg)
+                            emitEvent("实例 $name 启动失败: $msg")
                         }
-                        runningInstances.add(name)
-                        startedAny = true
-                        Unit
-                    }.onSuccess {
-                        finalUpdates[name] = InstanceState.Running(NetworkInstanceRunningInfo())
-                        emitEvent("实例 $name 已启动")
-                    }.onFailure { err ->
-                        coreSynced = false
-                        val msg = err.message ?: "start failed"
-                        finalUpdates[name] = InstanceState.Error(msg)
-                        emitEvent("实例 $name 启动失败: $msg")
-                    }
                     results[name] = result
                 }
                 _states.value = _states.value + finalUpdates
@@ -267,21 +282,23 @@ class EasyTierEngine internal constructor(
     }
 
     /** 停止指定实例（保留其他运行中实例）。 */
-    suspend fun stop(networkName: String) = mutex.withLock {
-        withContext(ioDispatcher) {
-            val keep = runningInstances.toMutableSet().apply { remove(networkName) }
-            runCatching { syncCoreInstances(keep) }.onSuccess {
-                coreSynced = true
-                runningInstances.remove(networkName)
-                updateInstanceState(networkName, InstanceState.Stopped)
-                emitEvent("实例 $networkName 已停止")
-                if (runningInstances.isEmpty()) stopPolling()
-            }.onFailure {
-                coreSynced = false
-                emitEvent("停止 $networkName 失败: ${it.message}")
+    suspend fun stop(networkName: String) =
+        mutex.withLock {
+            withContext(ioDispatcher) {
+                val keep = runningInstances.toMutableSet().apply { remove(networkName) }
+                runCatching { syncCoreInstances(keep) }
+                    .onSuccess {
+                        coreSynced = true
+                        runningInstances.remove(networkName)
+                        updateInstanceState(networkName, InstanceState.Stopped)
+                        emitEvent("实例 $networkName 已停止")
+                        if (runningInstances.isEmpty()) stopPolling()
+                    }.onFailure {
+                        coreSynced = false
+                        emitEvent("停止 $networkName 失败: ${it.message}")
+                    }
             }
         }
-    }
 
     /** 批量停止指定实例集（单次 `retainNetworkInstance` JNI 调用）。 */
     suspend fun stopMany(networkNames: Collection<String>) {
@@ -290,31 +307,35 @@ class EasyTierEngine internal constructor(
         mutex.withLock {
             withContext(ioDispatcher) {
                 val keep = runningInstances.toMutableSet().apply { removeAll(targets) }
-                runCatching { syncCoreInstances(keep) }.onSuccess {
-                    coreSynced = true
-                    runningInstances.removeAll(targets)
-                    val updated = _states.value.toMutableMap()
-                    val updatedTopology = _topologyStates.value.toMutableMap()
-                    for (name in targets) {
-                        updated[name] = InstanceState.Stopped
-                        updatedTopology[name] = InstanceState.Stopped
+                runCatching { syncCoreInstances(keep) }
+                    .onSuccess {
+                        coreSynced = true
+                        runningInstances.removeAll(targets)
+                        val updated = _states.value.toMutableMap()
+                        val updatedTopology = _topologyStates.value.toMutableMap()
+                        for (name in targets) {
+                            updated[name] = InstanceState.Stopped
+                            updatedTopology[name] = InstanceState.Stopped
+                        }
+                        _states.value = updated
+                        _topologyStates.value = updatedTopology
+                        for (name in targets) {
+                            emitEvent("实例 $name 已停止")
+                        }
+                        if (runningInstances.isEmpty()) stopPolling()
+                    }.onFailure {
+                        coreSynced = false
+                        emitEvent("批量停止 ${targets.joinToString(", ")} 失败: ${it.message}")
                     }
-                    _states.value = updated
-                    _topologyStates.value = updatedTopology
-                    for (name in targets) {
-                        emitEvent("实例 $name 已停止")
-                    }
-                    if (runningInstances.isEmpty()) stopPolling()
-                }.onFailure {
-                    coreSynced = false
-                    emitEvent("批量停止 ${targets.joinToString(", ")} 失败: ${it.message}")
-                }
             }
         }
     }
 
     /** 将指定实例标记为失败并从核心停止（用于连接超时/无网络等控制器侧判定）。 */
-    suspend fun failInstance(networkName: String, message: String) = mutex.withLock {
+    suspend fun failInstance(
+        networkName: String,
+        message: String,
+    ) = mutex.withLock {
         withContext(ioDispatcher) {
             val keep = runningInstances.toMutableSet().apply { remove(networkName) }
             runCatching { syncCoreInstances(keep) }
@@ -339,23 +360,28 @@ class EasyTierEngine internal constructor(
     }
 
     /** 停止全部；可选在 [mutex] 内通过 [shouldProceed] 校验生命周期纪元，避免过期清理误杀新启动实例。 */
-    suspend fun stopAll(shouldProceed: () -> Boolean = { true }) = mutex.withLock {
-        withContext(ioDispatcher) {
-            if (!shouldProceed()) return@withContext
-            runCatching { nativeBridge.stopAllInstances() }.onSuccess {
-                coreSynced = true
-                runningInstances.clear()
-                _states.value = _states.value.mapValues { InstanceState.Stopped as InstanceState }
-                _topologyStates.value = _topologyStates.value.mapValues { InstanceState.Stopped as InstanceState }
-                emitEvent("全部实例已停止")
-                stopPolling()
-            }.onFailure {
-                coreSynced = false
+    suspend fun stopAll(shouldProceed: () -> Boolean = { true }) =
+        mutex.withLock {
+            withContext(ioDispatcher) {
+                if (!shouldProceed()) return@withContext
+                runCatching { nativeBridge.stopAllInstances() }
+                    .onSuccess {
+                        coreSynced = true
+                        runningInstances.clear()
+                        _states.value = _states.value.mapValues { InstanceState.Stopped as InstanceState }
+                        _topologyStates.value = _topologyStates.value.mapValues { InstanceState.Stopped as InstanceState }
+                        emitEvent("全部实例已停止")
+                        stopPolling()
+                    }.onFailure {
+                        coreSynced = false
+                    }
             }
         }
-    }
 
-    private fun updateInstanceState(name: String, state: InstanceState) {
+    private fun updateInstanceState(
+        name: String,
+        state: InstanceState,
+    ) {
         _states.value = _states.value + (name to state)
         _topologyStates.value = _topologyStates.value + (name to state)
     }
@@ -383,18 +409,19 @@ class EasyTierEngine internal constructor(
 
     private fun startPolling() {
         if (pollJob?.isActive == true) return
-        pollJob = scope.launch {
-            while (isActive && runningInstances.isNotEmpty()) {
-                val intervalMs = currentPollIntervalMs()
-                withTimeoutOrNull(intervalMs) {
-                    pollWakeSignal.receive()
-                }
-                if (!isActive || runningInstances.isEmpty()) break
-                runCatching { pollOnce() }.onFailure {
-                    emitEvent("状态轮询失败: ${it.message}")
+        pollJob =
+            scope.launch {
+                while (isActive && runningInstances.isNotEmpty()) {
+                    val intervalMs = currentPollIntervalMs()
+                    withTimeoutOrNull(intervalMs) {
+                        pollWakeSignal.receive()
+                    }
+                    if (!isActive || runningInstances.isEmpty()) break
+                    runCatching { pollOnce() }.onFailure {
+                        emitEvent("状态轮询失败: ${it.message}")
+                    }
                 }
             }
-        }
     }
 
     private fun stopPolling() {
@@ -408,13 +435,14 @@ class EasyTierEngine internal constructor(
         val nowElapsed = currentElapsedMs()
         val inFastWindow = nowElapsed in 1 until fastBootstrapUntilMs
         val currentMap = _states.value
-        val allSettled = runningInstances.all { name ->
-            when (val s = currentMap[name]) {
-                is InstanceState.Running -> s.info.myNodeInfo?.virtualIpv4 != null
-                is InstanceState.Error -> true
-                else -> false
+        val allSettled =
+            runningInstances.all { name ->
+                when (val s = currentMap[name]) {
+                    is InstanceState.Running -> s.info.myNodeInfo?.virtualIpv4 != null
+                    is InstanceState.Error -> true
+                    else -> false
+                }
             }
-        }
         return computePollIntervalMs(
             isForeground = isForeground,
             isLiveTelemetryActive = isLiveTelemetryRoute,
@@ -427,11 +455,12 @@ class EasyTierEngine internal constructor(
     private fun pollOnce() {
         if (runningInstances.isEmpty()) return
         val raw = nativeBridge.collectNetworkInfos(MAX_INSTANCES) ?: return
-        val parsed = runCatching {
-            RuntimeJson.json.decodeFromString<NetworkInstanceRunningInfoMap>(raw)
-        }.onFailure {
-            runCatching { Log.w(TAG, "运行信息解析失败: ${it.message}") }
-        }.getOrNull() ?: return
+        val parsed =
+            runCatching {
+                RuntimeJson.json.decodeFromString<NetworkInstanceRunningInfoMap>(raw)
+            }.onFailure {
+                runCatching { Log.w(TAG, "运行信息解析失败: ${it.message}") }
+            }.getOrNull() ?: return
 
         applyPolledInfos(parsed.map)
     }
@@ -453,22 +482,23 @@ class EasyTierEngine internal constructor(
 
         for ((name, info) in infos) {
             if (name !in runningInstances) continue
-            val nextState = if (info.running) {
-                for (peer in info.peers) {
-                    if (peer.conns.isNotEmpty()) {
-                        peerCount++
-                        for (conn in peer.conns) {
-                            val stats = conn.stats ?: continue
-                            totalBytes += stats.rxBytesLong + stats.txBytesLong
+            val nextState =
+                if (info.running) {
+                    for (peer in info.peers) {
+                        if (peer.conns.isNotEmpty()) {
+                            peerCount++
+                            for (conn in peer.conns) {
+                                val stats = conn.stats ?: continue
+                                totalBytes += stats.rxBytesLong + stats.txBytesLong
+                            }
                         }
                     }
+                    InstanceState.Running(info)
+                } else {
+                    coreSynced = false
+                    runningInstances.remove(name)
+                    InstanceState.Error(info.errorMsg ?: notRunningMessage)
                 }
-                InstanceState.Running(info)
-            } else {
-                coreSynced = false
-                runningInstances.remove(name)
-                InstanceState.Error(info.errorMsg ?: notRunningMessage)
-            }
             val prevTopologyState = oldTopologyStates[name]
             if (!isSameTopologyState(prevTopologyState, nextState)) {
                 topologyChanged = true
@@ -491,6 +521,7 @@ class EasyTierEngine internal constructor(
                     lastTotalTrafficBytes = totalBytes
                     lastTrafficSampleAtMs = nowElapsed
                 }
+
                 nowElapsed - prevAt >= MIN_TRAFFIC_SAMPLE_WINDOW_MS -> {
                     val deltaBytes = totalBytes - prev
                     val deltaMs = nowElapsed - prevAt
@@ -536,13 +567,14 @@ class EasyTierEngine internal constructor(
     }
 
     private fun emitEvent(message: String) {
-        val snapshot = synchronized(eventsBuffer) {
-            if (eventsBuffer.size >= MAX_EVENTS) {
-                eventsBuffer.removeFirst()
+        val snapshot =
+            synchronized(eventsBuffer) {
+                if (eventsBuffer.size >= MAX_EVENTS) {
+                    eventsBuffer.removeFirst()
+                }
+                eventsBuffer.addLast(EngineEvent(message = message))
+                eventsBuffer.toList()
             }
-            eventsBuffer.addLast(EngineEvent(message = message))
-            eventsBuffer.toList()
-        }
         _events.value = snapshot
     }
 
@@ -600,8 +632,9 @@ class EasyTierEngine internal constructor(
             peerCount: Int,
         ): Boolean {
             if (deltaBytes < MIN_ACTIVE_BURST_BYTES || deltaMs <= 0L) return false
-            val budgetBytesPerSec = IDLE_BASE_NOISE_BYTES_PER_SEC +
-                peerCount.coerceAtLeast(0) * IDLE_NOISE_BYTES_PER_PEER_SEC
+            val budgetBytesPerSec =
+                IDLE_BASE_NOISE_BYTES_PER_SEC +
+                    peerCount.coerceAtLeast(0) * IDLE_NOISE_BYTES_PER_PEER_SEC
             val thresholdBytes = (budgetBytesPerSec * deltaMs) / 1_000L
             return deltaBytes >= maxOf(MIN_ACTIVE_BURST_BYTES, thresholdBytes)
         }
@@ -613,17 +646,32 @@ class EasyTierEngine internal constructor(
             allSettled: Boolean,
             idleBackoffSteps: Int,
             isLiveTelemetryActive: Boolean = true,
-        ): Long = when {
-            inFastWindow && !allSettled -> FAST_POLL_INTERVAL_MS
-            isForeground && isLiveTelemetryActive -> FOREGROUND_POLL_INTERVAL_MS
-            !allSettled -> when {
-                idleBackoffSteps < MAX_BG_CONVERGING_STEPS -> BG_CONVERGING_POLL_INTERVAL_MS
-                idleBackoffSteps < MAX_BG_CONVERGING_STEPS + 2 -> BG_IDLE_POLL_INTERVAL_MS
-                else -> BG_DEEP_IDLE_POLL_INTERVAL_MS
+        ): Long =
+            when {
+                inFastWindow && !allSettled -> {
+                    FAST_POLL_INTERVAL_MS
+                }
+
+                isForeground && isLiveTelemetryActive -> {
+                    FOREGROUND_POLL_INTERVAL_MS
+                }
+
+                !allSettled -> {
+                    when {
+                        idleBackoffSteps < MAX_BG_CONVERGING_STEPS -> BG_CONVERGING_POLL_INTERVAL_MS
+                        idleBackoffSteps < MAX_BG_CONVERGING_STEPS + 2 -> BG_IDLE_POLL_INTERVAL_MS
+                        else -> BG_DEEP_IDLE_POLL_INTERVAL_MS
+                    }
+                }
+
+                idleBackoffSteps >= 2 -> {
+                    BG_DEEP_IDLE_POLL_INTERVAL_MS
+                }
+
+                else -> {
+                    BG_IDLE_POLL_INTERVAL_MS
+                }
             }
-            idleBackoffSteps >= 2 -> BG_DEEP_IDLE_POLL_INTERVAL_MS
-            else -> BG_IDLE_POLL_INTERVAL_MS
-        }
 
         private data class RouteTopologyKey(
             val peerId: Long,
@@ -633,7 +681,10 @@ class EasyTierEngine internal constructor(
             val proxyCidrs: List<String>,
         )
 
-        private fun isSameRouteFields(ra: Route, rb: Route): Boolean =
+        private fun isSameRouteFields(
+            ra: Route,
+            rb: Route,
+        ): Boolean =
             ra.peerId == rb.peerId &&
                 ra.ipv4Addr == rb.ipv4Addr &&
                 ra.nextHopPeerId == rb.nextHopPeerId &&
@@ -643,12 +694,21 @@ class EasyTierEngine internal constructor(
         /**
          * 判断两个实例状态在「核心拓扑与连接可用性」层面是否一致（忽略字节计数与微秒延迟抖动）。
          */
-        internal fun isSameTopologyState(prev: InstanceState?, next: InstanceState?): Boolean {
+        internal fun isSameTopologyState(
+            prev: InstanceState?,
+            next: InstanceState?,
+        ): Boolean {
             if (prev === next) return true
             if (prev == null || next == null || prev::class != next::class) return false
             return when (prev) {
-                is InstanceState.Stopped, is InstanceState.Starting -> true
-                is InstanceState.Error -> prev.message == (next as InstanceState.Error).message
+                is InstanceState.Stopped, is InstanceState.Starting -> {
+                    true
+                }
+
+                is InstanceState.Error -> {
+                    prev.message == (next as InstanceState.Error).message
+                }
+
                 is InstanceState.Running -> {
                     val a = prev.info
                     val b = (next as InstanceState.Running).info

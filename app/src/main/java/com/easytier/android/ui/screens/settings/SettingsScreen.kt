@@ -98,7 +98,6 @@ import com.easytier.android.ui.components.TextInputDialog
 import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.util.BackgroundPermission
 import com.easytier.android.util.Format
-import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -110,11 +109,11 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 private val WHITESPACE_REGEX = Regex("\\s+")
 
 class SettingsViewModel : ViewModel() {
-
     private val repo: SettingsRepository =
         EasyTierApp.get().container.settingsRepository
 
@@ -127,29 +126,32 @@ class SettingsViewModel : ViewModel() {
 
     fun setTheme(mode: String) = launchIO { repo.setThemeMode(mode) }
 
-    fun setAutoStart(context: android.content.Context, enabled: Boolean) =
-        launchIO {
-            repo.setAutoStart(enabled)
-            // 同步启用/禁用开机广播接收器组件，否则开关只是存了个数字
-            BootCompletedReceiver.setEnabled(context, enabled)
-        }
+    fun setAutoStart(
+        context: android.content.Context,
+        enabled: Boolean,
+    ) = launchIO {
+        repo.setAutoStart(enabled)
+        // 同步启用/禁用开机广播接收器组件，否则开关只是存了个数字
+        BootCompletedReceiver.setEnabled(context, enabled)
+    }
 
-    fun setIdleSleepMinutes(minutes: Int) =
-        launchIO { repo.setIdleSleepMinutes(minutes) }
+    fun setIdleSleepMinutes(minutes: Int) = launchIO { repo.setIdleSleepMinutes(minutes) }
 
-    fun setSleepScheduleEnabled(enabled: Boolean) =
-        launchIO { repo.setSleepScheduleEnabled(enabled) }
+    fun setSleepScheduleEnabled(enabled: Boolean) = launchIO { repo.setSleepScheduleEnabled(enabled) }
 
-    fun setSleepScheduleWindow(startMinutes: Int, endMinutes: Int) =
-        launchIO { repo.setSleepScheduleWindow(startMinutes, endMinutes) }
+    fun setSleepScheduleWindow(
+        startMinutes: Int,
+        endMinutes: Int,
+    ) = launchIO { repo.setSleepScheduleWindow(startMinutes, endMinutes) }
 
-    fun setKeepAwakeWhileCharging(enabled: Boolean) =
-        launchIO { repo.setKeepAwakeWhileCharging(enabled) }
+    fun setKeepAwakeWhileCharging(enabled: Boolean) = launchIO { repo.setKeepAwakeWhileCharging(enabled) }
 
-    fun setKeepAwakeOnWirelessDebugging(enabled: Boolean) =
-        launchIO { repo.setKeepAwakeOnWirelessDebugging(enabled) }
+    fun setKeepAwakeOnWirelessDebugging(enabled: Boolean) = launchIO { repo.setKeepAwakeOnWirelessDebugging(enabled) }
 
-    fun setSocks5(enabled: Boolean, port: Int) = launchIO { repo.setSocks5(enabled, port) }
+    fun setSocks5(
+        enabled: Boolean,
+        port: Int,
+    ) = launchIO { repo.setSocks5(enabled, port) }
 
     fun setDnsServers(servers: List<String>) = launchIO { repo.setDnsServers(servers) }
 
@@ -166,8 +168,11 @@ class SettingsViewModel : ViewModel() {
 
     fun cancelApkDownload() = apkUpdater.cancel()
 
-    fun cachedApk(version: String, expectedSize: Long, expectedSha256: String? = null): File? =
-        apkUpdater.cachedApk(version, expectedSize, expectedSha256)
+    fun cachedApk(
+        version: String,
+        expectedSize: Long,
+        expectedSha256: String? = null,
+    ): File? = apkUpdater.cachedApk(version, expectedSize, expectedSha256)
 
     private val _updateCheckResult = MutableStateFlow<UpdateCheckResult>(UpdateCheckResult.Idle)
     val updateCheckResult: StateFlow<UpdateCheckResult> = _updateCheckResult.asStateFlow()
@@ -179,56 +184,74 @@ class SettingsViewModel : ViewModel() {
      */
     sealed interface UpdateUiEvent {
         data object UpToDate : UpdateUiEvent
+
         data object Failed : UpdateUiEvent
-        data class Newer(val info: ReleaseInfo) : UpdateUiEvent
+
+        data class Newer(
+            val info: ReleaseInfo,
+        ) : UpdateUiEvent
     }
 
     private val _updateEvents = Channel<UpdateUiEvent>(Channel.BUFFERED)
     val updateEvents: Flow<UpdateUiEvent> = _updateEvents.receiveAsFlow()
 
     // 手动「检查更新」：发一次性事件（轻提示/弹窗），同时落库（用于自动检查触发与关于卡展示）
-    fun checkUpdate() = viewModelScope.launch {
-        _updateCheckResult.value = UpdateCheckResult.Checking
-        val result = EasyTierApp.get().container.updateChecker.checkNow()
-        _updateCheckResult.value = result
-        val now = System.currentTimeMillis()
-        val settingsRepo = EasyTierApp.get().container.settingsRepository
-        when (result) {
-            is UpdateCheckResult.Newer -> {
-                settingsRepo.recordUpdateCheck(checkedAt = now, pendingUpdate = result.info)
-                _updateEvents.trySend(UpdateUiEvent.Newer(result.info))
+    fun checkUpdate() =
+        viewModelScope.launch {
+            _updateCheckResult.value = UpdateCheckResult.Checking
+            val result =
+                EasyTierApp
+                    .get()
+                    .container.updateChecker
+                    .checkNow()
+            _updateCheckResult.value = result
+            val now = System.currentTimeMillis()
+            val settingsRepo = EasyTierApp.get().container.settingsRepository
+            when (result) {
+                is UpdateCheckResult.Newer -> {
+                    settingsRepo.recordUpdateCheck(checkedAt = now, pendingUpdate = result.info)
+                    _updateEvents.trySend(UpdateUiEvent.Newer(result.info))
+                }
+
+                is UpdateCheckResult.UpToDate -> {
+                    settingsRepo.recordUpdateCheck(checkedAt = now, clearPending = true)
+                    _updateEvents.trySend(UpdateUiEvent.UpToDate)
+                }
+
+                UpdateCheckResult.Error -> {
+                    settingsRepo.recordUpdateCheck(checkedAt = now)
+                    _updateEvents.trySend(UpdateUiEvent.Failed)
+                }
+
+                UpdateCheckResult.Checking, UpdateCheckResult.Idle -> {
+                    settingsRepo.recordUpdateCheck(checkedAt = now)
+                }
             }
-            is UpdateCheckResult.UpToDate -> {
-                settingsRepo.recordUpdateCheck(checkedAt = now, clearPending = true)
-                _updateEvents.trySend(UpdateUiEvent.UpToDate)
-            }
-            UpdateCheckResult.Error -> {
-                settingsRepo.recordUpdateCheck(checkedAt = now)
-                _updateEvents.trySend(UpdateUiEvent.Failed)
-            }
-            UpdateCheckResult.Checking, UpdateCheckResult.Idle -> settingsRepo.recordUpdateCheck(checkedAt = now)
         }
-    }
 
     private fun launchIO(block: suspend () -> Unit) {
         viewModelScope.launch { block() }
     }
 }
 
-private val THEME_OPTIONS = listOf(
-    "system" to R.string.theme_system,
-    "light" to R.string.theme_light,
-    "dark" to R.string.theme_dark,
-)
+private val THEME_OPTIONS =
+    listOf(
+        "system" to R.string.theme_system,
+        "light" to R.string.theme_light,
+        "dark" to R.string.theme_dark,
+    )
 
-private val UPDATE_INTERVAL_OPTIONS = listOf(
-    "off" to R.string.update_freq_off,
-    "startup" to R.string.update_freq_startup,
-    "daily" to R.string.update_freq_daily,
-    "weekly" to R.string.update_freq_weekly,
-)
+private val UPDATE_INTERVAL_OPTIONS =
+    listOf(
+        "off" to R.string.update_freq_off,
+        "startup" to R.string.update_freq_startup,
+        "daily" to R.string.update_freq_daily,
+        "weekly" to R.string.update_freq_weekly,
+    )
 
-private enum class AppSettingSection(val titleRes: Int) {
+private enum class AppSettingSection(
+    val titleRes: Int,
+) {
     Connection(R.string.settings_section_connection),
     General(R.string.settings_section_general),
     About(R.string.settings_section_about),
@@ -257,86 +280,108 @@ private data class AppSettingMeta(
     val keywords: List<String>,
 )
 
-private val APP_SETTINGS_META = listOf(
-    AppSettingMeta(
-        AppSettingId.VpnMode,
-        AppSettingSection.Connection,
-        R.string.settings_vpn_mode,
-        listOf("vpn", "tun", "proxy", "代理"),
-    ),
-    AppSettingMeta(
-        AppSettingId.Socks5Toggle,
-        AppSettingSection.Connection,
-        R.string.settings_socks5,
-        listOf("socks", "socks5", "proxy", "代理"),
-    ),
-    AppSettingMeta(
-        AppSettingId.Socks5Port,
-        AppSettingSection.Connection,
-        R.string.settings_socks5_port,
-        listOf("socks", "socks5", "port", "端口", "1080"),
-    ),
-    AppSettingMeta(
-        AppSettingId.DnsUpstream,
-        AppSettingSection.Connection,
-        R.string.settings_dns_upstream,
-        listOf("dns", "dot", "doh", "magic", "上游", "域名"),
-    ),
-    AppSettingMeta(
-        AppSettingId.ClashHelp,
-        AppSettingSection.Connection,
-        R.string.settings_clash_help,
-        listOf("clash", "mihomo", "覆写", "override", "分流", "回环"),
-    ),
-    AppSettingMeta(
-        AppSettingId.TomlIo,
-        AppSettingSection.Connection,
-        R.string.editor_import_toml,
-        listOf("toml", "import", "export", "config", "导入", "导出", "配置", "备份"),
-    ),
-    AppSettingMeta(
-        AppSettingId.AutoStart,
-        AppSettingSection.General,
-        R.string.settings_start_on_boot,
-        listOf("boot", "autostart", "开机", "自启"),
-    ),
-    AppSettingMeta(
-        AppSettingId.Sleep,
-        AppSettingSection.General,
-        R.string.settings_sleep_entry,
-        listOf("sleep", "idle", "screen", "schedule", "night", "bedtime", "battery", "power", "adb", "debug", "wireless", "休眠", "省电", "息屏", "空闲", "定时", "睡觉", "夜间", "无线调试", "调试"),
-    ),
-    AppSettingMeta(
-        AppSettingId.Theme,
-        AppSettingSection.General,
-        R.string.settings_theme,
-        listOf("theme", "dark", "light", "system", "主题", "深色", "浅色"),
-    ),
-    AppSettingMeta(
-        AppSettingId.CheckUpdate,
-        AppSettingSection.About,
-        R.string.settings_check_update,
-        listOf("update", "version", "release", "更新", "版本"),
-    ),
-    AppSettingMeta(
-        AppSettingId.AutoCheckInterval,
-        AppSettingSection.About,
-        R.string.settings_auto_check,
-        listOf("update", "interval", "auto", "自动", "检查"),
-    ),
-    AppSettingMeta(
-        AppSettingId.ProjectHome,
-        AppSettingSection.About,
-        R.string.settings_project_home,
-        listOf("github", "repo", "homepage", "开源", "主页"),
-    ),
-    AppSettingMeta(
-        AppSettingId.Licenses,
-        AppSettingSection.About,
-        R.string.settings_licenses,
-        listOf("license", "lgpl", "mit", "oss", "许可"),
-    ),
-)
+private val APP_SETTINGS_META =
+    listOf(
+        AppSettingMeta(
+            AppSettingId.VpnMode,
+            AppSettingSection.Connection,
+            R.string.settings_vpn_mode,
+            listOf("vpn", "tun", "proxy", "代理"),
+        ),
+        AppSettingMeta(
+            AppSettingId.Socks5Toggle,
+            AppSettingSection.Connection,
+            R.string.settings_socks5,
+            listOf("socks", "socks5", "proxy", "代理"),
+        ),
+        AppSettingMeta(
+            AppSettingId.Socks5Port,
+            AppSettingSection.Connection,
+            R.string.settings_socks5_port,
+            listOf("socks", "socks5", "port", "端口", "1080"),
+        ),
+        AppSettingMeta(
+            AppSettingId.DnsUpstream,
+            AppSettingSection.Connection,
+            R.string.settings_dns_upstream,
+            listOf("dns", "dot", "doh", "magic", "上游", "域名"),
+        ),
+        AppSettingMeta(
+            AppSettingId.ClashHelp,
+            AppSettingSection.Connection,
+            R.string.settings_clash_help,
+            listOf("clash", "mihomo", "覆写", "override", "分流", "回环"),
+        ),
+        AppSettingMeta(
+            AppSettingId.TomlIo,
+            AppSettingSection.Connection,
+            R.string.editor_import_toml,
+            listOf("toml", "import", "export", "config", "导入", "导出", "配置", "备份"),
+        ),
+        AppSettingMeta(
+            AppSettingId.AutoStart,
+            AppSettingSection.General,
+            R.string.settings_start_on_boot,
+            listOf("boot", "autostart", "开机", "自启"),
+        ),
+        AppSettingMeta(
+            AppSettingId.Sleep,
+            AppSettingSection.General,
+            R.string.settings_sleep_entry,
+            listOf(
+                "sleep",
+                "idle",
+                "screen",
+                "schedule",
+                "night",
+                "bedtime",
+                "battery",
+                "power",
+                "adb",
+                "debug",
+                "wireless",
+                "休眠",
+                "省电",
+                "息屏",
+                "空闲",
+                "定时",
+                "睡觉",
+                "夜间",
+                "无线调试",
+                "调试",
+            ),
+        ),
+        AppSettingMeta(
+            AppSettingId.Theme,
+            AppSettingSection.General,
+            R.string.settings_theme,
+            listOf("theme", "dark", "light", "system", "主题", "深色", "浅色"),
+        ),
+        AppSettingMeta(
+            AppSettingId.CheckUpdate,
+            AppSettingSection.About,
+            R.string.settings_check_update,
+            listOf("update", "version", "release", "更新", "版本"),
+        ),
+        AppSettingMeta(
+            AppSettingId.AutoCheckInterval,
+            AppSettingSection.About,
+            R.string.settings_auto_check,
+            listOf("update", "interval", "auto", "自动", "检查"),
+        ),
+        AppSettingMeta(
+            AppSettingId.ProjectHome,
+            AppSettingSection.About,
+            R.string.settings_project_home,
+            listOf("github", "repo", "homepage", "开源", "主页"),
+        ),
+        AppSettingMeta(
+            AppSettingId.Licenses,
+            AppSettingSection.About,
+            R.string.settings_licenses,
+            listOf("license", "lgpl", "mit", "oss", "许可"),
+        ),
+    )
 
 @Composable
 fun SettingsScreen(
@@ -379,21 +424,22 @@ fun SettingsScreen(
         }
     }
 
-    val installPermLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult(),
-    ) {
-        val file = pendingInstallFile
-        pendingInstallFile = null
-        if (file != null && ApkUpdater.canInstallPackages(context)) {
-            ApkUpdater.installApk(context, file).onFailure { err ->
-                scope.launch {
-                    snackbar.showSnackbar(
-                        context.getString(R.string.update_install_failed, err.message ?: err.javaClass.simpleName),
-                    )
+    val installPermLauncher =
+        rememberLauncherForActivityResult(
+            ActivityResultContracts.StartActivityForResult(),
+        ) {
+            val file = pendingInstallFile
+            pendingInstallFile = null
+            if (file != null && ApkUpdater.canInstallPackages(context)) {
+                ApkUpdater.installApk(context, file).onFailure { err ->
+                    scope.launch {
+                        snackbar.showSnackbar(
+                            context.getString(R.string.update_install_failed, err.message ?: err.javaClass.simpleName),
+                        )
+                    }
                 }
             }
         }
-    }
 
     fun launchInstall(file: File) {
         if (!ApkUpdater.canInstallPackages(context)) {
@@ -417,13 +463,14 @@ fun SettingsScreen(
     }
 
     var showBatteryDialog by remember { mutableStateOf(false) }
-    val batteryLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult(),
-    ) {
-        if (BackgroundPermission.isIgnoringBatteryOptimizations(context)) {
-            vm.setVpnEnabled(false)
+    val batteryLauncher =
+        rememberLauncherForActivityResult(
+            ActivityResultContracts.StartActivityForResult(),
+        ) {
+            if (BackgroundPermission.isIgnoringBatteryOptimizations(context)) {
+                vm.setVpnEnabled(false)
+            }
         }
-    }
 
     BackHandler(enabled = searchActive) {
         searchActive = false
@@ -431,87 +478,108 @@ fun SettingsScreen(
     }
 
     val s = settings
-    val dnsSummary = when {
-        s.dnsServers.isEmpty() -> stringResource(R.string.settings_dns_default_subtitle)
-        s.dnsServers.size == 1 -> s.dnsServers.first()
-        else -> stringResource(R.string.settings_dns_count_subtitle, s.dnsServers.size)
-    }
-    val themeLabel = THEME_OPTIONS.firstOrNull { it.first == s.themeMode }
-        ?.let { stringResource(it.second) } ?: s.themeMode
-    val updateIntervalLabel = UPDATE_INTERVAL_OPTIONS
-        .firstOrNull { it.first == s.updateCheckInterval }
-        ?.let { stringResource(it.second) }
-        ?: stringResource(R.string.update_freq_off)
+    val dnsSummary =
+        when {
+            s.dnsServers.isEmpty() -> stringResource(R.string.settings_dns_default_subtitle)
+            s.dnsServers.size == 1 -> s.dnsServers.first()
+            else -> stringResource(R.string.settings_dns_count_subtitle, s.dnsServers.size)
+        }
+    val themeLabel =
+        THEME_OPTIONS
+            .firstOrNull { it.first == s.themeMode }
+            ?.let { stringResource(it.second) } ?: s.themeMode
+    val updateIntervalLabel =
+        UPDATE_INTERVAL_OPTIONS
+            .firstOrNull { it.first == s.updateCheckInterval }
+            ?.let { stringResource(it.second) }
+            ?: stringResource(R.string.update_freq_off)
 
-    val vpnSubtitle = stringResource(
-        if (s.enableVpn) R.string.settings_vpn_mode_on_subtitle else R.string.settings_vpn_mode_off_subtitle,
-    )
-    val socksSubtitle = if (s.enableSocks5) {
-        stringResource(R.string.settings_socks5_on_subtitle, s.socks5Port)
-    } else {
-        stringResource(R.string.settings_socks5_off_subtitle)
-    }
+    val vpnSubtitle =
+        stringResource(
+            if (s.enableVpn) R.string.settings_vpn_mode_on_subtitle else R.string.settings_vpn_mode_off_subtitle,
+        )
+    val socksSubtitle =
+        if (s.enableSocks5) {
+            stringResource(R.string.settings_socks5_on_subtitle, s.socks5Port)
+        } else {
+            stringResource(R.string.settings_socks5_off_subtitle)
+        }
     val clashSubtitle = stringResource(R.string.settings_clash_help_subtitle)
     val bootSubtitle = stringResource(R.string.settings_start_on_boot_subtitle)
-    val sleepEntrySubtitle = when {
-        s.idleSleepMinutes <= 0 ->
-            stringResource(R.string.settings_sleep_summary_off)
-        s.sleepScheduleEnabled ->
-            stringResource(
-                R.string.settings_sleep_summary_window,
-                formatMinutesOfDay(s.sleepScheduleStartMinutes),
-                formatMinutesOfDay(s.sleepScheduleEndMinutes),
-            )
-        else -> stringResource(R.string.settings_sleep_summary_always)
-    }
+    val sleepEntrySubtitle =
+        when {
+            s.idleSleepMinutes <= 0 -> {
+                stringResource(R.string.settings_sleep_summary_off)
+            }
 
-    val staticHaystacks = remember(context) {
-        APP_SETTINGS_META.associate { meta ->
-            meta.id to "${context.getString(meta.titleRes)} ${meta.keywords.joinToString(" ")}".lowercase()
-        }
-    }
-    val isSearching = searchActive && searchQuery.isNotBlank()
-    val filteredMetas = remember(
-        searchQuery,
-        isSearching,
-        staticHaystacks,
-        s.enableSocks5,
-        s.socks5Port,
-        s.dnsServers,
-        vpnSubtitle,
-        socksSubtitle,
-        dnsSummary,
-        clashSubtitle,
-        bootSubtitle,
-        sleepEntrySubtitle,
-        themeLabel,
-        updateIntervalLabel,
-    ) {
-        if (!isSearching) {
-            APP_SETTINGS_META
-        } else {
-            val tokens = searchQuery.trim().lowercase().split(WHITESPACE_REGEX).filter { it.isNotEmpty() }
-            APP_SETTINGS_META.filter { meta ->
-                if (meta.id == AppSettingId.Socks5Port && !s.enableSocks5) return@filter false
-                val extra = when (meta.id) {
-                    AppSettingId.VpnMode -> vpnSubtitle
-                    AppSettingId.Socks5Toggle -> socksSubtitle
-                    AppSettingId.Socks5Port -> s.socks5Port.toString()
-                    AppSettingId.DnsUpstream -> "$dnsSummary ${s.dnsServers.joinToString(" ")}"
-                    AppSettingId.ClashHelp -> clashSubtitle
-                    AppSettingId.TomlIo -> "导入与导出 备份 恢复 toml"
-                    AppSettingId.AutoStart -> bootSubtitle
-                    AppSettingId.Sleep -> sleepEntrySubtitle
-                    AppSettingId.Theme -> themeLabel
-                    AppSettingId.AutoCheckInterval -> updateIntervalLabel
-                    else -> ""
-                }
-                val base = staticHaystacks[meta.id].orEmpty()
-                val haystack = if (extra.isEmpty()) base else "$base ${extra.lowercase()}"
-                tokens.all { it in haystack }
+            s.sleepScheduleEnabled -> {
+                stringResource(
+                    R.string.settings_sleep_summary_window,
+                    formatMinutesOfDay(s.sleepScheduleStartMinutes),
+                    formatMinutesOfDay(s.sleepScheduleEndMinutes),
+                )
+            }
+
+            else -> {
+                stringResource(R.string.settings_sleep_summary_always)
             }
         }
-    }
+
+    val staticHaystacks =
+        remember(context) {
+            APP_SETTINGS_META.associate { meta ->
+                meta.id to "${context.getString(meta.titleRes)} ${meta.keywords.joinToString(" ")}".lowercase()
+            }
+        }
+    val isSearching = searchActive && searchQuery.isNotBlank()
+    val filteredMetas =
+        remember(
+            searchQuery,
+            isSearching,
+            staticHaystacks,
+            s.enableSocks5,
+            s.socks5Port,
+            s.dnsServers,
+            vpnSubtitle,
+            socksSubtitle,
+            dnsSummary,
+            clashSubtitle,
+            bootSubtitle,
+            sleepEntrySubtitle,
+            themeLabel,
+            updateIntervalLabel,
+        ) {
+            if (!isSearching) {
+                APP_SETTINGS_META
+            } else {
+                val tokens =
+                    searchQuery
+                        .trim()
+                        .lowercase()
+                        .split(WHITESPACE_REGEX)
+                        .filter { it.isNotEmpty() }
+                APP_SETTINGS_META.filter { meta ->
+                    if (meta.id == AppSettingId.Socks5Port && !s.enableSocks5) return@filter false
+                    val extra =
+                        when (meta.id) {
+                            AppSettingId.VpnMode -> vpnSubtitle
+                            AppSettingId.Socks5Toggle -> socksSubtitle
+                            AppSettingId.Socks5Port -> s.socks5Port.toString()
+                            AppSettingId.DnsUpstream -> "$dnsSummary ${s.dnsServers.joinToString(" ")}"
+                            AppSettingId.ClashHelp -> clashSubtitle
+                            AppSettingId.TomlIo -> "导入与导出 备份 恢复 toml"
+                            AppSettingId.AutoStart -> bootSubtitle
+                            AppSettingId.Sleep -> sleepEntrySubtitle
+                            AppSettingId.Theme -> themeLabel
+                            AppSettingId.AutoCheckInterval -> updateIntervalLabel
+                            else -> ""
+                        }
+                    val base = staticHaystacks[meta.id].orEmpty()
+                    val haystack = if (extra.isEmpty()) base else "$base ${extra.lowercase()}"
+                    tokens.all { it in haystack }
+                }
+            }
+        }
 
     Scaffold(
         snackbarHost = { AppSnackbarHost(snackbar) },
@@ -564,138 +632,178 @@ fun SettingsScreen(
         @Composable
         fun RenderSettingRow(id: AppSettingId) {
             when (id) {
-                AppSettingId.VpnMode -> SwitchRow(
-                    title = stringResource(R.string.settings_vpn_mode),
-                    subtitle = vpnSubtitle,
-                    icon = AppIcons.Shield,
-                    checked = s.enableVpn,
-                    onCheckedChange = { want ->
-                        if (want || BackgroundPermission.isIgnoringBatteryOptimizations(context)) {
-                            vm.setVpnEnabled(want)
-                        } else {
-                            showBatteryDialog = true
-                        }
-                    },
-                )
-                AppSettingId.Socks5Toggle -> SwitchRow(
-                    title = stringResource(R.string.settings_socks5),
-                    subtitle = socksSubtitle,
-                    icon = AppIcons.Language,
-                    checked = s.enableSocks5,
-                    onCheckedChange = { vm.setSocks5(it, s.socks5Port) },
-                )
-                AppSettingId.Socks5Port -> SettingRow(
-                    title = stringResource(R.string.settings_socks5_port),
-                    icon = AppIcons.Tune,
-                    onClick = { showSocks5Dialog = true },
-                    trailing = {
-                        Text(
-                            s.socks5Port.toString(),
-                            style = MaterialTheme.typography.bodyMedium.copy(
-                                fontFamily = FontFamily.Monospace,
-                                fontFeatureSettings = "tnum",
-                            ),
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    },
-                )
-                AppSettingId.DnsUpstream -> SettingRow(
-                    title = stringResource(R.string.settings_dns_upstream),
-                    subtitle = dnsSummary,
-                    icon = AppIcons.Dns,
-                    onClick = onOpenDns,
-                    trailing = { Chevron() },
-                )
-                AppSettingId.ClashHelp -> SettingRow(
-                    title = stringResource(R.string.settings_clash_help),
-                    subtitle = clashSubtitle,
-                    icon = AppIcons.Description,
-                    onClick = onOpenClashHelp,
-                    trailing = { Chevron() },
-                )
-                AppSettingId.TomlIo -> SettingRow(
-                    title = "导入与导出",
-                    subtitle = "备份或恢复 TOML 配置",
-                    icon = AppIcons.Upload,
-                    onClick = onOpenTomlIo,
-                    trailing = { Chevron() },
-                )
-                AppSettingId.AutoStart -> SwitchRow(
-                    title = stringResource(R.string.settings_start_on_boot),
-                    subtitle = bootSubtitle,
-                    icon = AppIcons.PowerSettingsNew,
-                    checked = s.autoStartOnBoot,
-                    onCheckedChange = { vm.setAutoStart(context, it) },
-                )
-                AppSettingId.Sleep -> SettingRow(
-                    title = stringResource(R.string.settings_sleep_entry),
-                    subtitle = sleepEntrySubtitle,
-                    icon = AppIcons.DarkMode,
-                    onClick = onOpenSleep,
-                    trailing = { Chevron() },
-                )
-                AppSettingId.Theme -> ChoiceRow(
-                    title = stringResource(R.string.settings_theme),
-                    value = themeLabel,
-                    icon = AppIcons.DarkMode,
-                    onClick = { showThemeDialog = true },
-                )
-                AppSettingId.CheckUpdate -> SettingRow(
-                    title = stringResource(R.string.settings_check_update),
-                    icon = AppIcons.Download,
-                    onClick = { vm.checkUpdate() },
-                    trailing = {
-                        if (checkState is UpdateCheckResult.Checking) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(20.dp),
-                                strokeWidth = 2.dp,
+                AppSettingId.VpnMode -> {
+                    SwitchRow(
+                        title = stringResource(R.string.settings_vpn_mode),
+                        subtitle = vpnSubtitle,
+                        icon = AppIcons.Shield,
+                        checked = s.enableVpn,
+                        onCheckedChange = { want ->
+                            if (want || BackgroundPermission.isIgnoringBatteryOptimizations(context)) {
+                                vm.setVpnEnabled(want)
+                            } else {
+                                showBatteryDialog = true
+                            }
+                        },
+                    )
+                }
+
+                AppSettingId.Socks5Toggle -> {
+                    SwitchRow(
+                        title = stringResource(R.string.settings_socks5),
+                        subtitle = socksSubtitle,
+                        icon = AppIcons.Language,
+                        checked = s.enableSocks5,
+                        onCheckedChange = { vm.setSocks5(it, s.socks5Port) },
+                    )
+                }
+
+                AppSettingId.Socks5Port -> {
+                    SettingRow(
+                        title = stringResource(R.string.settings_socks5_port),
+                        icon = AppIcons.Tune,
+                        onClick = { showSocks5Dialog = true },
+                        trailing = {
+                            Text(
+                                s.socks5Port.toString(),
+                                style =
+                                    MaterialTheme.typography.bodyMedium.copy(
+                                        fontFamily = FontFamily.Monospace,
+                                        fontFeatureSettings = "tnum",
+                                    ),
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                        } else {
-                            Chevron()
-                        }
-                    },
-                )
-                AppSettingId.AutoCheckInterval -> ChoiceRow(
-                    title = stringResource(R.string.settings_auto_check),
-                    value = updateIntervalLabel,
-                    icon = AppIcons.Schedule,
-                    onClick = { showUpdateIntervalDialog = true },
-                )
-                AppSettingId.ProjectHome -> SettingRow(
-                    title = stringResource(R.string.settings_project_home),
-                    icon = AppIcons.Language,
-                    onClick = {
-                        context.startActivity(
-                            Intent(
-                                Intent.ACTION_VIEW,
-                                Uri.parse("https://github.com/xihale/easytier-android"),
-                            ),
-                        )
-                    },
-                    trailing = {
-                        Icon(
-                            AppIcons.OpenInNew,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    },
-                )
-                AppSettingId.Licenses -> SettingRow(
-                    title = stringResource(R.string.settings_licenses),
-                    icon = AppIcons.Description,
-                    onClick = { showLicenseDialog = true },
-                    trailing = { Chevron() },
-                )
+                        },
+                    )
+                }
+
+                AppSettingId.DnsUpstream -> {
+                    SettingRow(
+                        title = stringResource(R.string.settings_dns_upstream),
+                        subtitle = dnsSummary,
+                        icon = AppIcons.Dns,
+                        onClick = onOpenDns,
+                        trailing = { Chevron() },
+                    )
+                }
+
+                AppSettingId.ClashHelp -> {
+                    SettingRow(
+                        title = stringResource(R.string.settings_clash_help),
+                        subtitle = clashSubtitle,
+                        icon = AppIcons.Description,
+                        onClick = onOpenClashHelp,
+                        trailing = { Chevron() },
+                    )
+                }
+
+                AppSettingId.TomlIo -> {
+                    SettingRow(
+                        title = "导入与导出",
+                        subtitle = "备份或恢复 TOML 配置",
+                        icon = AppIcons.Upload,
+                        onClick = onOpenTomlIo,
+                        trailing = { Chevron() },
+                    )
+                }
+
+                AppSettingId.AutoStart -> {
+                    SwitchRow(
+                        title = stringResource(R.string.settings_start_on_boot),
+                        subtitle = bootSubtitle,
+                        icon = AppIcons.PowerSettingsNew,
+                        checked = s.autoStartOnBoot,
+                        onCheckedChange = { vm.setAutoStart(context, it) },
+                    )
+                }
+
+                AppSettingId.Sleep -> {
+                    SettingRow(
+                        title = stringResource(R.string.settings_sleep_entry),
+                        subtitle = sleepEntrySubtitle,
+                        icon = AppIcons.DarkMode,
+                        onClick = onOpenSleep,
+                        trailing = { Chevron() },
+                    )
+                }
+
+                AppSettingId.Theme -> {
+                    ChoiceRow(
+                        title = stringResource(R.string.settings_theme),
+                        value = themeLabel,
+                        icon = AppIcons.DarkMode,
+                        onClick = { showThemeDialog = true },
+                    )
+                }
+
+                AppSettingId.CheckUpdate -> {
+                    SettingRow(
+                        title = stringResource(R.string.settings_check_update),
+                        icon = AppIcons.Download,
+                        onClick = { vm.checkUpdate() },
+                        trailing = {
+                            if (checkState is UpdateCheckResult.Checking) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.dp,
+                                )
+                            } else {
+                                Chevron()
+                            }
+                        },
+                    )
+                }
+
+                AppSettingId.AutoCheckInterval -> {
+                    ChoiceRow(
+                        title = stringResource(R.string.settings_auto_check),
+                        value = updateIntervalLabel,
+                        icon = AppIcons.Schedule,
+                        onClick = { showUpdateIntervalDialog = true },
+                    )
+                }
+
+                AppSettingId.ProjectHome -> {
+                    SettingRow(
+                        title = stringResource(R.string.settings_project_home),
+                        icon = AppIcons.Language,
+                        onClick = {
+                            context.startActivity(
+                                Intent(
+                                    Intent.ACTION_VIEW,
+                                    Uri.parse("https://github.com/xihale/easytier-android"),
+                                ),
+                            )
+                        },
+                        trailing = {
+                            Icon(
+                                AppIcons.OpenInNew,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        },
+                    )
+                }
+
+                AppSettingId.Licenses -> {
+                    SettingRow(
+                        title = stringResource(R.string.settings_licenses),
+                        icon = AppIcons.Description,
+                        onClick = { showLicenseDialog = true },
+                        trailing = { Chevron() },
+                    )
+                }
             }
         }
 
         if (isSearching && filteredMetas.isEmpty()) {
             Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding),
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .padding(padding),
                 contentAlignment = Alignment.Center,
             ) {
                 EmptyState(
@@ -770,15 +878,16 @@ fun SettingsScreen(
                                 title = stringResource(R.string.update_new_version_title, s.pendingUpdateVersion),
                                 icon = AppIcons.Download,
                                 onClick = {
-                                    updateDialogInfo = ReleaseInfo(
-                                        version = s.pendingUpdateVersion,
-                                        url = s.pendingUpdateUrl,
-                                        notes = s.pendingUpdateNotes.ifBlank { null },
-                                        apkUrl = s.pendingUpdateApkUrl.ifBlank { null },
-                                        apkSize = s.pendingUpdateApkSize,
-                                        apkSha256 = s.pendingUpdateApkSha256.ifBlank { null },
-                                        apkChecksumUrl = s.pendingUpdateApkChecksumUrl.ifBlank { null },
-                                    )
+                                    updateDialogInfo =
+                                        ReleaseInfo(
+                                            version = s.pendingUpdateVersion,
+                                            url = s.pendingUpdateUrl,
+                                            notes = s.pendingUpdateNotes.ifBlank { null },
+                                            apkUrl = s.pendingUpdateApkUrl.ifBlank { null },
+                                            apkSize = s.pendingUpdateApkSize,
+                                            apkSha256 = s.pendingUpdateApkSha256.ifBlank { null },
+                                            apkChecksumUrl = s.pendingUpdateApkChecksumUrl.ifBlank { null },
+                                        )
                                 },
                                 trailing = {
                                     PendingUpdateBadge(
@@ -804,7 +913,10 @@ fun SettingsScreen(
             title = stringResource(R.string.settings_theme),
             options = THEME_OPTIONS,
             selected = s.themeMode,
-            onSelect = { vm.setTheme(it); showThemeDialog = false },
+            onSelect = {
+                vm.setTheme(it)
+                showThemeDialog = false
+            },
             onDismiss = { showThemeDialog = false },
         )
     }
@@ -822,8 +934,9 @@ fun SettingsScreen(
             confirmButton = {
                 TextButton(onClick = {
                     showBatteryDialog = false
-                    val intent = BackgroundPermission.requestIgnoreIntent(context)
-                        ?: BackgroundPermission.appDetailsIntent(context)
+                    val intent =
+                        BackgroundPermission.requestIgnoreIntent(context)
+                            ?: BackgroundPermission.appDetailsIntent(context)
                     batteryLauncher.launch(intent)
                 }) { Text(stringResource(R.string.common_turn_on)) }
             },
@@ -861,11 +974,17 @@ fun SettingsScreen(
     LaunchedEffect(Unit) {
         vm.updateEvents.collect { event ->
             when (event) {
-                SettingsViewModel.UpdateUiEvent.UpToDate ->
+                SettingsViewModel.UpdateUiEvent.UpToDate -> {
                     snackbar.showSnackbar(context.getString(R.string.settings_uptodate))
-                SettingsViewModel.UpdateUiEvent.Failed ->
+                }
+
+                SettingsViewModel.UpdateUiEvent.Failed -> {
                     snackbar.showSnackbar(context.getString(R.string.settings_check_failed))
-                is SettingsViewModel.UpdateUiEvent.Newer -> updateDialogInfo = event.info
+                }
+
+                is SettingsViewModel.UpdateUiEvent.Newer -> {
+                    updateDialogInfo = event.info
+                }
             }
         }
     }
@@ -879,7 +998,10 @@ fun SettingsScreen(
             title = stringResource(R.string.settings_auto_check_dialog_title),
             options = UPDATE_INTERVAL_OPTIONS,
             selected = s.updateCheckInterval,
-            onSelect = { vm.setUpdateInterval(it); showUpdateIntervalDialog = false },
+            onSelect = {
+                vm.setUpdateInterval(it)
+                showUpdateIntervalDialog = false
+            },
             onDismiss = { showUpdateIntervalDialog = false },
         )
     }
@@ -899,9 +1021,10 @@ fun SettingsScreen(
             key2 = info.apkSize,
             key3 = info.apkSha256,
         ) {
-            value = withContext(Dispatchers.IO) {
-                vm.cachedApk(info.version, info.apkSize, info.apkSha256)
-            }
+            value =
+                withContext(Dispatchers.IO) {
+                    vm.cachedApk(info.version, info.apkSize, info.apkSha256)
+                }
         }
         InAppUpdateDialog(
             info = info,
@@ -932,19 +1055,25 @@ private fun PendingUpdateBadge(
     pendingVersion: String,
 ) {
     val downloadState by downloadStateFlow.collectAsStateWithLifecycle()
-    val pendingBadgeText = when (val ds = downloadState) {
-        is ApkDownloadState.Downloading if ds.version == pendingVersion -> {
-            val pct = ds.progress?.let { (it * 100).toInt() }
-            if (pct != null) {
-                stringResource(R.string.update_badge_downloading, pct)
-            } else {
-                Format.bytes(ds.downloadedBytes)
+    val pendingBadgeText =
+        when (val ds = downloadState) {
+            is ApkDownloadState.Downloading if ds.version == pendingVersion -> {
+                val pct = ds.progress?.let { (it * 100).toInt() }
+                if (pct != null) {
+                    stringResource(R.string.update_badge_downloading, pct)
+                } else {
+                    Format.bytes(ds.downloadedBytes)
+                }
+            }
+
+            is ApkDownloadState.Ready if ds.version == pendingVersion -> {
+                stringResource(R.string.update_badge_ready)
+            }
+
+            else -> {
+                stringResource(R.string.settings_new_badge)
             }
         }
-        is ApkDownloadState.Ready if ds.version == pendingVersion ->
-            stringResource(R.string.update_badge_ready)
-        else -> stringResource(R.string.settings_new_badge)
-    }
     PillBadge(
         text = pendingBadgeText,
         containerColor = MaterialTheme.colorScheme.errorContainer,
@@ -964,14 +1093,17 @@ private fun InAppUpdateDialog(
     onDismiss: () -> Unit,
 ) {
     val downloadState by downloadStateFlow.collectAsStateWithLifecycle()
-    val activeDownload = (downloadState as? ApkDownloadState.Downloading)
-        ?.takeIf { it.version == info.version }
-    val readyFile = (downloadState as? ApkDownloadState.Ready)
-        ?.takeIf { it.version == info.version }
-        ?.file
-        ?: cachedApk
-    val failedState = (downloadState as? ApkDownloadState.Failed)
-        ?.takeIf { it.version == info.version }
+    val activeDownload =
+        (downloadState as? ApkDownloadState.Downloading)
+            ?.takeIf { it.version == info.version }
+    val readyFile =
+        (downloadState as? ApkDownloadState.Ready)
+            ?.takeIf { it.version == info.version }
+            ?.file
+            ?: cachedApk
+    val failedState =
+        (downloadState as? ApkDownloadState.Failed)
+            ?.takeIf { it.version == info.version }
     val hasDirectApk = !info.apkUrl.isNullOrBlank()
 
     AlertDialog(
@@ -983,14 +1115,16 @@ private fun InAppUpdateDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 240.dp)
-                        .verticalScroll(rememberScrollState()),
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 240.dp)
+                            .verticalScroll(rememberScrollState()),
                 ) {
                     Text(
-                        text = info.notes?.ifBlank { null }
-                            ?: stringResource(R.string.update_new_version_body),
+                        text =
+                            info.notes?.ifBlank { null }
+                                ?: stringResource(R.string.update_new_version_body),
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 }
@@ -1004,27 +1138,30 @@ private fun InAppUpdateDialog(
                                 modifier = Modifier.fillMaxWidth(),
                             )
                             Text(
-                                text = stringResource(
-                                    R.string.update_downloading_percent,
-                                    Format.bytes(activeDownload.downloadedBytes),
-                                    Format.bytes(activeDownload.totalBytes),
-                                    (progress * 100).toInt(),
-                                ),
+                                text =
+                                    stringResource(
+                                        R.string.update_downloading_percent,
+                                        Format.bytes(activeDownload.downloadedBytes),
+                                        Format.bytes(activeDownload.totalBytes),
+                                        (progress * 100).toInt(),
+                                    ),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         } else {
                             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                             Text(
-                                text = stringResource(
-                                    R.string.update_downloading_bytes,
-                                    Format.bytes(activeDownload.downloadedBytes),
-                                ),
+                                text =
+                                    stringResource(
+                                        R.string.update_downloading_bytes,
+                                        Format.bytes(activeDownload.downloadedBytes),
+                                    ),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                     }
+
                     readyFile != null -> {
                         Text(
                             text = stringResource(R.string.update_ready_hint),
@@ -1032,6 +1169,7 @@ private fun InAppUpdateDialog(
                             color = MaterialTheme.colorScheme.primary,
                         )
                     }
+
                     failedState != null -> {
                         Text(
                             text = stringResource(R.string.update_failed_hint, failedState.message),
@@ -1049,21 +1187,25 @@ private fun InAppUpdateDialog(
                         Text(stringResource(R.string.update_download_background))
                     }
                 }
+
                 readyFile != null -> {
                     TextButton(onClick = { onInstall(readyFile) }) {
                         Text(stringResource(R.string.update_install_now))
                     }
                 }
+
                 failedState != null && hasDirectApk -> {
                     TextButton(onClick = onStartDownload) {
                         Text(stringResource(R.string.update_retry))
                     }
                 }
+
                 hasDirectApk -> {
                     TextButton(onClick = onStartDownload) {
                         Text(stringResource(R.string.update_go))
                     }
                 }
+
                 else -> {
                     TextButton(onClick = onOpenBrowser) {
                         Text(stringResource(R.string.update_open_release))
@@ -1078,11 +1220,13 @@ private fun InAppUpdateDialog(
                         Text(stringResource(R.string.common_cancel))
                     }
                 }
+
                 failedState != null -> {
                     TextButton(onClick = onOpenBrowser) {
                         Text(stringResource(R.string.update_open_browser))
                     }
                 }
+
                 else -> {
                     TextButton(onClick = onDismiss) {
                         Text(stringResource(R.string.update_later))
@@ -1096,21 +1240,24 @@ private fun InAppUpdateDialog(
 @Composable
 private fun AboutHeader(themeMode: String) {
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 20.dp, bottom = 16.dp, start = 16.dp, end = 16.dp),
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .padding(top = 20.dp, bottom = 16.dp, start = 16.dp, end = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        val isDarkTheme = when (themeMode) {
-            "light" -> false
-            "dark" -> true
-            else -> isSystemInDarkTheme()
-        }
+        val isDarkTheme =
+            when (themeMode) {
+                "light" -> false
+                "dark" -> true
+                else -> isSystemInDarkTheme()
+            }
         Box(
-            modifier = Modifier
-                .size(72.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(if (isDarkTheme) Color(0xFF131313) else Color(0xFFFAFAFC)),
+            modifier =
+                Modifier
+                    .size(72.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(if (isDarkTheme) Color(0xFF131313) else Color(0xFFFAFAFC)),
             contentAlignment = Alignment.Center,
         ) {
             Image(
@@ -1131,10 +1278,11 @@ private fun AboutHeader(themeMode: String) {
             shape = RoundedCornerShape(8.dp),
         ) {
             Text(
-                text = stringResource(
-                    R.string.about_version,
-                    com.easytier.android.BuildConfig.VERSION_NAME,
-                ),
+                text =
+                    stringResource(
+                        R.string.about_version,
+                        com.easytier.android.BuildConfig.VERSION_NAME,
+                    ),
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSecondaryContainer,
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
@@ -1182,8 +1330,7 @@ private fun ChoiceDialog(
                                 selected = key == selected,
                                 role = Role.RadioButton,
                                 onClick = { onSelect(key) },
-                            )
-                            .padding(vertical = 12.dp),
+                            ).padding(vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {

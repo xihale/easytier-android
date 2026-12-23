@@ -2,16 +2,15 @@ package com.easytier.android.core.engine
 
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.SavedNetwork
-import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 
 class EasyTierEngineBatchTest {
-
     private class FakeNativeBridge(
         private val failingTomlSubstring: String? = null,
     ) : NativeEngineBridge {
@@ -40,119 +39,128 @@ class EasyTierEngineBatchTest {
         override fun getLastError(): String = lastErrorMessage
     }
 
-    private fun savedNetwork(name: String) = SavedNetwork(
-        id = name,
-        config = NetworkConfig(networkName = name),
-        enabled = true,
-    )
+    private fun savedNetwork(name: String) =
+        SavedNetwork(
+            id = name,
+            config = NetworkConfig(networkName = name),
+            enabled = true,
+        )
 
     @Test
-    fun `startBatch syncs core once, runs all instances, and wakes poll once`() = runBlocking {
-        val bridge = FakeNativeBridge()
-        val pollWakes = AtomicInteger(0)
-        val engine = EasyTierEngine(
-            appContext = null,
-            nativeBridge = bridge,
-            ioDispatcher = Dispatchers.Default,
-            onPollWake = { pollWakes.incrementAndGet() },
-            clockMs = { 1_000L },
-        )
-        try {
-            val entries = (1..4).map { i -> savedNetwork("net-$i") to "instance_name = \"net-$i\"" }
-            val results = engine.startBatch(entries)
+    fun `startBatch syncs core once, runs all instances, and wakes poll once`() =
+        runBlocking {
+            val bridge = FakeNativeBridge()
+            val pollWakes = AtomicInteger(0)
+            val engine =
+                EasyTierEngine(
+                    appContext = null,
+                    nativeBridge = bridge,
+                    ioDispatcher = Dispatchers.Default,
+                    onPollWake = { pollWakes.incrementAndGet() },
+                    clockMs = { 1_000L },
+                )
+            try {
+                val entries = (1..4).map { i -> savedNetwork("net-$i") to "instance_name = \"net-$i\"" }
+                val results = engine.startBatch(entries)
 
-            assertEquals(4, results.size)
-            assertTrue(results.values.all { it.isSuccess })
-            assertEquals(1, bridge.retainCalls.get())
-            assertEquals(4, bridge.runCalls.get())
-            assertEquals(1, pollWakes.get())
-            (1..4).forEach { i ->
-                assertTrue(engine.states.value["net-$i"] is InstanceState.Running)
+                assertEquals(4, results.size)
+                assertTrue(results.values.all { it.isSuccess })
+                assertEquals(1, bridge.retainCalls.get())
+                assertEquals(4, bridge.runCalls.get())
+                assertEquals(1, pollWakes.get())
+                (1..4).forEach { i ->
+                    assertTrue(engine.states.value["net-$i"] is InstanceState.Running)
+                }
+            } finally {
+                engine.shutdown()
             }
-        } finally {
-            engine.shutdown()
         }
-    }
 
     @Test
-    fun `stopMany stops multiple instances in one retainNetworkInstance call`() = runBlocking {
-        val bridge = FakeNativeBridge()
-        val engine = EasyTierEngine(
-            appContext = null,
-            nativeBridge = bridge,
-            ioDispatcher = Dispatchers.Default,
-            clockMs = { 1_000L },
-        )
-        try {
-            val entries = (1..4).map { i -> savedNetwork("net-$i") to "instance_name = \"net-$i\"" }
-            engine.startBatch(entries)
-            bridge.retainCalls.set(0)
-            bridge.retainedSnapshots.clear()
+    fun `stopMany stops multiple instances in one retainNetworkInstance call`() =
+        runBlocking {
+            val bridge = FakeNativeBridge()
+            val engine =
+                EasyTierEngine(
+                    appContext = null,
+                    nativeBridge = bridge,
+                    ioDispatcher = Dispatchers.Default,
+                    clockMs = { 1_000L },
+                )
+            try {
+                val entries = (1..4).map { i -> savedNetwork("net-$i") to "instance_name = \"net-$i\"" }
+                engine.startBatch(entries)
+                bridge.retainCalls.set(0)
+                bridge.retainedSnapshots.clear()
 
-            engine.stopMany(listOf("net-1", "net-2"))
+                engine.stopMany(listOf("net-1", "net-2"))
 
-            assertEquals(1, bridge.retainCalls.get())
-            assertEquals(setOf("net-3", "net-4"), bridge.retainedSnapshots.single()?.toSet())
-            assertTrue(engine.states.value["net-1"] is InstanceState.Stopped)
-            assertTrue(engine.states.value["net-2"] is InstanceState.Stopped)
-            assertTrue(engine.states.value["net-3"] is InstanceState.Running)
-            assertTrue(engine.states.value["net-4"] is InstanceState.Running)
-        } finally {
-            engine.shutdown()
+                assertEquals(1, bridge.retainCalls.get())
+                assertEquals(setOf("net-3", "net-4"), bridge.retainedSnapshots.single()?.toSet())
+                assertTrue(engine.states.value["net-1"] is InstanceState.Stopped)
+                assertTrue(engine.states.value["net-2"] is InstanceState.Stopped)
+                assertTrue(engine.states.value["net-3"] is InstanceState.Running)
+                assertTrue(engine.states.value["net-4"] is InstanceState.Running)
+            } finally {
+                engine.shutdown()
+            }
         }
-    }
 
     @Test
-    fun `startBatch preserves partial failure and re-syncs orphans on subsequent retry`() = runBlocking {
-        val bridge = FakeNativeBridge(failingTomlSubstring = "net-2")
-        val pollWakes = AtomicInteger(0)
-        val engine = EasyTierEngine(
-            appContext = null,
-            nativeBridge = bridge,
-            ioDispatcher = Dispatchers.Default,
-            onPollWake = { pollWakes.incrementAndGet() },
-            clockMs = { 1_000L },
-        )
-        try {
-            val entries = (1..4).map { i -> savedNetwork("net-$i") to "instance_name = \"net-$i\"" }
-            val results = engine.startBatch(entries)
+    fun `startBatch preserves partial failure and re-syncs orphans on subsequent retry`() =
+        runBlocking {
+            val bridge = FakeNativeBridge(failingTomlSubstring = "net-2")
+            val pollWakes = AtomicInteger(0)
+            val engine =
+                EasyTierEngine(
+                    appContext = null,
+                    nativeBridge = bridge,
+                    ioDispatcher = Dispatchers.Default,
+                    onPollWake = { pollWakes.incrementAndGet() },
+                    clockMs = { 1_000L },
+                )
+            try {
+                val entries = (1..4).map { i -> savedNetwork("net-$i") to "instance_name = \"net-$i\"" }
+                val results = engine.startBatch(entries)
 
-            assertTrue(results.getValue("net-1").isSuccess)
-            assertTrue(results.getValue("net-2").isFailure)
-            assertTrue(results.getValue("net-3").isSuccess)
-            assertTrue(results.getValue("net-4").isSuccess)
-            assertTrue(engine.states.value["net-2"] is InstanceState.Error)
-            assertEquals(1, pollWakes.get())
-            assertEquals(1, bridge.retainCalls.get())
+                assertTrue(results.getValue("net-1").isSuccess)
+                assertTrue(results.getValue("net-2").isFailure)
+                assertTrue(results.getValue("net-3").isSuccess)
+                assertTrue(results.getValue("net-4").isSuccess)
+                assertTrue(engine.states.value["net-2"] is InstanceState.Error)
+                assertEquals(1, pollWakes.get())
+                assertEquals(1, bridge.retainCalls.get())
 
-            // Because net-2 failed, coreSynced was cleared; retrying must sync orphans once.
-            engine.start(savedNetwork("net-2"), "instance_name = \"net-2-fixed\"")
-            assertEquals(2, bridge.retainCalls.get())
-            assertTrue(engine.states.value["net-2"] is InstanceState.Running)
-        } finally {
-            engine.shutdown()
+                // Because net-2 failed, coreSynced was cleared; retrying must sync orphans once.
+                engine.start(savedNetwork("net-2"), "instance_name = \"net-2-fixed\"")
+                assertEquals(2, bridge.retainCalls.get())
+                assertTrue(engine.states.value["net-2"] is InstanceState.Running)
+            } finally {
+                engine.shutdown()
+            }
         }
-    }
 
     @Test
-    fun `stopAll skips native teardown when shouldProceed returns false`() = runBlocking {
-        val bridge = FakeNativeBridge()
-        val engine = EasyTierEngine(
-            appContext = null,
-            nativeBridge = bridge,
-            ioDispatcher = Dispatchers.Default,
-            clockMs = { 1_000L },
-        )
-        try {
-            engine.start(savedNetwork("net-1"), "instance_name = \"net-1\"")
-            bridge.retainCalls.set(0)
+    fun `stopAll skips native teardown when shouldProceed returns false`() =
+        runBlocking {
+            val bridge = FakeNativeBridge()
+            val engine =
+                EasyTierEngine(
+                    appContext = null,
+                    nativeBridge = bridge,
+                    ioDispatcher = Dispatchers.Default,
+                    clockMs = { 1_000L },
+                )
+            try {
+                engine.start(savedNetwork("net-1"), "instance_name = \"net-1\"")
+                bridge.retainCalls.set(0)
 
-            engine.stopAll(shouldProceed = { false })
+                engine.stopAll(shouldProceed = { false })
 
-            assertEquals(0, bridge.retainCalls.get())
-            assertTrue(engine.states.value["net-1"] is InstanceState.Running)
-        } finally {
-            engine.shutdown()
+                assertEquals(0, bridge.retainCalls.get())
+                assertTrue(engine.states.value["net-1"] is InstanceState.Running)
+            } finally {
+                engine.shutdown()
+            }
         }
-    }
 }

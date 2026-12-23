@@ -23,22 +23,29 @@ import androidx.compose.ui.platform.LocalContext
  * 普通 remember 会丢失状态导致授权成功后回调变空操作。
  */
 @Composable
-fun rememberWithVpnPermission(enabled: Boolean = true, block: () -> Unit): () -> Unit {
+fun rememberWithVpnPermission(
+    enabled: Boolean = true,
+    block: () -> Unit,
+): () -> Unit {
     val context: Context = LocalContext.current
     var pending by rememberSaveable { mutableStateOf(false) }
     val currentBlock by rememberUpdatedState(block)
-    val launcher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult(),
-    ) { result ->
-        if (pending && result.resultCode == Activity.RESULT_OK) {
-            pending = false
-            currentBlock()
+    val launcher =
+        rememberLauncherForActivityResult(
+            ActivityResultContracts.StartActivityForResult(),
+        ) { result ->
+            if (pending && result.resultCode == Activity.RESULT_OK) {
+                pending = false
+                currentBlock()
+            }
         }
-    }
     return {
         when {
             // 仅引擎模式：不建 TUN，无需 VPN 权限
-            !enabled -> currentBlock()
+            !enabled -> {
+                currentBlock()
+            }
+
             else -> {
                 val prepareIntent = VpnService.prepare(context)
                 if (prepareIntent != null) {

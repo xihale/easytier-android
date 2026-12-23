@@ -50,7 +50,10 @@ import com.easytier.android.R
 private val SCHEME_PREFIX_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*://")
 
 /** 快捷协议前缀切换：已有协议头则原地替换，否则直接前置，保留其余地址部分。 */
-fun applyQuickPrefix(current: String, prefix: String): String {
+fun applyQuickPrefix(
+    current: String,
+    prefix: String,
+): String {
     val trimmed = current.trimStart()
     return if (SCHEME_PREFIX_REGEX.containsMatchIn(trimmed)) {
         trimmed.replaceFirst(SCHEME_PREFIX_REGEX, prefix)
@@ -109,11 +112,17 @@ fun StringListEditor(
                     val deleteLabel = stringResource(R.string.common_delete_item, item)
                     val editLabel = stringResource(R.string.common_edit_item, item)
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = 46.dp)
-                            .clickable(onClickLabel = editLabel) { editingIndex = index }
-                            .padding(start = if (embedded) 0.dp else 14.dp, end = if (embedded) 0.dp else 4.dp, top = 6.dp, bottom = 6.dp),
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 46.dp)
+                                .clickable(onClickLabel = editLabel) { editingIndex = index }
+                                .padding(
+                                    start = if (embedded) 0.dp else 14.dp,
+                                    end = if (embedded) 0.dp else 4.dp,
+                                    top = 6.dp,
+                                    bottom = 6.dp,
+                                ),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
@@ -150,11 +159,12 @@ fun StringListEditor(
             }
 
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = 44.dp)
-                    .clickable { editingIndex = -1 }
-                    .padding(horizontal = if (embedded) 0.dp else 14.dp, vertical = 8.dp),
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 44.dp)
+                        .clickable { editingIndex = -1 }
+                        .padding(horizontal = if (embedded) 0.dp else 14.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -205,11 +215,12 @@ fun StringListEditor(
         val isNew = activeIndex < 0
         val initial = if (isNew) "" else items.getOrElse(activeIndex) { "" }
         ListItemEditDialog(
-            title = if (isNew) {
-                stringResource(R.string.list_add_title, label)
-            } else {
-                stringResource(R.string.list_edit_title, label)
-            },
+            title =
+                if (isNew) {
+                    stringResource(R.string.list_add_title, label)
+                } else {
+                    stringResource(R.string.list_edit_title, label)
+                },
             label = label,
             initialValue = initial,
             placeholder = placeholder,
@@ -220,13 +231,14 @@ fun StringListEditor(
             validator = validator,
             onDismiss = { editingIndex = null },
             onConfirm = { newValue ->
-                val updated = if (isNew) {
-                    items + newValue
-                } else {
-                    items.toMutableList().apply {
-                        if (activeIndex in indices) set(activeIndex, newValue)
+                val updated =
+                    if (isNew) {
+                        items + newValue
+                    } else {
+                        items.toMutableList().apply {
+                            if (activeIndex in indices) set(activeIndex, newValue)
+                        }
                     }
-                }
                 onChange(updated)
                 editingIndex = null
             },
@@ -266,9 +278,10 @@ private fun ListItemEditDialog(
     fun validate(raw: String): String? {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return null
-        val isDup = existingItems.withIndex().any { (idx, existing) ->
-            idx != editingIndex && existing == trimmed
-        }
+        val isDup =
+            existingItems.withIndex().any { (idx, existing) ->
+                idx != editingIndex && existing == trimmed
+            }
         if (isDup) return dupError
         return validator?.invoke(trimmed)
     }
@@ -304,16 +317,18 @@ private fun ListItemEditDialog(
                     singleLine = true,
                     isError = errorMessage != null,
                     supportingText = errorMessage?.let { err -> { Text(err) } },
-                    textStyle = if (monospace) {
-                        MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace)
-                    } else {
-                        MaterialTheme.typography.bodyLarge
-                    },
+                    textStyle =
+                        if (monospace) {
+                            MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace)
+                        } else {
+                            MaterialTheme.typography.bodyLarge
+                        },
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(onDone = { trySubmit() }),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .focusRequester(focusRequester),
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .focusRequester(focusRequester),
                 )
                 if (quickPrefixes.isNotEmpty()) {
                     FlowRow(
@@ -324,10 +339,11 @@ private fun ListItemEditDialog(
                             AssistChip(
                                 onClick = {
                                     val updated = applyQuickPrefix(fieldValue.text, prefix)
-                                    fieldValue = TextFieldValue(
-                                        updated,
-                                        selection = TextRange(updated.length),
-                                    )
+                                    fieldValue =
+                                        TextFieldValue(
+                                            updated,
+                                            selection = TextRange(updated.length),
+                                        )
                                     errorMessage = validate(updated)
                                 },
                                 label = {

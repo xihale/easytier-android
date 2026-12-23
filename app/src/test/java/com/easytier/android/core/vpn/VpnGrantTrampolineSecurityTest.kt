@@ -2,14 +2,14 @@ package com.easytier.android.core.vpn
 
 import androidx.activity.ComponentActivity
 import com.easytier.android.MainActivity
-import java.io.File
-import javax.xml.parsers.DocumentBuilderFactory
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.w3c.dom.Element
+import java.io.File
+import javax.xml.parsers.DocumentBuilderFactory
 
 /**
  * 安全回归测试（CWE-926）：
@@ -17,17 +17,18 @@ import org.w3c.dom.Element
  * 且导出的 [MainActivity] 不再接收外部 Intent 的 EXTRA_REQUEST_VPN_AND_START 触发 VPN 启动。
  */
 class VpnGrantTrampolineSecurityTest {
-
     private fun loadManifestActivities(): Map<String, Element> {
-        val manifestFile = listOf(
-            File("src/main/AndroidManifest.xml"),
-            File("app/src/main/AndroidManifest.xml"),
-        ).firstOrNull { it.isFile }
-            ?: error("AndroidManifest.xml not found from working dir: ${File(".").absolutePath}")
+        val manifestFile =
+            listOf(
+                File("src/main/AndroidManifest.xml"),
+                File("app/src/main/AndroidManifest.xml"),
+            ).firstOrNull { it.isFile }
+                ?: error("AndroidManifest.xml not found from working dir: ${File(".").absolutePath}")
 
-        val factory = DocumentBuilderFactory.newInstance().apply {
-            isNamespaceAware = true
-        }
+        val factory =
+            DocumentBuilderFactory.newInstance().apply {
+                isNamespaceAware = true
+            }
         val doc = factory.newDocumentBuilder().parse(manifestFile)
         val nodes = doc.getElementsByTagName("activity")
         val activities = mutableMapOf<String, Element>()
@@ -75,13 +76,19 @@ class VpnGrantTrampolineSecurityTest {
             main!!.getAttributeNS(ANDROID_NS, "exported"),
         )
 
-        val fieldNames = MainActivity::class.java.declaredFields.map { it.name }.toSet()
+        val fieldNames =
+            MainActivity::class.java.declaredFields
+                .map { it.name }
+                .toSet()
         assertFalse(
             "MainActivity must not define EXTRA_REQUEST_VPN_AND_START",
             "EXTRA_REQUEST_VPN_AND_START" in fieldNames,
         )
 
-        val methodNames = MainActivity::class.java.declaredMethods.map { it.name }.toSet()
+        val methodNames =
+            MainActivity::class.java.declaredMethods
+                .map { it.name }
+                .toSet()
         assertFalse(
             "MainActivity must not declare handleVpnIntent",
             "handleVpnIntent" in methodNames,

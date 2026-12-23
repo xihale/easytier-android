@@ -106,11 +106,12 @@ fun ClashHelpScreen(onBack: () -> Unit) {
     LaunchedEffect(Unit) {
         batteryWhitelisted = BackgroundPermission.isIgnoringBatteryOptimizations(context)
     }
-    val batteryLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult(),
-    ) {
-        batteryWhitelisted = BackgroundPermission.isIgnoringBatteryOptimizations(context)
-    }
+    val batteryLauncher =
+        rememberLauncherForActivityResult(
+            ActivityResultContracts.StartActivityForResult(),
+        ) {
+            batteryWhitelisted = BackgroundPermission.isIgnoringBatteryOptimizations(context)
+        }
 
     var snippet by remember { mutableStateOf("") }
     var directRules by remember { mutableStateOf("") }
@@ -128,9 +129,10 @@ fun ClashHelpScreen(onBack: () -> Unit) {
                 container.engine.topologyStates,
                 container.networksRepository.networks,
             ) { settings, states, networks ->
-                val running = states.values
-                    .mapNotNull { it as? InstanceState.Running }
-                    .map { it.info }
+                val running =
+                    states.values
+                        .mapNotNull { it as? InstanceState.Running }
+                        .map { it.info }
                 val saved = networks.map { it.config }
                 val cidrs = ClashRouteGenerator.collectCidrs(running, saved)
                 val zones = ClashRouteGenerator.collectDnsZones(saved)
@@ -144,8 +146,7 @@ fun ClashHelpScreen(onBack: () -> Unit) {
                     savedConfigsSummary = direct,
                     directRules = direct,
                 )
-            }
-                .distinctUntilChanged()
+            }.distinctUntilChanged()
                 .flowOn(Dispatchers.Default)
                 .collect { inputs ->
                     socks5Enabled = inputs.socks5Enabled
@@ -156,7 +157,10 @@ fun ClashHelpScreen(onBack: () -> Unit) {
         }
     }
 
-    fun copy(text: String, message: String) {
+    fun copy(
+        text: String,
+        message: String,
+    ) {
         clipboard.setText(AnnotatedString(text))
         scope.launch { snackbar.showSnackbar(message) }
     }
@@ -208,18 +212,20 @@ fun ClashHelpScreen(onBack: () -> Unit) {
                 ) {
                     Text(
                         stringResource(R.string.clash_help_import_intro),
-                        style = MaterialTheme.typography.bodyMedium.copy(
-                            lineHeight = 20.sp,
-                            letterSpacing = 0.sp,
-                        ),
+                        style =
+                            MaterialTheme.typography.bodyMedium.copy(
+                                lineHeight = 20.sp,
+                                letterSpacing = 0.sp,
+                            ),
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
                         stringResource(R.string.clash_help_intro_note),
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            lineHeight = 18.sp,
-                            letterSpacing = 0.sp,
-                        ),
+                        style =
+                            MaterialTheme.typography.bodySmall.copy(
+                                lineHeight = 18.sp,
+                                letterSpacing = 0.sp,
+                            ),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
@@ -277,11 +283,12 @@ fun ClashHelpScreen(onBack: () -> Unit) {
                         ) {
                             Text(
                                 stringResource(R.string.clash_help_loop_plan_a_title),
-                                style = MaterialTheme.typography.titleSmall.copy(
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    letterSpacing = 0.sp,
-                                ),
+                                style =
+                                    MaterialTheme.typography.titleSmall.copy(
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        letterSpacing = 0.sp,
+                                    ),
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
                             PillBadge(
@@ -292,11 +299,12 @@ fun ClashHelpScreen(onBack: () -> Unit) {
                         }
                         Text(
                             stringResource(R.string.clash_help_loop_plan_a),
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                fontSize = 13.sp,
-                                lineHeight = 19.sp,
-                                letterSpacing = 0.sp,
-                            ),
+                            style =
+                                MaterialTheme.typography.bodySmall.copy(
+                                    fontSize = 13.sp,
+                                    lineHeight = 19.sp,
+                                    letterSpacing = 0.sp,
+                                ),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
@@ -306,20 +314,22 @@ fun ClashHelpScreen(onBack: () -> Unit) {
                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(
                                     stringResource(R.string.clash_help_loop_plan_b_title),
-                                    style = MaterialTheme.typography.titleSmall.copy(
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        letterSpacing = 0.sp,
-                                    ),
+                                    style =
+                                        MaterialTheme.typography.titleSmall.copy(
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            letterSpacing = 0.sp,
+                                        ),
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
                                 Text(
                                     stringResource(R.string.clash_help_loop_plan_b),
-                                    style = MaterialTheme.typography.bodySmall.copy(
-                                        fontSize = 13.sp,
-                                        lineHeight = 18.sp,
-                                        letterSpacing = 0.sp,
-                                    ),
+                                    style =
+                                        MaterialTheme.typography.bodySmall.copy(
+                                            fontSize = 13.sp,
+                                            lineHeight = 18.sp,
+                                            letterSpacing = 0.sp,
+                                        ),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
@@ -340,17 +350,22 @@ fun ClashHelpScreen(onBack: () -> Unit) {
             ClashSectionLabel(stringResource(R.string.clash_help_section_background))
             ClashGroupCard {
                 val requestWhitelist: () -> Unit = {
-                    val intent = BackgroundPermission.requestIgnoreIntent(context)
-                        ?: BackgroundPermission.appDetailsIntent(context)
+                    val intent =
+                        BackgroundPermission.requestIgnoreIntent(context)
+                            ?: BackgroundPermission.appDetailsIntent(context)
                     batteryLauncher.launch(intent)
                 }
                 Column(modifier = Modifier.padding(vertical = 4.dp)) {
                     ClashActionRow(
                         title = stringResource(R.string.clash_help_battery_title),
-                        subtitle = stringResource(
-                            if (batteryWhitelisted) R.string.clash_help_battery_ok
-                            else R.string.clash_help_battery_missing,
-                        ),
+                        subtitle =
+                            stringResource(
+                                if (batteryWhitelisted) {
+                                    R.string.clash_help_battery_ok
+                                } else {
+                                    R.string.clash_help_battery_missing
+                                },
+                            ),
                         icon = AppIcons.Shield,
                         onClick = if (!batteryWhitelisted) requestWhitelist else null,
                         trailing = {
@@ -425,12 +440,13 @@ fun ClashHelpScreen(onBack: () -> Unit) {
 private fun ClashSectionLabel(title: String) {
     Text(
         text = title,
-        style = MaterialTheme.typography.labelLarge.copy(
-            fontSize = 13.sp,
-            lineHeight = 18.sp,
-            fontWeight = FontWeight.Medium,
-            letterSpacing = 0.2.sp,
-        ),
+        style =
+            MaterialTheme.typography.labelLarge.copy(
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                fontWeight = FontWeight.Medium,
+                letterSpacing = 0.2.sp,
+            ),
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(start = 4.dp, bottom = 8.dp),
     )
@@ -456,16 +472,17 @@ private fun ClashActionRow(
     onClick: (() -> Unit)?,
     trailing: @Composable () -> Unit,
 ) {
-    val modifier = if (onClick != null) {
-        Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 14.dp)
-    } else {
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 14.dp)
-    }
+    val modifier =
+        if (onClick != null) {
+            Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onClick)
+                .padding(horizontal = 16.dp, vertical = 14.dp)
+        } else {
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp)
+        }
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
@@ -480,21 +497,23 @@ private fun ClashActionRow(
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.bodyLarge.copy(
-                    fontSize = 16.sp,
-                    lineHeight = 22.sp,
-                    fontWeight = FontWeight.Medium,
-                    letterSpacing = 0.sp,
-                ),
+                style =
+                    MaterialTheme.typography.bodyLarge.copy(
+                        fontSize = 16.sp,
+                        lineHeight = 22.sp,
+                        fontWeight = FontWeight.Medium,
+                        letterSpacing = 0.sp,
+                    ),
                 color = MaterialTheme.colorScheme.onSurface,
             )
             Text(
                 text = subtitle,
-                style = MaterialTheme.typography.bodySmall.copy(
-                    fontSize = 13.sp,
-                    lineHeight = 18.sp,
-                    letterSpacing = 0.sp,
-                ),
+                style =
+                    MaterialTheme.typography.bodySmall.copy(
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        letterSpacing = 0.sp,
+                    ),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
@@ -531,16 +550,17 @@ private fun YamlCodePanel(
         animationSpec = tween(durationMillis = 180),
         label = "copyActionTint",
     )
-    val highlighted = remember(code, isDark, fgColor, mutedColor, keyColor, valueColor, literalColor) {
-        highlightClashYaml(
-            text = code,
-            fg = fgColor,
-            muted = mutedColor,
-            key = keyColor,
-            value = valueColor,
-            literal = literalColor,
-        )
-    }
+    val highlighted =
+        remember(code, isDark, fgColor, mutedColor, keyColor, valueColor, literalColor) {
+            highlightClashYaml(
+                text = code,
+                fg = fgColor,
+                muted = mutedColor,
+                key = keyColor,
+                value = valueColor,
+                literal = literalColor,
+            )
+        }
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(
@@ -550,12 +570,13 @@ private fun YamlCodePanel(
         ) {
             Text(
                 text = header,
-                style = MaterialTheme.typography.labelLarge.copy(
-                    fontSize = 13.sp,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Medium,
-                    letterSpacing = 0.sp,
-                ),
+                style =
+                    MaterialTheme.typography.labelLarge.copy(
+                        fontSize = 13.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Medium,
+                        letterSpacing = 0.sp,
+                    ),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             TextButton(
@@ -568,10 +589,11 @@ private fun YamlCodePanel(
             ) {
                 Text(
                     text = stringResource(if (copied) R.string.common_copied else R.string.common_copy),
-                    style = MaterialTheme.typography.labelLarge.copy(
-                        fontWeight = FontWeight.Medium,
-                        letterSpacing = 0.sp,
-                    ),
+                    style =
+                        MaterialTheme.typography.labelLarge.copy(
+                            fontWeight = FontWeight.Medium,
+                            letterSpacing = 0.sp,
+                        ),
                     color = actionTint,
                 )
             }
@@ -587,17 +609,19 @@ private fun YamlCodePanel(
             SelectionContainer {
                 Text(
                     highlighted,
-                    style = TextStyle(
-                        fontFamily = FontFamily.Monospace,
-                        fontFeatureSettings = "tnum",
-                        fontSize = 12.5.sp,
-                        lineHeight = 19.sp,
-                        color = fgColor,
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    style =
+                        TextStyle(
+                            fontFamily = FontFamily.Monospace,
+                            fontFeatureSettings = "tnum",
+                            fontSize = 12.5.sp,
+                            lineHeight = 19.sp,
+                            color = fgColor,
+                        ),
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
                 )
             }
         }
@@ -650,14 +674,17 @@ private fun highlightClashYaml(
                     var segStart = cur
                     var segIndex = 0
                     while (segStart <= lineEnd) {
-                        val nextComma = text.indexOf(',', segStart)
-                            .takeIf { it in segStart until lineEnd } ?: lineEnd
-                        val segStyle = when (segIndex) {
-                            0 -> SpanStyle(color = key, fontWeight = FontWeight.Medium)
-                            1 -> SpanStyle(color = fg)
-                            2 -> SpanStyle(color = value, fontWeight = FontWeight.SemiBold)
-                            else -> SpanStyle(color = literal)
-                        }
+                        val nextComma =
+                            text
+                                .indexOf(',', segStart)
+                                .takeIf { it in segStart until lineEnd } ?: lineEnd
+                        val segStyle =
+                            when (segIndex) {
+                                0 -> SpanStyle(color = key, fontWeight = FontWeight.Medium)
+                                1 -> SpanStyle(color = fg)
+                                2 -> SpanStyle(color = value, fontWeight = FontWeight.SemiBold)
+                                else -> SpanStyle(color = literal)
+                            }
                         if (nextComma > segStart) {
                             builder.addStyle(segStyle, segStart, nextComma)
                         }
@@ -680,15 +707,16 @@ private fun highlightClashYaml(
                     )
                     builder.addStyle(SpanStyle(color = muted), colonIdx, colonIdx + 1)
                     if (valueTrimmed.isNotEmpty()) {
-                        val valStyle = if (
-                            valueTrimmed == "true" ||
-                            valueTrimmed == "false" ||
-                            valueTrimmed.first().isDigit()
-                        ) {
-                            SpanStyle(color = literal)
-                        } else {
-                            SpanStyle(color = value)
-                        }
+                        val valStyle =
+                            if (
+                                valueTrimmed == "true" ||
+                                valueTrimmed == "false" ||
+                                valueTrimmed.first().isDigit()
+                            ) {
+                                SpanStyle(color = literal)
+                            } else {
+                                SpanStyle(color = value)
+                            }
                         builder.addStyle(valStyle, valStart, lineEnd)
                     }
                 }
@@ -713,23 +741,25 @@ private fun TroubleshootItem(
     ) {
         Text(
             title,
-            style = MaterialTheme.typography.titleSmall.copy(
-                fontSize = 15.sp,
-                lineHeight = 20.sp,
-                fontWeight = FontWeight.Medium,
-                fontFamily = if (monospaceTitle) FontFamily.Monospace else null,
-                fontFeatureSettings = if (monospaceTitle) "tnum" else null,
-                letterSpacing = 0.sp,
-            ),
+            style =
+                MaterialTheme.typography.titleSmall.copy(
+                    fontSize = 15.sp,
+                    lineHeight = 20.sp,
+                    fontWeight = FontWeight.Medium,
+                    fontFamily = if (monospaceTitle) FontFamily.Monospace else null,
+                    fontFeatureSettings = if (monospaceTitle) "tnum" else null,
+                    letterSpacing = 0.sp,
+                ),
             color = MaterialTheme.colorScheme.onSurface,
         )
         Text(
             body,
-            style = MaterialTheme.typography.bodySmall.copy(
-                fontSize = 13.sp,
-                lineHeight = 19.sp,
-                letterSpacing = 0.sp,
-            ),
+            style =
+                MaterialTheme.typography.bodySmall.copy(
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp,
+                    letterSpacing = 0.sp,
+                ),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
