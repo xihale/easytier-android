@@ -439,11 +439,7 @@ class ApkUpdater internal constructor(
             accept = "application/octet-stream",
         )
         try {
-            val contentLength = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                activeConn.contentLengthLong
-            } else {
-                activeConn.contentLength.toLong()
-            }
+            val contentLength = activeConn.contentLengthLong
             val total = if (contentLength > 0L) contentLength else fallbackTotal
 
             var downloaded = 0L
@@ -472,7 +468,7 @@ class ApkUpdater internal constructor(
                 throw IOException("Empty APK file")
             }
             onProgress(downloaded, total)
-            return digest.digest().toHexStringLower()
+            return digest.digest().toHexString()
         } finally {
             activeConn.disconnect()
         }

@@ -1154,7 +1154,7 @@ private fun PortForwardEditor(
                     fontWeight = FontWeight.Medium,
                     modifier = Modifier.weight(1f),
                 )
-                IconButton(onClick = onDelete, modifier = Modifier.size(40.dp)) {
+                IconButton(onClick = onDelete, modifier = Modifier.size(48.dp)) {
                     Icon(Icons.Filled.Delete, deleteLabel, tint = MaterialTheme.colorScheme.error)
                 }
             }
