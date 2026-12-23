@@ -98,7 +98,7 @@ object TomlImporter {
             peers.size == 1 && isPublicServerUrl(peers[0]) -> NetworkingMethod.PublicServer
             else -> NetworkingMethod.Manual
         }
-        NetworkConfig(
+        val baseConfig = NetworkConfig(
             instanceId = null, // 导入的身份属于导出方安装，必须换新身份，避免两个客户端同 peer_id 互踢（null 保存时会生成并持久化新 UUID）
             dhcp = toml.getBoolean("dhcp") ?: true,
             virtualIpv4 = virtualIp,
@@ -122,47 +122,12 @@ object TomlImporter {
                 }
             }.orEmpty(),
             advancedSettings = flags != null,
-            latencyFirst = flags?.getBoolean("latency_first"),
-            useSmoltcp = flags?.getBoolean("use_smoltcp"),
-            enableKcpProxy = flags?.getBoolean("enable_kcp_proxy"),
-            disableKcpInput = flags?.getBoolean("disable_kcp_input"),
-            disableP2p = flags?.getBoolean("disable_p2p"),
-            bindDevice = flags?.getBoolean("bind_device"),
-            noTun = flags?.getBoolean("no_tun"),
-            enableExitNode = flags?.getBoolean("enable_exit_node"),
-            relayAllPeerRpc = flags?.getBoolean("relay_all_peer_rpc"),
-            multiThread = flags?.getBoolean("multi_thread"),
-            proxyForwardBySystem = flags?.getBoolean("proxy_forward_by_system"),
-            disableEncryption = flags?.getBoolean("enable_encryption")?.let { !it },
-            disableUdpHolePunching = flags?.getBoolean("disable_udp_hole_punching"),
-            disableTcpHolePunching = flags?.getBoolean("disable_tcp_hole_punching"),
-            disableSymHolePunching = flags?.getBoolean("disable_sym_hole_punching"),
-            mtu = (flags?.get("mtu") as? Number)?.toInt(),
-            p2pOnly = flags?.getBoolean("p2p_only"),
-            lazyP2p = flags?.getBoolean("lazy_p2p"),
-            needP2p = flags?.getBoolean("need_p2p"),
-            disableUpnp = flags?.getBoolean("disable_upnp"),
-            disableRelayData = flags?.getBoolean("disable_relay_data"),
-            enableUdpBroadcastRelay = flags?.getBoolean("enable_udp_broadcast_relay"),
-            disableIpv6 = flags?.getBoolean("enable_ipv6")?.let { !it },
             enableSocks5 = socks5Proxy?.let { true },
             socks5Port = socks5Proxy?.substringAfterLast(':')?.toIntOrNull(),
-            dataCompressAlgo = flags?.getString("data_compress_algo"),
-            encryptionAlgorithm = flags?.getString("encryption_algorithm"),
-            devName = flags?.getString("dev_name"),
-            instanceRecvBpsLimit = (flags?.get("instance_recv_bps_limit") as? Number)?.toLong(),
             // 核心键为 accept_dns；兼容 GUI 层写法 enable_magic_dns；缺省与核心一致保持关闭
             enableMagicDns = flags?.getBoolean("accept_dns")
                 ?: flags?.getBoolean("enable_magic_dns") ?: false,
             tldDnsZone = flags?.getString("tld_dns_zone"),
-            dnsForwardServers = flags?.getArray("dns_forward_servers")?.let { arr ->
-                buildList(arr.size()) {
-                    for (i in 0 until arr.size()) {
-                        val s = arr.get(i) as? String
-                        if (!s.isNullOrBlank()) add(s)
-                    }
-                }.takeIf { it.isNotEmpty() }
-            },
             enableVpnPortal = vpnPortal != null,
             vpnPortalListenPort = vpnPortal?.getString("wireguard_listen")
                 ?.substringAfterLast(':')?.toIntOrNull() ?: 11010,
@@ -171,6 +136,13 @@ object TomlImporter {
             portForwards = portForwards,
             acl = extractAclToml(toml), // 通过 AST 提取并安全重序列化 [acl] 表
         )
+        if (flags != null) {
+            TomlFlagDescriptors.ALL.fold(baseConfig) { acc, descriptor ->
+                descriptor.readFromToml(flags, acc)
+            }
+        } else {
+            baseConfig
+        }
     }
 
     /** 通过 TOML AST 提取并安全重序列化 [acl] 表（忽略字符串内伪造的 [acl] 与兄弟表）。 */

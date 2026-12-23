@@ -37,12 +37,6 @@ sealed interface InstanceState {
     data class Error(val message: String) : InstanceState
 }
 
-/** 引擎事件日志条目。 */
-data class EngineEvent(
-    val time: Long = System.currentTimeMillis(),
-    val message: String,
-)
-
 /** 原生 JNI 桥接接口（供 JVM 单元测试注入计数桩，生产默认直连 [EasyTierJNI]）。 */
 internal interface NativeEngineBridge {
     fun runNetworkInstance(config: String): Int
@@ -106,10 +100,6 @@ class EasyTierEngine internal constructor(
      * 屏蔽纯字节计数与延迟抖动，供 VpnController 与 ClashHelpScreen 等低频拓扑消费方订阅。
      */
     val topologyStates: StateFlow<Map<String, InstanceState>> = _topologyStates.asStateFlow()
-
-    private val eventsBuffer = ArrayDeque<EngineEvent>(MAX_EVENTS)
-    private val _events = MutableStateFlow<List<EngineEvent>>(emptyList())
-    val events: StateFlow<List<EngineEvent>> = _events.asStateFlow()
 
     private var pollJob: Job? = null
     private val runningInstances = ConcurrentHashMap.newKeySet<String>()
@@ -213,7 +203,6 @@ class EasyTierEngine internal constructor(
                 for ((network, _) in entries) {
                     val name = network.config.networkName
                     startingUpdates[name] = InstanceState.Starting
-                    emitEvent("启动实例 $name")
                 }
                 _states.value = _states.value + startingUpdates
                 _topologyStates.value = _topologyStates.value + startingUpdates
@@ -240,12 +229,10 @@ class EasyTierEngine internal constructor(
                         Unit
                     }.onSuccess {
                         finalUpdates[name] = InstanceState.Running(NetworkInstanceRunningInfo())
-                        emitEvent("实例 $name 已启动")
                     }.onFailure { err ->
                         coreSynced = false
                         val msg = err.message ?: "start failed"
                         finalUpdates[name] = InstanceState.Error(msg)
-                        emitEvent("实例 $name 启动失败: $msg")
                     }
                     results[name] = result
                 }
@@ -274,11 +261,9 @@ class EasyTierEngine internal constructor(
                 coreSynced = true
                 runningInstances.remove(networkName)
                 updateInstanceState(networkName, InstanceState.Stopped)
-                emitEvent("实例 $networkName 已停止")
                 if (runningInstances.isEmpty()) stopPolling()
             }.onFailure {
                 coreSynced = false
-                emitEvent("停止 $networkName 失败: ${it.message}")
             }
         }
     }
@@ -301,13 +286,9 @@ class EasyTierEngine internal constructor(
                     }
                     _states.value = updated
                     _topologyStates.value = updatedTopology
-                    for (name in targets) {
-                        emitEvent("实例 $name 已停止")
-                    }
                     if (runningInstances.isEmpty()) stopPolling()
                 }.onFailure {
                     coreSynced = false
-                    emitEvent("批量停止 ${targets.joinToString(", ")} 失败: ${it.message}")
                 }
             }
         }
@@ -325,7 +306,6 @@ class EasyTierEngine internal constructor(
                 }
             runningInstances.remove(networkName)
             updateInstanceState(networkName, InstanceState.Error(message))
-            emitEvent("实例 $networkName 连接失败: $message")
             if (runningInstances.isEmpty()) stopPolling()
         }
     }
@@ -347,7 +327,6 @@ class EasyTierEngine internal constructor(
                 runningInstances.clear()
                 _states.value = _states.value.mapValues { InstanceState.Stopped as InstanceState }
                 _topologyStates.value = _topologyStates.value.mapValues { InstanceState.Stopped as InstanceState }
-                emitEvent("全部实例已停止")
                 stopPolling()
             }.onFailure {
                 coreSynced = false
@@ -390,9 +369,7 @@ class EasyTierEngine internal constructor(
                     pollWakeSignal.receive()
                 }
                 if (!isActive || runningInstances.isEmpty()) break
-                runCatching { pollOnce() }.onFailure {
-                    emitEvent("状态轮询失败: ${it.message}")
-                }
+                runCatching { pollOnce() }
             }
         }
     }
@@ -535,17 +512,6 @@ class EasyTierEngine internal constructor(
         }
     }
 
-    private fun emitEvent(message: String) {
-        val snapshot = synchronized(eventsBuffer) {
-            if (eventsBuffer.size >= MAX_EVENTS) {
-                eventsBuffer.removeFirst()
-            }
-            eventsBuffer.addLast(EngineEvent(message = message))
-            eventsBuffer.toList()
-        }
-        _events.value = snapshot
-    }
-
     companion object {
         private const val TAG = "EasyTierEngine"
         internal const val FAST_POLL_INTERVAL_MS = 500L
@@ -559,7 +525,6 @@ class EasyTierEngine internal constructor(
         internal const val MAX_BG_CONVERGING_STEPS = 12
         private const val MAX_IDLE_BACKOFF_STEPS = MAX_BG_CONVERGING_STEPS + 2
         private const val MAX_INSTANCES = 16
-        private const val MAX_EVENTS = 200
         internal const val MIN_TRAFFIC_SAMPLE_WINDOW_MS = 1_000L
         internal const val MIN_ACTIVE_BURST_BYTES = 2_048L
         internal const val IDLE_BASE_NOISE_BYTES_PER_SEC = 1_024L

@@ -245,20 +245,6 @@ class SettingsRepository(
     suspend fun setUpdateInterval(mode: String) =
         context.settingsDataStore.edit { it[Keys.UPDATE_INTERVAL] = mode }
 
-    suspend fun setLastUpdateCheckAt(at: Long) =
-        context.settingsDataStore.edit { it[Keys.LAST_UPDATE_CHECK] = at }
-
-    suspend fun setPendingUpdate(info: ReleaseInfo) =
-        context.settingsDataStore.edit {
-            it[Keys.PENDING_VERSION] = info.version
-            it[Keys.PENDING_URL] = info.url
-            it[Keys.PENDING_NOTES] = info.notes ?: ""
-            it[Keys.PENDING_APK_URL] = info.apkUrl ?: ""
-            it[Keys.PENDING_APK_SIZE] = info.apkSize
-            it[Keys.PENDING_APK_SHA256] = info.apkSha256 ?: ""
-            it[Keys.PENDING_APK_CHECKSUM_URL] = info.apkChecksumUrl ?: ""
-        }
-
     suspend fun clearPendingUpdate() = context.settingsDataStore.edit {
         it.remove(Keys.PENDING_VERSION)
         it.remove(Keys.PENDING_URL)

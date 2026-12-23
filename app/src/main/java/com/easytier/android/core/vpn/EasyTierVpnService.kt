@@ -1,23 +1,17 @@
 package com.easytier.android.core.vpn
 
-import android.app.AlarmManager
-import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.content.pm.ServiceInfo
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
-import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
-import androidx.core.content.ContextCompat
 import com.easytier.android.EasyTierApp
-import com.easytier.android.MainActivity
 import com.easytier.android.R
 import com.easytier.android.core.clash.ClashRouteGenerator
 import com.easytier.android.data.store.SplitTunnelMode
@@ -61,31 +55,35 @@ class EasyTierVpnService : VpnService() {
 
     override fun onCreate() {
         super.onCreate()
-        createNotificationChannel()
+        createNotificationChannel(
+            channelId = CHANNEL_ID,
+            nameRes = R.string.vpn_channel_name,
+            descriptionRes = R.string.vpn_channel_desc,
+        )
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
                 // 通知栏停止：停 TUN + 停全部网络实例（服务与网络一起关）
-                safeStartForeground(buildNotification(getString(R.string.vpn_state_stopping)))
-                clearPendingStart()
+                enterForeground(getString(R.string.vpn_state_stopping))
+                startGate.clearPendingStart()
                 stopVpn()
-                stopAllExternally()
+                stopAllExternally(TAG)
                 stopSelf()
                 return START_NOT_STICKY
             }
             ACTION_STOP_TUN -> {
                 // 仅关 TUN 与前台服务，不动核心实例（服务/网络解耦）
-                safeStartForeground(buildNotification(getString(R.string.vpn_state_stopping)))
-                clearPendingStart()
+                enterForeground(getString(R.string.vpn_state_stopping))
+                startGate.clearPendingStart()
                 stopVpn()
                 stopSelf()
                 return START_NOT_STICKY
             }
         }
-        if (consumePendingStop()) {
-            safeStartForeground(buildNotification(getString(R.string.vpn_state_stopping)))
+        if (startGate.consumePendingStop()) {
+            enterForeground(getString(R.string.vpn_state_stopping))
             stopVpn()
             stopSelf()
             return START_NOT_STICKY
@@ -112,7 +110,7 @@ class EasyTierVpnService : VpnService() {
             val isSystemOrRecover = intent == null || isAlwaysOnIntent || action == ACTION_RECOVER
             if (!isSystemOrRecover) {
                 Log.w(TAG, "缺少必要参数，停止 VPN 服务 (action=$action)")
-                safeStartForeground(buildNotification(getString(R.string.vpn_state_starting)))
+                enterForeground(getString(R.string.vpn_state_starting))
                 stopSelf()
                 return START_NOT_STICKY
             }
@@ -123,13 +121,11 @@ class EasyTierVpnService : VpnService() {
                 EasyTierApp.get().container.vpnController.serviceRunning.value
             }.getOrDefault(false)
             if (alreadyRunning && activeSpec != null) {
-                safeStartForeground(
-                    buildNotification(getString(R.string.vpn_state_running, activeSpec.instanceName)),
-                )
+                enterForeground(getString(R.string.vpn_state_running, activeSpec.instanceName))
                 return START_STICKY
             }
             stopped = false
-            safeStartForeground(buildNotification(getString(R.string.vpn_state_starting)))
+            enterForeground(getString(R.string.vpn_state_starting))
             recoveryJob?.cancel()
             recoveryJob = scope.launch {
                 val recovered = runCatching {
@@ -168,7 +164,7 @@ class EasyTierVpnService : VpnService() {
         }
 
         stopped = false
-        safeStartForeground(buildNotification(getString(R.string.vpn_state_running, name)))
+        enterForeground(getString(R.string.vpn_state_running, name))
 
         applyJob?.cancel()
         applyJob = scope.launch {
@@ -191,25 +187,18 @@ class EasyTierVpnService : VpnService() {
         return START_STICKY
     }
 
-    private fun safeStartForeground(notification: Notification) {
-        markStartForegroundCalled()
-        runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                startForeground(
-                    NOTIFICATION_ID,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
-                )
-            } else {
-                startForeground(NOTIFICATION_ID, notification)
-            }
-        }.onFailure { err ->
-            Log.w(TAG, "VPN startForeground 受限降级为普通状态通知: ${err.message}")
-            runCatching {
-                getSystemService(NotificationManager::class.java)
-                    ?.notify(NOTIFICATION_ID, notification)
-            }
-        }
+    private fun enterForeground(text: String) {
+        safeStartForeground(
+            gate = startGate,
+            notificationId = NOTIFICATION_ID,
+            notification = buildOngoingNotification(
+                channelId = CHANNEL_ID,
+                text = text,
+                stopActionIntent = Intent(this, EasyTierVpnService::class.java)
+                    .setAction(ACTION_STOP),
+            ),
+            logTag = TAG,
+        )
     }
 
     private suspend fun establish(spec: TunSpec) {
@@ -337,7 +326,7 @@ class EasyTierVpnService : VpnService() {
     override fun onRevoke() {
         stopVpn()
         // VPN 被挤掉即整体收摊：核心实例一起停，进程不留在后台空转、不再阻碍系统休眠
-        stopAllExternally()
+        stopAllExternally(TAG)
         stopSelf()
     }
 
@@ -347,32 +336,23 @@ class EasyTierVpnService : VpnService() {
      */
     private fun onEstablishFailed(cause: Throwable) {
         stopVpn()
-        stopAllExternally()
+        stopAllExternally(TAG)
         postFailureNotification(cause)
         stopSelf()
     }
 
-    /** 外部停止（通知栏「停止」/ VPN 被撤销 / TUN 建立失败）：重置服务开关并停全部核心实例。 */
-    private fun stopAllExternally() {
-        runCatching { EasyTierApp.get().container.vpnController.onStoppedExternally() }
-            .onFailure { Log.w(TAG, "获取容器失败，跳过停止核心实例", it) }
-    }
-
     override fun onTaskRemoved(rootIntent: Intent?) {
         super.onTaskRemoved(rootIntent)
-        val shouldRecover = runCatching {
-            EasyTierApp.get().container.vpnController.shouldAutoRecover()
-        }.getOrDefault(false)
-        if (!shouldRecover) return
-        scheduleServiceRecoveryAlarm(
-            context = applicationContext,
-            intent = Intent(applicationContext, EasyTierVpnService::class.java).setAction(ACTION_RECOVER),
+        scheduleTaskRecovery(
+            serviceClass = EasyTierVpnService::class.java,
+            recoverAction = ACTION_RECOVER,
             requestCode = RECOVER_ALARM_REQUEST_CODE,
+            logTag = TAG,
         )
     }
 
     override fun onDestroy() {
-        clearPendingStart()
+        startGate.clearPendingStart()
         stopped = true
         scope.cancel()
         stopVpn()
@@ -383,43 +363,6 @@ class EasyTierVpnService : VpnService() {
     }
 
     // --- 通知 ---
-
-    private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                getString(R.string.vpn_channel_name),
-                NotificationManager.IMPORTANCE_LOW,
-            ).apply {
-                description = getString(R.string.vpn_channel_desc)
-                setShowBadge(false)
-            }
-            getSystemService(NotificationManager::class.java)?.createNotificationChannel(channel)
-        }
-    }
-
-    private fun buildNotification(text: String): Notification {
-        val contentIntent = PendingIntent.getActivity(
-            this,
-            0,
-            Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-        val stopIntent = PendingIntent.getService(
-            this,
-            1,
-            Intent(this, EasyTierVpnService::class.java).setAction(ACTION_STOP),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_stat_vpn)
-            .setContentTitle(getString(R.string.app_name))
-            .setContentText(text)
-            .setContentIntent(contentIntent)
-            .addAction(0, getString(R.string.vpn_action_stop), stopIntent)
-            .setOngoing(true)
-            .build()
-    }
 
     /** 失败通知：点按打开应用申请授权并自动重试。无通知权限时静默放弃。 */
     private fun postFailureNotification(cause: Throwable) {
@@ -486,27 +429,7 @@ class EasyTierVpnService : VpnService() {
         const val ACTION_RECOVER = "com.easytier.android.RECOVER_VPN"
         private const val RECOVER_ALARM_REQUEST_CODE = 1001
 
-        internal fun scheduleServiceRecoveryAlarm(
-            context: Context,
-            intent: Intent,
-            requestCode: Int,
-            delayMs: Long = 5_000L,
-        ) {
-            runCatching {
-                val alarm = context.getSystemService(AlarmManager::class.java) ?: return
-                val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                val pending = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    PendingIntent.getForegroundService(context, requestCode, intent, flags)
-                } else {
-                    PendingIntent.getService(context, requestCode, intent, flags)
-                }
-                alarm.set(
-                    AlarmManager.ELAPSED_REALTIME,
-                    SystemClock.elapsedRealtime() + delayMs,
-                    pending,
-                )
-            }.onFailure { Log.w(TAG, "调度任务移除恢复闹钟失败: ${it.message}") }
-        }
+        private val startGate = ForegroundStartGate()
 
         /** 按 [TunSpec] 启动或平滑热更新系统 TUN。 */
         internal fun start(context: Context, spec: TunSpec) {
@@ -521,26 +444,6 @@ class EasyTierVpnService : VpnService() {
                 splitTunnelMode = spec.splitTunnelMode,
                 splitTunnelApps = spec.splitTunnelApps,
             )
-        }
-
-        private val stateLock = Any()
-        private var pendingStartForeground = false
-        private var stopRequested = false
-
-        private fun markStartForegroundCalled() = synchronized(stateLock) {
-            pendingStartForeground = false
-        }
-
-        private fun consumePendingStop(): Boolean = synchronized(stateLock) {
-            pendingStartForeground = false
-            val shouldStop = stopRequested
-            stopRequested = false
-            shouldStop
-        }
-
-        private fun clearPendingStart() = synchronized(stateLock) {
-            pendingStartForeground = false
-            stopRequested = false
         }
 
         /** 便捷启动。 */
@@ -564,33 +467,16 @@ class EasyTierVpnService : VpnService() {
                 .putExtra(EXTRA_SPLIT_TUNNEL_MODE, splitTunnelMode.wireValue)
                 .putStringArrayListExtra(EXTRA_SPLIT_TUNNEL_APPS, ArrayList(splitTunnelApps))
                 .putStringArrayListExtra(EXTRA_PROXY_CIDRS, ArrayList(proxyCidrs))
-            synchronized(stateLock) {
-                stopRequested = false
-                pendingStartForeground = true
-            }
-            runCatching {
-                ContextCompat.startForegroundService(context, intent)
-            }.onFailure {
-                clearPendingStart()
+            startGate.startForegroundService(context, intent) {
                 Log.e(TAG, "启动 EasyTierVpnService 失败: ${it.message}", it)
             }
         }
 
         /** 仅关闭 TUN 与前台服务，核心实例不受影响（服务/网络解耦）。 */
         fun stopTun(context: Context) {
-            val deferStop = synchronized(stateLock) {
-                if (pendingStartForeground) {
-                    stopRequested = true
-                    true
-                } else {
-                    stopRequested = false
-                    false
-                }
+            startGate.stopOrDefer(context, Intent(context, EasyTierVpnService::class.java)) {
+                Log.w(TAG, "停止 VPN 服务失败: ${it.message}")
             }
-            if (deferStop) return
-            runCatching {
-                context.stopService(Intent(context, EasyTierVpnService::class.java))
-            }.onFailure { Log.w(TAG, "停止 VPN 服务失败: ${it.message}") }
         }
 
         /**
