@@ -65,7 +65,9 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.easytier.android.AppContainer
 import com.easytier.android.R
 import com.easytier.android.data.model.NetworkConfig
+import com.easytier.android.data.model.NetworkingMethod
 import com.easytier.android.data.model.SavedNetwork
+import com.easytier.android.data.store.NetworksRepository
 import com.easytier.android.ui.components.AppSnackbarHost
 import com.easytier.android.ui.components.ConfirmDialog
 import com.easytier.android.ui.components.EmptyState
@@ -80,6 +82,17 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+
+/** 按现有网络名挑选首个未占用的默认名：default、default-2、default-3... */
+internal fun nextDefaultNetworkName(existingNames: Collection<String>): String {
+    val taken = existingNames.mapTo(HashSet()) { it.trim() }
+    if ("default" !in taken) return "default"
+    var suffix = 2
+    while ("default-$suffix" in taken) {
+        suffix++
+    }
+    return "default-$suffix"
+}
 
 /** 编辑页 ViewModel。 */
 class EditorViewModel(val container: AppContainer) : ViewModel() {
@@ -102,6 +115,10 @@ class EditorViewModel(val container: AppContainer) : ViewModel() {
     private val _saveError = MutableStateFlow<String?>(null)
     val saveError = _saveError.asStateFlow()
 
+    /** 公共服务器模式 URL 为空时的行内校验提示。 */
+    private val _publicServerError = MutableStateFlow<String?>(null)
+    val publicServerError = _publicServerError.asStateFlow()
+
     val serviceRunning = container.vpnController.serviceRunning
 
     fun consumeSaveError() {
@@ -110,8 +127,17 @@ class EditorViewModel(val container: AppContainer) : ViewModel() {
 
     fun load(id: String?) {
         viewModelScope.launch {
+            _publicServerError.value = null
             if (id == null) {
-                val created = NetworksRepository_newNetwork()
+                val existingNames = container.networksRepository.getAll()
+                    .map { it.config.networkName }
+                val defaultName = nextDefaultNetworkName(existingNames)
+                val created = NetworksRepository.newNetwork(
+                    NetworkConfig(
+                        networkName = defaultName,
+                        publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+                    ),
+                )
                 _network.value = created
                 _original.value = created
                 _notFound.value = false
@@ -124,11 +150,16 @@ class EditorViewModel(val container: AppContainer) : ViewModel() {
         }
     }
 
-    private fun NetworksRepository_newNetwork(): SavedNetwork =
-        com.easytier.android.data.store.NetworksRepository.newNetwork()
-
     fun update(transform: (NetworkConfig) -> NetworkConfig) {
-        _network.value = _network.value?.let { it.copy(config = transform(it.config)) }
+        val next = _network.value?.let { it.copy(config = transform(it.config)) }
+        _network.value = next
+        if (next != null && (
+                next.config.networkingMethod != NetworkingMethod.PublicServer ||
+                    !next.config.publicServerUrl.isNullOrBlank()
+                )
+        ) {
+            _publicServerError.value = null
+        }
     }
 
     /**
@@ -140,22 +171,39 @@ class EditorViewModel(val container: AppContainer) : ViewModel() {
         viewModelScope.launch {
             // 引擎按 network_name 组织实例：空名/与其他网络重名都会冲突，统一在落库前拦截
             val name = current.config.networkName.trim()
+            val trimmedPublicServer = current.config.publicServerUrl?.trim()
             when {
                 name.isBlank() -> {
                     _saveError.value = appContext.getString(R.string.editor_err_empty_name)
                     return@launch
                 }
-                container.networksRepository.networks.first()
+                container.networksRepository.getAll()
                     .any { it.id != current.id && it.config.networkName == name } -> {
                     _saveError.value = appContext.getString(R.string.editor_err_dup_name, name)
                     return@launch
                 }
+                current.config.networkingMethod == NetworkingMethod.PublicServer &&
+                    trimmedPublicServer.isNullOrBlank() -> {
+                    val msg = appContext.getString(R.string.editor_err_empty_public_server)
+                    _publicServerError.value = msg
+                    _saveError.value = msg
+                    return@launch
+                }
             }
+            val updatedConfig = current.config.copy(
+                networkName = name,
+                publicServerUrl = if (current.config.networkingMethod == NetworkingMethod.PublicServer) {
+                    trimmedPublicServer
+                } else {
+                    current.config.publicServerUrl
+                },
+            )
             val updated = current.copy(
-                config = current.config.copy(networkName = name),
+                config = updatedConfig,
                 enabled = current.enabled || startEnabled,
                 updatedAt = System.currentTimeMillis(),
             )
+            _publicServerError.value = null
             _saveError.value = null
             container.networksRepository.save(updated)
             _network.value = updated
@@ -195,6 +243,7 @@ fun NetworkEditorScreen(
     val original by vm.original.collectAsStateWithLifecycle()
     val notFound by vm.notFound.collectAsStateWithLifecycle()
     val saveError by vm.saveError.collectAsStateWithLifecycle()
+    val publicServerError by vm.publicServerError.collectAsStateWithLifecycle()
     val serviceRunning by vm.serviceRunning.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
@@ -218,6 +267,12 @@ fun NetworkEditorScreen(
     var searchActive by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var showDiscardDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(publicServerError) {
+        if (publicServerError != null && !searchActive && pagerState.currentPage != 0) {
+            pagerState.animateScrollToPage(0)
+        }
+    }
 
     val dirty = network != null && network != original
     fun attemptBack() {
@@ -440,6 +495,7 @@ fun NetworkEditorScreen(
                                 query = searchQuery,
                                 config = saved.config,
                                 update = vm::update,
+                                publicServerError = publicServerError,
                             )
                         } else {
                             HorizontalPager(
@@ -454,7 +510,7 @@ fun NetworkEditorScreen(
                                             .verticalScroll(basicScroll)
                                             .padding(horizontal = 16.dp),
                                     ) {
-                                        BasicTab(saved.config, vm::update)
+                                        BasicTab(saved.config, vm::update, publicServerError)
                                         Spacer(Modifier.height(24.dp))
                                     }
                                     1 -> Column(
