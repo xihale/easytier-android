@@ -70,7 +70,6 @@ import com.easytier.android.ui.components.StringListEditor
 import com.easytier.android.ui.components.SwitchRow
 import com.easytier.android.ui.icons.AppIcons
 
-private const val OFFICIAL_PUBLIC_SERVER = "tcp://public.easytier.cn:11010"
 private val PEER_PROTOCOL_PREFIXES = listOf("tcp://", "udp://", "wg://", "ws://", "wss://")
 private val LISTENER_PROTOCOL_PREFIXES = listOf("tcp://", "udp://", "wg://", "ws://", "wss://")
 
@@ -81,7 +80,11 @@ private val CardInnerModifier = Modifier
 // ---------- Basic 标签 ----------
 
 @Composable
-internal fun BasicTab(config: NetworkConfig, update: ((NetworkConfig) -> NetworkConfig) -> Unit) {
+internal fun BasicTab(
+    config: NetworkConfig,
+    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+    publicServerError: String? = null,
+) {
     SectionHeader(
         stringResource(R.string.editor_section_basic),
         modifier = Modifier.padding(horizontal = 4.dp),
@@ -126,7 +129,11 @@ internal fun BasicTab(config: NetworkConfig, update: ((NetworkConfig) -> Network
                 label = "networkingMethodInput",
             ) { method ->
                 when (method) {
-                    NetworkingMethod.PublicServer -> PublicServerField(config.publicServerUrl, update)
+                    NetworkingMethod.PublicServer -> PublicServerField(
+                        publicServerUrl = config.publicServerUrl,
+                        update = update,
+                        error = publicServerError,
+                    )
                     NetworkingMethod.Manual -> PeerUrlsField(config.peerUrls, update)
                     NetworkingMethod.Standalone -> Text(
                         stringResource(R.string.editor_standalone_desc),
@@ -315,6 +322,7 @@ internal fun EditorSearchResults(
     query: String,
     config: NetworkConfig,
     update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+    publicServerError: String? = null,
 ) {
     val context = LocalContext.current
     val staticHaystacks = remember(context) {
@@ -380,7 +388,7 @@ internal fun EditorSearchResults(
                 GroupedSection {
                     Column(Modifier.padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         metas.forEach { meta ->
-                            RenderSearchSettingItem(meta.id, config, update)
+                            RenderSearchSettingItem(meta.id, config, update, publicServerError)
                         }
                     }
                 }
@@ -395,6 +403,7 @@ private fun RenderSearchSettingItem(
     id: EditorSettingId,
     config: NetworkConfig,
     update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+    publicServerError: String? = null,
 ) {
     when (id) {
         EditorSettingId.NetworkName -> NetworkNameField(config.networkName, update)
@@ -409,7 +418,11 @@ private fun RenderSearchSettingItem(
         )
         EditorSettingId.VirtualIpv4 -> VirtualIpv4Fields(config.virtualIpv4, config.networkLength, update)
         EditorSettingId.NetworkingMethod -> NetworkingMethodControl(config.networkingMethod, update)
-        EditorSettingId.PublicServerUrl -> PublicServerField(config.publicServerUrl, update)
+        EditorSettingId.PublicServerUrl -> PublicServerField(
+            publicServerUrl = config.publicServerUrl,
+            update = update,
+            error = publicServerError,
+        )
         EditorSettingId.PeerUrls -> PeerUrlsField(config.peerUrls, update)
         EditorSettingId.EnableExitNode -> ExitNodeSwitch(config.enableExitNode, update)
         EditorSettingId.Hostname -> HostnameField(config.hostname, update)
@@ -613,13 +626,19 @@ private fun NetworkingMethodControl(
 }
 
 @Composable
-private fun PublicServerField(publicServerUrl: String?, update: ((NetworkConfig) -> NetworkConfig) -> Unit) {
+internal fun PublicServerField(
+    publicServerUrl: String?,
+    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+    error: String? = null,
+) {
     Column(CardInnerModifier) {
         OutlinedTextField(
             value = publicServerUrl ?: "",
             onValueChange = { v -> update { it.copy(publicServerUrl = v) } },
             label = { Text(stringResource(R.string.editor_public_server_url)) },
-            placeholder = { Text(OFFICIAL_PUBLIC_SERVER) },
+            placeholder = { Text(NetworkConfig.OFFICIAL_PUBLIC_SERVER) },
+            isError = error != null,
+            supportingText = error?.let { { Text(it) } },
             textStyle = MaterialTheme.typography.bodyLarge.copy(
                 fontFamily = FontFamily.Monospace,
                 fontFeatureSettings = "tnum",
@@ -627,9 +646,9 @@ private fun PublicServerField(publicServerUrl: String?, update: ((NetworkConfig)
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
-        if (publicServerUrl?.trim() != OFFICIAL_PUBLIC_SERVER) {
+        if (publicServerUrl?.trim() != NetworkConfig.OFFICIAL_PUBLIC_SERVER) {
             TextButton(
-                onClick = { update { it.copy(publicServerUrl = OFFICIAL_PUBLIC_SERVER) } },
+                onClick = { update { it.copy(publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER) } },
                 modifier = Modifier.padding(top = 2.dp),
             ) {
                 Text(stringResource(R.string.editor_use_official_server))

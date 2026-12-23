@@ -12,6 +12,7 @@ import com.easytier.android.data.model.PeerConnStats
 import com.easytier.android.data.model.PeerFeatureFlag
 import com.easytier.android.data.model.PeerInfo
 import com.easytier.android.data.model.PeerLatencyBadge
+import com.easytier.android.data.model.PeerRoutePair
 import com.easytier.android.data.model.Route
 import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.data.model.TunnelInfo
@@ -425,5 +426,121 @@ class StatusProjectionTest {
         )
         assertNull(stored.config.exitNodes)
         assertEquals(2, reloaded.size)
+    }
+
+    @Test
+    fun `filterPeers matches hostname ip network and protoLabel case-insensitively and filters by connection type`() {
+        val officeInfo = NetworkInstanceRunningInfo(
+            routes = listOf(
+                makeRoute(peerId = 1L, ipAddr = 0x0A000002L, hostname = "MacBook-Pro", cost = 1L, nextHopPeerId = 1L),
+                makeRoute(peerId = 2L, ipAddr = 0x0A000003L, hostname = "nas-box", cost = 2L, nextHopPeerId = 1L),
+                makeRoute(peerId = 3L, ipAddr = 0x0A000064L, hostname = "Public-Relay", cost = 1L, nextHopPeerId = 3L, isPublicServer = true),
+            ),
+            peers = listOf(
+                makePeer(peerId = 1L, proto = "udp"),
+                makePeer(peerId = 3L, proto = "tcp"),
+            ),
+            running = true,
+        )
+        val homeInfo = NetworkInstanceRunningInfo(
+            routes = listOf(
+                makeRoute(peerId = 4L, ipAddr = 0x0A010008L, hostname = "raspberrypi", cost = 1L, nextHopPeerId = 4L),
+            ),
+            peers = listOf(makePeer(peerId = 4L, proto = "wg")),
+            running = true,
+        )
+        val uiState = projectStatusUiState(
+            mapOf(
+                "office" to InstanceState.Running(officeInfo),
+                "home" to InstanceState.Running(homeInfo),
+            ),
+        )
+        assertTrue(uiState.hasMultiplePeerTypes)
+        assertEquals(4, uiState.peers.size)
+
+        // Search by hostname (case-insensitive)
+        assertEquals(listOf("MacBook-Pro"), filterPeers(uiState.peers, "macbook", PeerFilterType.ALL).map { it.hostname })
+        // Search by virtual IP fragment
+        assertEquals(listOf("nas-box"), filterPeers(uiState.peers, "10.0.0.3", PeerFilterType.ALL).map { it.hostname })
+        // Search by network name
+        assertEquals(listOf("raspberrypi"), filterPeers(uiState.peers, "HOME", PeerFilterType.ALL).map { it.hostname })
+        // Search by protocol label
+        assertEquals(listOf("raspberrypi"), filterPeers(uiState.peers, "WG", PeerFilterType.ALL).map { it.hostname })
+
+        // Single-select filter chips
+        assertEquals(
+            setOf("MacBook-Pro", "Public-Relay", "raspberrypi"),
+            filterPeers(uiState.peers, "", PeerFilterType.P2P).map { it.hostname }.toSet(),
+        )
+        assertEquals(
+            listOf("nas-box"),
+            filterPeers(uiState.peers, "", PeerFilterType.RELAY).map { it.hostname },
+        )
+        assertEquals(
+            listOf("Public-Relay"),
+            filterPeers(uiState.peers, "", PeerFilterType.PUBLIC_SERVER).map { it.hostname },
+        )
+
+        // Combined query + filter
+        assertTrue(filterPeers(uiState.peers, "nas", PeerFilterType.P2P).isEmpty())
+        assertEquals(listOf("nas-box"), filterPeers(uiState.peers, "nas", PeerFilterType.RELAY).map { it.hostname })
+
+        // Single peer type returns hasMultiplePeerTypes = false
+        val singleType = projectStatusUiState(mapOf("home" to InstanceState.Running(homeInfo)))
+        assertFalse(singleType.hasMultiplePeerTypes)
+    }
+
+    @Test
+    fun `extractPeerDiagnosticSample uses direct conn latency when present and falls back to route pathLatency when defaultConn is null`() {
+        val directRoute = makeRoute(peerId = 1L, cost = 1L, nextHopPeerId = 1L, pathLatency = 42L)
+        val directPeer = PeerInfo(
+            peerId = 1L,
+            conns = listOf(
+                PeerConnInfo(
+                    connId = "c1",
+                    stats = PeerConnStats(latencyUs = "18000"),
+                    lossRate = 0.025f,
+                ),
+            ),
+        )
+        val directSample = extractPeerDiagnosticSample(PeerRoutePair(directRoute, directPeer))
+        assertEquals(18L, directSample.latencyMs)
+        assertEquals(2.5f, directSample.lossPercent!!, 0.01f)
+        assertFalse(directSample.usesPathLatencyFallback)
+        assertFalse(directSample.isRelayed)
+
+        // Relayed peer with defaultConn == null falls back to Route.pathLatency
+        val relayRoute = makeRoute(peerId = 2L, cost = 2L, nextHopPeerId = 1L, pathLatency = 65L)
+        val relaySample = extractPeerDiagnosticSample(PeerRoutePair(relayRoute, peer = null))
+        assertEquals(65L, relaySample.latencyMs)
+        assertNull(relaySample.lossPercent)
+        assertTrue(relaySample.usesPathLatencyFallback)
+        assertTrue(relaySample.isRelayed)
+    }
+
+    @Test
+    fun `appendDiagnosticSample keeps rolling 30-sample window and computes min avg max jitter`() {
+        var state = PeerDiagnosticUiState(targetKey = "mesh" to 1L, isRunning = true, remainingSeconds = 60)
+        // Push 35 samples: 10, 20, 30, ...
+        for (i in 1..35) {
+            state = appendDiagnosticSample(
+                current = state,
+                sample = PeerLatencySample(
+                    latencyMs = (i * 10).toLong(),
+                    lossPercent = 1.5f,
+                    usesPathLatencyFallback = false,
+                    isRelayed = false,
+                ),
+                remainingSeconds = 60 - i,
+            )
+        }
+        assertEquals(DIAGNOSTIC_WINDOW_SIZE, state.latencySamples.size)
+        // Window should contain 60..350 (steps 6..35)
+        assertEquals(60L, state.minLatencyMs)
+        assertEquals(350L, state.maxLatencyMs)
+        assertEquals(205L, state.avgLatencyMs)
+        assertEquals(10L, state.jitterMs)
+        assertEquals(350L, state.latestLatencyMs)
+        assertEquals(1.5f, state.currentLossPercent!!, 0.01f)
     }
 }

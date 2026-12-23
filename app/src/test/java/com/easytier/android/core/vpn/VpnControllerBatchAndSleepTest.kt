@@ -825,6 +825,64 @@ class VpnControllerBatchAndSleepTest {
     }
 
     @Test
+    fun `atomic VPN disable with SOCKS5 enable tears down TUN and reloads running instance with SOCKS5`() = runBlocking {
+        val bridge = CountingNativeBridge()
+        val elapsedMs = AtomicLong(1_000L)
+        val engine = EasyTierEngine(
+            appContext = null,
+            nativeBridge = bridge,
+            ioDispatcher = Dispatchers.IO,
+            clockMs = { elapsedMs.get() },
+        )
+        val settingsSource = FakeSettingsSource(
+            AppSettings(
+                enableVpn = true,
+                enableSocks5 = false,
+                socks5Port = 1080,
+                idleSleepMinutes = 0,
+            ),
+        )
+        val platform = FakePlatformBridge(elapsedMs)
+        val connectivity = FakeConnectivityMonitor()
+        val sleepMonitor = FakeScreenSleepMonitor(initialInteractive = true)
+        val controller = VpnController(
+            engine = engine,
+            settingsSource = settingsSource,
+            networksSource = FakeNetworksSource(),
+            platform = platform,
+            connectivityMonitorFactory = { _, _ -> connectivity },
+            screenSleepMonitorFactory = { _ -> sleepMonitor },
+            dispatcher = Dispatchers.IO,
+            globalNetReloadDebounceMs = 10L,
+        )
+        try {
+            delay(50L)
+            val net = network("mesh-main")
+            assertTrue(controller.startServiceWithNetworksAndAwait(listOf(net)).isSuccess)
+            assertEquals(false, controller.runningConfigsSnapshot()["mesh-main"]?.enableSocks5)
+
+            // Simulate atomic SettingsRepository.disableVpnWithSocks5() emission
+            settingsSource.state.value = settingsSource.state.value.copy(
+                enableVpn = false,
+                enableSocks5 = true,
+            )
+
+            awaitCondition {
+                platform.vpnStopTunCalls.get() >= 1 &&
+                    controller.runningConfigsSnapshot()["mesh-main"]?.enableSocks5 == true &&
+                    controller.runningConfigsSnapshot()["mesh-main"]?.socks5Port == 1080
+            }
+
+            assertTrue(platform.vpnStopTunCalls.get() >= 1)
+            assertEquals(true, controller.runningConfigsSnapshot()["mesh-main"]?.enableSocks5)
+            assertEquals(1080, controller.runningConfigsSnapshot()["mesh-main"]?.socks5Port)
+        } finally {
+            controller.shutdown()
+            engine.shutdown()
+        }
+    }
+
+    @Test
     fun `restarting service resets sleepScheduleDeadlineMs and sleepScheduleKey before re-evaluation`() =
         runBlocking {
             val runEntered = CompletableDeferred<Unit>()

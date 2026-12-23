@@ -8,6 +8,11 @@ import org.tomlj.Toml
 import org.tomlj.TomlParseResult
 import org.tomlj.TomlTable
 
+data class TomlParseOutput(
+    val config: NetworkConfig,
+    val warnings: List<String> = emptyList(),
+)
+
 /**
  * EasyTier TOML -> NetworkConfig 解析器（导入配置用）。
  *
@@ -16,13 +21,17 @@ import org.tomlj.TomlTable
  */
 object TomlImporter {
 
-    fun parse(tomlString: String): Result<NetworkConfig> = runCatching {
+    fun parse(tomlString: String): Result<NetworkConfig> =
+        parseWithWarnings(tomlString).map { it.config }
+
+    fun parseWithWarnings(tomlString: String): Result<TomlParseOutput> = runCatching {
         val toml = Toml.parse(tomlString)
         if (toml.hasErrors()) {
             throw IllegalArgumentException(
                 toml.errors().joinToString("\n") { "${it.position()}: ${it.message}" },
             )
         }
+        val warnings = mutableListOf<String>()
         val identity = toml.getTable("network_identity")
         val peers = toml.getArray("peer")?.let { arr ->
             buildList(arr.size()) {
@@ -40,11 +49,24 @@ object TomlImporter {
         val proxyNetworks = toml.getArray("proxy_network")?.let { arr ->
             buildList(arr.size()) {
                 for (i in 0 until arr.size()) {
-                    val t = arr.get(i) as? TomlTable ?: continue
-                    val cidr = t.getString("cidr")?.trim() ?: continue
-                    if (cidr.isEmpty() || hasDisallowedStructuredChars(cidr) || cidr.contains("->")) continue
+                    val entryLabel = "proxy_network[${i + 1}]"
+                    val t = arr.get(i) as? TomlTable
+                    if (t == null) {
+                        warnings += "$entryLabel: expected a table"
+                        continue
+                    }
+                    val cidr = t.getString("cidr")?.trim()
+                    if (cidr.isNullOrEmpty()) {
+                        warnings += "$entryLabel: missing or empty cidr"
+                        continue
+                    }
+                    if (hasDisallowedStructuredChars(cidr) || cidr.contains("->")) {
+                        warnings += "$entryLabel: invalid cidr"
+                        continue
+                    }
                     val mapped = t.getString("mapped_cidr")?.trim()
                     if (mapped != null && (mapped.isEmpty() || hasDisallowedStructuredChars(mapped) || mapped.contains("->"))) {
+                        warnings += "$entryLabel: invalid mapped_cidr"
                         continue
                     }
                     add(if (mapped != null) "$cidr->$mapped" else cidr)
@@ -55,20 +77,32 @@ object TomlImporter {
         val portForwards = toml.getArray("port_forward")?.let { arr ->
             buildList(arr.size()) {
                 for (i in 0 until arr.size()) {
-                    val t = arr.get(i) as? TomlTable ?: continue
-                    val bind = t.getString("bind_addr")?.trim() ?: continue
-                    val dst = t.getString("dst_addr")?.trim() ?: continue
+                    val entryLabel = "port_forward[${i + 1}]"
+                    val t = arr.get(i) as? TomlTable
+                    if (t == null) {
+                        warnings += "$entryLabel: expected a table"
+                        continue
+                    }
+                    val bind = t.getString("bind_addr")?.trim()
+                    if (bind.isNullOrEmpty()) {
+                        warnings += "$entryLabel: missing or empty bind_addr"
+                        continue
+                    }
+                    val dst = t.getString("dst_addr")?.trim()
+                    if (dst.isNullOrEmpty()) {
+                        warnings += "$entryLabel: missing or empty dst_addr"
+                        continue
+                    }
                     val proto = (t.getString("proto") ?: "tcp").trim()
                     val (bindIp, bindPort) = parseAddr(bind)
                     val (dstIp, dstPort) = parseAddr(dst)
-                    if (
-                        bindIp.isEmpty() ||
-                        dstIp.isEmpty() ||
-                        proto.isEmpty() ||
-                        hasDisallowedStructuredChars(bindIp) ||
-                        hasDisallowedStructuredChars(dstIp) ||
-                        hasDisallowedStructuredChars(proto)
-                    ) {
+                    val invalidFields = buildList {
+                        if (bindIp.isEmpty() || hasDisallowedStructuredChars(bindIp)) add("bind_addr")
+                        if (dstIp.isEmpty() || hasDisallowedStructuredChars(dstIp)) add("dst_addr")
+                        if (proto.isEmpty() || hasDisallowedStructuredChars(proto)) add("proto")
+                    }
+                    if (invalidFields.isNotEmpty()) {
+                        warnings += "$entryLabel: invalid ${invalidFields.joinToString(", ")}"
                         continue
                     }
                     add(
@@ -136,13 +170,17 @@ object TomlImporter {
             portForwards = portForwards,
             acl = extractAclToml(toml), // 通过 AST 提取并安全重序列化 [acl] 表
         )
-        if (flags != null) {
+        val config = if (flags != null) {
             TomlFlagDescriptors.ALL.fold(baseConfig) { acc, descriptor ->
                 descriptor.readFromToml(flags, acc)
             }
         } else {
             baseConfig
         }
+        TomlParseOutput(
+            config = config,
+            warnings = warnings.toList(),
+        )
     }
 
     /** 通过 TOML AST 提取并安全重序列化 [acl] 表（忽略字符串内伪造的 [acl] 与兄弟表）。 */

@@ -423,4 +423,57 @@ class EasyTierEnginePollingTest {
             engine.shutdown()
         }
     }
+
+    @Test
+    fun `diagnostic polling uses 500ms when settled, wakes immediately, and cleans up on stop background tab switch or timeout`() {
+        var nowMs = 10_000L
+        val engine = EasyTierEngine(clockMs = { nowMs })
+        try {
+            val settled = NetworkInstanceRunningInfo(
+                running = true,
+                myNodeInfo = MyNodeInfo(virtualIpv4 = Ipv4Inet(Ipv4Addr(0x0A909002L), 24)),
+                routes = listOf(Route(peerId = 1, pathLatency = 12)),
+            )
+            engine.setForeground(true)
+            engine.setLiveTelemetryActive(true)
+            engine.registerRunningInstance("mesh", settled)
+            engine.pollWakeSignal.tryReceive()
+            assertEquals(EasyTierEngine.FOREGROUND_POLL_INTERVAL_MS, engine.currentPollIntervalMs())
+
+            // Starting diagnostic polling requests 500ms and immediately emits pollWakeSignal
+            engine.startDiagnosticPolling()
+            assertTrue(engine.pollWakeSignal.tryReceive().isSuccess)
+            assertEquals(EasyTierEngine.FAST_POLL_INTERVAL_MS, engine.currentPollIntervalMs())
+
+            // Explicit stop restores normal 2000ms foreground cadence
+            engine.stopDiagnosticPolling()
+            assertEquals(EasyTierEngine.FOREGROUND_POLL_INTERVAL_MS, engine.currentPollIntervalMs())
+
+            // Backgrounding cancels rapid-poll burst and restores background backoff
+            engine.startDiagnosticPolling()
+            assertEquals(EasyTierEngine.FAST_POLL_INTERVAL_MS, engine.currentPollIntervalMs())
+            engine.setForeground(false)
+            assertEquals(EasyTierEngine.BG_IDLE_POLL_INTERVAL_MS, engine.currentPollIntervalMs())
+            // Returning to foreground does not resurrect canceled diagnostic burst
+            engine.setForeground(true)
+            assertEquals(EasyTierEngine.FOREGROUND_POLL_INTERVAL_MS, engine.currentPollIntervalMs())
+
+            // Leaving live telemetry tab cancels rapid-poll burst
+            engine.startDiagnosticPolling()
+            assertEquals(EasyTierEngine.FAST_POLL_INTERVAL_MS, engine.currentPollIntervalMs())
+            engine.setLiveTelemetryActive(false)
+            assertEquals(EasyTierEngine.BG_IDLE_POLL_INTERVAL_MS, engine.currentPollIntervalMs())
+            engine.setLiveTelemetryActive(true)
+            assertEquals(EasyTierEngine.FOREGROUND_POLL_INTERVAL_MS, engine.currentPollIntervalMs())
+
+            // Duration is bounded at 60s even when caller requests longer
+            engine.startDiagnosticPolling(durationMs = 300_000L)
+            nowMs += EasyTierEngine.DIAGNOSTIC_POLL_MAX_DURATION_MS - 1L
+            assertEquals(EasyTierEngine.FAST_POLL_INTERVAL_MS, engine.currentPollIntervalMs())
+            nowMs += 1L
+            assertEquals(EasyTierEngine.FOREGROUND_POLL_INTERVAL_MS, engine.currentPollIntervalMs())
+        } finally {
+            engine.shutdown()
+        }
+    }
 }
