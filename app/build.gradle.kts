@@ -406,6 +406,14 @@ dependencies {
     implementation("org.tomlj:tomlj:1.1.1")
     implementation("org.checkerframework:checker-qual:3.49.5")
 
+    // 轻量二维码编解码（纯 Java，无原生 ML 模型）与 CameraX 实时扫码
+    implementation("com.google.zxing:core:3.5.3")
+    val cameraxVersion = "1.4.2"
+    implementation("androidx.camera:camera-core:$cameraxVersion")
+    implementation("androidx.camera:camera-camera2:$cameraxVersion")
+    implementation("androidx.camera:camera-lifecycle:$cameraxVersion")
+    implementation("androidx.camera:camera-view:$cameraxVersion")
+
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.material3:material3")

@@ -24,6 +24,11 @@ fun IntField(
     range: ClosedRange<Int>? = null,
     supporting: String? = null,
     allowEmpty: Boolean = false,
+    fieldKey: String? = null,
+    externalError: String? = null,
+    rawText: String? = null,
+    onRawTextChange: ((String?) -> Unit)? = null,
+    onErrorChange: ((String?) -> Unit)? = null,
 ) {
     NumberFieldImpl(
         value = value,
@@ -33,6 +38,11 @@ fun IntField(
         range = range,
         supporting = supporting,
         allowEmpty = allowEmpty,
+        fieldKey = fieldKey,
+        externalError = externalError,
+        rawText = rawText,
+        onRawTextChange = onRawTextChange,
+        onErrorChange = onErrorChange,
         parse = String::toIntOrNull,
     )
 }
@@ -47,6 +57,11 @@ fun LongField(
     range: ClosedRange<Long>? = null,
     supporting: String? = null,
     allowEmpty: Boolean = false,
+    fieldKey: String? = null,
+    externalError: String? = null,
+    rawText: String? = null,
+    onRawTextChange: ((String?) -> Unit)? = null,
+    onErrorChange: ((String?) -> Unit)? = null,
 ) {
     NumberFieldImpl(
         value = value,
@@ -56,6 +71,11 @@ fun LongField(
         range = range,
         supporting = supporting,
         allowEmpty = allowEmpty,
+        fieldKey = fieldKey,
+        externalError = externalError,
+        rawText = rawText,
+        onRawTextChange = onRawTextChange,
+        onErrorChange = onErrorChange,
         parse = String::toLongOrNull,
     )
 }
@@ -70,11 +90,18 @@ private fun <T : Comparable<T>> NumberFieldImpl(
     range: ClosedRange<T>?,
     supporting: String?,
     allowEmpty: Boolean,
+    fieldKey: String?,
+    externalError: String?,
+    rawText: String?,
+    onRawTextChange: ((String?) -> Unit)?,
+    onErrorChange: ((String?) -> Unit)?,
     parse: (String) -> T?,
 ) {
-    // 以外部 value 为 key：提交成功才重置文本；非法暂存期间（未提交）不覆盖用户输入
-    var text by remember(value) { mutableStateOf(value?.toString() ?: "") }
-    var error by remember { mutableStateOf<String?>(null) }
+    // 以外部 fieldKey + value 为 key：提交成功才重置文本；非法暂存期间（未提交）保留用户输入，
+    // 且切换 Tab 重新组合时可从 rawText 恢复用户尚未修正的非法文本。
+    var text by remember(fieldKey, value) { mutableStateOf(rawText ?: value?.toString() ?: "") }
+    var localError by remember(fieldKey, value) { mutableStateOf<String?>(null) }
+    val displayedError = localError ?: externalError
     // 预先解析文案：submit 是普通 lambda，不能调用 Composable stringResource
     val errEmpty = stringResource(R.string.number_err_empty)
     val errNan = stringResource(R.string.number_err_nan)
@@ -88,23 +115,33 @@ private fun <T : Comparable<T>> NumberFieldImpl(
         when {
             raw.isEmpty() -> {
                 if (allowEmpty) {
-                    error = null
+                    localError = null
+                    onRawTextChange?.invoke(null)
+                    onErrorChange?.invoke(null)
                     onValueChange(null)
                 } else {
-                    error = errEmpty
+                    localError = errEmpty
+                    onRawTextChange?.invoke(raw)
+                    onErrorChange?.invoke(errEmpty)
                 }
             }
 
             parsed == null -> {
-                error = errNan
+                localError = errNan
+                onRawTextChange?.invoke(raw)
+                onErrorChange?.invoke(errNan)
             }
 
             range != null && parsed !in range -> {
-                error = errRange
+                localError = errRange
+                onRawTextChange?.invoke(raw)
+                onErrorChange?.invoke(errRange)
             }
 
             else -> {
-                error = null
+                localError = null
+                onRawTextChange?.invoke(null)
+                onErrorChange?.invoke(null)
                 onValueChange(parsed)
             }
         }
@@ -117,14 +154,14 @@ private fun <T : Comparable<T>> NumberFieldImpl(
             submit(it)
         },
         label = { Text(label) },
-        isError = error != null,
+        isError = displayedError != null,
         supportingText = {
-            val msg = error ?: supporting
+            val msg = displayedError ?: supporting
             if (msg != null) {
                 Text(
                     msg,
                     color =
-                        if (error != null) {
+                        if (displayedError != null) {
                             MaterialTheme.colorScheme.error
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant

@@ -2,14 +2,12 @@ package com.easytier.android.ui.screens.settings
 
 import android.app.Activity
 import android.content.Intent
-import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -131,8 +129,8 @@ class VpnModeTransitionTest {
                         )
                     }
                 }
-                Scaffold(snackbarHost = { AppSnackbarHost(snackbar) }) { innerPadding ->
-                    Text("Settings", modifier = Modifier.padding(innerPadding))
+                Scaffold(snackbarHost = { AppSnackbarHost(snackbar) }) {
+                    Text("Settings")
                 }
             }
         }

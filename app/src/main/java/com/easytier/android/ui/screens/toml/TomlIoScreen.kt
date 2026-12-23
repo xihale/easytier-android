@@ -235,6 +235,8 @@ fun TomlIoScreen(
     val palette = if (isDark) DarkTomlPalette else LightTomlPalette
 
     var mode by rememberSaveable { mutableStateOf(initialMode) }
+    var showQrScanner by remember { mutableStateOf(false) }
+    var showQrExport by remember { mutableStateOf(false) }
 
     // --- Export state ---
     val effectiveNetworks =
@@ -407,6 +409,13 @@ fun TomlIoScreen(
                             payload = exportPayload,
                             palette = palette,
                             onSelectScope = { selectedScope = it },
+                            onShowQr = {
+                                if (!exportPayload.isSingleNetwork) {
+                                    toast(context.getString(R.string.toml_qr_export_single_only))
+                                } else if (exportPayload.toml.isNotBlank()) {
+                                    showQrExport = true
+                                }
+                            },
                             onCopy = {
                                 val toml = exportPayload.toml
                                 if (toml.isNotBlank()) {
@@ -430,6 +439,7 @@ fun TomlIoScreen(
                             validation = validation,
                             palette = palette,
                             onValueChange = { importValue = it },
+                            onScanQr = { showQrScanner = true },
                             onPickFile = {
                                 openFileLauncher.launch(arrayOf("text/*", "application/toml", "application/octet-stream", "*/*"))
                             },
@@ -467,6 +477,26 @@ fun TomlIoScreen(
                 }
             }
         }
+    }
+
+    if (showQrScanner) {
+        TomlQrScannerDialog(
+            onDismiss = { showQrScanner = false },
+            onDecodedToml = { decoded ->
+                showQrScanner = false
+                importValue = TextFieldValue(decoded)
+            },
+        )
+    }
+
+    if (showQrExport && exportPayload.isSingleNetwork && exportPayload.toml.isNotBlank()) {
+        TomlQrExportSheet(
+            networkName = exportPayload.networkName,
+            toml = exportPayload.toml,
+            suggestedPngFileName = exportPayload.fileName.removeSuffix(".toml") + ".png",
+            palette = palette,
+            onDismiss = { showQrExport = false },
+        )
     }
 }
 
@@ -646,6 +676,7 @@ private fun ExportContent(
     payload: ExportPayload,
     palette: TomlPalette,
     onSelectScope: (String) -> Unit,
+    onShowQr: () -> Unit,
     onCopy: () -> Unit,
     onSave: () -> Unit,
 ) {
@@ -788,14 +819,61 @@ private fun ExportContent(
 
         Spacer(Modifier.height(14.dp))
 
-        // Bottom pinned dual action bar
+        // Bottom pinned action bar (QR, Copy, Save)
         Row(
             modifier =
                 Modifier
                     .fillMaxWidth()
                     .padding(bottom = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            val qrTint =
+                if (payload.isSingleNetwork && payload.toml.isNotBlank()) {
+                    MaterialTheme.colorScheme.onSurface
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                }
+            Surface(
+                modifier =
+                    Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(enabled = payload.toml.isNotBlank(), onClick = onShowQr),
+                shape = RoundedCornerShape(12.dp),
+                color = palette.secondaryButtonBg,
+                tonalElevation = 0.dp,
+                shadowElevation = 0.dp,
+            ) {
+                Row(
+                    modifier =
+                        Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 8.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = AppIcons.QrCode2,
+                        contentDescription = null,
+                        tint = qrTint,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(R.string.toml_qr_export_action),
+                        style =
+                            MaterialTheme.typography.labelLarge.copy(
+                                fontWeight = FontWeight.Medium,
+                                letterSpacing = 0.sp,
+                            ),
+                        color = qrTint,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
             Surface(
                 modifier =
                     Modifier
@@ -812,7 +890,10 @@ private fun ExportContent(
                 shadowElevation = 0.dp,
             ) {
                 Row(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier =
+                        Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 8.dp),
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -822,7 +903,7 @@ private fun ExportContent(
                         tint = if (copied) palette.validFg else MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.size(18.dp),
                     )
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(6.dp))
                     Text(
                         text = stringResource(if (copied) R.string.common_copied else R.string.common_copy),
                         style =
@@ -841,7 +922,7 @@ private fun ExportContent(
                 onClick = onSave,
                 enabled = payload.toml.isNotBlank(),
                 shape = RoundedCornerShape(12.dp),
-                contentPadding = PaddingValues(horizontal = 16.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp),
                 colors =
                     ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.primary,
@@ -862,7 +943,7 @@ private fun ExportContent(
                     contentDescription = null,
                     modifier = Modifier.size(18.dp),
                 )
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(6.dp))
                 Text(
                     text = stringResource(R.string.common_save),
                     style =
@@ -927,6 +1008,7 @@ private fun ImportContent(
     validation: ImportValidation,
     palette: TomlPalette,
     onValueChange: (TextFieldValue) -> Unit,
+    onScanQr: () -> Unit,
     onPickFile: () -> Unit,
     onPasteClipboard: () -> Unit,
     onConfirmImport: () -> Unit,
@@ -963,11 +1045,18 @@ private fun ImportContent(
         }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Top dual quick actions (14dp radius)
+        // Top quick actions (Scan QR, Pick file, Paste)
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            QuickActionButton(
+                icon = AppIcons.QrCodeScanner,
+                label = stringResource(R.string.toml_scan_qr),
+                palette = palette,
+                onClick = onScanQr,
+                modifier = Modifier.weight(1f),
+            )
             QuickActionButton(
                 icon = AppIcons.FolderOpen,
                 label = stringResource(R.string.toml_choose_file),
@@ -1159,7 +1248,7 @@ private fun QuickActionButton(
             modifier =
                 Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 12.dp),
+                    .padding(horizontal = 8.dp),
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -1169,7 +1258,7 @@ private fun QuickActionButton(
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(18.dp),
             )
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(6.dp))
             Text(
                 text = label,
                 style =
@@ -1233,6 +1322,8 @@ internal data class ExportPayload(
     val fileName: String,
     val byteCount: Int,
     val lineCount: Int,
+    val isSingleNetwork: Boolean,
+    val networkName: String,
 )
 
 internal fun mergeDraftNetwork(
@@ -1263,7 +1354,14 @@ internal fun buildExportPayload(
     scope: String,
 ): ExportPayload {
     if (networks.isEmpty()) {
-        return ExportPayload(toml = "", fileName = "easytier.toml", byteCount = 0, lineCount = 0)
+        return ExportPayload(
+            toml = "",
+            fileName = "easytier.toml",
+            byteCount = 0,
+            lineCount = 0,
+            isSingleNetwork = false,
+            networkName = "",
+        )
     }
     val target = networks.firstOrNull { it.id == scope } ?: networks.first()
     val toml = TomlGenerator.generate(target.config, includeInstanceId = false).trimEnd()
@@ -1272,6 +1370,8 @@ internal fun buildExportPayload(
         fileName = suggestedTomlFileName(target.config.networkName),
         byteCount = toml.toByteArray(Charsets.UTF_8).size,
         lineCount = if (toml.isEmpty()) 0 else toml.count { it == '\n' } + 1,
+        isSingleNetwork = true,
+        networkName = target.config.networkName.ifBlank { "default" },
     )
 }
 

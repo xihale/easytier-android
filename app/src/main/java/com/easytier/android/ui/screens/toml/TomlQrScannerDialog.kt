@@ -1,0 +1,466 @@
+package com.easytier.android.ui.screens.toml
+
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.Preview
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.PreviewView
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.easytier.android.R
+import com.easytier.android.core.toml.TomlImporter
+import com.easytier.android.core.toml.TomlQrCodec
+import com.easytier.android.ui.icons.AppIcons
+import kotlinx.coroutines.launch
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * 全屏二维码扫描器弹窗。
+ *
+ * - 仅在打开本界面时按需请求 CAMERA 权限；
+ * - 实时相机识别到首个合法 EasyTier TOML 二维码后立即停止扫描并回传；
+ * - 无论相机权限是否授予，均可直接通过系统照片选择器导入已保存的二维码截图。
+ */
+@Composable
+internal fun TomlQrScannerDialog(
+    onDismiss: () -> Unit,
+    onDecodedToml: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+
+    var hasCameraPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                PackageManager.PERMISSION_GRANTED,
+        )
+    }
+    var permissionRequested by remember { mutableStateOf(false) }
+    var cameraError by remember { mutableStateOf<String?>(null) }
+    var inlineError by remember { mutableStateOf<String?>(null) }
+    var isDecodingImage by remember { mutableStateOf(false) }
+    val hasCompleted = remember { AtomicBoolean(false) }
+
+    val invalidPayloadMsg = stringResource(R.string.toml_qr_invalid_payload)
+    val payloadTooLargeMsg = stringResource(R.string.toml_qr_payload_too_large)
+    val imageNotFoundMsg = stringResource(R.string.toml_qr_image_not_found)
+    val imageReadFailedMsg = stringResource(R.string.toml_qr_image_read_failed)
+    val cameraUnavailableMsg = stringResource(R.string.toml_qr_camera_unavailable)
+
+    val permissionLauncher =
+        rememberLauncherForActivityResult(
+            ActivityResultContracts.RequestPermission(),
+        ) { granted ->
+            hasCameraPermission = granted
+            permissionRequested = true
+        }
+
+    val pickImageLauncher =
+        rememberLauncherForActivityResult(
+            ActivityResultContracts.PickVisualMedia(),
+        ) { uri ->
+            if (uri == null) return@rememberLauncherForActivityResult
+            inlineError = null
+            isDecodingImage = true
+            coroutineScope.launch {
+                val rawResult = TomlQrImageHelper.decodeQrFromUri(context, uri)
+                isDecodingImage = false
+                rawResult.fold(
+                    onSuccess = { raw ->
+                        if (raw.isNullOrBlank()) {
+                            inlineError = imageNotFoundMsg
+                            return@fold
+                        }
+                        TomlQrCodec.decode(raw, maxBytes = MAX_IMPORT_TOML_BYTES).fold(
+                            onSuccess = { decodedToml ->
+                                if (hasCompleted.compareAndSet(false, true)) {
+                                    onDecodedToml(decodedToml)
+                                }
+                            },
+                            onFailure = { err ->
+                                inlineError =
+                                    when (err) {
+                                        is TomlQrCodec.PayloadTooLargeException -> payloadTooLargeMsg
+                                        else -> invalidPayloadMsg
+                                    }
+                            },
+                        )
+                    },
+                    onFailure = {
+                        inlineError = imageReadFailedMsg
+                    },
+                )
+            }
+        }
+
+    LaunchedEffect(Unit) {
+        if (!hasCameraPermission && !permissionRequested) {
+            permissionRequested = true
+            permissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    fun launchGalleryPicker() {
+        pickImageLauncher.launch(
+            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+        )
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties =
+            DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false,
+            ),
+    ) {
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .background(Color.Black),
+        ) {
+            if (hasCameraPermission && cameraError == null) {
+                CameraQrPreview(
+                    hasCompleted = hasCompleted,
+                    onCameraError = { cameraError = cameraUnavailableMsg },
+                    onLiveQrPayload = { raw ->
+                        TomlQrCodec.decode(raw, maxBytes = MAX_IMPORT_TOML_BYTES).fold(
+                            onSuccess = { decodedToml ->
+                                if (TomlImporter.parse(decodedToml).isSuccess) {
+                                    if (hasCompleted.compareAndSet(false, true)) {
+                                        onDecodedToml(decodedToml)
+                                    }
+                                } else {
+                                    inlineError = invalidPayloadMsg
+                                }
+                            },
+                            onFailure = { err ->
+                                inlineError =
+                                    when (err) {
+                                        is TomlQrCodec.PayloadTooLargeException -> payloadTooLargeMsg
+                                        else -> invalidPayloadMsg
+                                    }
+                            },
+                        )
+                    },
+                )
+
+                // 取景框
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Surface(
+                        modifier = Modifier.size(256.dp),
+                        shape = RoundedCornerShape(20.dp),
+                        color = Color.Transparent,
+                        border = BorderStroke(2.dp, Color.White.copy(alpha = 0.9f)),
+                    ) {}
+                }
+            } else {
+                // 相机权限被拒绝或设备无可用相机时的回退视图
+                Column(
+                    modifier =
+                        Modifier
+                            .fillMaxSize()
+                            .background(MaterialTheme.colorScheme.background)
+                            .padding(horizontal = 28.dp),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Icon(
+                        imageVector = AppIcons.QrCodeScanner,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(48.dp),
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    Text(
+                        text = stringResource(R.string.toml_qr_camera_permission_title),
+                        style =
+                            MaterialTheme.typography.titleMedium.copy(
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = cameraError ?: stringResource(R.string.toml_qr_camera_permission_desc),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(24.dp))
+                    Button(
+                        onClick = ::launchGalleryPicker,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .height(48.dp),
+                    ) {
+                        Icon(
+                            imageVector = AppIcons.PhotoLibrary,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(text = stringResource(R.string.toml_qr_pick_image))
+                    }
+                    if (!hasCameraPermission) {
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedButton(
+                            onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp),
+                        ) {
+                            Text(text = stringResource(R.string.toml_qr_grant_camera))
+                        }
+                    }
+                }
+            }
+
+            // 顶部导航栏
+            val darkOverlay = hasCameraPermission && cameraError == null
+            val topFg = if (darkOverlay) Color.White else MaterialTheme.colorScheme.onSurface
+            Row(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.TopCenter)
+                        .background(if (darkOverlay) Color.Black.copy(alpha = 0.45f) else Color.Transparent)
+                        .statusBarsPadding()
+                        .height(56.dp)
+                        .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onDismiss) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = stringResource(R.string.common_back),
+                        tint = topFg,
+                    )
+                }
+                Text(
+                    text = stringResource(R.string.toml_qr_scanner_title),
+                    style =
+                        MaterialTheme.typography.titleMedium.copy(
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                    color = topFg,
+                    modifier = Modifier.padding(start = 4.dp),
+                )
+            }
+
+            // 底部提示、错误信息与相册导入入口
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(horizontal = 20.dp, vertical = 20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                if (isDecodingImage) {
+                    CircularProgressIndicator(
+                        color = if (darkOverlay) Color.White else MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(28.dp),
+                        strokeWidth = 2.5.dp,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                }
+
+                inlineError?.let { errText ->
+                    Box(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color(0xE6B91C1C))
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                    ) {
+                        Text(
+                            text = errText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    Spacer(Modifier.height(12.dp))
+                }
+
+                if (darkOverlay) {
+                    Text(
+                        text = stringResource(R.string.toml_qr_scanner_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.White.copy(alpha = 0.88f),
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    Button(
+                        onClick = ::launchGalleryPicker,
+                        shape = RoundedCornerShape(14.dp),
+                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                        colors =
+                            ButtonDefaults.buttonColors(
+                                containerColor = Color.White.copy(alpha = 0.18f),
+                                contentColor = Color.White,
+                            ),
+                    ) {
+                        Icon(
+                            imageVector = AppIcons.PhotoLibrary,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(text = stringResource(R.string.toml_qr_pick_image))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CameraQrPreview(
+    hasCompleted: AtomicBoolean,
+    onCameraError: () -> Unit,
+    onLiveQrPayload: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val previewView =
+        remember {
+            PreviewView(context).apply {
+                scaleType = PreviewView.ScaleType.FILL_CENTER
+            }
+        }
+    val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
+    val mainExecutor = remember(context) { ContextCompat.getMainExecutor(context) }
+    val lastInvalidRaw = remember { AtomicReference<String?>(null) }
+
+    DisposableEffect(lifecycleOwner) {
+        val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
+        var boundProvider: ProcessCameraProvider? = null
+        val listener =
+            Runnable {
+                try {
+                    val provider = cameraProviderFuture.get()
+                    boundProvider = provider
+
+                    val preview =
+                        Preview.Builder().build().also {
+                            it.surfaceProvider = previewView.surfaceProvider
+                        }
+                    val imageAnalysis =
+                        ImageAnalysis
+                            .Builder()
+                            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                            .build()
+
+                    imageAnalysis.setAnalyzer(analysisExecutor) { imageProxy ->
+                        try {
+                            if (hasCompleted.get()) return@setAnalyzer
+                            val raw = TomlQrImageHelper.decodeQrFromImageProxy(imageProxy)
+                            if (raw != null && raw != lastInvalidRaw.get()) {
+                                lastInvalidRaw.set(raw)
+                                mainExecutor.execute {
+                                    if (!hasCompleted.get()) {
+                                        onLiveQrPayload(raw)
+                                    }
+                                }
+                            }
+                        } finally {
+                            imageProxy.close()
+                        }
+                    }
+
+                    provider.unbindAll()
+                    provider.bindToLifecycle(
+                        lifecycleOwner,
+                        CameraSelector.DEFAULT_BACK_CAMERA,
+                        preview,
+                        imageAnalysis,
+                    )
+                } catch (_: Exception) {
+                    onCameraError()
+                }
+            }
+
+        cameraProviderFuture.addListener(listener, mainExecutor)
+
+        onDispose {
+            boundProvider?.unbindAll()
+            analysisExecutor.shutdown()
+        }
+    }
+
+    AndroidView(
+        factory = { previewView },
+        modifier = Modifier.fillMaxSize(),
+    )
+}

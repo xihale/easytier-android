@@ -12,19 +12,21 @@ object LogRedactor {
     const val REDACTED = "[REDACTED]"
     const val MAX_LINE_LENGTH = 1024
 
-    private const val SECRET_KEY_PATTERN =
-        "network[_-]?secret|password|passwd|secret|token|" +
-            "api[_-]?key|private[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret"
-
     // TOML / KV / JSON 键值对中的敏感字段（含引号包裹值与无引号值）
     private val QUOTED_SECRET_REGEX =
         Regex(
-            pattern = """(?i)(["']?(?:$SECRET_KEY_PATTERN)["']?\s*[:=]\s*)(["'])(?:\\.|(?!\2).)*\2""",
+            pattern =
+                """(?i)(["']?(?:network[_-]?secret|password|passwd|secret|token|api[_-]?key|""" +
+                    """private[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret)["']?\s*[:=]\s*)""" +
+                    """(["'])(?:\\.|(?!\2).)*\2""",
         )
 
     private val UNQUOTED_SECRET_REGEX =
         Regex(
-            pattern = """(?i)((?:$SECRET_KEY_PATTERN)\s*[:=]\s*)([^\s,;}\]'"`]+)""",
+            pattern =
+                """(?i)((?:network[_-]?secret|password|passwd|secret|token|api[_-]?key|""" +
+                    """private[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret)\s*[:=]\s*)""" +
+                    """([^\s,;}\]'"`]+)""",
         )
 
     // CLI 参数形式：--network-secret <value> / --secret <value>
