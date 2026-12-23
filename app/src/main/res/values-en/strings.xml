@@ -12,11 +12,16 @@
     <string name="common_back">Back</string>
     <string name="common_delete">Delete</string>
     <string name="common_import">Import</string>
+    <string name="common_export">Export</string>
+    <string name="common_save">Save</string>
+    <string name="common_paste">Paste</string>
     <string name="common_copy">Copy</string>
     <string name="common_copied">Copied</string>
     <string name="common_turn_on">Turn on</string>
     <string name="common_details">Details</string>
     <string name="common_collapse">Collapse</string>
+    <string name="common_expanded">Expanded</string>
+    <string name="common_collapsed">Collapsed</string>
     <string name="common_copy_ip">Copy IP address</string>
     <string name="common_delete_item">Delete %1$s</string>
     <string name="common_edit_item">Edit %1$s</string>
@@ -41,6 +46,7 @@
     <string name="networks_new">New network</string>
     <string name="networks_hero_not_running_no_selection">Not running · No network selected</string>
     <string name="networks_hero_not_running">Not running · %1$d selected</string>
+    <string name="networks_hero_connecting">Connecting…</string>
     <string name="networks_hero_running">Running · %1$d/%2$d networks</string>
     <string name="networks_hero_offline">No network · Waiting to reconnect</string>
     <string name="networks_hero_multi_running">%1$d networks running</string>
@@ -48,6 +54,8 @@
     <string name="networks_delete_title">Delete network</string>
     <string name="networks_delete_message">Delete "%1$s"?</string>
     <string name="networks_deleted">Deleted %1$s</string>
+    <string name="networks_import_dup">A network named "%1$s" already exists. Rename it or delete it first.</string>
+    <string name="networks_imported">Imported "%1$s". Tap the card to edit.</string>
     <string name="networks_state_running">Running</string>
     <string name="networks_state_running_ip">Running · %1$s</string>
     <string name="state_starting">Starting…</string>
@@ -81,6 +89,9 @@
     <string name="status_offline_banner">No network connection. Waiting to reconnect…</string>
     <string name="status_empty_none">No running instances</string>
     <string name="status_empty_hint">Go to the Networks tab and turn on a network</string>
+    <string name="status_starting_hint">Starting network instances, please wait…</string>
+    <string name="status_action_retry">Retry</string>
+    <string name="status_action_open_networks">Go to Networks</string>
     <string name="status_peers_header">Peers · %1$d</string>
     <string name="status_peers_empty">No peers yet. Waiting for others to join…</string>
     <string name="status_local_node">This node</string>
@@ -96,6 +107,7 @@
     <string name="status_no_listeners">No public listeners</string>
     <string name="status_cost_p2p_proto">P2P · %1$s</string>
     <string name="status_cost_p2p">P2P</string>
+    <string name="status_cost_relay">Relay (%1$d)</string>
     <string name="status_peer_connecting">Connecting</string>
     <string name="status_peer_latency">%1$d ms</string>
     <string name="status_a11y_view_peer">View peer details</string>
@@ -113,6 +125,10 @@
     <string name="status_latency">Latency</string>
     <string name="status_rx_tx">Rx / Tx</string>
     <string name="status_loss_rate">Packet loss</string>
+    <string name="status_hops">Hops</string>
+    <string name="status_section_connection">Connection details</string>
+    <string name="status_section_node_info">Node info</string>
+    <string name="status_network">Network</string>
     <string name="status_conn_id">Connection ID</string>
 
     <!-- Network editor -->
@@ -267,12 +283,34 @@
     <string name="settings_vpn_mode">VPN mode</string>
     <string name="settings_vpn_mode_on_subtitle">Route virtual subnets through Android VPN</string>
     <string name="settings_vpn_mode_off_subtitle">Engine-only mode, use via SOCKS5 proxy</string>
+    <string name="settings_split_tunnel">Split tunneling</string>
+    <string name="settings_split_tunnel_summary_off">Off</string>
+    <string name="settings_split_tunnel_summary_exclude">Exclude · %1$d apps</string>
+    <string name="settings_split_tunnel_summary_include">Include · %1$d apps</string>
+    <string name="settings_split_tunnel_summary_include_empty">Include · 0 apps (inactive)</string>
+    <string name="split_tunnel_mode_section">Mode</string>
+    <string name="split_tunnel_mode_off">Off</string>
+    <string name="split_tunnel_mode_off_desc">Route all apps through the VPN tunnel</string>
+    <string name="split_tunnel_mode_exclude">Exclude selected apps</string>
+    <string name="split_tunnel_mode_exclude_desc">Selected apps bypass the VPN and use the physical network</string>
+    <string name="split_tunnel_mode_include">Include only selected apps</string>
+    <string name="split_tunnel_mode_include_desc">Only selected apps use the VPN; all others connect directly</string>
+    <string name="split_tunnel_off_hint">All installed apps currently route through the VPN. EasyTier itself is always excluded so STUN and P2P hole punching continue to work.</string>
+    <string name="split_tunnel_include_empty_warn">No apps selected. Until you select at least one app, split tunneling is treated as Off and all apps continue using the VPN.</string>
+    <string name="split_tunnel_search_placeholder">Search app name or package…</string>
+    <string name="split_tunnel_show_system">System apps</string>
+    <string name="split_tunnel_selected_count">%1$d selected</string>
+    <string name="split_tunnel_clear">Clear</string>
+    <string name="split_tunnel_empty_title">No matching apps</string>
+    <string name="split_tunnel_empty_hint">Try another keyword or enable "System apps"</string>
+    <string name="split_tunnel_system_badge">System</string>
     <string name="settings_socks5">SOCKS5 proxy</string>
     <string name="settings_socks5_on_subtitle">Listening on 127.0.0.1:%1$d</string>
     <string name="settings_socks5_off_subtitle">Expose a local proxy for Clash and other clients</string>
     <string name="settings_socks5_port">SOCKS5 port</string>
     <string name="settings_clash_help">Clash integration help</string>
     <string name="settings_clash_help_subtitle">Routing override, loop prevention &amp; keep-alive</string>
+    <string name="settings_toml_io_subtitle">Back up or restore TOML configs</string>
     <string name="settings_battery_title">Background permission needed</string>
     <string name="settings_battery_body">With the system VPN off, the SOCKS5 proxy depends on the app staying in the background.\n\nAllow "ignore battery optimizations" so the proxy is not cut off. Some ROMs (Xiaomi, OPPO, vivo, etc.) also need autostart enabled in App info.</string>
     <string name="settings_start_on_boot">Start on boot</string>
@@ -281,6 +319,11 @@
     <string name="settings_sleep_summary_off">Off</string>
     <string name="settings_sleep_summary_always">On</string>
     <string name="settings_sleep_summary_window">%1$s – %2$s</string>
+    <string name="sleep_section_rules">Rules</string>
+    <string name="sleep_section_window">Active window</string>
+    <string name="sleep_description">Automatically sleeps after the screen is off with no traffic for the set duration to save battery; wakes automatically on traffic or screen on.</string>
+    <string name="sleep_section_policy">Sleep policy</string>
+    <string name="sleep_section_exemptions">Exemptions</string>
     <string name="sleep_delay_5m">5 min</string>
     <string name="sleep_delay_10m">10 min</string>
     <string name="sleep_delay_15m">15 min</string>
@@ -328,8 +371,19 @@
     <string name="update_badge_downloading">%1$d%%</string>
     <string name="update_badge_ready">Ready</string>
     <string name="update_ready_hint">APK downloaded. Tap Install to continue.</string>
+    <string name="update_ready_snackbar">Version v%1$s is ready to install</string>
     <string name="update_failed_hint">Download failed: %1$s</string>
+    <string name="update_err_http">Server returned an error (HTTP %1$d)</string>
+    <string name="update_err_network">Network error. Check your connection and try again.</string>
+    <string name="update_err_too_many_redirects">Too many redirects</string>
+    <string name="update_err_untrusted_url">Untrusted download URL rejected</string>
+    <string name="update_err_checksum_missing">Missing or invalid package checksum</string>
+    <string name="update_err_checksum_mismatch">Checksum mismatch; the downloaded file may be corrupted</string>
+    <string name="update_err_empty_file">Downloaded APK file is empty</string>
+    <string name="update_err_signature_mismatch">APK signature verification failed</string>
+    <string name="update_err_unknown">Unknown error. Please try again later.</string>
     <string name="update_install_permission_hint">Allow installing unknown apps; installation will resume automatically on return</string>
+    <string name="update_install_permission_denied">Install permission not granted; unable to install update</string>
     <string name="update_install_failed">Unable to open installer: %1$s</string>
     <string name="settings_new_badge">New</string>
     <string name="about_desc">Decentralized P2P mesh VPN client</string>
@@ -337,6 +391,20 @@
     <string name="settings_port_invalid">Port must be a number between %1$d and %2$d</string>
     <string name="settings_port_dialog_label">Port (1024 - 65535)</string>
     <string name="settings_auto_check_dialog_title">Auto-check updates</string>
+    <string name="settings_keywords_vpn_mode">vpn tun proxy</string>
+    <string name="settings_keywords_split_tunnel">split tunnel app bypass exclude include proxy</string>
+    <string name="settings_keywords_socks5">socks socks5 proxy</string>
+    <string name="settings_keywords_socks5_port">socks socks5 port 1080</string>
+    <string name="settings_keywords_dns_upstream">dns dot doh magic upstream domain</string>
+    <string name="settings_keywords_clash_help">clash mihomo override routing loop</string>
+    <string name="settings_keywords_toml_io">toml import export config backup restore</string>
+    <string name="settings_keywords_auto_start">boot autostart startup</string>
+    <string name="settings_keywords_sleep">sleep idle screen schedule night bedtime battery power adb debug wireless</string>
+    <string name="settings_keywords_theme">theme dark light system</string>
+    <string name="settings_keywords_check_update">update version release</string>
+    <string name="settings_keywords_auto_check">update interval auto check</string>
+    <string name="settings_keywords_project_home">github repo homepage open source</string>
+    <string name="settings_keywords_licenses">license lgpl mit oss</string>
 
     <!-- Clash integration help -->
     <string name="clash_help_title">Clash integration</string>
@@ -372,6 +440,9 @@
     <string name="dns_title">DNS upstream</string>
     <string name="dns_empty">No upstreams added. Using core built-in defaults (plain UDP).</string>
     <string name="dns_add">Add upstream</string>
+    <string name="dns_add_server">Add server</string>
+    <string name="dns_reset_default">Reset to defaults</string>
+    <string name="dns_drag_reorder_cd">Drag to reorder</string>
     <string name="dns_edit_title">Edit DNS upstream</string>
     <string name="dns_dup_snack">Already added</string>
     <string name="dns_invalid_snack">Invalid format. Supported: udp://, tcp://, tls:// (DoT), https:// (DoH)</string>
@@ -391,7 +462,14 @@
     <string name="number_err_nan">Enter a number</string>
     <string name="number_err_range">Must be between %1$s and %2$s</string>
     <string name="hero_service_cd">EasyTier service</string>
+    <string name="toml_io_title">Import &amp; export</string>
+    <string name="toml_clipboard_empty">Clipboard is empty</string>
+    <string name="toml_export_meta">%1$d lines · %2$s</string>
+    <string name="toml_export_empty">No configurations to export</string>
+    <string name="toml_import_placeholder"># Paste TOML config here\n[network_identity]\nnetwork_name = \"office-mesh\"\nnetwork_secret = \"\"</string>
+    <string name="toml_detected_network">Detected network: %1$s</string>
     <string name="toml_parse_failed">Failed to parse</string>
+    <string name="toml_import_warnings">Skipped %1$d invalid entries: %2$s</string>
     <string name="toml_file_empty">Selected file is empty or unreadable</string>
     <string name="toml_file_read_failed">Failed to read file: %1$s</string>
     <string name="toml_write_failed">Cannot write to selected location</string>
@@ -400,6 +478,8 @@
     <string name="toml_copied_clipboard">Copied to clipboard</string>
     <string name="toml_share">Share</string>
     <string name="toml_share_chooser">Share TOML config</string>
+    <string name="toml_save_as">Save as file</string>
+    <string name="toml_choose_file">Choose file</string>
 
     <!-- VPN foreground service notifications -->
     <string name="vpn_channel_name">EasyTier VPN</string>

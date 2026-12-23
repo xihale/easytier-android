@@ -14,6 +14,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
 import com.easytier.android.R
+import com.easytier.android.core.vpn.ServiceLifecycleState
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.store.NetworksRepository
 import com.easytier.android.ui.components.ServiceHeroCard
@@ -52,7 +53,7 @@ class NetworksScreenComposeTest {
                     snackbar = snackbar,
                     heroContent = {
                         ServiceHeroCard(
-                            running = false,
+                            lifecycleState = ServiceLifecycleState.Stopped,
                             statusText = context.getString(R.string.networks_hero_not_running_no_selection),
                             headline = null,
                             stats = emptyList(),
@@ -111,7 +112,7 @@ class NetworksScreenComposeTest {
                     snackbar = snackbar,
                     heroContent = {
                         ServiceHeroCard(
-                            running = false,
+                            lifecycleState = ServiceLifecycleState.Stopped,
                             statusText = context.getString(R.string.networks_hero_not_running, 1),
                             headline = null,
                             stats = emptyList(),
