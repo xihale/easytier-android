@@ -26,7 +26,7 @@ class VpnControllerLifecycleTest {
 
     private data class IpcEvent(val op: String, val threadName: String)
 
-    private class TestHarness {
+    private class TestHarness(initialOnline: Boolean = true) {
         val callerThreadName: String = Thread.currentThread().name
         val ioThreadName = "vpn-lifecycle-test-io"
         val ioExecutor = Executors.newSingleThreadExecutor { runnable ->
@@ -35,7 +35,7 @@ class VpnControllerLifecycleTest {
         val ioDispatcher = ioExecutor.asCoroutineDispatcher()
 
         val events: MutableList<IpcEvent> = Collections.synchronizedList(mutableListOf())
-        val online = AtomicBoolean(true)
+        val online = AtomicBoolean(initialOnline)
         val multicastHeld = AtomicBoolean(false)
         val stopTunCount = AtomicInteger(0)
         val stopForegroundCount = AtomicInteger(0)
@@ -353,6 +353,31 @@ class VpnControllerLifecycleTest {
             assertEquals(0, harness.stopForegroundCount.get())
         } finally {
             harness.close()
+        }
+    }
+
+    @Test
+    fun `checkStartPreconditions validates enabled networks and physical connectivity`() {
+        val onlineHarness = TestHarness(initialOnline = true)
+        val offlineHarness = TestHarness(initialOnline = false)
+        try {
+            onlineHarness.drainIo()
+            offlineHarness.drainIo()
+            assertEquals("error_no_enabled_networks", onlineHarness.controller.checkStartPreconditions(emptyList()))
+
+            val publicNet = sampleNetwork("pub").copy(
+                config = NetworkConfig(networkName = "pub", networkingMethod = NetworkingMethod.PublicServer),
+            )
+            val standaloneNet = sampleNetwork("solo").copy(
+                config = NetworkConfig(networkName = "solo", networkingMethod = NetworkingMethod.Standalone),
+            )
+
+            assertEquals(null, onlineHarness.controller.checkStartPreconditions(listOf(publicNet)))
+            assertEquals("error_no_network", offlineHarness.controller.checkStartPreconditions(listOf(publicNet)))
+            assertEquals(null, offlineHarness.controller.checkStartPreconditions(listOf(standaloneNet)))
+        } finally {
+            onlineHarness.close()
+            offlineHarness.close()
         }
     }
 }

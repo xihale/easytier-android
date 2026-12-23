@@ -31,6 +31,7 @@ data class AppSettings(
     val enableVpn: Boolean = true,
     val autoStartOnBoot: Boolean = false,
     val serviceDesiredRunning: Boolean = false,
+    val notificationPermissionPrompted: Boolean = false,
     // 空闲休眠：0 = 关闭；>0 表示无有效流量超过 N 分钟后自动暂停核心（默认 10 分钟，可限定生效时段）
     val idleSleepMinutes: Int = 10,
     val sleepScheduleEnabled: Boolean = false,
@@ -79,6 +80,7 @@ class SettingsRepository(
         val ENABLE_VPN = booleanPreferencesKey("enable_vpn")
         val AUTO_START = booleanPreferencesKey("auto_start_on_boot")
         val SERVICE_DESIRED_RUNNING = booleanPreferencesKey("service_desired_running")
+        val NOTIFICATION_PERMISSION_PROMPTED = booleanPreferencesKey("notification_permission_prompted")
         val IDLE_SLEEP_MIN = intPreferencesKey("idle_sleep_minutes")
         val SLEEP_SCHEDULE_ENABLED = booleanPreferencesKey("sleep_schedule_enabled")
         val SLEEP_SCHEDULE_START_MIN = intPreferencesKey("sleep_schedule_start_minutes")
@@ -111,6 +113,7 @@ class SettingsRepository(
                 enableVpn = p[Keys.ENABLE_VPN] ?: true,
                 autoStartOnBoot = p[Keys.AUTO_START] ?: false,
                 serviceDesiredRunning = p[Keys.SERVICE_DESIRED_RUNNING] ?: false,
+                notificationPermissionPrompted = p[Keys.NOTIFICATION_PERMISSION_PROMPTED] ?: false,
                 idleSleepMinutes = (p[Keys.IDLE_SLEEP_MIN] ?: 10).coerceIn(0..240),
                 sleepScheduleEnabled = p[Keys.SLEEP_SCHEDULE_ENABLED] ?: false,
                 sleepScheduleStartMinutes = (p[Keys.SLEEP_SCHEDULE_START_MIN] ?: (23 * 60)).coerceIn(0 until 1440),
@@ -169,6 +172,10 @@ class SettingsRepository(
 
     override suspend fun setServiceDesiredRunning(running: Boolean) {
         context.settingsDataStore.edit { it[Keys.SERVICE_DESIRED_RUNNING] = running }
+    }
+
+    suspend fun setNotificationPermissionPrompted(prompted: Boolean) {
+        context.settingsDataStore.edit { it[Keys.NOTIFICATION_PERMISSION_PROMPTED] = prompted }
     }
 
     suspend fun setIdleSleepMinutes(minutes: Int) =

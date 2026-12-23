@@ -443,6 +443,7 @@
     <string name="error_instance_start_failed">Failed to start "%1$s": %2$s</string>
     <string name="error_instance_runtime_failed">"%1$s" connection error: %2$s</string>
     <string name="error_vpn_start_failed">Failed to start VPN service: %1$s</string>
+    <string name="error_vpn_permission_denied">VPN permission denied. Authorization is required to create the TUN interface.</string>
     <string name="fg_channel_name">EasyTier Background Service</string>
     <string name="fg_channel_desc">EasyTier core engine and SOCKS5 proxy keep-alive status</string>
     <string name="fg_state_running_default">Core engine running</string>

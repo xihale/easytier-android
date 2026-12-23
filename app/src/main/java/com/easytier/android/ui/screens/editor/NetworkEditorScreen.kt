@@ -71,6 +71,7 @@ import com.easytier.android.ui.components.ConfirmDialog
 import com.easytier.android.ui.components.EmptyState
 import com.easytier.android.ui.components.InlineSearchBar
 import com.easytier.android.ui.components.PillBadge
+import com.easytier.android.ui.components.rememberFirstStartNotificationRequester
 import com.easytier.android.ui.components.rememberHaptics
 import com.easytier.android.ui.components.rememberWithVpnPermission
 import com.easytier.android.ui.icons.AppIcons
@@ -189,6 +190,7 @@ fun NetworkEditorScreen(
     onBack: () -> Unit,
     onSaved: (String) -> Unit = { _ -> onBack() },
     onOpenExportToml: ((String) -> Unit)? = null,
+    onRequestNotificationPermission: (() -> Unit)? = null,
 ) {
     val vm: EditorViewModel = viewModel { EditorViewModel(container) }
     val network by vm.network.collectAsStateWithLifecycle()
@@ -244,8 +246,21 @@ fun NetworkEditorScreen(
         container.settingsRepository.settings.map { it.enableVpn }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = true)
 
-    val saveAndEnableWithPermission = rememberWithVpnPermission(enabled = enableVpn) {
-        vm.save(true) { id -> onSaved(id) }
+    val defaultRequestNotification = rememberFirstStartNotificationRequester(container.settingsRepository)
+    val requestNotificationPermission = onRequestNotificationPermission ?: defaultRequestNotification
+    val vpnDeniedMessage = stringResource(R.string.error_vpn_permission_denied)
+
+    val saveAndEnableWithPermission = rememberWithVpnPermission(
+        enabled = enableVpn,
+        onDenied = {
+            haptics.reject()
+            scope.launch { snackbar.showSnackbar(vpnDeniedMessage) }
+        },
+    ) {
+        vm.save(true) { id ->
+            requestNotificationPermission()
+            onSaved(id)
+        }
     }
 
     fun saveOnly() {

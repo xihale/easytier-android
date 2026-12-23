@@ -86,6 +86,7 @@ import com.easytier.android.ui.components.AppSnackbarHost
 import com.easytier.android.ui.components.EmptyState
 import com.easytier.android.ui.components.SectionHeader
 import com.easytier.android.ui.components.ServiceHeroCard
+import com.easytier.android.ui.components.rememberFirstStartNotificationRequester
 import com.easytier.android.ui.components.rememberHaptics
 import com.easytier.android.ui.components.rememberWithVpnPermission
 import com.easytier.android.ui.icons.AppIcons
@@ -150,6 +151,10 @@ class NetworksViewModel(val container: AppContainer) : ViewModel() {
             container.vpnController.onEnabledChanged(network, enabled)
         }
 
+    /** 启动服务前的前置条件校验（不触发启动）。 */
+    fun checkStartPreconditions(enabledNetworks: List<SavedNetwork>): String? =
+        container.vpnController.checkStartPreconditions(enabledNetworks)
+
     /** 启动服务（引擎 + 勾选网络）；没有勾选的网络时报错并不启动。 */
     fun startService(enabledNetworks: List<SavedNetwork>): String? =
         container.vpnController.startService(enabledNetworks).exceptionOrNull()?.message
@@ -175,6 +180,7 @@ fun NetworksScreen(
     onEditNetwork: (String) -> Unit,
     onOpenStatus: () -> Unit,
     onOpenTomlIo: (() -> Unit)? = null,
+    onRequestNotificationPermission: (() -> Unit)? = null,
 ) {
     val vm: NetworksViewModel = viewModel { NetworksViewModel(container) }
     val networks by vm.networks.collectAsStateWithLifecycle()
@@ -206,11 +212,36 @@ fun NetworksScreen(
         container.settingsRepository.settings.map { it.enableVpn }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = true)
 
+    val defaultRequestNotification = rememberFirstStartNotificationRequester(container.settingsRepository)
+    val requestNotificationPermission = onRequestNotificationPermission ?: defaultRequestNotification
+    val vpnDeniedMessage = stringResource(R.string.error_vpn_permission_denied)
+
     // 开启服务（引擎）前先确保 VPN 已授权；授权通过后再真正启动
-    val startServiceWithPermission = rememberWithVpnPermission(enabled = enableVpn) {
-        vm.startService(networks.filter { it.enabled })?.let {
+    val startServiceWithPermission = rememberWithVpnPermission(
+        enabled = enableVpn,
+        onDenied = {
             haptics.reject()
-            showSnack(it)
+            showSnack(vpnDeniedMessage)
+        },
+    ) {
+        val error = vm.startService(networks.filter { it.enabled })
+        if (error != null) {
+            haptics.reject()
+            showSnack(error)
+        } else {
+            requestNotificationPermission()
+        }
+    }
+
+    // 先校验已勾选网络与物理网络前置条件，避免零勾选或离线时弹出系统 VPN 授权框
+    val onStartService: () -> Unit = {
+        val enabledNetworks = networks.filter { it.enabled }
+        val preconditionError = vm.checkStartPreconditions(enabledNetworks)
+        if (preconditionError != null) {
+            haptics.reject()
+            showSnack(preconditionError)
+        } else {
+            startServiceWithPermission()
         }
     }
 
@@ -222,7 +253,7 @@ fun NetworksScreen(
             item(key = "hero") {
                 NetworksHeroItem(
                     vm = vm,
-                    onStartService = startServiceWithPermission,
+                    onStartService = onStartService,
                     onOpenStatus = onOpenStatus,
                 )
                 Spacer(Modifier.height(20.dp))

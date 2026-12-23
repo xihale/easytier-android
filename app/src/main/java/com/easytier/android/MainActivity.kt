@@ -1,15 +1,11 @@
 package com.easytier.android
 
-import android.content.pm.PackageManager
 import android.graphics.Color
-import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -48,6 +44,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.easytier.android.data.store.NetworksRepository
+import com.easytier.android.ui.components.rememberFirstStartNotificationRequester
 import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.ui.nav.TopDestination
 import com.easytier.android.ui.screens.editor.NetworkEditorScreen
@@ -66,20 +63,9 @@ import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
 
-    private val notificationPermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { /* no-op */ }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (ContextCompat.checkSelfPermission(this, android.Manifest.permission.POST_NOTIFICATIONS)
-                != PackageManager.PERMISSION_GRANTED
-            ) {
-                notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-            }
-        }
         val container = (application as EasyTierApp).container
         // 初始设置快照（内存快照或轻量缓存）：避免主线程阻塞 DataStore I/O，首帧不闪主题
         val initialSettings = container.settingsRepository.initialSettings()
@@ -118,6 +104,7 @@ private fun EasyTierAppNavHost(container: AppContainer) {
     val backStack by navController.currentBackStackEntryAsState()
     val currentRoute = backStack?.destination?.route
     val scope = rememberCoroutineScope()
+    val requestNotificationPermission = rememberFirstStartNotificationRequester(container.settingsRepository)
 
     LaunchedEffect(container, currentRoute) {
         container.engine.setLiveTelemetryActive(currentRoute in LIVE_TELEMETRY_ROUTES)
@@ -220,6 +207,7 @@ private fun EasyTierAppNavHost(container: AppContainer) {
                     onEditNetwork = { id -> navController.navigate("editor/$id") },
                     onOpenStatus = { navController.navigateTopLevel("status") },
                     onOpenTomlIo = { navController.navigate("toml_io?mode=import&locked=true") },
+                    onRequestNotificationPermission = requestNotificationPermission,
                 )
             }
             composable("status") {
@@ -290,6 +278,7 @@ private fun EasyTierAppNavHost(container: AppContainer) {
                     onOpenExportToml = { exportId ->
                         navController.navigate("toml_io?mode=export&networkId=$exportId&locked=true")
                     },
+                    onRequestNotificationPermission = requestNotificationPermission,
                 )
             }
         }
