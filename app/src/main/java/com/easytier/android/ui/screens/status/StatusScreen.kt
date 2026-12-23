@@ -36,6 +36,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -99,6 +100,8 @@ import com.easytier.android.ui.components.RateChart
 import com.easytier.android.ui.components.SectionHeader
 import com.easytier.android.ui.components.SharedPulseProvider
 import com.easytier.android.ui.components.StatusDot
+import com.easytier.android.ui.components.rememberHaptics
+import com.easytier.android.ui.components.rememberWithVpnPermission
 import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.ui.theme.LocalStatusColors
 import com.easytier.android.util.Format
@@ -113,9 +116,11 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
@@ -440,6 +445,17 @@ class StatusViewModel(
         }
     }
 
+    /** 重试启动已勾选的网络；若无勾选网络或当前无网络连接，通过 [onError] 返回错误文案。 */
+    fun retry(onError: (String) -> Unit) {
+        viewModelScope.launch {
+            val enabledNetworks = container.networksRepository.networks.first().filter { it.enabled }
+            container.vpnController.startService(enabledNetworks)
+                .exceptionOrNull()
+                ?.message
+                ?.let(onError)
+        }
+    }
+
     companion object {
         private const val HISTORY_LEN = 60
         private const val TICK_SEC = 2L
@@ -450,6 +466,7 @@ class StatusViewModel(
 @Composable
 fun StatusScreen(
     container: AppContainer,
+    onOpenNetworks: () -> Unit = {},
 ) {
     val vm: StatusViewModel = viewModel { StatusViewModel(container) }
     val uiState by vm.uiState.collectAsStateWithLifecycle()
@@ -457,9 +474,23 @@ fun StatusScreen(
     val isNetworkAvailable by vm.isNetworkAvailable.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    val haptics = rememberHaptics()
+
+    val enableVpn by remember(container) {
+        container.settingsRepository.settings.map { it.enableVpn }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = true)
+
+    val retryWithPermission = rememberWithVpnPermission(enabled = enableVpn) {
+        vm.retry { message ->
+            haptics.reject()
+            scope.launch { snackbarHostState.showSnackbar(message) }
+        }
+    }
 
     LaunchedEffect(Unit) {
         vm.serviceErrors.collect { message ->
+            haptics.reject()
             snackbarHostState.showSnackbar(message)
         }
     }
@@ -482,6 +513,8 @@ fun StatusScreen(
         txRateHistory = vm.txRateHistory,
         snackbarHostState = snackbarHostState,
         onSelectExitNode = vm::selectExitNode,
+        onRetry = retryWithPermission,
+        onOpenNetworks = onOpenNetworks,
     )
 }
 
@@ -494,6 +527,8 @@ internal fun StatusScreenContent(
     txRateHistory: StateFlow<List<Long>>,
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
     onSelectExitNode: (networkName: String, peerIp: String?) -> Unit = { _, _ -> },
+    onRetry: () -> Unit = {},
+    onOpenNetworks: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboard.current
@@ -527,7 +562,26 @@ internal fun StatusScreenContent(
                     hint = when {
                         errorMessage != null -> errorMessage
                         offlineEmpty -> stringResource(R.string.status_empty_offline_hint)
+                        starting -> stringResource(R.string.status_starting_hint)
                         else -> stringResource(R.string.status_empty_hint)
+                    },
+                    isLoading = starting && errorMessage == null,
+                    action = when {
+                        errorMessage != null || offlineEmpty -> {
+                            {
+                                FilledTonalButton(onClick = onRetry) {
+                                    Text(stringResource(R.string.status_action_retry))
+                                }
+                            }
+                        }
+                        !starting -> {
+                            {
+                                FilledTonalButton(onClick = onOpenNetworks) {
+                                    Text(stringResource(R.string.status_action_open_networks))
+                                }
+                            }
+                        }
+                        else -> null
                     },
                 )
             }
@@ -1040,7 +1094,7 @@ internal fun PeerRow(
         peer.isPublicServer -> stringResource(R.string.method_public_server)
         isDirect && proto != null -> stringResource(R.string.status_cost_p2p_proto, proto)
         isDirect -> stringResource(R.string.status_cost_p2p)
-        else -> "Relay (${peer.cost})"
+        else -> stringResource(R.string.status_cost_relay, peer.cost)
     }
 
     val badge = peer.latencyBadge
@@ -1429,14 +1483,14 @@ private fun PeerDetailDialog(
                     )
                     HeroMetricColumn(
                         value = route.cost.toString(),
-                        label = "跳数",
+                        label = stringResource(R.string.status_hops),
                         modifier = Modifier.weight(1f),
                     )
                 }
 
                 // 连接详情
                 Column(Modifier.fillMaxWidth().padding(top = 28.dp)) {
-                    SheetSectionTitle("连接详情")
+                    SheetSectionTitle(stringResource(R.string.status_section_connection))
                     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                         SheetKeyValueRow(connTypeLabelTitle, connTypeLabel, monospace = false)
                         SheetKeyValueRow(
@@ -1480,7 +1534,7 @@ private fun PeerDetailDialog(
 
             // 版本与环境
             Column(Modifier.fillMaxWidth().padding(top = 28.dp, bottom = 24.dp)) {
-                SheetSectionTitle("节点信息")
+                SheetSectionTitle(stringResource(R.string.status_section_node_info))
                 Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     SheetKeyValueRow(hostLabel, route.hostname.ifBlank { "--" }, monospace = false)
                     SheetKeyValueRow("Peer ID", route.peerId.toString())
@@ -1488,7 +1542,7 @@ private fun PeerDetailDialog(
                     route.stunInfo?.let {
                         SheetKeyValueRow(natTypeLabel, stringResource(it.udpNatType.labelRes), monospace = false)
                     }
-                    SheetKeyValueRow("所属网络", network, monospace = false)
+                    SheetKeyValueRow(stringResource(R.string.status_network), network, monospace = false)
                 }
             }
         }
