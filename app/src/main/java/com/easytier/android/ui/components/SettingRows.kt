@@ -1,6 +1,7 @@
 package com.easytier.android.ui.components
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -96,13 +97,15 @@ fun SwitchRow(
         title = title,
         subtitle = subtitle,
         icon = icon,
-        modifier = modifier,
-        clickRole = Role.Switch,
-        // 整行可点；Switch 只做展示（onCheckedChange = null），避免行点击 + 开关自身点击双触发
-        onClick = {
-            haptics.toggle(!checked)
-            onCheckedChange(!checked)
-        },
+        // 整行使用 toggleable 暴露 ToggleableState；Switch 只做展示（onCheckedChange = null），避免双触发
+        modifier = modifier.toggleable(
+            value = checked,
+            role = Role.Switch,
+            onValueChange = { next ->
+                haptics.toggle(next)
+                onCheckedChange(next)
+            },
+        ),
         trailing = {
             Switch(
                 checked = checked,

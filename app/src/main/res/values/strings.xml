@@ -12,27 +12,24 @@
     <string name="common_close">关闭</string>
     <string name="common_back">返回</string>
     <string name="common_delete">删除</string>
-    <string name="common_add">添加</string>
     <string name="common_import">导入</string>
     <string name="common_copy">复制</string>
     <string name="common_copied">已复制</string>
     <string name="common_turn_on">去开启</string>
     <string name="common_details">详情</string>
     <string name="common_collapse">收起</string>
+    <string name="common_expanded">已展开</string>
+    <string name="common_collapsed">已收起</string>
     <string name="common_copy_ip">复制 IP 地址</string>
     <string name="common_delete_item">删除 %1$s</string>
     <string name="common_edit_item">编辑 %1$s</string>
     <string name="common_search">搜索</string>
     <string name="common_clear">清空</string>
-    <string name="common_edit">编辑</string>
-    <string name="common_more">更多</string>
     <string name="common_logo_cd">EasyTier Logo</string>
-    <string name="common_list_separator">、</string>
     <string name="list_add_title">添加%1$s</string>
     <string name="list_edit_title">编辑%1$s</string>
     <string name="list_dup_error">已存在相同条目</string>
     <string name="list_empty_default">尚未添加条目</string>
-    <string name="list_tap_to_edit_hint">点按条目可修改</string>
 
     <!-- 底部导航 -->
     <string name="nav_networks">网络</string>
@@ -55,8 +52,6 @@
     <string name="networks_delete_title">删除网络</string>
     <string name="networks_delete_message">确定删除「%1$s」吗？</string>
     <string name="networks_deleted">已删除 %1$s</string>
-    <string name="networks_import_dup">已存在同名网络「%1$s」，请先修改其名称或删除</string>
-    <string name="networks_imported">已导入网络「%1$s」，点击卡片可编辑</string>
     <string name="networks_state_running">运行中</string>
     <string name="networks_state_running_ip">运行中 · %1$s</string>
     <string name="state_starting">正在启动…</string>
@@ -90,6 +85,9 @@
     <string name="status_offline_banner">当前无网络连接，正在等待网络恢复…</string>
     <string name="status_empty_none">没有运行中的实例</string>
     <string name="status_empty_hint">回到「网络」页打开一个网络的开关</string>
+    <string name="status_starting_hint">正在启动网络实例，请稍候…</string>
+    <string name="status_action_retry">重试</string>
+    <string name="status_action_open_networks">前往网络</string>
     <string name="status_peers_header">对等节点 · %1$d</string>
     <string name="status_peers_empty">暂无对等节点，等待其他节点加入…</string>
     <string name="status_local_node">本机节点</string>
@@ -105,18 +103,12 @@
     <string name="status_no_listeners">无对外监听</string>
     <string name="status_cost_p2p_proto">P2P · %1$s</string>
     <string name="status_cost_p2p">P2P</string>
-    <string name="status_cost_relay">中转(%1$d)</string>
-    <string name="status_loss">丢包 %1$s%%</string>
     <string name="status_peer_connecting">连接中</string>
     <string name="status_peer_latency">%1$d ms</string>
     <string name="status_a11y_view_peer">查看节点详情</string>
-    <string name="status_dialog_basic">基本信息</string>
-    <string name="status_dialog_route">路由</string>
-    <string name="status_dialog_tunnel">连接隧道</string>
     <string name="status_conn_type">连接方式</string>
     <string name="status_conn_p2p">P2P 直连</string>
     <string name="status_conn_relay">中转</string>
-    <string name="status_route_cost">路由代价</string>
     <string name="status_path_latency">路径延迟</string>
     <string name="status_next_hop">下一跳</string>
     <string name="status_next_hop_none">无</string>
@@ -150,7 +142,6 @@
     <string name="editor_discard_title">放弃修改？</string>
     <string name="editor_discard_text">有未保存的修改，离开将丢失这些改动。</string>
     <string name="editor_discard_confirm">放弃</string>
-    <string name="editor_imported_snack">已导入配置「%1$s」，记得保存</string>
     <string name="editor_err_empty_name">网络名称不能为空</string>
     <string name="editor_err_dup_name">已存在同名网络「%1$s」，请修改名称后再保存</string>
     <string name="editor_err_start_failed">启动服务失败</string>
@@ -202,7 +193,6 @@
     <string name="flag_private_mode_subtitle">拒绝替其他陌生网络中继转发数据</string>
     <string name="flag_multi_thread">多线程</string>
     <string name="flag_multi_thread_subtitle">使用多线程处理数据包以提升吞吐量</string>
-    <string name="editor_show_all_flags">显示全部 25 项</string>
     <string name="flag_bind_device">绑定设备</string>
     <string name="flag_bind_device_subtitle">将底层套接字绑定到物理网卡接口</string>
     <string name="flag_relay_all_peer_rpc">转发所有 Peer RPC</string>
@@ -297,8 +287,6 @@
     <string name="settings_sleep_summary_off">关闭</string>
     <string name="settings_sleep_summary_always">已开启</string>
     <string name="settings_sleep_summary_window">%1$s – %2$s</string>
-    <string name="sleep_section_rules">休眠规则</string>
-    <string name="sleep_section_window">生效时段</string>
     <string name="sleep_delay_5m">5 分钟</string>
     <string name="sleep_delay_10m">10 分钟</string>
     <string name="sleep_delay_15m">15 分钟</string>
@@ -346,8 +334,19 @@
     <string name="update_badge_downloading">%1$d%%</string>
     <string name="update_badge_ready">可安装</string>
     <string name="update_ready_hint">安装包已下载完成，点击即可安装。</string>
+    <string name="update_ready_snackbar">新版本 v%1$s 已下载完成</string>
     <string name="update_failed_hint">下载失败：%1$s</string>
+    <string name="update_err_http">服务器返回错误（HTTP %1$d）</string>
+    <string name="update_err_network">网络连接异常，请检查网络后重试</string>
+    <string name="update_err_too_many_redirects">重定向次数过多</string>
+    <string name="update_err_untrusted_url">下载地址不受信任，已拒绝</string>
+    <string name="update_err_checksum_missing">缺少或无效的安装包校验信息</string>
+    <string name="update_err_checksum_mismatch">安装包校验失败，文件可能已损坏</string>
+    <string name="update_err_empty_file">下载的安装包为空</string>
+    <string name="update_err_signature_mismatch">安装包签名校验失败，已阻止安装</string>
+    <string name="update_err_unknown">未知错误，请稍后重试</string>
     <string name="update_install_permission_hint">请允许安装未知应用，返回后将自动继续安装</string>
+    <string name="update_install_permission_denied">未授予「安装未知应用」权限，无法继续安装</string>
     <string name="update_install_failed">无法调起系统安装器：%1$s</string>
     <string name="settings_new_badge">新</string>
     <string name="about_desc">去中心化 P2P 虚拟网状网络客户端</string>
@@ -412,14 +411,12 @@
     <string name="toml_parse_failed">解析失败</string>
     <string name="toml_file_empty">所选文件为空或无法读取</string>
     <string name="toml_file_read_failed">读取文件失败：%1$s</string>
-    <string name="toml_pick_file">从文件选择</string>
     <string name="toml_write_failed">无法写入所选位置</string>
     <string name="toml_saved">已保存 %1$s</string>
     <string name="toml_save_failed">保存失败：%1$s</string>
     <string name="toml_copied_clipboard">已复制到剪贴板</string>
     <string name="toml_share">分享</string>
     <string name="toml_share_chooser">分享 TOML 配置</string>
-    <string name="toml_save_as">存为文件</string>
 
     <!-- VPN 前台服务通知 -->
     <string name="vpn_channel_name">EasyTier VPN</string>
