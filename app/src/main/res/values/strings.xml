@@ -18,6 +18,8 @@
     <string name="common_turn_on">去开启</string>
     <string name="common_details">详情</string>
     <string name="common_collapse">收起</string>
+    <string name="common_expanded">已展开</string>
+    <string name="common_collapsed">已收起</string>
     <string name="common_copy_ip">复制 IP 地址</string>
     <string name="common_delete_item">删除 %1$s</string>
     <string name="common_edit_item">编辑 %1$s</string>
