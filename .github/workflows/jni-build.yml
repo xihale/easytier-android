@@ -28,14 +28,22 @@ jobs:
 
       - name: Resolve upstream ref
         id: resolve-ref
+        env:
+          INPUT_UPSTREAM_REF: ${{ inputs.upstream_ref }}
         run: |
-          set -e
-          REF="${{ inputs.upstream_ref }}"
+          set -euo pipefail
+          REF="${INPUT_UPSTREAM_REF:-}"
           if [ -z "$REF" ] && [ -f patches/UPSTREAM_REF ]; then
             REF="$(tr -d '[:space:]' < patches/UPSTREAM_REF)"
           fi
-          echo "使用上游 ref: ${REF:-<default branch>}"
-          echo "ref=$REF" >> "$GITHUB_OUTPUT"
+          if [ -n "$REF" ]; then
+            if [[ ! "$REF" =~ ^[A-Za-z0-9._/-]+$ || "$REF" == -* || "$REF" == *..* ]]; then
+              printf '::error::Invalid upstream_ref: must match ^[A-Za-z0-9._/-]+$, must not start with "-", and must not contain ".."\n' >&2
+              exit 1
+            fi
+          fi
+          printf '使用上游 ref: %s\n' "${REF:-<default branch>}"
+          printf 'ref=%s\n' "$REF" >> "$GITHUB_OUTPUT"
 
       - name: Checkout EasyTier upstream
         uses: actions/checkout@v4
