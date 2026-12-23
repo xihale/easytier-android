@@ -1,0 +1,896 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 6c00510..b980c87 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -3931,23 +3931,29 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "f8a6fe56c0038198998a6f217ca4e7ef3a5e51f46163bd6dd60b5c71ca6c6502"
+ dependencies = [
+  "async-trait",
++ "bytes",
+  "cfg-if",
+  "data-encoding",
+  "enum-as-inner",
+  "futures-channel",
+  "futures-io",
+  "futures-util",
++ "h2",
++ "http",
+  "idna 1.0.3",
+  "ipnet",
+  "once_cell",
+  "rand 0.9.1",
+  "ring",
++ "rustls",
+  "serde",
+  "thiserror 2.0.11",
+  "tinyvec",
+  "tokio",
++ "tokio-rustls",
+  "tracing",
+  "url",
++ "webpki-roots 0.26.3",
+ ]
+ 
+ [[package]]
+@@ -3965,11 +3971,14 @@ dependencies = [
+  "parking_lot",
+  "rand 0.9.1",
+  "resolv-conf",
++ "rustls",
+  "serde",
+  "smallvec",
+  "thiserror 2.0.11",
+  "tokio",
++ "tokio-rustls",
+  "tracing",
++ "webpki-roots 0.26.3",
+ ]
+ 
+ [[package]]
+@@ -3984,14 +3993,18 @@ dependencies = [
+  "data-encoding",
+  "enum-as-inner",
+  "futures-util",
++ "h2",
+  "hickory-proto",
+  "hickory-resolver",
++ "http",
+  "ipnet",
+  "prefix-trie",
++ "rustls",
+  "serde",
+  "thiserror 2.0.11",
+  "time",
+  "tokio",
++ "tokio-rustls",
+  "tokio-util",
+  "tracing",
+ ]
+@@ -7852,6 +7865,7 @@ version = "0.23.27"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "730944ca083c1c233a75c09f199e973ca499344a2b7ba9e755c457e86fb4a321"
+ dependencies = [
++ "log",
+  "once_cell",
+  "ring",
+  "rustls-pki-types",
+diff --git a/easytier-contrib/easytier-android-jni/src/lib.rs b/easytier-contrib/easytier-android-jni/src/lib.rs
+index 1b9e009..ae41b83 100644
+--- a/easytier-contrib/easytier-android-jni/src/lib.rs
++++ b/easytier-contrib/easytier-android-jni/src/lib.rs
+@@ -55,6 +55,22 @@ pub extern "system" fn Java_com_easytier_jni_EasyTierJNI_setTunFd(
+     network_api::set_tun_fd_jni(env, class, inst_name, fd)
+ }
+ 
++/// Trigger immediate STUN redetection on all running network instances.
++///
++/// Java signature:
++/// `EasyTierJNI.refreshStunInfo(): Int`
++///
++/// Returns the number of notified instances (`>= 0`). On failure this returns
++/// `-1` and throws `RuntimeException` when an error message is available.
++#[unsafe(no_mangle)]
++pub extern "system" fn Java_com_easytier_jni_EasyTierJNI_refreshStunInfo(
++    env: JNIEnv,
++    class: JClass,
++) -> jint {
++    logger::init();
++    network_api::refresh_stun_info_jni(env, class)
++}
++
+ /// Validate a TOML network config string.
+ ///
+ /// Java signature:
+diff --git a/easytier-contrib/easytier-android-jni/src/network_api.rs b/easytier-contrib/easytier-android-jni/src/network_api.rs
+index 7d11b10..99368b2 100644
+--- a/easytier-contrib/easytier-android-jni/src/network_api.rs
++++ b/easytier-contrib/easytier-android-jni/src/network_api.rs
+@@ -3,7 +3,7 @@ use std::{ffi::CStr, ptr};
+ use easytier::proto::api::manage::{NetworkInstanceRunningInfo, NetworkInstanceRunningInfoMap};
+ use easytier_ffi::{
+     KeyValuePair, collect_network_infos, delete_network_instance, free_string, list_instance,
+-    parse_config, retain_network_instance, run_network_instance, set_tun_fd,
++    parse_config, refresh_stun_info, retain_network_instance, run_network_instance, set_tun_fd,
+ };
+ use jni::JNIEnv;
+ use jni::objects::{JClass, JObjectArray, JString};
+@@ -283,3 +283,13 @@ pub(crate) fn list_instances_jni(mut env: JNIEnv, _class: JClass, max_length: ji
+         }
+     }
+ }
++
++pub(crate) fn refresh_stun_info_jni(mut env: JNIEnv, _class: JClass) -> jint {
++    let result = refresh_stun_info();
++    if result < 0
++        && let Some(error) = get_last_error()
++    {
++        throw_exception(&mut env, &error);
++    }
++    result
++}
+diff --git a/easytier-contrib/easytier-ffi/src/instance_api.rs b/easytier-contrib/easytier-ffi/src/instance_api.rs
+index 285d0ea..0316ca2 100644
+--- a/easytier-contrib/easytier-ffi/src/instance_api.rs
++++ b/easytier-contrib/easytier-ffi/src/instance_api.rs
+@@ -305,3 +305,16 @@ pub(crate) unsafe fn list_instance(infos: *mut KeyValuePair, max_length: usize)
+ 
+     count as std::ffi::c_int
+ }
++
++pub(crate) fn refresh_stun_info() -> std::ffi::c_int {
++    if in_config_server_callback() {
++        set_error_msg("cannot refresh stun info from config server callback");
++        return -1;
++    }
++
++    let instances = ffi_context().manager.instances();
++    for instance in &instances {
++        instance.update_stun_info();
++    }
++    instances.len() as std::ffi::c_int
++}
+diff --git a/easytier-contrib/easytier-ffi/src/lib.rs b/easytier-contrib/easytier-ffi/src/lib.rs
+index 6c332c8..557d028 100644
+--- a/easytier-contrib/easytier-ffi/src/lib.rs
++++ b/easytier-contrib/easytier-ffi/src/lib.rs
+@@ -196,6 +196,15 @@ pub unsafe extern "C" fn set_tun_fd(inst_name: *const c_char, fd: c_int) -> c_in
+     unsafe { instance_api::set_tun_fd(inst_name, fd) }
+ }
+ 
++/// Trigger immediate STUN redetection on all running instances.
++///
++/// # Return
++/// Returns the number of notified instances (`>= 0`), or `-1` on failure.
++#[cfg_attr(feature = "c-abi", unsafe(no_mangle))]
++pub extern "C" fn refresh_stun_info() -> c_int {
++    instance_api::refresh_stun_info()
++}
++
+ /// Call an exposed EasyTier RPC method using protobuf JSON.
+ ///
+ /// This generic bridge intentionally excludes instance lifecycle management
+diff --git a/easytier-core/src/connectivity/stun/collector.rs b/easytier-core/src/connectivity/stun/collector.rs
+index d9704c8..fc2f6fe 100644
+--- a/easytier-core/src/connectivity/stun/collector.rs
++++ b/easytier-core/src/connectivity/stun/collector.rs
+@@ -71,6 +71,44 @@ where
+     async fn get_udp_port_mapping_with_socket(&self, socket: Arc<S>) -> anyhow::Result<SocketAddr>;
+ }
+ 
++const IPV4_INITIAL_RETRY_SECS: u64 = 10;
++const IPV6_INITIAL_RETRY_SECS: u64 = 60;
++#[cfg(target_os = "android")]
++const IPV4_MAX_RETRY_SECS: u64 = 600;
++#[cfg(not(target_os = "android"))]
++const IPV4_MAX_RETRY_SECS: u64 = IPV4_INITIAL_RETRY_SECS;
++#[cfg(target_os = "android")]
++const IPV6_MAX_RETRY_SECS: u64 = 600;
++#[cfg(not(target_os = "android"))]
++const IPV6_MAX_RETRY_SECS: u64 = IPV6_INITIAL_RETRY_SECS;
++
++#[derive(Debug, Clone, Copy)]
++struct StunRetryBackoff {
++    initial_secs: u64,
++    max_secs: u64,
++    next_secs: u64,
++}
++
++impl StunRetryBackoff {
++    fn new(initial_secs: u64, max_secs: u64) -> Self {
++        Self {
++            initial_secs,
++            max_secs: max_secs.max(initial_secs),
++            next_secs: initial_secs,
++        }
++    }
++
++    fn next_delay_secs(&mut self) -> u64 {
++        let delay = self.next_secs;
++        self.next_secs = self.next_secs.saturating_mul(2).min(self.max_secs);
++        delay
++    }
++
++    fn reset(&mut self) {
++        self.next_secs = self.initial_secs;
++    }
++}
++
+ pub struct StunInfoCollector<R, D: ?Sized>
+ where
+     R: StunSocketRuntime,
+@@ -90,6 +128,12 @@ where
+     redetect_notify: Arc<tokio::sync::Notify>,
+     tasks: Mutex<JoinSet<()>>,
+     started: AtomicBool,
++    ipv4_max_retry_secs: u64,
++    ipv6_max_retry_secs: u64,
++    #[cfg(test)]
++    sleep_unit: Duration,
++    #[cfg(test)]
++    recorded_sleeps: Option<Arc<Mutex<Vec<(&'static str, u64)>>>>,
+ }
+ 
+ impl<R, D> StunInfoCollector<R, D>
+@@ -140,9 +184,29 @@ where
+             redetect_notify: Arc::new(tokio::sync::Notify::new()),
+             tasks: Mutex::new(JoinSet::new()),
+             started: AtomicBool::new(false),
++            ipv4_max_retry_secs: IPV4_MAX_RETRY_SECS,
++            ipv6_max_retry_secs: IPV6_MAX_RETRY_SECS,
++            #[cfg(test)]
++            sleep_unit: Duration::from_secs(1),
++            #[cfg(test)]
++            recorded_sleeps: None,
+         }
+     }
+ 
++    #[cfg(test)]
++    fn with_test_backoff(
++        mut self,
++        max_secs: u64,
++        sleep_unit: Duration,
++        recorded_sleeps: Arc<Mutex<Vec<(&'static str, u64)>>>,
++    ) -> Self {
++        self.ipv4_max_retry_secs = max_secs;
++        self.ipv6_max_retry_secs = max_secs;
++        self.sleep_unit = sleep_unit;
++        self.recorded_sleeps = Some(recorded_sleeps);
++        self
++    }
++
+     pub fn new_with_default_servers(
+         runtime: Arc<R>,
+         dns: Arc<D>,
+@@ -244,9 +308,23 @@ where
+         let udp_nat_test_result = self.udp_nat_test_result.clone();
+         let nat_test_time = self.nat_test_result_time.clone();
+         let redetect_notify = self.redetect_notify.clone();
++        let ipv4_max_retry_secs = self.ipv4_max_retry_secs;
++        #[cfg(test)]
++        let sleep_unit = self.sleep_unit;
++        #[cfg(test)]
++        let recorded_sleeps = self.recorded_sleeps.clone();
+         self.tasks.lock().unwrap().spawn(async move {
++            let mut backoff = StunRetryBackoff::new(IPV4_INITIAL_RETRY_SECS, ipv4_max_retry_secs);
+             loop {
++                let notified = redetect_notify.notified();
++                tokio::pin!(notified);
++                notified.as_mut().enable();
+                 let servers = sampled_servers(&stun_servers.read().unwrap());
++                if servers.is_empty() {
++                    backoff.reset();
++                    notified.await;
++                    continue;
++                }
+                 let detector = UdpNatTypeDetector::new(
+                     runtime.clone(),
+                     dns.clone(),
+@@ -274,21 +352,35 @@ where
+                     }
+                 }
+ 
+-                let mut sleep_sec = 10;
+-                if let Ok(result) = result {
++                let succeeded = if let Ok(result) = result {
+                     *nat_test_time.write().unwrap() = unix_timestamp();
+                     let completed_extra_test = result.extra_bind_test.is_some();
+                     *udp_nat_test_result.write().unwrap() = Some(result);
+-                    if nat_type != NatType::Unknown
++                    nat_type != NatType::Unknown
+                         && (nat_type != NatType::Symmetric || completed_extra_test)
+-                    {
+-                        sleep_sec = 600;
+-                    }
++                } else {
++                    false
++                };
++                let sleep_sec = if succeeded {
++                    backoff.reset();
++                    600
++                } else {
++                    backoff.next_delay_secs()
++                };
++                #[cfg(test)]
++                if let Some(log) = &recorded_sleeps {
++                    log.lock().unwrap().push(("udp_v4", sleep_sec));
+                 }
++                #[cfg(test)]
++                let sleep_duration = sleep_unit.saturating_mul(sleep_sec as u32);
++                #[cfg(not(test))]
++                let sleep_duration = Duration::from_secs(sleep_sec);
+ 
+                 tokio::select! {
+-                    _ = redetect_notify.notified() => {}
+-                    _ = crate::foundation::time::sleep(Duration::from_secs(sleep_sec)) => {}
++                    _ = redetect_notify.notified() => {
++                        backoff.reset();
++                    }
++                    _ = crate::foundation::time::sleep(sleep_duration) => {}
+                 }
+             }
+         });
+@@ -300,9 +392,23 @@ where
+         let tcp_nat_test_result = self.tcp_nat_test_result.clone();
+         let nat_test_time = self.nat_test_result_time.clone();
+         let redetect_notify = self.redetect_notify.clone();
++        let ipv4_max_retry_secs = self.ipv4_max_retry_secs;
++        #[cfg(test)]
++        let sleep_unit = self.sleep_unit;
++        #[cfg(test)]
++        let recorded_sleeps = self.recorded_sleeps.clone();
+         self.tasks.lock().unwrap().spawn(async move {
++            let mut backoff = StunRetryBackoff::new(IPV4_INITIAL_RETRY_SECS, ipv4_max_retry_secs);
+             loop {
++                let notified = redetect_notify.notified();
++                tokio::pin!(notified);
++                notified.as_mut().enable();
+                 let servers = sampled_servers(&tcp_stun_servers.read().unwrap());
++                if servers.is_empty() {
++                    backoff.reset();
++                    notified.await;
++                    continue;
++                }
+                 let detector = TcpNatTypeDetector::new(
+                     runtime.clone(),
+                     dns.clone(),
+@@ -313,19 +419,34 @@ where
+                 let result = detector.detect_nat_type(0).await;
+                 tracing::debug!(?result, "finish tcp nat type detect");
+ 
+-                let mut sleep_sec = 10;
+-                if let Ok(result) = result {
++                let succeeded = if let Ok(result) = result {
+                     *nat_test_time.write().unwrap() = unix_timestamp();
+                     let nat_type = result.nat_type();
+                     *tcp_nat_test_result.write().unwrap() = Some(result);
+-                    if nat_type != NatType::Unknown {
+-                        sleep_sec = 600;
+-                    }
++                    nat_type != NatType::Unknown
++                } else {
++                    false
++                };
++                let sleep_sec = if succeeded {
++                    backoff.reset();
++                    600
++                } else {
++                    backoff.next_delay_secs()
++                };
++                #[cfg(test)]
++                if let Some(log) = &recorded_sleeps {
++                    log.lock().unwrap().push(("tcp_v4", sleep_sec));
+                 }
++                #[cfg(test)]
++                let sleep_duration = sleep_unit.saturating_mul(sleep_sec as u32);
++                #[cfg(not(test))]
++                let sleep_duration = Duration::from_secs(sleep_sec);
+ 
+                 tokio::select! {
+-                    _ = redetect_notify.notified() => {}
+-                    _ = crate::foundation::time::sleep(Duration::from_secs(sleep_sec)) => {}
++                    _ = redetect_notify.notified() => {
++                        backoff.reset();
++                    }
++                    _ = crate::foundation::time::sleep(sleep_duration) => {}
+                 }
+             }
+         });
+@@ -336,28 +457,54 @@ where
+         let stun_servers_v6 = self.stun_servers_v6.clone();
+         let public_ipv6 = self.public_ipv6.clone();
+         let redetect_notify = self.redetect_notify.clone();
++        let ipv6_max_retry_secs = self.ipv6_max_retry_secs;
++        #[cfg(test)]
++        let sleep_unit = self.sleep_unit;
++        #[cfg(test)]
++        let recorded_sleeps = self.recorded_sleeps.clone();
+         self.tasks.lock().unwrap().spawn(async move {
++            let mut backoff = StunRetryBackoff::new(IPV6_INITIAL_RETRY_SECS, ipv6_max_retry_secs);
+             loop {
++                let notified = redetect_notify.notified();
++                tokio::pin!(notified);
++                notified.as_mut().enable();
+                 let servers = stun_servers_v6.read().unwrap().clone();
+-                if let Some(ip) = Self::get_public_ipv6(
++                if servers.is_empty() {
++                    backoff.reset();
++                    notified.await;
++                    continue;
++                }
++                let detected = Self::get_public_ipv6(
+                     runtime.clone(),
+                     dns.clone(),
+                     socket_context.clone(),
+                     &servers,
+                 )
+-                .await
+-                {
++                .await;
++                if let Some(ip) = detected {
+                     *public_ipv6.write().unwrap() = Some(ip);
++                    backoff.reset();
+                 }
+ 
+-                let sleep_sec = if public_ipv6.read().unwrap().is_none() {
+-                    60
+-                } else {
++                let sleep_sec = if detected.is_some() || public_ipv6.read().unwrap().is_some() {
+                     360
++                } else {
++                    backoff.next_delay_secs()
+                 };
++                #[cfg(test)]
++                if let Some(log) = &recorded_sleeps {
++                    log.lock().unwrap().push(("udp_v6", sleep_sec));
++                }
++                #[cfg(test)]
++                let sleep_duration = sleep_unit.saturating_mul(sleep_sec as u32);
++                #[cfg(not(test))]
++                let sleep_duration = Duration::from_secs(sleep_sec);
++
+                 tokio::select! {
+-                    _ = redetect_notify.notified() => {}
+-                    _ = crate::foundation::time::sleep(Duration::from_secs(sleep_sec)) => {}
++                    _ = redetect_notify.notified() => {
++                        backoff.reset();
++                    }
++                    _ = crate::foundation::time::sleep(sleep_duration) => {}
+                 }
+             }
+         });
+@@ -765,4 +912,255 @@ mod tests {
+             Some("instance-a")
+         );
+     }
++
++    #[derive(Default)]
++    struct FailingProbeRuntime {
++        udp_v4_binds: std::sync::atomic::AtomicUsize,
++        udp_v6_binds: std::sync::atomic::AtomicUsize,
++        tcp_connects: std::sync::atomic::AtomicUsize,
++    }
++
++    #[async_trait]
++    impl VirtualUdpSocketFactory for FailingProbeRuntime {
++        type Socket = MockUdpSocket;
++
++        async fn bind_udp(&self, options: UdpBindOptions) -> anyhow::Result<Arc<Self::Socket>> {
++            match options.context.ip_version {
++                IpVersion::V4 | IpVersion::Both => {
++                    self.udp_v4_binds.fetch_add(1, Ordering::SeqCst);
++                }
++                IpVersion::V6 => {
++                    self.udp_v6_binds.fetch_add(1, Ordering::SeqCst);
++                }
++            }
++            anyhow::bail!("simulated blocked UDP STUN probe")
++        }
++    }
++
++    #[async_trait]
++    impl VirtualTcpSocketFactory for FailingProbeRuntime {
++        type Socket = MockTcpSocket;
++
++        async fn connect_tcp(&self, _options: TcpConnectOptions) -> anyhow::Result<Self::Socket> {
++            self.tcp_connects.fetch_add(1, Ordering::SeqCst);
++            anyhow::bail!("simulated blocked TCP STUN probe")
++        }
++    }
++
++    struct DualStackMockDns;
++
++    #[async_trait]
++    impl DnsResolver for DualStackMockDns {
++        async fn resolve(&self, query: DnsQuery) -> anyhow::Result<Vec<IpAddr>> {
++            match query.context.ip_version {
++                IpVersion::V4 | IpVersion::Both => Ok(vec!["192.0.2.1".parse().unwrap()]),
++                IpVersion::V6 => Ok(vec!["2001:db8::1".parse().unwrap()]),
++            }
++        }
++    }
++
++    #[async_trait]
++    impl DnsRecordResolver for DualStackMockDns {
++        async fn resolve_txt(&self, _query: DnsQuery) -> anyhow::Result<String> {
++            Ok(String::new())
++        }
++
++        async fn resolve_srv(&self, _query: DnsQuery) -> anyhow::Result<Vec<DnsSrvRecord>> {
++            Ok(Vec::new())
++        }
++    }
++
++    async fn wait_for_sleep_count(
++        recorded: &Arc<Mutex<Vec<(&'static str, u64)>>>,
++        label: &'static str,
++        target: usize,
++    ) {
++        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
++        while tokio::time::Instant::now() < deadline {
++            let count = recorded
++                .lock()
++                .unwrap()
++                .iter()
++                .filter(|(k, _)| *k == label)
++                .count();
++            if count >= target {
++                return;
++            }
++            tokio::time::sleep(Duration::from_millis(2)).await;
++        }
++        panic!("timed out waiting for {target} recorded sleeps for {label}");
++    }
++
++    #[test]
++    fn stun_retry_backoff_progresses_caps_and_resets() {
++        let mut v4 = StunRetryBackoff::new(IPV4_INITIAL_RETRY_SECS, 600);
++        let v4_seq: Vec<u64> = (0..8).map(|_| v4.next_delay_secs()).collect();
++        assert_eq!(v4_seq, vec![10, 20, 40, 80, 160, 320, 600, 600]);
++        v4.reset();
++        assert_eq!(v4.next_delay_secs(), 10);
++        assert_eq!(v4.next_delay_secs(), 20);
++
++        let mut v6 = StunRetryBackoff::new(IPV6_INITIAL_RETRY_SECS, 600);
++        let v6_seq: Vec<u64> = (0..6).map(|_| v6.next_delay_secs()).collect();
++        assert_eq!(v6_seq, vec![60, 120, 240, 480, 600, 600]);
++        v6.reset();
++        assert_eq!(v6.next_delay_secs(), 60);
++    }
++
++    #[tokio::test]
++    async fn udp_v4_loop_backs_off_to_600s_and_resets_on_update_stun_info() {
++        let runtime = Arc::new(FailingProbeRuntime::default());
++        let recorded = Arc::new(Mutex::new(Vec::new()));
++        let collector = StunInfoCollector::new(
++            runtime.clone(),
++            Arc::new(DualStackMockDns),
++            SocketContext::default(),
++            vec!["stun.example".to_owned()],
++            Vec::new(),
++            Vec::new(),
++        )
++        .with_test_backoff(600, Duration::from_micros(50), recorded.clone());
++
++        let _ = collector.get_stun_info();
++        wait_for_sleep_count(&recorded, "udp_v4", 8).await;
++
++        let delays: Vec<u64> = recorded
++            .lock()
++            .unwrap()
++            .iter()
++            .filter(|(k, _)| *k == "udp_v4")
++            .take(8)
++            .map(|(_, d)| *d)
++            .collect();
++        assert_eq!(delays, vec![10, 20, 40, 80, 160, 320, 600, 600]);
++
++        // Now trigger update_stun_info while sleeping on a 600s backoff:
++        // it should wake immediately and reset the next backoff delay to 10s.
++        let count_before = recorded.lock().unwrap().len();
++        collector.update_stun_info();
++        wait_for_sleep_count(&recorded, "udp_v4", count_before + 1).await;
++        let after_reset: Vec<u64> = recorded
++            .lock()
++            .unwrap()
++            .iter()
++            .skip(count_before)
++            .filter(|(k, _)| *k == "udp_v4")
++            .map(|(_, d)| *d)
++            .collect();
++        assert!(
++            after_reset.contains(&10),
++            "expected reset delay 10 after update_stun_info, got {after_reset:?}"
++        );
++    }
++
++    #[tokio::test]
++    async fn tcp_v4_and_udp_v6_loops_back_off_to_600s_and_reset_on_update_stun_info() {
++        let runtime = Arc::new(FailingProbeRuntime::default());
++        let recorded = Arc::new(Mutex::new(Vec::new()));
++        let collector = StunInfoCollector::new(
++            runtime.clone(),
++            Arc::new(DualStackMockDns),
++            SocketContext::default(),
++            Vec::new(),
++            vec!["tcp-stun.example".to_owned()],
++            vec!["v6-stun.example".to_owned()],
++        )
++        .with_test_backoff(600, Duration::from_micros(50), recorded.clone());
++
++        let _ = collector.get_stun_info();
++        wait_for_sleep_count(&recorded, "tcp_v4", 8).await;
++        wait_for_sleep_count(&recorded, "udp_v6", 6).await;
++
++        let tcp_delays: Vec<u64> = recorded
++            .lock()
++            .unwrap()
++            .iter()
++            .filter(|(k, _)| *k == "tcp_v4")
++            .take(8)
++            .map(|(_, d)| *d)
++            .collect();
++        assert_eq!(tcp_delays, vec![10, 20, 40, 80, 160, 320, 600, 600]);
++
++        let v6_delays: Vec<u64> = recorded
++            .lock()
++            .unwrap()
++            .iter()
++            .filter(|(k, _)| *k == "udp_v6")
++            .take(6)
++            .map(|(_, d)| *d)
++            .collect();
++        assert_eq!(v6_delays, vec![60, 120, 240, 480, 600, 600]);
++
++        let tcp_before = recorded
++            .lock()
++            .unwrap()
++            .iter()
++            .filter(|(k, _)| *k == "tcp_v4")
++            .count();
++        let v6_before = recorded
++            .lock()
++            .unwrap()
++            .iter()
++            .filter(|(k, _)| *k == "udp_v6")
++            .count();
++        collector.update_stun_info();
++        wait_for_sleep_count(&recorded, "tcp_v4", tcp_before + 1).await;
++        wait_for_sleep_count(&recorded, "udp_v6", v6_before + 1).await;
++
++        let tcp_after: Vec<u64> = recorded
++            .lock()
++            .unwrap()
++            .iter()
++            .filter(|(k, _)| *k == "tcp_v4")
++            .skip(tcp_before)
++            .map(|(_, d)| *d)
++            .collect();
++        let v6_after: Vec<u64> = recorded
++            .lock()
++            .unwrap()
++            .iter()
++            .filter(|(k, _)| *k == "udp_v6")
++            .skip(v6_before)
++            .map(|(_, d)| *d)
++            .collect();
++        assert!(
++            tcp_after.contains(&10),
++            "expected TCP backoff reset to 10, got {tcp_after:?}"
++        );
++        assert!(
++            v6_after.contains(&60),
++            "expected IPv6 backoff reset to 60, got {v6_after:?}"
++        );
++    }
++
++    #[tokio::test]
++    async fn empty_server_lists_park_without_timer_wakeups_or_socket_binds() {
++        let runtime = Arc::new(FailingProbeRuntime::default());
++        let recorded = Arc::new(Mutex::new(Vec::new()));
++        let collector = StunInfoCollector::new(
++            runtime.clone(),
++            Arc::new(DualStackMockDns),
++            SocketContext::default(),
++            Vec::new(),
++            Vec::new(),
++            Vec::new(),
++        )
++        .with_test_backoff(600, Duration::from_micros(50), recorded.clone());
++
++        let _ = collector.get_stun_info();
++        tokio::time::sleep(Duration::from_millis(50)).await;
++
++        assert!(recorded.lock().unwrap().is_empty());
++        assert_eq!(runtime.udp_v4_binds.load(Ordering::SeqCst), 0);
++        assert_eq!(runtime.udp_v6_binds.load(Ordering::SeqCst), 0);
++        assert_eq!(runtime.tcp_connects.load(Ordering::SeqCst), 0);
++
++        // Dynamically populating servers and calling update_stun_info unparks the loop.
++        collector.set_stun_servers(vec!["stun.example".to_owned()]);
++        collector.update_stun_info();
++        wait_for_sleep_count(&recorded, "udp_v4", 1).await;
++        assert!(runtime.udp_v4_binds.load(Ordering::SeqCst) >= 1);
++        assert_eq!(runtime.udp_v6_binds.load(Ordering::SeqCst), 0);
++        assert_eq!(runtime.tcp_connects.load(Ordering::SeqCst), 0);
++    }
+ }
+diff --git a/easytier-core/src/instance/config.rs b/easytier-core/src/instance/config.rs
+index f1b612a..e0c5f44 100644
+--- a/easytier-core/src/instance/config.rs
++++ b/easytier-core/src/instance/config.rs
+@@ -357,17 +357,39 @@ impl CoreInstanceConfig {
+                     gateway: host.gateway_enabled,
+                 },
+                 stun: StunServerConfig {
+-                    udp_servers: stun_servers
+-                        .clone()
+-                        .unwrap_or_else(|| StunServerConfig::default().udp_servers),
++                    udp_servers: stun_servers.clone().unwrap_or_else(|| {
++                        if flags.disable_p2p || flags.disable_udp_hole_punching {
++                            Vec::new()
++                        } else {
++                            StunServerConfig::default().udp_servers
++                        }
++                    }),
+                     tcp_servers: config
+                         .get_tcp_stun_servers()
+-                        .or_else(|| stun_servers.clone())
+-                        .unwrap_or_else(|| StunServerConfig::default().tcp_servers),
++                        .or_else(|| {
++                            if flags.disable_tcp_hole_punching || flags.disable_p2p {
++                                None
++                            } else {
++                                stun_servers.clone()
++                            }
++                        })
++                        .unwrap_or_else(|| {
++                            if flags.disable_tcp_hole_punching || flags.disable_p2p {
++                                Vec::new()
++                            } else {
++                                StunServerConfig::default().tcp_servers
++                            }
++                        }),
+                     udp_v6_servers: config
+                         .get_stun_servers_v6()
+                         .or_else(|| stun_servers.as_ref().map(|_| Vec::new()))
+-                        .unwrap_or_else(|| StunServerConfig::default().udp_v6_servers),
++                        .unwrap_or_else(|| {
++                            if !flags.enable_ipv6 || flags.disable_p2p {
++                                Vec::new()
++                            } else {
++                                StunServerConfig::default().udp_v6_servers
++                            }
++                        }),
+                 },
+                 endpoint_discovery: ManualEndpointDiscoveryConfig {
+                     user_agent: format!("easytier/{}", host.easytier_version),
+@@ -729,4 +751,86 @@ data_compress_algo = "Zstd"
+             }
+         );
+     }
++
++    #[test]
++    fn disabled_transports_skip_default_stun_servers() {
++        let tcp_disabled = TomlConfig::new_from_str(
++            r#"
++[flags]
++disable_tcp_hole_punching = true
++"#,
++        )
++        .unwrap();
++        let normalized = CoreInstanceConfig::from_toml(&tcp_disabled).unwrap();
++        assert!(!normalized.connectivity.stun.udp_servers.is_empty());
++        assert!(normalized.connectivity.stun.tcp_servers.is_empty());
++        assert!(!normalized.connectivity.stun.udp_v6_servers.is_empty());
++
++        let ipv6_disabled = TomlConfig::new_from_str(
++            r#"
++[flags]
++enable_ipv6 = false
++"#,
++        )
++        .unwrap();
++        let normalized = CoreInstanceConfig::from_toml(&ipv6_disabled).unwrap();
++        assert!(!normalized.connectivity.stun.udp_servers.is_empty());
++        assert!(!normalized.connectivity.stun.tcp_servers.is_empty());
++        assert!(normalized.connectivity.stun.udp_v6_servers.is_empty());
++
++        let udp_disabled = TomlConfig::new_from_str(
++            r#"
++[flags]
++disable_udp_hole_punching = true
++"#,
++        )
++        .unwrap();
++        let normalized = CoreInstanceConfig::from_toml(&udp_disabled).unwrap();
++        assert!(normalized.connectivity.stun.udp_servers.is_empty());
++        assert!(!normalized.connectivity.stun.tcp_servers.is_empty());
++        assert!(!normalized.connectivity.stun.udp_v6_servers.is_empty());
++
++        let p2p_disabled = TomlConfig::new_from_str(
++            r#"
++[flags]
++disable_p2p = true
++"#,
++        )
++        .unwrap();
++        let normalized = CoreInstanceConfig::from_toml(&p2p_disabled).unwrap();
++        assert!(normalized.connectivity.stun.udp_servers.is_empty());
++        assert!(normalized.connectivity.stun.tcp_servers.is_empty());
++        assert!(normalized.connectivity.stun.udp_v6_servers.is_empty());
++    }
++
++    #[test]
++    fn explicit_stun_servers_override_disabled_transport_pruning() {
++        let explicit = TomlConfig::new_from_str(
++            r#"
++stun_servers = ["udp.example.com:3478"]
++tcp_stun_servers = ["tcp.example.com:3478"]
++stun_servers_v6 = ["v6.example.com:3478"]
++
++[flags]
++disable_p2p = true
++disable_udp_hole_punching = true
++disable_tcp_hole_punching = true
++enable_ipv6 = false
++"#,
++        )
++        .unwrap();
++        let normalized = CoreInstanceConfig::from_toml(&explicit).unwrap();
++        assert_eq!(
++            normalized.connectivity.stun.udp_servers,
++            ["udp.example.com:3478"]
++        );
++        assert_eq!(
++            normalized.connectivity.stun.tcp_servers,
++            ["tcp.example.com:3478"]
++        );
++        assert_eq!(
++            normalized.connectivity.stun.udp_v6_servers,
++            ["v6.example.com:3478"]
++        );
++    }
+ }
+diff --git a/easytier-core/src/instance/management.rs b/easytier-core/src/instance/management.rs
+index 001dbfd..19f3a9f 100644
+--- a/easytier-core/src/instance/management.rs
++++ b/easytier-core/src/instance/management.rs
+@@ -67,6 +67,10 @@ where
+         self.instance_runtime.attach_tun_fd(fd)
+     }
+ 
++    pub fn update_stun_info(&self) {
++        self.stun.update_stun_info();
++    }
++
+     pub fn latest_error(&self) -> Option<String> {
+         self.latest_error.read().clone()
+     }
+diff --git a/easytier-core/src/instance/mod.rs b/easytier-core/src/instance/mod.rs
+index c208446..7168e28 100644
+--- a/easytier-core/src/instance/mod.rs
++++ b/easytier-core/src/instance/mod.rs
+@@ -379,6 +379,7 @@ where
+     pub(super) operation: Mutex<()>,
+     pub(super) cancel: CancellationToken,
+     pub(super) peer_manager: Arc<PeerManagerCore>,
++    pub(super) stun: Arc<dyn StunInfoProvider>,
+     packet_plane: Arc<CorePacketPlane>,
+     pub(super) manual: ManualConnectorManager<H>,
+     pub(super) direct: DirectConnectorManager<H>,
+@@ -498,6 +499,7 @@ where
+             public_ipv6_events,
+         );
+         let stun = Self::prepare_stun(&adapters, &config.connectivity);
++        let stun_provider: Arc<dyn StunInfoProvider> = stun.clone();
+         let peer_stun: Arc<dyn StunInfoProvider> = stun.clone();
+         let foreign_rpc_registrar = Arc::new(ForeignDirectConnectorRpcRegistrar::new(
+             adapters.host.clone(),
+@@ -767,6 +769,7 @@ where
+             operation: Mutex::new(()),
+             cancel: CancellationToken::new(),
+             peer_manager,
++            stun: stun_provider,
+             packet_plane,
+             manual,
+             direct,

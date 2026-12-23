@@ -1,5 +1,5 @@
 diff --git a/easytier-contrib/easytier-android-jni/src/network_api.rs b/easytier-contrib/easytier-android-jni/src/network_api.rs
-index 7d11b10..5574caa 100644
+index 99368b2..22bf803 100644
 --- a/easytier-contrib/easytier-android-jni/src/network_api.rs
 +++ b/easytier-contrib/easytier-android-jni/src/network_api.rs
 @@ -1,6 +1,5 @@
@@ -8,7 +8,7 @@ index 7d11b10..5574caa 100644
 -use easytier::proto::api::manage::{NetworkInstanceRunningInfo, NetworkInstanceRunningInfoMap};
  use easytier_ffi::{
      KeyValuePair, collect_network_infos, delete_network_instance, free_string, list_instance,
-     parse_config, retain_network_instance, run_network_instance, set_tun_fd,
+     parse_config, refresh_stun_info, retain_network_instance, run_network_instance, set_tun_fd,
 @@ -183,6 +182,23 @@ fn retain_all(env: &mut JNIEnv) -> jint {
      }
  }
@@ -80,9 +80,9 @@ index 7d11b10..5574caa 100644
          match env.new_string(&json_str) {
              Ok(jstr) => jstr.into_raw(),
              Err(_) => {
-@@ -283,3 +303,38 @@ pub(crate) fn list_instances_jni(mut env: JNIEnv, _class: JClass, max_length: ji
-         }
+@@ -293,3 +313,38 @@ pub(crate) fn refresh_stun_info_jni(mut env: JNIEnv, _class: JClass) -> jint {
      }
+     result
  }
 +
 +#[cfg(test)]
@@ -120,7 +120,7 @@ index 7d11b10..5574caa 100644
 +    }
 +}
 diff --git a/easytier-contrib/easytier-ffi/src/instance_api.rs b/easytier-contrib/easytier-ffi/src/instance_api.rs
-index 285d0ea..2490e61 100644
+index 0316ca2..4e18165 100644
 --- a/easytier-contrib/easytier-ffi/src/instance_api.rs
 +++ b/easytier-contrib/easytier-ffi/src/instance_api.rs
 @@ -202,7 +202,7 @@ pub(crate) unsafe fn collect_network_infos(

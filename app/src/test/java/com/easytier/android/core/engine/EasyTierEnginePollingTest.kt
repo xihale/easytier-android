@@ -638,4 +638,75 @@ class EasyTierEnginePollingTest {
         assertFalse(backupEntry.running)
         assertEquals("disconnected", backupEntry.errorMsg)
     }
+
+    @Test
+    fun `onPhysicalNetworkChanged invokes native STUN refresh when running and skips when idle`() {
+        var refreshCalls = 0
+        var wakeCalls = 0
+        val bridge =
+            object : NativeEngineBridge {
+                override fun runNetworkInstance(config: String): Int = 0
+
+                override fun retainNetworkInstance(instanceNames: Array<String>?): Int = 0
+
+                override fun collectNetworkInfos(maxLength: Int): String? = null
+
+                override fun refreshStunInfo(): Int {
+                    refreshCalls++
+                    return 1
+                }
+
+                override fun getLastError(): String? = null
+            }
+        val engine =
+            EasyTierEngine(
+                nativeBridge = bridge,
+                ioDispatcher = Dispatchers.Unconfined,
+                onPollWake = { wakeCalls++ },
+            )
+        try {
+            // No active instances: skip native STUN refresh and poll wake
+            engine.onPhysicalNetworkChanged()
+            assertEquals(0, refreshCalls)
+            assertEquals(0, wakeCalls)
+
+            // Running instance active: invoke native STUN refresh and wake poll
+            engine.registerRunningInstance("mesh-a")
+            engine.onPhysicalNetworkChanged()
+            assertEquals(1, refreshCalls)
+            assertEquals(1, wakeCalls)
+        } finally {
+            engine.shutdown()
+        }
+    }
+
+    @Test
+    fun `onPhysicalNetworkChanged tolerates UnsatisfiedLinkError from older native libraries`() {
+        var wakeCalls = 0
+        val bridge =
+            object : NativeEngineBridge {
+                override fun runNetworkInstance(config: String): Int = 0
+
+                override fun retainNetworkInstance(instanceNames: Array<String>?): Int = 0
+
+                override fun collectNetworkInfos(maxLength: Int): String? = null
+
+                override fun refreshStunInfo(): Int = throw UnsatisfiedLinkError("missing symbol")
+
+                override fun getLastError(): String? = null
+            }
+        val engine =
+            EasyTierEngine(
+                nativeBridge = bridge,
+                ioDispatcher = Dispatchers.Unconfined,
+                onPollWake = { wakeCalls++ },
+            )
+        try {
+            engine.registerRunningInstance("mesh-a")
+            engine.onPhysicalNetworkChanged()
+            assertEquals(1, wakeCalls)
+        } finally {
+            engine.shutdown()
+        }
+    }
 }

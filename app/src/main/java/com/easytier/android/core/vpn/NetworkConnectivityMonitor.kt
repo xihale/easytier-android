@@ -224,59 +224,12 @@ internal class NetworkConnectivityMonitor internal constructor(
                 val isValidated =
                     isPhysical &&
                         networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-
-                var shouldNotify = false
-                var shouldReleaseMulticast = false
-                var hasPhysicalNow: Boolean? = null
-
-                synchronized(lockGuard) {
-                    if (!monitoring) return
-                    val prev = activeDefaultNetwork
-                    if (!isPhysical) {
-                        if (prev == null) {
-                            hasObservedDefaultNetworkState = true
-                            hasPhysicalNow = false
-                        } else if (prev.key == network) {
-                            activeDefaultNetwork = null
-                            hasObservedDefaultNetworkState = true
-                            hasPhysicalNow = false
-                            shouldReleaseMulticast = true
-                        }
-                        return@synchronized
-                    }
-                    hasObservedDefaultNetworkState = true
-                    if (prev == null || prev.key != network) {
-                        activeDefaultNetwork =
-                            ActiveDefaultNetwork(
-                                key = network,
-                                isWifi = isWifi,
-                                isValidated = isValidated,
-                                routeFingerprint = null,
-                            )
-                        hasPhysicalNow = true
-                        shouldNotify = true
-                        shouldReleaseMulticast = !isWifi
-                    } else if (prev.isWifi != isWifi || prev.isValidated != isValidated) {
-                        activeDefaultNetwork =
-                            prev.copy(
-                                isWifi = isWifi,
-                                isValidated = isValidated,
-                            )
-                        hasPhysicalNow = true
-                        if (prev.isWifi != isWifi) {
-                            shouldNotify = true
-                            shouldReleaseMulticast = !isWifi
-                        }
-                    }
-                }
-
-                hasPhysicalNow?.let { _hasPhysicalNetwork.value = it }
-                if (shouldReleaseMulticast) {
-                    cancelDiscoveryBurst()
-                }
-                if (shouldNotify) {
-                    scheduleNotify(triggerMulticastBurst = isWifi)
-                }
+                handleCapabilitiesChanged(
+                    key = network,
+                    isWifi = isWifi,
+                    isValidated = isValidated,
+                    isPhysical = isPhysical,
+                )
             }
 
             override fun onLinkPropertiesChanged(
@@ -326,6 +279,69 @@ internal class NetworkConnectivityMonitor internal constructor(
         _hasPhysicalNetwork.value = false
         cancelDiscoveryBurst()
         scheduleNotify(triggerMulticastBurst = false)
+    }
+
+    internal fun handleCapabilitiesChanged(
+        key: Any,
+        isWifi: Boolean,
+        isValidated: Boolean,
+        isPhysical: Boolean = true,
+    ) {
+        var shouldNotify = false
+        var triggerMulticastBurst = false
+        var shouldReleaseMulticast = false
+        var hasPhysicalNow: Boolean? = null
+
+        synchronized(lockGuard) {
+            if (!monitoring) return
+            val prev = activeDefaultNetwork
+            if (!isPhysical) {
+                if (prev == null) {
+                    hasObservedDefaultNetworkState = true
+                    hasPhysicalNow = false
+                } else if (prev.key == key) {
+                    activeDefaultNetwork = null
+                    hasObservedDefaultNetworkState = true
+                    hasPhysicalNow = false
+                    shouldReleaseMulticast = true
+                }
+            } else {
+                hasObservedDefaultNetworkState = true
+                if (prev == null || prev.key != key) {
+                    activeDefaultNetwork =
+                        ActiveDefaultNetwork(
+                            key = key,
+                            isWifi = isWifi,
+                            isValidated = isValidated,
+                            routeFingerprint = null,
+                        )
+                    hasPhysicalNow = true
+                    shouldNotify = true
+                    triggerMulticastBurst = isWifi
+                    shouldReleaseMulticast = !isWifi
+                } else if (prev.isWifi != isWifi || prev.isValidated != isValidated) {
+                    activeDefaultNetwork =
+                        prev.copy(
+                            isWifi = isWifi,
+                            isValidated = isValidated,
+                        )
+                    hasPhysicalNow = true
+                    val wifiChanged = prev.isWifi != isWifi
+                    val becameValidated = !prev.isValidated && isValidated
+                    shouldNotify = true
+                    triggerMulticastBurst = isWifi && (wifiChanged || becameValidated)
+                    shouldReleaseMulticast = wifiChanged && !isWifi
+                }
+            }
+        }
+
+        hasPhysicalNow?.let { _hasPhysicalNetwork.value = it }
+        if (shouldReleaseMulticast) {
+            cancelDiscoveryBurst()
+        }
+        if (shouldNotify) {
+            scheduleNotify(triggerMulticastBurst = triggerMulticastBurst)
+        }
     }
 
     override fun putActiveNetworkForTest(

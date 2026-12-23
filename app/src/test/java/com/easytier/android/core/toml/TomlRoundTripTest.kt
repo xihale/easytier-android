@@ -917,4 +917,45 @@ class TomlRoundTripTest {
         assertEquals("2026-05-01", TomlGenerator.formatValue(localDate))
         assertEquals("12:30", TomlGenerator.formatValue(localTime))
     }
+
+    @Test
+    fun `disabled transports emit empty top-level STUN server lists and round-trip cleanly`() {
+        val defaultToml = TomlGenerator.generate(NetworkConfig(networkName = "n"), includeInstanceId = false)
+        assertFalse(defaultToml.contains("stun_servers = []"))
+        assertFalse(defaultToml.contains("tcp_stun_servers = []"))
+        assertFalse(defaultToml.contains("stun_servers_v6 = []"))
+
+        val tcpDisabled = NetworkConfig(networkName = "n", disableTcpHolePunching = true)
+        val tcpToml = TomlGenerator.generate(tcpDisabled, includeInstanceId = false)
+        assertTrue(tcpToml.lines().contains("tcp_stun_servers = []"))
+        assertTrue(tcpToml.indexOf("tcp_stun_servers = []") < tcpToml.indexOf("[network_identity]"))
+        assertFalse(tcpToml.lines().contains("stun_servers_v6 = []"))
+        assertFalse(tcpToml.lines().contains("stun_servers = []"))
+        val tcpRoundTrip = TomlImporter.parseWithWarnings(tcpToml).getOrThrow()
+        assertTrue(tcpRoundTrip.warnings.isEmpty())
+        assertEquals(true, tcpRoundTrip.config.disableTcpHolePunching)
+        assertEquals(tcpToml, TomlGenerator.generate(tcpRoundTrip.config, includeInstanceId = false))
+
+        val ipv6Disabled = NetworkConfig(networkName = "n", disableIpv6 = true)
+        val ipv6Toml = TomlGenerator.generate(ipv6Disabled, includeInstanceId = false)
+        assertTrue(ipv6Toml.lines().contains("stun_servers_v6 = []"))
+        assertTrue(ipv6Toml.indexOf("stun_servers_v6 = []") < ipv6Toml.indexOf("[network_identity]"))
+        assertFalse(ipv6Toml.lines().contains("tcp_stun_servers = []"))
+        assertFalse(ipv6Toml.lines().contains("stun_servers = []"))
+        val ipv6RoundTrip = TomlImporter.parseWithWarnings(ipv6Toml).getOrThrow()
+        assertTrue(ipv6RoundTrip.warnings.isEmpty())
+        assertEquals(true, ipv6RoundTrip.config.disableIpv6)
+        assertEquals(ipv6Toml, TomlGenerator.generate(ipv6RoundTrip.config, includeInstanceId = false))
+
+        val p2pDisabled = NetworkConfig(networkName = "n", disableP2p = true)
+        val p2pToml = TomlGenerator.generate(p2pDisabled, includeInstanceId = false)
+        assertTrue(p2pToml.lines().contains("stun_servers = []"))
+        assertTrue(p2pToml.lines().contains("tcp_stun_servers = []"))
+        assertTrue(p2pToml.lines().contains("stun_servers_v6 = []"))
+        assertTrue(p2pToml.indexOf("stun_servers_v6 = []") < p2pToml.indexOf("[network_identity]"))
+        val p2pRoundTrip = TomlImporter.parseWithWarnings(p2pToml).getOrThrow()
+        assertTrue(p2pRoundTrip.warnings.isEmpty())
+        assertEquals(true, p2pRoundTrip.config.disableP2p)
+        assertEquals(p2pToml, TomlGenerator.generate(p2pRoundTrip.config, includeInstanceId = false))
+    }
 }
