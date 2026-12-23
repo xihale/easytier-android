@@ -13,6 +13,9 @@
     <string name="common_back">返回</string>
     <string name="common_delete">删除</string>
     <string name="common_import">导入</string>
+    <string name="common_export">导出</string>
+    <string name="common_save">保存</string>
+    <string name="common_paste">粘贴</string>
     <string name="common_copy">复制</string>
     <string name="common_copied">已复制</string>
     <string name="common_turn_on">去开启</string>
@@ -102,6 +105,7 @@
     <string name="status_no_listeners">无对外监听</string>
     <string name="status_cost_p2p_proto">P2P · %1$s</string>
     <string name="status_cost_p2p">P2P</string>
+    <string name="status_cost_relay">中转(%1$d)</string>
     <string name="status_peer_connecting">连接中</string>
     <string name="status_peer_latency">%1$d ms</string>
     <string name="status_a11y_view_peer">查看节点详情</string>
@@ -119,6 +123,10 @@
     <string name="status_latency">延迟</string>
     <string name="status_rx_tx">收 / 发</string>
     <string name="status_loss_rate">丢包率</string>
+    <string name="status_hops">跳数</string>
+    <string name="status_section_connection">连接详情</string>
+    <string name="status_section_node_info">节点信息</string>
+    <string name="status_network">所属网络</string>
     <string name="status_conn_id">连接 ID</string>
 
     <!-- 网络编辑页 -->
@@ -307,6 +315,11 @@
     <string name="settings_sleep_summary_off">关闭</string>
     <string name="settings_sleep_summary_always">已开启</string>
     <string name="settings_sleep_summary_window">%1$s – %2$s</string>
+    <string name="sleep_section_rules">休眠规则</string>
+    <string name="sleep_section_window">生效时段</string>
+    <string name="sleep_description">息屏且无流量达到设定时长后自动进入休眠，以降低后台耗电；有流量或唤醒屏幕时自动恢复。</string>
+    <string name="sleep_section_policy">休眠策略</string>
+    <string name="sleep_section_exemptions">豁免条件</string>
     <string name="sleep_delay_5m">5 分钟</string>
     <string name="sleep_delay_10m">10 分钟</string>
     <string name="sleep_delay_15m">15 分钟</string>
@@ -374,6 +387,21 @@
     <string name="settings_port_invalid">端口需为 %1$d - %2$d 之间的数字</string>
     <string name="settings_port_dialog_label">端口（1024 - 65535）</string>
     <string name="settings_auto_check_dialog_title">自动检查更新</string>
+    <string name="settings_toml_io_subtitle">备份或恢复 TOML 配置</string>
+    <string name="settings_keywords_vpn_mode">vpn tun proxy 代理</string>
+    <string name="settings_keywords_split_tunnel">split tunnel app bypass exclude include proxy 分应用 分流 应用 排除 白名单 黑名单</string>
+    <string name="settings_keywords_socks5">socks socks5 proxy 代理</string>
+    <string name="settings_keywords_socks5_port">socks socks5 port 端口 1080</string>
+    <string name="settings_keywords_dns_upstream">dns dot doh magic 上游 域名</string>
+    <string name="settings_keywords_clash_help">clash mihomo 覆写 override 分流 回环</string>
+    <string name="settings_keywords_toml_io">toml import export config 导入 导出 配置 备份 恢复</string>
+    <string name="settings_keywords_auto_start">boot autostart 开机 自启</string>
+    <string name="settings_keywords_sleep">sleep idle screen schedule night bedtime battery power adb debug wireless 休眠 省电 息屏 空闲 定时 睡觉 夜间 无线调试 调试</string>
+    <string name="settings_keywords_theme">theme dark light system 主题 深色 浅色</string>
+    <string name="settings_keywords_check_update">update version release 更新 版本</string>
+    <string name="settings_keywords_auto_check">update interval auto 自动 检查</string>
+    <string name="settings_keywords_project_home">github repo homepage 开源 主页</string>
+    <string name="settings_keywords_licenses">license lgpl mit oss 许可</string>
 
     <!-- Clash 对接帮助页 -->
     <string name="clash_help_title">Clash 对接</string>
@@ -409,6 +437,9 @@
     <string name="dns_title">DNS 上游</string>
     <string name="dns_empty">尚未添加，使用核心内置默认（纯 UDP）</string>
     <string name="dns_add">添加上游</string>
+    <string name="dns_add_server">添加服务器</string>
+    <string name="dns_reset_default">恢复默认</string>
+    <string name="dns_drag_reorder_cd">拖动调整顺序</string>
     <string name="dns_edit_title">编辑 DNS 上游</string>
     <string name="dns_dup_snack">已存在，无需重复添加</string>
     <string name="dns_invalid_snack">格式无效，支持 udp:// tcp:// tls://（DoT） https://（DoH）</string>
@@ -437,6 +468,14 @@
     <string name="toml_copied_clipboard">已复制到剪贴板</string>
     <string name="toml_share">分享</string>
     <string name="toml_share_chooser">分享 TOML 配置</string>
+    <string name="toml_save_as">存为文件</string>
+    <string name="toml_io_title">导入与导出</string>
+    <string name="toml_clipboard_empty">剪贴板为空</string>
+    <string name="toml_export_meta">%1$d 行 · %2$s</string>
+    <string name="toml_export_empty">暂无可导出配置</string>
+    <string name="toml_choose_file">选择文件</string>
+    <string name="toml_import_placeholder"># 在此粘贴 TOML 配置\n[network_identity]\nnetwork_name = \"office-mesh\"\nnetwork_secret = \"\"</string>
+    <string name="toml_detected_network">已识别网络：%1$s</string>
 
     <!-- VPN 前台服务通知 -->
     <string name="vpn_channel_name">EasyTier VPN</string>
