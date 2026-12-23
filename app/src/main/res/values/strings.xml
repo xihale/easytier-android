@@ -84,6 +84,9 @@
     <string name="status_offline_banner">当前无网络连接，正在等待网络恢复…</string>
     <string name="status_empty_none">没有运行中的实例</string>
     <string name="status_empty_hint">回到「网络」页打开一个网络的开关</string>
+    <string name="status_starting_hint">正在启动网络实例，请稍候…</string>
+    <string name="status_action_retry">重试</string>
+    <string name="status_action_open_networks">前往网络</string>
     <string name="status_peers_header">对等节点 · %1$d</string>
     <string name="status_peers_empty">暂无对等节点，等待其他节点加入…</string>
     <string name="status_local_node">本机节点</string>

@@ -36,6 +36,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -96,6 +97,8 @@ import com.easytier.android.ui.components.RateChart
 import com.easytier.android.ui.components.SectionHeader
 import com.easytier.android.ui.components.SharedPulseProvider
 import com.easytier.android.ui.components.StatusDot
+import com.easytier.android.ui.components.rememberHaptics
+import com.easytier.android.ui.components.rememberWithVpnPermission
 import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.ui.theme.LocalStatusColors
 import com.easytier.android.util.Format
@@ -108,7 +111,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -301,6 +307,17 @@ class StatusViewModel(
         }
     }
 
+    /** 重试启动已勾选的网络；若无勾选网络或当前无网络连接，通过 [onError] 返回错误文案。 */
+    fun retry(onError: (String) -> Unit) {
+        viewModelScope.launch {
+            val enabledNetworks = container.networksRepository.networks.first().filter { it.enabled }
+            container.vpnController.startService(enabledNetworks)
+                .exceptionOrNull()
+                ?.message
+                ?.let(onError)
+        }
+    }
+
     companion object {
         private const val HISTORY_LEN = 60
         private const val TICK_SEC = 2L
@@ -311,6 +328,7 @@ class StatusViewModel(
 @Composable
 fun StatusScreen(
     container: AppContainer,
+    onOpenNetworks: () -> Unit = {},
 ) {
     val vm: StatusViewModel = viewModel { StatusViewModel(container) }
     val uiState by vm.uiState.collectAsStateWithLifecycle()
@@ -318,9 +336,23 @@ fun StatusScreen(
     val isNetworkAvailable by vm.isNetworkAvailable.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    val haptics = rememberHaptics()
+
+    val enableVpn by remember(container) {
+        container.settingsRepository.settings.map { it.enableVpn }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = true)
+
+    val retryWithPermission = rememberWithVpnPermission(enabled = enableVpn) {
+        vm.retry { message ->
+            haptics.reject()
+            scope.launch { snackbarHostState.showSnackbar(message) }
+        }
+    }
 
     LaunchedEffect(Unit) {
         vm.serviceErrors.collect { message ->
+            haptics.reject()
             snackbarHostState.showSnackbar(message)
         }
     }
@@ -342,6 +374,8 @@ fun StatusScreen(
         rxRateHistory = vm.rxRateHistory,
         txRateHistory = vm.txRateHistory,
         snackbarHostState = snackbarHostState,
+        onRetry = retryWithPermission,
+        onOpenNetworks = onOpenNetworks,
     )
 }
 
@@ -353,6 +387,8 @@ internal fun StatusScreenContent(
     rxRateHistory: StateFlow<List<Long>>,
     txRateHistory: StateFlow<List<Long>>,
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
+    onRetry: () -> Unit = {},
+    onOpenNetworks: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboard.current
@@ -385,7 +421,26 @@ internal fun StatusScreenContent(
                     hint = when {
                         errorMessage != null -> errorMessage
                         offlineEmpty -> stringResource(R.string.status_empty_offline_hint)
+                        starting -> stringResource(R.string.status_starting_hint)
                         else -> stringResource(R.string.status_empty_hint)
+                    },
+                    isLoading = starting && errorMessage == null,
+                    action = when {
+                        errorMessage != null || offlineEmpty -> {
+                            {
+                                FilledTonalButton(onClick = onRetry) {
+                                    Text(stringResource(R.string.status_action_retry))
+                                }
+                            }
+                        }
+                        !starting -> {
+                            {
+                                FilledTonalButton(onClick = onOpenNetworks) {
+                                    Text(stringResource(R.string.status_action_open_networks))
+                                }
+                            }
+                        }
+                        else -> null
                     },
                 )
             }
