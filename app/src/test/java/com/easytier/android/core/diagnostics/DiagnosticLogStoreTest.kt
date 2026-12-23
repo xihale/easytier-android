@@ -146,7 +146,7 @@ class DiagnosticLogStoreTest {
     }
 
     @Test
-    fun `EasyTierEngine routes emitEvent into DiagnosticLogStore while keeping events compatible`() = runTest {
+    fun `EasyTierEngine routes lifecycle and error events into DiagnosticLogStore`() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val store = DiagnosticLogStore()
         val fakeBridge = object : NativeEngineBridge {
@@ -168,10 +168,6 @@ class DiagnosticLogStoreTest {
         )
         val result = engine.start(network, "network_name = \"office-mesh\"")
         assertTrue(result.isFailure)
-
-        // Existing events StateFlow still works
-        assertEquals(2, engine.events.value.size)
-        assertTrue(engine.events.value.last().message.contains("bind failed"))
 
         // DiagnosticLogStore receives both INFO start and ERROR failure
         val logs = store.snapshot()

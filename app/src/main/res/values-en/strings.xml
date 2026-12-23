@@ -11,7 +11,6 @@
     <string name="common_close">Close</string>
     <string name="common_back">Back</string>
     <string name="common_delete">Delete</string>
-    <string name="common_add">Add</string>
     <string name="common_import">Import</string>
     <string name="common_copy">Copy</string>
     <string name="common_copied">Copied</string>
@@ -23,15 +22,11 @@
     <string name="common_edit_item">Edit %1$s</string>
     <string name="common_search">Search</string>
     <string name="common_clear">Clear</string>
-    <string name="common_edit">Edit</string>
-    <string name="common_more">More</string>
     <string name="common_logo_cd">EasyTier logo</string>
-    <string name="common_list_separator">, </string>
     <string name="list_add_title">Add %1$s</string>
     <string name="list_edit_title">Edit %1$s</string>
     <string name="list_dup_error">Item already exists</string>
     <string name="list_empty_default">No items added yet</string>
-    <string name="list_tap_to_edit_hint">Tap an item to edit</string>
 
     <!-- Bottom navigation -->
     <string name="nav_networks">Networks</string>
@@ -53,8 +48,6 @@
     <string name="networks_delete_title">Delete network</string>
     <string name="networks_delete_message">Delete "%1$s"?</string>
     <string name="networks_deleted">Deleted %1$s</string>
-    <string name="networks_import_dup">A network named "%1$s" already exists. Rename it or delete it first.</string>
-    <string name="networks_imported">Imported "%1$s". Tap the card to edit.</string>
     <string name="networks_state_running">Running</string>
     <string name="networks_state_running_ip">Running · %1$s</string>
     <string name="state_starting">Starting…</string>
@@ -103,18 +96,12 @@
     <string name="status_no_listeners">No public listeners</string>
     <string name="status_cost_p2p_proto">P2P · %1$s</string>
     <string name="status_cost_p2p">P2P</string>
-    <string name="status_cost_relay">Relay (%1$d)</string>
-    <string name="status_loss">%1$s%% loss</string>
     <string name="status_peer_connecting">Connecting</string>
     <string name="status_peer_latency">%1$d ms</string>
     <string name="status_a11y_view_peer">View peer details</string>
-    <string name="status_dialog_basic">Basic info</string>
-    <string name="status_dialog_route">Routing</string>
-    <string name="status_dialog_tunnel">Tunnel</string>
     <string name="status_conn_type">Connection type</string>
     <string name="status_conn_p2p">P2P direct</string>
     <string name="status_conn_relay">Relay</string>
-    <string name="status_route_cost">Route cost</string>
     <string name="status_path_latency">Path latency</string>
     <string name="status_next_hop">Next hop</string>
     <string name="status_next_hop_none">None</string>
@@ -148,7 +135,6 @@
     <string name="editor_discard_title">Discard changes?</string>
     <string name="editor_discard_text">Unsaved changes will be lost if you leave.</string>
     <string name="editor_discard_confirm">Discard</string>
-    <string name="editor_imported_snack">Imported "%1$s". Remember to save.</string>
     <string name="editor_err_empty_name">Network name cannot be empty</string>
     <string name="editor_err_dup_name">A network named "%1$s" already exists. Rename it before saving.</string>
     <string name="editor_err_start_failed">Failed to start service</string>
@@ -200,7 +186,6 @@
     <string name="flag_private_mode_subtitle">Refuse relaying traffic for unknown networks</string>
     <string name="flag_multi_thread">Multi-threading</string>
     <string name="flag_multi_thread_subtitle">Process packets across multiple threads for higher throughput</string>
-    <string name="editor_show_all_flags">Show all 25 items</string>
     <string name="flag_bind_device">Bind device</string>
     <string name="flag_bind_device_subtitle">Bind sockets to the underlying physical interface</string>
     <string name="flag_relay_all_peer_rpc">Relay all peer RPCs</string>
@@ -295,8 +280,6 @@
     <string name="settings_sleep_summary_off">Off</string>
     <string name="settings_sleep_summary_always">On</string>
     <string name="settings_sleep_summary_window">%1$s – %2$s</string>
-    <string name="sleep_section_rules">Rules</string>
-    <string name="sleep_section_window">Active window</string>
     <string name="sleep_delay_5m">5 min</string>
     <string name="sleep_delay_10m">10 min</string>
     <string name="sleep_delay_15m">15 min</string>
@@ -410,14 +393,12 @@
     <string name="toml_parse_failed">Failed to parse</string>
     <string name="toml_file_empty">Selected file is empty or unreadable</string>
     <string name="toml_file_read_failed">Failed to read file: %1$s</string>
-    <string name="toml_pick_file">Choose from files</string>
     <string name="toml_write_failed">Cannot write to selected location</string>
     <string name="toml_saved">Saved %1$s</string>
     <string name="toml_save_failed">Save failed: %1$s</string>
     <string name="toml_copied_clipboard">Copied to clipboard</string>
     <string name="toml_share">Share</string>
     <string name="toml_share_chooser">Share TOML config</string>
-    <string name="toml_save_as">Save as file</string>
 
     <!-- VPN foreground service notifications -->
     <string name="vpn_channel_name">EasyTier VPN</string>
