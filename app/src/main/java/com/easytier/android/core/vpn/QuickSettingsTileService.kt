@@ -1,6 +1,8 @@
 package com.easytier.android.core.vpn
 
+import android.annotation.SuppressLint
 import android.app.PendingIntent
+import android.content.Intent
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -109,13 +111,18 @@ class QuickSettingsTileService : TileService() {
                     )
                 startActivityAndCollapse(pendingIntent)
             } else {
-                @Suppress("DEPRECATION")
-                startActivityAndCollapse(intent)
+                startActivityAndCollapseLegacy(intent)
             }
         }.onFailure { Log.e(TAG, "拉起应用申请 VPN 授权失败", it) }
         mainHandler.post {
             Toast.makeText(applicationContext, R.string.tile_need_vpn_permission, Toast.LENGTH_LONG).show()
         }
+    }
+
+    @Suppress("DEPRECATION")
+    @SuppressLint("StartActivityAndCollapseDeprecated")
+    private fun startActivityAndCollapseLegacy(intent: Intent) {
+        startActivityAndCollapse(intent)
     }
 
     /** 刷新磁贴状态；勾选情况未知时按可用来处理。 */

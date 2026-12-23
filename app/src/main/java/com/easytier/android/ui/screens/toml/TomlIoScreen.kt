@@ -1,5 +1,6 @@
 package com.easytier.android.ui.screens.toml
 
+import android.content.ClipData
 import android.content.Intent
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -67,7 +69,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
@@ -212,7 +215,7 @@ fun TomlIoScreen(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val clipboard = LocalClipboardManager.current
+    val clipboard = LocalClipboard.current
     val haptics = rememberHaptics()
     val coroutineScope = rememberCoroutineScope()
     val importJobHolder =
@@ -383,9 +386,12 @@ fun TomlIoScreen(
                             palette = palette,
                             onSelectScope = { selectedScope = it },
                             onCopy = {
-                                if (exportPayload.toml.isNotBlank()) {
-                                    clipboard.setText(AnnotatedString(exportPayload.toml))
-                                    toast(context.getString(R.string.toml_copied_clipboard))
+                                val toml = exportPayload.toml
+                                if (toml.isNotBlank()) {
+                                    coroutineScope.launch {
+                                        clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("toml", toml)))
+                                        toast(context.getString(R.string.toml_copied_clipboard))
+                                    }
                                 }
                             },
                             onSave = {
@@ -406,11 +412,19 @@ fun TomlIoScreen(
                                 openFileLauncher.launch(arrayOf("text/*", "application/toml", "application/octet-stream", "*/*"))
                             },
                             onPasteClipboard = {
-                                val pasted = clipboard.getText()?.text
-                                if (pasted.isNullOrBlank()) {
-                                    toast("剪贴板为空")
-                                } else {
-                                    importValue = TextFieldValue(pasted)
+                                coroutineScope.launch {
+                                    val clipData = clipboard.getClipEntry()?.clipData
+                                    val pasted =
+                                        if (clipData != null && clipData.itemCount > 0) {
+                                            clipData.getItemAt(0).text?.toString()
+                                        } else {
+                                            null
+                                        }
+                                    if (pasted.isNullOrBlank()) {
+                                        toast("剪贴板为空")
+                                    } else {
+                                        importValue = TextFieldValue(pasted)
+                                    }
                                 }
                             },
                             onConfirmImport = {
@@ -577,7 +591,7 @@ private fun SegmentedPill(
     Box(
         modifier =
             modifier
-                .height(36.dp)
+                .defaultMinSize(minHeight = 48.dp)
                 .clip(RoundedCornerShape(9.dp))
                 .background(bgColor)
                 .clickable(onClick = onClick),
@@ -811,49 +825,6 @@ private fun ExportContent(
 }
 
 @Composable
-private fun ScopeChip(
-    label: String,
-    selected: Boolean,
-    palette: TomlPalette,
-    onClick: () -> Unit,
-) {
-    val bgColor =
-        if (selected) {
-            MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
-        } else {
-            palette.trackBg
-        }
-    val fgColor =
-        if (selected) {
-            MaterialTheme.colorScheme.primary
-        } else {
-            MaterialTheme.colorScheme.onSurfaceVariant
-        }
-    Box(
-        modifier =
-            Modifier
-                .height(34.dp)
-                .clip(CircleShape)
-                .background(bgColor)
-                .clickable(onClick = onClick)
-                .padding(horizontal = 14.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = label,
-            style =
-                MaterialTheme.typography.bodySmall.copy(
-                    fontSize = 13.sp,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                    letterSpacing = 0.sp,
-                ),
-            color = fgColor,
-            maxLines = 1,
-        )
-    }
-}
-
-@Composable
 private fun ImportContent(
     value: TextFieldValue,
     validation: ImportValidation,
@@ -1063,7 +1034,7 @@ private fun QuickActionButton(
     Surface(
         modifier =
             modifier
-                .height(44.dp)
+                .height(48.dp)
                 .clip(RoundedCornerShape(14.dp))
                 .clickable(onClick = onClick),
         shape = RoundedCornerShape(14.dp),

@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -330,7 +331,7 @@ private fun SleepValueRow(
 }
 
 @Composable
-private fun SleepSwitchRow(
+internal fun SleepSwitchRow(
     title: String,
     checked: Boolean,
     subtitle: String? = null,
@@ -341,10 +342,14 @@ private fun SleepSwitchRow(
         modifier =
             Modifier
                 .fillMaxWidth()
-                .clickable(role = Role.Switch) {
-                    haptics.toggle(!checked)
-                    onCheckedChange(!checked)
-                }.padding(horizontal = 16.dp, vertical = 14.dp),
+                .toggleable(
+                    value = checked,
+                    role = Role.Switch,
+                    onValueChange = { next ->
+                        haptics.toggle(next)
+                        onCheckedChange(next)
+                    },
+                ).padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(16.dp),
     ) {

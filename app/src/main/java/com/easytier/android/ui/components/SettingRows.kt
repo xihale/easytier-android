@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
@@ -97,13 +98,16 @@ fun SwitchRow(
         title = title,
         subtitle = subtitle,
         icon = icon,
-        modifier = modifier,
-        clickRole = Role.Switch,
-        // 整行可点；Switch 只做展示（onCheckedChange = null），避免行点击 + 开关自身点击双触发
-        onClick = {
-            haptics.toggle(!checked)
-            onCheckedChange(!checked)
-        },
+        // 整行使用 toggleable 暴露 ToggleableState；Switch 只做展示（onCheckedChange = null），避免双触发
+        modifier =
+            modifier.toggleable(
+                value = checked,
+                role = Role.Switch,
+                onValueChange = { next ->
+                    haptics.toggle(next)
+                    onCheckedChange(next)
+                },
+            ),
         trailing = {
             Switch(
                 checked = checked,

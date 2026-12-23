@@ -4,10 +4,6 @@ import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.NetworkingMethod
 import org.tomlj.TomlArray
 import org.tomlj.TomlTable
-import java.time.LocalDate
-import java.time.LocalDateTime
-import java.time.LocalTime
-import java.time.OffsetDateTime
 import java.util.UUID
 
 /**
@@ -295,6 +291,16 @@ object TomlGenerator {
 
     private val BARE_KEY_REGEX = Regex("^[A-Za-z0-9_-]+$")
 
+    // 避免直接引用 API 26 的 java.time.* 类（minSdk=24 无脱糖会在低版本类校验/触发 NewApi 报错）；
+    // 这四个类型在 JDK 中均为 final 类，按类名匹配与 is 检查等价。
+    private val TOML_TEMPORAL_CLASS_NAMES =
+        setOf(
+            "java.time.OffsetDateTime",
+            "java.time.LocalDateTime",
+            "java.time.LocalDate",
+            "java.time.LocalTime",
+        )
+
     internal fun formatKey(key: String): String = if (BARE_KEY_REGEX.matches(key)) key else quote(key)
 
     internal fun quote(s: String): String = "\"${escape(s)}\""
@@ -331,10 +337,6 @@ object TomlGenerator {
                 }
             }
 
-            is OffsetDateTime, is LocalDateTime, is LocalDate, is LocalTime -> {
-                v.toString()
-            }
-
             is TomlArray -> {
                 (0 until v.size()).joinToString(", ", "[", "]") { idx ->
                     formatValue(v.get(idx))
@@ -354,7 +356,7 @@ object TomlGenerator {
             }
 
             else -> {
-                quote(v.toString())
+                if (v.javaClass.name in TOML_TEMPORAL_CLASS_NAMES) v.toString() else quote(v.toString())
             }
         }
 

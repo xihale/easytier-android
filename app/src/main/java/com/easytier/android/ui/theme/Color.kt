@@ -3,17 +3,17 @@ package com.easytier.android.ui.theme
 import androidx.compose.ui.graphics.Color
 
 // ---- 浅色（"Calm Instrument"：Things 3 纸面留白 + 单一蓝色强调）----
-val Primary = Color(0xFF2E7CF6)
+val Primary = Color(0xFF1F68DB)
 val OnPrimary = Color(0xFFFFFFFF)
 val PrimaryContainer = Color(0xFFE5EEFE)
 val OnPrimaryContainer = Color(0xFF0F4096)
-val Secondary = Color(0xFF2E7CF6)
+val Secondary = Color(0xFF1F68DB)
 val OnSecondary = Color(0xFFFFFFFF)
 val SecondaryContainer = Color(0xFFE8EEF8)
 val OnSecondaryContainer = Color(0xFF173A7A)
 
 // 青绿：上行/tx 专用语义
-val Tertiary = Color(0xFF0D9488)
+val Tertiary = Color(0xFF0F766E)
 val OnTertiary = Color(0xFFFFFFFF)
 val TertiaryContainer = Color(0xFFCCFBF1)
 val OnTertiaryContainer = Color(0xFF064E3B)
@@ -41,20 +41,6 @@ val InverseOnSurface = Color(0xFFF3F4F6)
 val InversePrimary = Color(0xFF5B9BFF)
 val Background = Color(0xFFF5F6F8)
 val OnBackground = Color(0xFF181A1F)
-
-// ---- Fixed 色（对齐新 primary/tertiary 色相）----
-val PrimaryFixed = Color(0xFFE5EEFE)
-val PrimaryFixedDim = Color(0xFF9AC0FD)
-val OnPrimaryFixed = Color(0xFF08275E)
-val OnPrimaryFixedVariant = Color(0xFF1F68DB)
-val SecondaryFixed = Color(0xFFE8EEF8)
-val SecondaryFixedDim = Color(0xFFB3C7EC)
-val OnSecondaryFixed = Color(0xFF0E234A)
-val OnSecondaryFixedVariant = Color(0xFF284F96)
-val TertiaryFixed = Color(0xFFCCFBF1)
-val TertiaryFixedDim = Color(0xFF5EEAD4)
-val OnTertiaryFixed = Color(0xFF042F2E)
-val OnTertiaryFixedVariant = Color(0xFF0F766E)
 
 // ---- 深色（"Calm Instrument"：Linear 低眩光冷灰黑，非死黑）----
 val PrimaryDark = Color(0xFF5B9BFF)
@@ -93,10 +79,10 @@ val BackgroundDark = Color(0xFF0C0D10)
 val OnBackgroundDark = Color(0xFFF3F4F6)
 
 // ---- 语义扩展色（严格三态：Online/P2P/Good、Connecting/Relay/Fair）----
-val StatusSuccess = Color(0xFF16A34A)
+val StatusSuccess = Color(0xFF15803D)
 val StatusSuccessContainer = Color(0xFFDCFCE7)
 val OnStatusSuccessContainer = Color(0xFF14532D)
-val StatusWarning = Color(0xFFD97706)
+val StatusWarning = Color(0xFFB45309)
 val StatusWarningContainer = Color(0xFFFEF3C7)
 val OnStatusWarningContainer = Color(0xFF78350F)
 

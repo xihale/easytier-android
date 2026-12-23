@@ -144,7 +144,7 @@ internal fun parseSha256ChecksumFile(
 
 internal fun sha256Hex(bytes: ByteArray): String {
     val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
-    return digest.toHexStringLower()
+    return digest.toHexString()
 }
 
 @Throws(IOException::class)
@@ -158,18 +158,7 @@ internal fun sha256Hex(file: File): String {
             md.update(buf, 0, read)
         }
     }
-    return md.digest().toHexStringLower()
-}
-
-internal fun ByteArray.toHexStringLower(): String {
-    val chars = CharArray(size * 2)
-    val hex = "0123456789abcdef"
-    for (i in indices) {
-        val v = this[i].toInt() and 0xFF
-        chars[i * 2] = hex[v ushr 4]
-        chars[i * 2 + 1] = hex[v and 0x0F]
-    }
-    return String(chars)
+    return md.digest().toHexString()
 }
 
 internal fun constantTimeHexEquals(

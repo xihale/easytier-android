@@ -145,7 +145,7 @@ fun StringListEditor(
                             onClick = {
                                 onChange(items.toMutableList().apply { removeAt(index) })
                             },
-                            modifier = Modifier.size(36.dp),
+                            modifier = Modifier.size(48.dp),
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.Close,
@@ -162,7 +162,7 @@ fun StringListEditor(
                 modifier =
                     Modifier
                         .fillMaxWidth()
-                        .defaultMinSize(minHeight = 44.dp)
+                        .defaultMinSize(minHeight = 48.dp)
                         .clickable { editingIndex = -1 }
                         .padding(horizontal = if (embedded) 0.dp else 14.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
