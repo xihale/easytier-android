@@ -99,10 +99,24 @@ private object DefaultVpnServiceActions : VpnServiceActions {
 }
 
 /**
- * 控制器侧平台副作用抽象（VPN 服务、前台保活服务、Toast、字符串、时钟与日志）。
+ * 休眠闹钟调度抽象：分别管理空闲休眠倒计时（ELAPSED_REALTIME_WAKEUP）与
+ * 生效时段边界（RTC_WAKEUP）闹钟，供 [VpnController] 在 Doze 期间可靠唤醒并可在 JVM 单元测试中替换。
+ */
+internal interface SleepAlarmScheduler {
+    fun scheduleIdleSleepAlarm(triggerAtElapsedMs: Long)
+
+    fun cancelIdleSleepAlarm()
+
+    fun scheduleBoundaryAlarm(triggerAtWallClockMs: Long)
+
+    fun cancelBoundaryAlarm()
+}
+
+/**
+ * 控制器侧平台副作用抽象（VPN 服务、前台保活服务、Toast、字符串、时钟、休眠闹钟与日志）。
  * 生产环境默认使用 [AndroidVpnPlatformBridge]，JVM 单元测试可注入计数桩而无需 Android 框架或原生库。
  */
-internal interface VpnPlatformBridge {
+internal interface VpnPlatformBridge : SleepAlarmScheduler {
     fun prepareVpn(): Intent?
 
     fun startVpnTun(spec: TunSpec)
@@ -149,7 +163,9 @@ internal interface VpnPlatformBridge {
 internal class AndroidVpnPlatformBridge(
     private val context: Context,
     private val diagnosticLogStore: DiagnosticLogStore? = null,
-) : VpnPlatformBridge {
+    private val sleepAlarmScheduler: SleepAlarmScheduler = AndroidSleepAlarmScheduler(context),
+) : VpnPlatformBridge,
+    SleepAlarmScheduler by sleepAlarmScheduler {
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
 
     override fun prepareVpn(): Intent? = VpnService.prepare(context)
@@ -334,6 +350,14 @@ class VpnController internal constructor(
 
                 override fun currentTimeMillis(): Long = delegate.currentTimeMillis()
 
+                override fun scheduleIdleSleepAlarm(triggerAtElapsedMs: Long) = delegate.scheduleIdleSleepAlarm(triggerAtElapsedMs)
+
+                override fun cancelIdleSleepAlarm() = delegate.cancelIdleSleepAlarm()
+
+                override fun scheduleBoundaryAlarm(triggerAtWallClockMs: Long) = delegate.scheduleBoundaryAlarm(triggerAtWallClockMs)
+
+                override fun cancelBoundaryAlarm() = delegate.cancelBoundaryAlarm()
+
                 override fun logD(
                     tag: String,
                     msg: String,
@@ -455,8 +479,12 @@ class VpnController internal constructor(
     /** 是否处于无流量空闲休眠状态（核心已暂停，亮屏或走出时段后自动恢复）。 */
     val isSleeping: StateFlow<Boolean> = _isSleeping.asStateFlow()
 
-    private var sleepScheduleJob: Job? = null
+    private val sleepAlarmLock = Any()
+
+    @Volatile
     private var sleepScheduleKey: Pair<Int, Int>? = null
+
+    @Volatile
     private var sleepScheduleDeadlineMs: Long = 0L
 
     private val _serviceErrors = MutableSharedFlow<String>(extraBufferCapacity = 8)
@@ -491,8 +519,9 @@ class VpnController internal constructor(
     @Volatile
     private var autoRecoverMode = false
 
-    /** 息屏延迟休眠定时任务、保持唤醒状态与休眠前网络快照。 */
-    private var sleepJob: Job? = null
+    /** 息屏延迟休眠闹钟截止时刻、保持唤醒状态与休眠前网络快照。 */
+    @Volatile
+    private var idleSleepAlarmDeadlineMs: Long = 0L
     private val sleepingNetworks = ConcurrentHashMap<String, SavedNetwork>()
 
     @Volatile
@@ -520,8 +549,7 @@ class VpnController internal constructor(
                 connectivityMonitor.cancelDiscoveryBurst()
             }
             if (state.screenInteractive && _isSleeping.value) {
-                sleepJob?.cancel()
-                sleepJob = null
+                cancelIdleSleepAlarm()
                 scope.launch { exitSleep() }
             } else {
                 evaluateScreenSleepState()
@@ -568,8 +596,7 @@ class VpnController internal constructor(
     fun onAppForeground() {
         if (!_serviceRunning.value) return
         if (_isSleeping.value) {
-            sleepJob?.cancel()
-            sleepJob = null
+            cancelIdleSleepAlarm()
             scope.launch { exitSleep() }
         } else {
             scope.launch {
@@ -1326,9 +1353,7 @@ class VpnController internal constructor(
         val epoch = lifecycleEpoch.incrementAndGet()
         notifyBackgroundErrors = notifyBackgroundError
         autoRecoverMode = persistentMode
-        sleepJob?.cancel()
-        sleepJob = null
-        clearSleepScheduleJob()
+        cancelAllSleepAlarms()
         _isSleeping.value = false
         sleepingNetworks.clear()
         setLifecycleState(ServiceLifecycleState.Starting)
@@ -1517,6 +1542,29 @@ class VpnController internal constructor(
 
     internal fun sleepScheduleSnapshot(): Pair<Long, Pair<Int, Int>?> = sleepScheduleDeadlineMs to sleepScheduleKey
 
+    internal fun idleSleepAlarmDeadlineSnapshot(): Long = idleSleepAlarmDeadlineMs
+
+    /** 收到系统休眠/时段边界闹钟后在调用方 `goAsync()` 保护下重评状态并等待切换完成。 */
+    internal suspend fun onSleepAlarmTriggered(kind: SleepAlarmKind) {
+        if (!_serviceRunning.value) {
+            cancelAllSleepAlarms()
+            return
+        }
+        synchronized(sleepAlarmLock) {
+            when (kind) {
+                SleepAlarmKind.Idle -> {
+                    idleSleepAlarmDeadlineMs = 0L
+                }
+
+                SleepAlarmKind.ScheduleBoundary -> {
+                    sleepScheduleDeadlineMs = 0L
+                    sleepScheduleKey = null
+                }
+            }
+        }
+        evaluateScreenSleepState()?.join()
+    }
+
     /** 停止服务（引擎 + TUN 全停）。 */
     fun stopService() {
         requestStopServiceAsync(clearDesiredRunning = true)
@@ -1568,9 +1616,7 @@ class VpnController internal constructor(
         setLifecycleState(ServiceLifecycleState.Stopped)
         _isSleeping.value = false
         autoRecoverMode = false
-        sleepJob?.cancel()
-        sleepJob = null
-        clearSleepScheduleJob()
+        cancelAllSleepAlarms()
         keepAwakeHoldActive = false
         keepAwakeReleasedAtMs = 0L
         sleepingNetworks.clear()
@@ -1602,11 +1648,34 @@ class VpnController internal constructor(
         }
     }
 
-    private fun clearSleepScheduleJob() {
-        sleepScheduleJob?.cancel()
-        sleepScheduleJob = null
+    private fun cancelIdleSleepAlarm() {
+        synchronized(sleepAlarmLock) {
+            clearIdleSleepAlarmLocked()
+        }
+    }
+
+    private fun clearIdleSleepAlarmLocked() {
+        val hadAlarm = idleSleepAlarmDeadlineMs != 0L
+        idleSleepAlarmDeadlineMs = 0L
+        if (hadAlarm) {
+            platform.cancelIdleSleepAlarm()
+        }
+    }
+
+    private fun clearSleepScheduleAlarmLocked() {
+        val hadAlarm = sleepScheduleDeadlineMs != 0L || sleepScheduleKey != null
         sleepScheduleDeadlineMs = 0L
         sleepScheduleKey = null
+        if (hadAlarm) {
+            platform.cancelBoundaryAlarm()
+        }
+    }
+
+    private fun cancelAllSleepAlarms() {
+        synchronized(sleepAlarmLock) {
+            clearIdleSleepAlarmLocked()
+            clearSleepScheduleAlarmLocked()
+        }
     }
 
     private fun currentScreenSleepSnapshot(): ScreenSleepSnapshot =
@@ -1649,10 +1718,10 @@ class VpnController internal constructor(
             minuteOfDay = currentMinuteOfDay(nowMillis),
         )
 
-    private fun evaluateScreenSleepState() {
+    private fun evaluateScreenSleepState(): Job? {
         if (!_serviceRunning.value) {
-            clearSleepScheduleJob()
-            return
+            cancelAllSleepAlarms()
+            return null
         }
         val opts = sleepOptions
         val state = currentScreenSleepSnapshot()
@@ -1676,33 +1745,54 @@ class VpnController internal constructor(
                 nowMillis = nowMillis,
             )
 
-        when (decision) {
+        return when (decision) {
             SleepDecision.SleepNow -> {
-                sleepJob?.cancel()
-                sleepJob = null
+                cancelIdleSleepAlarm()
                 if (!_isSleeping.value) {
                     scope.launch { enterSleep() }
+                } else {
+                    null
                 }
             }
 
             is SleepDecision.SleepAfter -> {
-                if (_isSleeping.value) return
-                sleepJob?.cancel()
-                platform.logD(TAG, "将在 ${decision.delayMs / 1000}s 后进入无流量休眠")
-                sleepJob =
-                    scope.launch {
-                        delay(decision.delayMs)
-                        evaluateScreenSleepState()
-                    }
+                if (_isSleeping.value) return null
+                armIdleSleepAlarmIfNeeded(nowElapsed = nowElapsed, decision = decision)
+                null
             }
 
             SleepDecision.Awake -> {
-                sleepJob?.cancel()
-                sleepJob = null
+                cancelIdleSleepAlarm()
                 if (_isSleeping.value) {
                     scope.launch { exitSleep() }
+                } else {
+                    null
                 }
             }
+        }
+    }
+
+    /**
+     * 合并空闲休眠闹钟更新：当已有更早且尚未到期的闹钟时保持原闹钟，避免高频流量刷新反复触发
+     * AlarmManager IPC；若该闹钟提前触发，重评时会为剩余时长重新注册一次闹钟。
+     */
+    private fun armIdleSleepAlarmIfNeeded(
+        nowElapsed: Long,
+        decision: SleepDecision.SleepAfter,
+    ) {
+        val targetDeadlineMs = nowElapsed + decision.delayMs
+        synchronized(sleepAlarmLock) {
+            if (!_serviceRunning.value || _isSleeping.value) {
+                clearIdleSleepAlarmLocked()
+                return
+            }
+            val existingDeadline = idleSleepAlarmDeadlineMs
+            if (existingDeadline > nowElapsed && existingDeadline <= targetDeadlineMs) {
+                return
+            }
+            idleSleepAlarmDeadlineMs = targetDeadlineMs
+            platform.logD(TAG, "将在 ${decision.delayMs / 1000}s 后进入无流量休眠")
+            platform.scheduleIdleSleepAlarm(targetDeadlineMs)
         }
     }
 
@@ -1710,38 +1800,32 @@ class VpnController internal constructor(
         opts: ScreenSleepOptions,
         nowMillis: Long,
     ) {
-        if (!_serviceRunning.value || !opts.scheduleEnabled || opts.idleSleepMinutes <= 0) {
-            clearSleepScheduleJob()
-            return
-        }
-        val delayMs =
-            millisUntilNextScheduleBoundary(
-                nowMillis = nowMillis,
-                startMinutes = opts.scheduleStartMinutes,
-                endMinutes = opts.scheduleEndMinutes,
-            ) ?: run {
-                clearSleepScheduleJob()
+        synchronized(sleepAlarmLock) {
+            if (!_serviceRunning.value || !opts.scheduleEnabled || opts.idleSleepMinutes <= 0) {
+                clearSleepScheduleAlarmLocked()
                 return
             }
-        val targetDeadlineMs = nowMillis + delayMs
-        val key = opts.scheduleStartMinutes to opts.scheduleEndMinutes
-        val existing = sleepScheduleJob
-        if (existing?.isActive == true &&
-            sleepScheduleKey == key &&
-            kotlin.math.abs(sleepScheduleDeadlineMs - targetDeadlineMs) < 1_000L
-        ) {
-            return
-        }
-        existing?.cancel()
-        sleepScheduleKey = key
-        sleepScheduleDeadlineMs = targetDeadlineMs
-        sleepScheduleJob =
-            scope.launch {
-                delay(delayMs)
-                sleepScheduleDeadlineMs = 0L
-                sleepScheduleKey = null
-                evaluateScreenSleepState()
+            val delayMs =
+                millisUntilNextScheduleBoundary(
+                    nowMillis = nowMillis,
+                    startMinutes = opts.scheduleStartMinutes,
+                    endMinutes = opts.scheduleEndMinutes,
+                ) ?: run {
+                    clearSleepScheduleAlarmLocked()
+                    return
+                }
+            val targetDeadlineMs = nowMillis + delayMs
+            val key = opts.scheduleStartMinutes to opts.scheduleEndMinutes
+            if (sleepScheduleDeadlineMs > nowMillis &&
+                sleepScheduleKey == key &&
+                kotlin.math.abs(sleepScheduleDeadlineMs - targetDeadlineMs) < 1_000L
+            ) {
+                return
             }
+            sleepScheduleKey = key
+            sleepScheduleDeadlineMs = targetDeadlineMs
+            platform.scheduleBoundaryAlarm(targetDeadlineMs)
+        }
     }
 
     internal suspend fun enterSleep() {
@@ -1778,7 +1862,7 @@ class VpnController internal constructor(
                 sleepingNetworks.clear()
                 sleepingNetworks.putAll(runningNetworks)
                 _isSleeping.value = true
-                sleepJob = null
+                cancelIdleSleepAlarm()
                 offlineAlertJob?.cancel()
                 offlineAlertJob = null
                 offlineWaitJob?.cancel()
@@ -1803,8 +1887,7 @@ class VpnController internal constructor(
             platform.logI(TAG, "退出无流量休眠：恢复网络监听与核心实例")
             val wakeEpoch = lifecycleEpoch.incrementAndGet()
             _isSleeping.value = false
-            sleepJob?.cancel()
-            sleepJob = null
+            cancelIdleSleepAlarm()
             engine.markTrafficActiveNow()
             val fallback = sleepingNetworks.values.toList()
             sleepingNetworks.clear()
