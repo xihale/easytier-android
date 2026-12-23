@@ -17,6 +17,9 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Test fetch-jni action
+        run: bash .github/actions/fetch-jni/test_fetch_jni.sh
+
       - name: Set up JDK 17
         uses: actions/setup-java@v5
         with:
