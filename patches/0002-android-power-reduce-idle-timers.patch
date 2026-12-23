@@ -40,19 +40,6 @@ index 88f9daf..2310f9f 100644
              max_backoff_idx: 5,
  
              last_throughput,
-@@ -77,6 +80,12 @@ impl PingIntervalController {
-     }
- 
-     async fn tick(&mut self) {
-+        #[cfg(target_os = "android")]
-+        if self.backoff_idx >= 3 && self.loss_counter.load(Ordering::Relaxed) == 0 {
-+            crate::foundation::time::sleep(Duration::from_secs(4)).await;
-+            self.logic_time += 4;
-+            return;
-+        }
-         self.interval.tick().await;
-         self.logic_time += 1;
-     }
 diff --git a/easytier-core/src/peers/route/peer_ospf_route.rs b/easytier-core/src/peers/route/peer_ospf_route.rs
 index c35a10e..a55c356 100644
 --- a/easytier-core/src/peers/route/peer_ospf_route.rs
