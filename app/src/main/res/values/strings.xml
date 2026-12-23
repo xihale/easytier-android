@@ -42,7 +42,7 @@
     <!-- 网络（首页） -->
     <string name="networks_mine">我的网络</string>
     <string name="networks_empty_title">还没有网络</string>
-    <string name="networks_empty_hint">点击右下角「新建网络」创建你的第一个组网\n或从 TOML 配置文件导入</string>
+    <string name="networks_empty_hint">创建你的第一个组网\n或从 TOML 配置文件导入</string>
     <string name="networks_import_toml">导入 TOML 配置</string>
     <string name="networks_new">新建网络</string>
     <string name="networks_hero_not_running_no_selection">未运行 · 未勾选网络</string>
@@ -154,6 +154,7 @@
     <string name="editor_discard_confirm">放弃</string>
     <string name="editor_err_empty_name">网络名称不能为空</string>
     <string name="editor_err_dup_name">已存在同名网络「%1$s」，请修改名称后再保存</string>
+    <string name="editor_err_empty_public_server">公共服务器 URL 不能为空</string>
     <string name="editor_err_start_failed">启动服务失败</string>
     <string name="editor_section_basic">基本设置</string>
     <string name="editor_section_address">虚拟地址</string>

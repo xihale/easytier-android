@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -36,10 +37,12 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
@@ -212,33 +215,138 @@ fun NetworksScreen(
         }
     }
 
-    Box(Modifier.fillMaxSize()) {
+    NetworksScreenContent(
+        networks = networks,
+        rowStatuses = rowStatuses,
+        snackbar = snackbar,
+        heroContent = {
+            NetworksHeroItem(
+                vm = vm,
+                onStartService = startServiceWithPermission,
+                onOpenStatus = onOpenStatus,
+            )
+        },
+        onCreateNetwork = onCreateNetwork,
+        onImportToml = openTomlIoOrFallback,
+        onToggleEnabled = { network, enabled -> vm.setEnabled(network, enabled) },
+        onEditNetwork = onEditNetwork,
+        onRequestDelete = { pendingDelete = it },
+    )
+
+    // 左滑删除需确认，误滑可撤销（不落库）
+    pendingDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            shape = MaterialTheme.shapes.large,
+            containerColor = MaterialTheme.colorScheme.surface,
+            tonalElevation = 0.dp,
+            title = {
+                Text(
+                    text = stringResource(R.string.networks_delete_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            },
+            text = {
+                Text(
+                    text = stringResource(R.string.networks_delete_message, target.config.networkName),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingDelete = null
+                        vm.delete(target)
+                        showSnack(context.getString(R.string.networks_deleted, target.config.networkName))
+                    },
+                ) {
+                    Text(
+                        text = stringResource(R.string.common_delete),
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) {
+                    Text(
+                        text = stringResource(R.string.common_cancel),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+        )
+    }
+}
+
+@Composable
+internal fun NetworksScreenContent(
+    networks: List<SavedNetwork>,
+    rowStatuses: Map<String, NetworkRowStatus>,
+    snackbar: SnackbarHostState,
+    heroContent: @Composable () -> Unit,
+    onCreateNetwork: () -> Unit,
+    onImportToml: () -> Unit,
+    onToggleEnabled: (SavedNetwork, Boolean) -> Unit,
+    onEditNetwork: (String) -> Unit,
+    onRequestDelete: (SavedNetwork) -> Unit,
+) {
+    Scaffold(
+        containerColor = Color.Transparent,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        snackbarHost = { AppSnackbarHost(snackbar) },
+        floatingActionButton = {
+            if (networks.isNotEmpty()) {
+                // 唯一悬浮元素：56dp 圆形 primary FAB
+                FloatingActionButton(
+                    onClick = onCreateNetwork,
+                    shape = CircleShape,
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.size(56.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Add,
+                        contentDescription = stringResource(R.string.networks_new),
+                    )
+                }
+            }
+        },
+    ) { innerPadding ->
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
         ) {
-            item(key = "hero") {
-                NetworksHeroItem(
-                    vm = vm,
-                    onStartService = startServiceWithPermission,
-                    onOpenStatus = onOpenStatus,
-                )
-                Spacer(Modifier.height(20.dp))
+            if (networks.isNotEmpty()) {
+                item(key = "hero") {
+                    heroContent()
+                    Spacer(Modifier.height(20.dp))
+                }
             }
 
             item(key = "header") {
-                SectionHeader(stringResource(R.string.networks_mine)) {
-                    IconButton(
-                        onClick = openTomlIoOrFallback,
-                    ) {
-                        Icon(
-                            imageVector = AppIcons.Upload,
-                            contentDescription = stringResource(R.string.common_import),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                }
+                SectionHeader(
+                    title = stringResource(R.string.networks_mine),
+                    trailing = if (networks.isNotEmpty()) {
+                        {
+                            IconButton(
+                                onClick = onImportToml,
+                            ) {
+                                Icon(
+                                    imageVector = AppIcons.Upload,
+                                    contentDescription = stringResource(R.string.common_import),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                    } else {
+                        null
+                    },
+                )
                 Spacer(Modifier.height(4.dp))
             }
 
@@ -247,7 +355,7 @@ fun NetworksScreen(
                     Column(
                         Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 28.dp),
+                            .padding(vertical = 40.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         EmptyState(
@@ -255,8 +363,16 @@ fun NetworksScreen(
                             title = stringResource(R.string.networks_empty_title),
                             hint = stringResource(R.string.networks_empty_hint),
                         )
-                        Spacer(Modifier.height(12.dp))
-                        TextButton(onClick = openTomlIoOrFallback) {
+                        Spacer(Modifier.height(20.dp))
+                        Button(onClick = onCreateNetwork) {
+                            Icon(Icons.Filled.Add, null, Modifier.size(18.dp))
+                            Text(
+                                text = stringResource(R.string.networks_new),
+                                modifier = Modifier.padding(start = 6.dp),
+                            )
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        TextButton(onClick = onImportToml) {
                             Icon(AppIcons.Upload, null, Modifier.size(18.dp))
                             Text(
                                 text = stringResource(R.string.networks_import_toml),
@@ -274,14 +390,16 @@ fun NetworksScreen(
                     val isFirst = index == 0
                     val isLast = index == networks.lastIndex
                     val currentNetwork by rememberUpdatedState(network)
-                    val onToggleEnabled: (Boolean) -> Unit = remember(network.id, vm) {
-                        { on -> vm.setEnabled(currentNetwork, on) }
+                    val currentOnToggleEnabled by rememberUpdatedState(onToggleEnabled)
+                    val currentOnRequestDelete by rememberUpdatedState(onRequestDelete)
+                    val onToggle: (Boolean) -> Unit = remember(network.id) {
+                        { on -> currentOnToggleEnabled(currentNetwork, on) }
                     }
                     val onEdit = remember(network.id, onEditNetwork) {
                         { onEditNetwork(network.id) }
                     }
                     val onDelete = remember(network.id) {
-                        { pendingDelete = currentNetwork }
+                        { currentOnRequestDelete(currentNetwork) }
                     }
                     GroupedListItemSurface(
                         isFirst = isFirst,
@@ -290,7 +408,7 @@ fun NetworksScreen(
                         NetworkRow(
                             network = network,
                             status = rowStatuses[network.id] ?: NetworkRowStatus.Stopped,
-                            onToggleEnabled = onToggleEnabled,
+                            onToggleEnabled = onToggle,
                             onEdit = onEdit,
                             onDelete = onDelete,
                         )
@@ -298,71 +416,6 @@ fun NetworksScreen(
                 }
             }
         }
-
-        // 左滑删除需确认，误滑可撤销（不落库）
-        pendingDelete?.let { target ->
-            AlertDialog(
-                onDismissRequest = { pendingDelete = null },
-                shape = MaterialTheme.shapes.large,
-                containerColor = MaterialTheme.colorScheme.surface,
-                tonalElevation = 0.dp,
-                title = {
-                    Text(
-                        text = stringResource(R.string.networks_delete_title),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                },
-                text = {
-                    Text(
-                        text = stringResource(R.string.networks_delete_message, target.config.networkName),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                },
-                confirmButton = {
-                    TextButton(
-                        onClick = {
-                            pendingDelete = null
-                            vm.delete(target)
-                            showSnack(context.getString(R.string.networks_deleted, target.config.networkName))
-                        },
-                    ) {
-                        Text(
-                            text = stringResource(R.string.common_delete),
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = { pendingDelete = null }) {
-                        Text(
-                            text = stringResource(R.string.common_cancel),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                },
-            )
-        }
-
-        // 唯一悬浮元素：56dp 圆形 primary FAB
-        FloatingActionButton(
-            onClick = onCreateNetwork,
-            shape = CircleShape,
-            containerColor = MaterialTheme.colorScheme.primary,
-            contentColor = MaterialTheme.colorScheme.onPrimary,
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(16.dp)
-                .size(56.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Filled.Add,
-                contentDescription = stringResource(R.string.networks_new),
-            )
-        }
-
-        AppSnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
     }
 }
 
