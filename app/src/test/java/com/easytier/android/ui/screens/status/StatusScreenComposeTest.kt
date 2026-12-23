@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import com.easytier.android.R
 import com.easytier.android.core.engine.InstanceState
+import com.easytier.android.core.vpn.ServiceLifecycleState
 import com.easytier.android.data.model.Ipv4Addr
 import com.easytier.android.data.model.Ipv4Inet
 import com.easytier.android.data.model.MyNodeInfo
@@ -559,7 +560,11 @@ class StatusScreenComposeTest {
         composeRule.setContent {
             EasyTierTheme {
                 ServiceHeroCard(
-                    running = serviceRunning,
+                    lifecycleState = if (serviceRunning) {
+                        ServiceLifecycleState.Running
+                    } else {
+                        ServiceLifecycleState.Stopped
+                    },
                     statusText = if (serviceRunning) "Service running" else "Service stopped",
                     headline = null,
                     stats = emptyList(),
