@@ -29,6 +29,32 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 
+/** 应用内 APK 下载/校验失败的类型化错误。 */
+sealed interface ApkUpdateError {
+    data class HttpError(val code: Int) : ApkUpdateError
+    data object NetworkError : ApkUpdateError
+    data object TooManyRedirects : ApkUpdateError
+    data object UntrustedUrl : ApkUpdateError
+    data object ChecksumMissing : ApkUpdateError
+    data object ChecksumMismatch : ApkUpdateError
+    data object EmptyFile : ApkUpdateError
+    data object SignatureMismatch : ApkUpdateError
+    data object Unknown : ApkUpdateError
+}
+
+internal class ApkUpdateException(
+    val error: ApkUpdateError,
+    message: String,
+    cause: Throwable? = null,
+) : IOException(message, cause)
+
+internal fun mapUpdateError(e: Throwable): ApkUpdateError = when (e) {
+    is ApkUpdateException -> e.error
+    is SecurityException -> ApkUpdateError.SignatureMismatch
+    is IOException -> ApkUpdateError.NetworkError
+    else -> ApkUpdateError.Unknown
+}
+
 /** 应用内 APK 下载状态。 */
 sealed interface ApkDownloadState {
     data object Idle : ApkDownloadState
@@ -53,7 +79,7 @@ sealed interface ApkDownloadState {
 
     data class Failed(
         val version: String,
-        val message: String,
+        val error: ApkUpdateError,
     ) : ApkDownloadState
 }
 
@@ -258,7 +284,7 @@ class ApkUpdater internal constructor(
             var part: File? = null
             try {
                 // 先校验初始 APK URL 白名单，拒绝明文 HTTP 或非 GitHub 域名，避免写盘或发起连接
-                UpdateUrlValidator.requireValidDownloadUrl(apkUrl)
+                requireTrustedDownloadUrl(apkUrl)
 
                 val expectedSha256 = resolveExpectedSha256(info, apkUrl)
 
@@ -294,7 +320,10 @@ class ApkUpdater internal constructor(
 
                 ensureActive()
                 if (!constantTimeHexEquals(computedSha256, expectedSha256)) {
-                    throw IOException("APK SHA-256 checksum mismatch")
+                    throw ApkUpdateException(
+                        ApkUpdateError.ChecksumMismatch,
+                        "APK SHA-256 checksum mismatch",
+                    )
                 }
                 apkVerifier(appContext, partFile)
 
@@ -315,7 +344,7 @@ class ApkUpdater internal constructor(
                 part?.delete()
                 _state.value = ApkDownloadState.Failed(
                     version = info.version,
-                    message = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName,
+                    error = mapUpdateError(e),
                 )
             }
         }
@@ -348,16 +377,27 @@ class ApkUpdater internal constructor(
         }
     }
 
+    private fun requireTrustedDownloadUrl(url: String?): URL =
+        try {
+            UpdateUrlValidator.requireValidDownloadUrl(url)
+        } catch (e: IOException) {
+            throw ApkUpdateException(
+                ApkUpdateError.UntrustedUrl,
+                e.message ?: "Untrusted update download URL rejected",
+                e,
+            )
+        }
+
     private suspend fun resolveExpectedSha256(info: ReleaseInfo, apkUrl: String): String {
         parseSha256Digest(info.apkSha256)?.let { return it }
         val checksumUrl = info.apkChecksumUrl?.takeIf { it.isNotBlank() }
-            ?: throw IOException("Missing APK SHA-256 checksum")
+            ?: throw ApkUpdateException(ApkUpdateError.ChecksumMissing, "Missing APK SHA-256 checksum")
         val checksumText = downloadTextWithRedirects(checksumUrl, MAX_CHECKSUM_BYTES)
         val expectedFileName = runCatching {
             URL(apkUrl).path.substringAfterLast('/').takeIf { it.isNotBlank() }
         }.getOrNull()
         return parseSha256ChecksumFile(checksumText, expectedFileName)
-            ?: throw IOException("Invalid APK SHA-256 checksum file")
+            ?: throw ApkUpdateException(ApkUpdateError.ChecksumMissing, "Invalid APK SHA-256 checksum file")
     }
 
     private suspend fun openValidatedConnectionWithRedirects(
@@ -368,7 +408,7 @@ class ApkUpdater internal constructor(
         var redirects = 0
         while (true) {
             currentCoroutineContext().ensureActive()
-            val validatedUrl = UpdateUrlValidator.requireValidDownloadUrl(currentUrl)
+            val validatedUrl = requireTrustedDownloadUrl(currentUrl)
             val connection = connectionFactory(validatedUrl).apply {
                 instanceFollowRedirects = false
                 connectTimeout = 15_000
@@ -386,19 +426,23 @@ class ApkUpdater internal constructor(
                 val location = connection.getHeaderField("Location")
                 connection.disconnect()
                 if (location.isNullOrBlank()) {
-                    throw IOException("HTTP $code without Location")
+                    throw ApkUpdateException(ApkUpdateError.HttpError(code), "HTTP $code without Location")
                 }
                 if (++redirects > MAX_REDIRECTS) {
-                    throw IOException("Too many redirects")
+                    throw ApkUpdateException(ApkUpdateError.TooManyRedirects, "Too many redirects")
                 }
-                val resolvedUrl = URL(validatedUrl, location).toString()
-                UpdateUrlValidator.requireValidDownloadUrl(resolvedUrl)
+                val resolvedUrl = try {
+                    URL(validatedUrl, location).toString()
+                } catch (e: IOException) {
+                    throw ApkUpdateException(ApkUpdateError.UntrustedUrl, "Invalid redirect URL", e)
+                }
+                requireTrustedDownloadUrl(resolvedUrl)
                 currentUrl = resolvedUrl
                 continue
             }
             if (code !in 200..299) {
                 connection.disconnect()
-                throw IOException("HTTP $code")
+                throw ApkUpdateException(ApkUpdateError.HttpError(code), "HTTP $code")
             }
             return connection
         }
@@ -417,7 +461,10 @@ class ApkUpdater internal constructor(
                     if (read < 0) break
                     total += read
                     if (total > maxBytes) {
-                        throw IOException("Checksum file exceeds $maxBytes bytes")
+                        throw ApkUpdateException(
+                            ApkUpdateError.ChecksumMissing,
+                            "Checksum file exceeds $maxBytes bytes",
+                        )
                     }
                     out.write(buf, 0, read)
                 }
@@ -469,7 +516,7 @@ class ApkUpdater internal constructor(
                 }
             }
             if (downloaded <= 0L) {
-                throw IOException("Empty APK file")
+                throw ApkUpdateException(ApkUpdateError.EmptyFile, "Empty APK file")
             }
             onProgress(downloaded, total)
             return digest.digest().toHexStringLower()
