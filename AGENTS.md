@@ -17,5 +17,5 @@
   - <变更要点 2>
   ```
 
-- Pre-release checklist: ensure the working tree is clean, `./gradlew testDebugUnitTest` passes, then push both `main` and the annotated tag (`git push origin main vX.Y.Z`).
+- Pre-release checklist: ensure the working tree is clean, `./gradlew testDebugUnitTest` and `./gradlew :app:lintDebug` pass, then push both `main` and the annotated tag (`git push origin main vX.Y.Z`).
 - `.github/workflows/release.yml` validates right after checkout that the `v*` ref is an annotated tag object (`git cat-file -t refs/tags/${TAG}` == `tag`) with a non-empty message (failing fast on violations), and publishes that message into the GitHub Release notes alongside the changelog link and LGPL-3.0 §4a notice.

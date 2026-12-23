@@ -10,6 +10,11 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.tomlj.Toml
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
+import java.time.OffsetDateTime
+import java.time.ZoneOffset
 
 /**
  * TOML 生成/导入的行为验证（纯 JVM，无 Android 依赖）。
@@ -642,5 +647,18 @@ class TomlRoundTripTest {
         assertEquals(1, rules.size())
         assertEquals("allow_icmp", rules.getTable(0).getString("name"))
         assertEquals(100L, rules.getTable(0).getLong("priority"))
+    }
+
+    @Test
+    fun `formatValue preserves java_time temporal literals unquoted`() {
+        val offsetDateTime = OffsetDateTime.of(2026, 5, 1, 12, 30, 0, 0, ZoneOffset.UTC)
+        val localDateTime = LocalDateTime.of(2026, 5, 1, 12, 30, 0)
+        val localDate = LocalDate.of(2026, 5, 1)
+        val localTime = LocalTime.of(12, 30, 0)
+
+        assertEquals("2026-05-01T12:30Z", TomlGenerator.formatValue(offsetDateTime))
+        assertEquals("2026-05-01T12:30", TomlGenerator.formatValue(localDateTime))
+        assertEquals("2026-05-01", TomlGenerator.formatValue(localDate))
+        assertEquals("12:30", TomlGenerator.formatValue(localTime))
     }
 }
