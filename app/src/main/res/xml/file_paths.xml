@@ -3,4 +3,7 @@
     <cache-path
         name="updates"
         path="updates/" />
+    <cache-path
+        name="qr_exports"
+        path="qr_exports/" />
 </paths>

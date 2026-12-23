@@ -419,6 +419,33 @@
     <string name="toml_share">分享</string>
     <string name="toml_share_chooser">分享 TOML 配置</string>
     <string name="toml_save_as">存为文件</string>
+    <string name="toml_export_all">全部网络</string>
+    <string name="toml_scan_qr">扫二维码</string>
+    <string name="toml_qr_scanner_title">扫描配置二维码</string>
+    <string name="toml_qr_scanner_hint">将二维码放入框内自动识别</string>
+    <string name="toml_qr_pick_image">从相册选择</string>
+    <string name="toml_qr_camera_permission_title">需要相机权限</string>
+    <string name="toml_qr_camera_permission_desc">授予相机权限即可扫描二维码；也可以直接从相册选择已保存的二维码图片导入。</string>
+    <string name="toml_qr_grant_camera">授予相机权限</string>
+    <string name="toml_qr_camera_unavailable">无法启动相机，请改用从相册选择二维码图片</string>
+    <string name="toml_qr_image_not_found">图片中未识别到二维码</string>
+    <string name="toml_qr_image_read_failed">读取二维码图片失败</string>
+    <string name="toml_qr_invalid_payload">二维码不是有效的 EasyTier 配置</string>
+    <string name="toml_qr_payload_too_large">二维码配置数据超出安全大小限制</string>
+    <string name="toml_qr_export_action">二维码</string>
+    <string name="toml_qr_export_title">导出配置二维码</string>
+    <string name="toml_qr_export_subtitle">使用另一台设备的 EasyTier 扫码即可导入，不含本机 instance_id</string>
+    <string name="toml_qr_export_compressed_note">配置较长，已自动使用压缩格式（ETQR1）编码</string>
+    <string name="toml_qr_export_single_only">二维码导出仅支持单个网络配置</string>
+    <string name="toml_qr_export_too_large_title">配置超出二维码容量</string>
+    <string name="toml_qr_export_too_large_desc">该网络配置体积过大，无法编码为单个二维码。请返回使用「保存」或「分享」导出为 .toml 文件。</string>
+    <string name="toml_qr_export_render_failed">生成二维码失败</string>
+    <string name="toml_qr_share_image">分享图片</string>
+    <string name="toml_qr_share_chooser">分享配置二维码</string>
+    <string name="toml_qr_save_image">保存图片</string>
+    <string name="toml_qr_saved">已保存二维码 %1$s</string>
+    <string name="toml_qr_save_failed">保存二维码失败：%1$s</string>
+    <string name="toml_qr_share_failed">分享二维码失败：%1$s</string>
 
     <!-- VPN 前台服务通知 -->
     <string name="vpn_channel_name">EasyTier VPN</string>
