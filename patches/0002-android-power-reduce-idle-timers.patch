@@ -55,7 +55,7 @@ index c35a10e..a55c356 100644
 -                    false
 -                };
 +                #[cfg(target_os = "android")]
-+                const OSPF_INITIATOR_SYNC_INTERVAL_SECS: u64 = 60;
++                const OSPF_INITIATOR_SYNC_INTERVAL_SECS: u64 = 40;
 +                #[cfg(not(target_os = "android"))]
 +                const OSPF_INITIATOR_SYNC_INTERVAL_SECS: u64 = 10;
 +                let sync_as_initiator =
