@@ -41,6 +41,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -430,13 +431,15 @@ fun SectionHeader(
     }
 }
 
-/** 居中空状态（72dp 圆形容器图标 + 标题 + 引导文案）。 */
+/** 居中空状态（72dp 圆形容器图标/加载指示器 + 标题 + 引导文案 + 可选操作按钮）。 */
 @Composable
 fun EmptyState(
     icon: ImageVector,
     title: String,
     hint: String? = null,
     modifier: Modifier = Modifier,
+    isLoading: Boolean = false,
+    action: (@Composable () -> Unit)? = null,
 ) {
     Column(
         modifier.padding(horizontal = 48.dp),
@@ -448,12 +451,20 @@ fun EmptyState(
                 .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.08f), CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(
-                icon,
-                null,
-                tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.75f),
-                modifier = Modifier.size(32.dp),
-            )
+            if (isLoading) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(32.dp),
+                    strokeWidth = 3.dp,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            } else {
+                Icon(
+                    icon,
+                    null,
+                    tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.75f),
+                    modifier = Modifier.size(32.dp),
+                )
+            }
         }
         Spacer(Modifier.height(20.dp))
         Text(
@@ -470,6 +481,10 @@ fun EmptyState(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
             )
+        }
+        if (action != null) {
+            Spacer(Modifier.height(16.dp))
+            action()
         }
     }
 }

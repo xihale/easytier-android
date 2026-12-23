@@ -432,7 +432,7 @@ private fun NetworksHeroItem(
                 vm.stopService()
             }
         },
-        onClick = onOpenStatus,
+        onClick = if (serviceRunning) onOpenStatus else null,
     )
 }
 

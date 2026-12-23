@@ -88,6 +88,9 @@
     <string name="status_offline_banner">No network connection. Waiting to reconnect…</string>
     <string name="status_empty_none">No running instances</string>
     <string name="status_empty_hint">Go to the Networks tab and turn on a network</string>
+    <string name="status_starting_hint">Starting network instances, please wait…</string>
+    <string name="status_action_retry">Retry</string>
+    <string name="status_action_open_networks">Go to Networks</string>
     <string name="status_peers_header">Peers · %1$d</string>
     <string name="status_peers_empty">No peers yet. Waiting for others to join…</string>
     <string name="status_local_node">This node</string>
