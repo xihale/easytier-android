@@ -76,6 +76,7 @@ import com.easytier.android.ui.components.PillBadge
 import com.easytier.android.ui.components.rememberHaptics
 import com.easytier.android.ui.components.rememberWithVpnPermission
 import com.easytier.android.ui.icons.AppIcons
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -83,6 +84,14 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+
+private object FallbackEditorErrorFormatter : EditorErrorFormatter {
+    override fun formatError(error: ValidationError): String = error.toString()
+    override fun formatFieldLabel(fieldKey: String): String = fieldKey
+    override fun formatFieldSummary(fieldKey: String, errorMessage: String): String =
+        "$fieldKey: $errorMessage"
+    override fun startFailedFallback(): String = "Failed to start"
+}
 
 /** EditorViewModel 的持久化与 VPN 依赖边界，方便纯 JVM 单元测试注入替身。 */
 internal interface EditorGateway {
@@ -179,11 +188,49 @@ private class AndroidEditorErrorFormatter(
 class EditorViewModel internal constructor(
     private val gateway: EditorGateway,
     private val formatter: EditorErrorFormatter,
+    private val createNewNetwork: () -> SavedNetwork = {
+        com.easytier.android.data.store.NetworksRepository.newNetwork()
+    },
 ) : ViewModel() {
 
     constructor(container: AppContainer) : this(
         gateway = AppContainerEditorGateway(container),
         formatter = AndroidEditorErrorFormatter(container.appContext),
+    )
+
+    internal constructor(
+        container: AppContainer?,
+        loadNetwork: suspend (String) -> SavedNetwork? = { id ->
+            checkNotNull(container).networksRepository.get(id)
+        },
+        createNewNetwork: () -> SavedNetwork = {
+            com.easytier.android.data.store.NetworksRepository.newNetwork()
+        },
+        serviceRunning: StateFlow<Boolean> =
+            container?.vpnController?.serviceRunning ?: MutableStateFlow(false),
+    ) : this(
+        gateway = if (container != null) {
+            object : EditorGateway by AppContainerEditorGateway(container) {
+                override val serviceRunning: StateFlow<Boolean> = serviceRunning
+                override suspend fun getNetwork(id: String): SavedNetwork? = loadNetwork(id)
+            }
+        } else {
+            object : EditorGateway {
+                override val serviceRunning: StateFlow<Boolean> = serviceRunning
+                override suspend fun getNetwork(id: String): SavedNetwork? = loadNetwork(id)
+                override suspend fun allNetworks(): List<SavedNetwork> = emptyList()
+                override suspend fun saveNetwork(network: SavedNetwork) = Unit
+                override suspend fun onEnabledChanged(network: SavedNetwork, enabled: Boolean) = Unit
+                override suspend fun startService(enabledNetworks: List<SavedNetwork>): Result<Unit> =
+                    Result.success(Unit)
+            }
+        },
+        formatter = if (container != null) {
+            AndroidEditorErrorFormatter(container.appContext)
+        } else {
+            FallbackEditorErrorFormatter
+        },
+        createNewNetwork = createNewNetwork,
     )
 
     private val _network = MutableStateFlow<SavedNetwork?>(null)
@@ -221,6 +268,10 @@ class EditorViewModel internal constructor(
 
     val serviceRunning = gateway.serviceRunning
 
+    private var hasLoaded = false
+    private var loadedKey: String? = null
+    private var loadJob: Job? = null
+
     fun consumeSaveError() {
         _saveError.value = null
     }
@@ -230,13 +281,19 @@ class EditorViewModel internal constructor(
     }
 
     fun load(id: String?) {
-        viewModelScope.launch {
+        if (hasLoaded && loadedKey == id && (loadJob?.isActive == true || _network.value != null)) {
+            return
+        }
+        loadJob?.cancel()
+        hasLoaded = true
+        loadedKey = id
+        loadJob = viewModelScope.launch {
             liveFieldErrors.clear()
             modelFieldErrors.clear()
             _fieldErrors.value = emptyMap()
             _rawFieldTexts.value = emptyMap()
             if (id == null) {
-                val created = NetworksRepository_newNetwork()
+                val created = createNewNetwork()
                 _network.value = created
                 _original.value = created
                 _notFound.value = false
@@ -248,9 +305,6 @@ class EditorViewModel internal constructor(
             }
         }
     }
-
-    private fun NetworksRepository_newNetwork(): SavedNetwork =
-        com.easytier.android.data.store.NetworksRepository.newNetwork()
 
     /** 由数值控件上报实时解析/范围错误；传 null 表示该字段输入已恢复合法。 */
     fun onFieldErrorChange(fieldKey: String, error: String?) {
@@ -291,7 +345,6 @@ class EditorViewModel internal constructor(
         _pfRevision.value += 1
         publishFieldErrors()
     }
-
     fun update(transform: (NetworkConfig) -> NetworkConfig) {
         val prev = _network.value ?: return
         val nextConfig = transform(prev.config)
@@ -427,7 +480,7 @@ fun NetworkEditorScreen(
     networkId: String?,
     onBack: () -> Unit,
     onSaved: (String) -> Unit = { _ -> onBack() },
-    onOpenExportToml: ((String) -> Unit)? = null,
+    onOpenExportToml: ((SavedNetwork) -> Unit)? = null,
 ) {
     val vm: EditorViewModel = viewModel { EditorViewModel(container) }
     val network by vm.network.collectAsStateWithLifecycle()
@@ -598,9 +651,9 @@ fun NetworkEditorScreen(
                             }
                             IconButton(
                                 onClick = {
-                                    val currentId = network?.id
-                                    if (onOpenExportToml != null && currentId != null) {
-                                        onOpenExportToml(currentId)
+                                    val currentDraft = network
+                                    if (onOpenExportToml != null && currentDraft != null) {
+                                        onOpenExportToml(currentDraft)
                                     }
                                 },
                             ) {

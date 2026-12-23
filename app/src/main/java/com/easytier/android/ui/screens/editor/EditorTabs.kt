@@ -55,6 +55,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.easytier.android.R
+import com.easytier.android.core.toml.TomlFlagDescriptors
 import com.easytier.android.core.toml.TomlGenerator
 import com.easytier.android.core.validation.ConfigValidator
 import com.easytier.android.data.model.NetworkConfig
@@ -916,7 +917,7 @@ private fun LazyP2pSwitch(lazyP2p: Boolean?, update: ((NetworkConfig) -> Network
     SwitchRow(
         title = stringResource(R.string.flag_lazy_p2p),
         subtitle = stringResource(R.string.flag_lazy_p2p_subtitle),
-        checked = lazyP2p ?: true,
+        checked = lazyP2p ?: TomlFlagDescriptors.LAZY_P2P.uiDefault,
     ) { v -> update { it.copy(lazyP2p = v) } }
 
 @Composable
@@ -962,7 +963,7 @@ private fun DisableUpnpSwitch(disableUpnp: Boolean?, update: ((NetworkConfig) ->
     SwitchRow(
         title = stringResource(R.string.flag_disable_upnp),
         subtitle = stringResource(R.string.flag_disable_upnp_subtitle),
-        checked = disableUpnp ?: false,
+        checked = disableUpnp ?: TomlFlagDescriptors.DISABLE_UPNP.uiDefault,
     ) { v -> update { it.copy(disableUpnp = v) } }
 
 @Composable
@@ -1342,7 +1343,7 @@ private fun PortForwardEditor(
                     fontWeight = FontWeight.Medium,
                     modifier = Modifier.weight(1f),
                 )
-                IconButton(onClick = onDelete, modifier = Modifier.size(40.dp)) {
+                IconButton(onClick = onDelete, modifier = Modifier.size(48.dp)) {
                     Icon(Icons.Filled.Delete, deleteLabel, tint = MaterialTheme.colorScheme.error)
                 }
             }

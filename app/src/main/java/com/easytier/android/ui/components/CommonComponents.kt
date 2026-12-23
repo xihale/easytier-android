@@ -21,11 +21,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -41,6 +43,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -69,10 +72,14 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -83,9 +90,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.easytier.android.R
-import com.easytier.android.core.engine.InstanceState
 import com.easytier.android.ui.icons.AppIcons
-import com.easytier.android.ui.theme.LocalStatusColors
 
 /** 系统触感强度键（Settings.System.HAPTIC_FEEDBACK_INTENSITY，公开 SDK 未暴露该常量）。 */
 private const val HAPTIC_FEEDBACK_INTENSITY_KEY = "haptic_feedback_intensity"
@@ -230,6 +235,47 @@ fun appSwitchColors(): SwitchColors {
             disabledUncheckedThumbColor = Color.White.copy(alpha = 0.7f),
             disabledUncheckedTrackColor = Color(0xFFEEF0F4),
             disabledUncheckedBorderColor = Color.Transparent,
+        )
+    }
+}
+
+private val GroupedListItemSingleShape = RoundedCornerShape(16.dp)
+private val GroupedListItemFirstShape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
+private val GroupedListItemLastShape = RoundedCornerShape(bottomStart = 16.dp, bottomEnd = 16.dp)
+
+/**
+ * 懒加载分组列表单项容器：按首/中/尾位置选择 16dp 圆角并补齐首尾 4dp 留白，
+ * 与 [GroupedSection] 保持一致的零分割线卡片视觉，同时兼容 LazyColumn 虚拟化。
+ */
+@Composable
+fun GroupedListItemSurface(
+    isFirst: Boolean,
+    isLast: Boolean,
+    modifier: Modifier = Modifier,
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLowest,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    val shape = when {
+        isFirst && isLast -> GroupedListItemSingleShape
+        isFirst -> GroupedListItemFirstShape
+        isLast -> GroupedListItemLastShape
+        else -> RectangleShape
+    }
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = shape,
+        color = containerColor,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(
+                    top = if (isFirst) 4.dp else 0.dp,
+                    bottom = if (isLast) 4.dp else 0.dp,
+                ),
+            content = content,
         )
     }
 }
@@ -430,13 +476,15 @@ fun SectionHeader(
     }
 }
 
-/** 居中空状态（72dp 圆形容器图标 + 标题 + 引导文案）。 */
+/** 居中空状态（72dp 圆形容器图标/加载指示器 + 标题 + 引导文案 + 可选操作按钮）。 */
 @Composable
 fun EmptyState(
     icon: ImageVector,
     title: String,
     hint: String? = null,
     modifier: Modifier = Modifier,
+    isLoading: Boolean = false,
+    action: (@Composable () -> Unit)? = null,
 ) {
     Column(
         modifier.padding(horizontal = 48.dp),
@@ -448,12 +496,20 @@ fun EmptyState(
                 .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.08f), CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(
-                icon,
-                null,
-                tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.75f),
-                modifier = Modifier.size(32.dp),
-            )
+            if (isLoading) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(32.dp),
+                    strokeWidth = 3.dp,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            } else {
+                Icon(
+                    icon,
+                    null,
+                    tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.75f),
+                    modifier = Modifier.size(32.dp),
+                )
+            }
         }
         Spacer(Modifier.height(20.dp))
         Text(
@@ -470,6 +526,10 @@ fun EmptyState(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
             )
+        }
+        if (action != null) {
+            Spacer(Modifier.height(16.dp))
+            action()
         }
     }
 }
@@ -526,35 +586,6 @@ fun InfoRow(
     }
 }
 
-/** 速率/流量展示（上/下行，颜色与流量图曲线一致）。数值用等宽 tnum 字体防止抖动。 */
-@Composable
-fun RateRow(
-    icon: ImageVector,
-    rateText: String,
-    tint: Color = MaterialTheme.colorScheme.primary,
-) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Icon(icon, null, tint = tint, modifier = Modifier.size(16.dp))
-        Text(
-            rateText,
-            style = MaterialTheme.typography.labelLarge.copy(
-                fontFamily = FontFamily.Monospace,
-                fontFeatureSettings = "tnum",
-            ),
-            modifier = Modifier.padding(start = 4.dp),
-        )
-    }
-}
-
-/** 实例状态对应的强调色（点/图标/副标题共用一套语义色）。 */
-@Composable
-fun stateAccent(state: InstanceState?): Color = when (state) {
-    is InstanceState.Running -> LocalStatusColors.current.success
-    is InstanceState.Starting -> LocalStatusColors.current.warning
-    is InstanceState.Error -> MaterialTheme.colorScheme.error
-    null, InstanceState.Stopped -> MaterialTheme.colorScheme.outline
-}
-
 /**
  * 顶栏内联搜索框：返回按钮退出搜索、自动获焦、一键清空、软键盘 Search 收起键盘。
  */
@@ -595,7 +626,8 @@ fun InlineSearchBar(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                    .defaultMinSize(minHeight = 48.dp)
+                    .padding(start = 16.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
@@ -630,7 +662,7 @@ fun InlineSearchBar(
                 if (query.isNotEmpty()) {
                     IconButton(
                         onClick = { onQueryChange("") },
-                        modifier = Modifier.size(36.dp),
+                        modifier = Modifier.size(48.dp),
                     ) {
                         Icon(
                             Icons.Filled.Close,
@@ -662,12 +694,16 @@ fun CollapsibleCardSection(
         animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
         label = "collapsibleChevron",
     )
+    val stateDesc = stringResource(
+        if (expanded) R.string.common_expanded else R.string.common_collapsed,
+    )
     AppCard(modifier = modifier) {
         Column {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(onClick = onToggle)
+                    .semantics { stateDescription = stateDesc }
+                    .clickable(role = Role.Button, onClick = onToggle)
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
