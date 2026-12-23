@@ -61,6 +61,7 @@ import com.easytier.android.ui.screens.settings.ClashHelpScreen
 import com.easytier.android.ui.screens.settings.DnsSettingsScreen
 import com.easytier.android.ui.screens.settings.SleepSettingsScreen
 import com.easytier.android.ui.screens.settings.SettingsScreen
+import com.easytier.android.ui.screens.settings.SplitTunnelSettingsScreen
 import com.easytier.android.ui.screens.status.StatusScreen
 import com.easytier.android.ui.screens.toml.TomlIoMode
 import com.easytier.android.ui.screens.toml.TomlIoScreen
@@ -263,11 +264,15 @@ private fun EasyTierAppNavHost(container: AppContainer) {
             }
             composable("settings") {
                 SettingsScreen(
+                    onOpenSplitTunnel = { navController.navigate("settings/split_tunnel") },
                     onOpenDns = { navController.navigate("settings/dns") },
                     onOpenClashHelp = { navController.navigate("settings/clash") },
                     onOpenSleep = { navController.navigate("settings/sleep") },
                     onOpenTomlIo = { navController.navigate("toml_io?mode=import") },
                 )
+            }
+            composable("settings/split_tunnel") {
+                SplitTunnelSettingsScreen(onBack = { navController.popBackStack() })
             }
             composable("settings/dns") {
                 DnsSettingsScreen(onBack = { navController.popBackStack() })
