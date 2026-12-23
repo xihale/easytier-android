@@ -33,7 +33,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -45,7 +44,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
@@ -70,7 +68,6 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -85,6 +82,7 @@ import com.easytier.android.core.vpn.BootCompletedReceiver
 import com.easytier.android.core.vpn.formatMinutesOfDay
 import com.easytier.android.data.store.AppSettings
 import com.easytier.android.data.store.SettingsRepository
+import com.easytier.android.data.store.SplitTunnelMode
 import com.easytier.android.data.update.ApkDownloadState
 import com.easytier.android.data.update.ApkUpdateError
 import com.easytier.android.data.update.ApkUpdater
@@ -98,6 +96,7 @@ import com.easytier.android.ui.components.GroupedSection
 import com.easytier.android.ui.components.InlineSearchBar
 import com.easytier.android.ui.components.OssLicensesDialog
 import com.easytier.android.ui.components.PillBadge
+import com.easytier.android.ui.components.RadioChoiceDialog
 import com.easytier.android.ui.components.SectionHeader
 import com.easytier.android.ui.components.SettingRow
 import com.easytier.android.ui.components.SwitchRow
@@ -185,6 +184,16 @@ class SettingsViewModel internal constructor(
     fun setDnsServers(servers: List<String>) = launchIO { repo.setDnsServers(servers) }
 
     fun setVpnEnabled(enabled: Boolean) = launchIO { repo.setVpnEnabled(enabled) }
+
+    fun setSplitTunnelMode(mode: SplitTunnelMode) = launchIO { repo.setSplitTunnelMode(mode) }
+
+    fun setSplitTunnelApps(packages: Set<String>) = launchIO { repo.setSplitTunnelApps(packages) }
+
+    fun toggleSplitTunnelApp(packageName: String) {
+        val current = settings.value.splitTunnelApps
+        val next = if (packageName in current) current - packageName else current + packageName
+        setSplitTunnelApps(next)
+    }
 
     fun setUpdateInterval(mode: String) = launchIO { repo.setUpdateInterval(mode) }
 
@@ -279,6 +288,7 @@ internal enum class AppSettingSection(@StringRes val titleRes: Int) {
 
 internal enum class AppSettingId {
     VpnMode,
+    SplitTunnel,
     Socks5Toggle,
     Socks5Port,
     DnsUpstream,
@@ -307,6 +317,12 @@ internal val APP_SETTINGS_META = listOf(
         AppSettingSection.Connection,
         R.string.settings_vpn_mode,
         R.string.settings_keywords_vpn_mode,
+    ),
+    AppSettingMeta(
+        AppSettingId.SplitTunnel,
+        AppSettingSection.Connection,
+        R.string.settings_split_tunnel,
+        R.string.settings_keywords_split_tunnel,
     ),
     AppSettingMeta(
         AppSettingId.Socks5Toggle,
@@ -412,6 +428,7 @@ internal fun filterAppSettings(
 
 @Composable
 fun SettingsScreen(
+    onOpenSplitTunnel: () -> Unit = {},
     onOpenDns: () -> Unit = {},
     onOpenClashHelp: () -> Unit = {},
     onOpenSleep: () -> Unit = {},
@@ -525,6 +542,21 @@ fun SettingsScreen(
     val vpnSubtitle = stringResource(
         if (s.enableVpn) R.string.settings_vpn_mode_on_subtitle else R.string.settings_vpn_mode_off_subtitle,
     )
+    val splitTunnelSubtitle = when (s.splitTunnelMode) {
+        SplitTunnelMode.Off -> stringResource(R.string.settings_split_tunnel_summary_off)
+        SplitTunnelMode.Exclude -> stringResource(
+            R.string.settings_split_tunnel_summary_exclude,
+            s.splitTunnelApps.size,
+        )
+        SplitTunnelMode.Include -> if (s.splitTunnelApps.isEmpty()) {
+            stringResource(R.string.settings_split_tunnel_summary_include_empty)
+        } else {
+            stringResource(
+                R.string.settings_split_tunnel_summary_include,
+                s.splitTunnelApps.size,
+            )
+        }
+    }
     val socksSubtitle = if (s.enableSocks5) {
         stringResource(R.string.settings_socks5_on_subtitle, s.socks5Port)
     } else {
@@ -559,6 +591,7 @@ fun SettingsScreen(
         s.socks5Port,
         s.dnsServers,
         vpnSubtitle,
+        splitTunnelSubtitle,
         socksSubtitle,
         dnsSummary,
         clashSubtitle,
@@ -578,6 +611,7 @@ fun SettingsScreen(
                 staticHaystacks = staticHaystacks,
                 dynamicExtras = mapOf(
                     AppSettingId.VpnMode to vpnSubtitle,
+                    AppSettingId.SplitTunnel to splitTunnelSubtitle,
                     AppSettingId.Socks5Toggle to socksSubtitle,
                     AppSettingId.Socks5Port to s.socks5Port.toString(),
                     AppSettingId.DnsUpstream to "$dnsSummary ${s.dnsServers.joinToString(" ")}",
@@ -656,6 +690,13 @@ fun SettingsScreen(
                             showBatteryDialog = true
                         }
                     },
+                )
+                AppSettingId.SplitTunnel -> SettingRow(
+                    title = stringResource(R.string.settings_split_tunnel),
+                    subtitle = splitTunnelSubtitle,
+                    icon = AppIcons.Tune,
+                    onClick = onOpenSplitTunnel,
+                    trailing = { Chevron() },
                 )
                 AppSettingId.Socks5Toggle -> SwitchRow(
                     title = stringResource(R.string.settings_socks5),
@@ -822,6 +863,7 @@ fun SettingsScreen(
                     )
                     GroupedSection {
                         RenderSettingRow(AppSettingId.VpnMode)
+                        RenderSettingRow(AppSettingId.SplitTunnel)
                         RenderSettingRow(AppSettingId.Socks5Toggle)
                         AnimatedVisibility(
                             visible = s.enableSocks5,
@@ -892,7 +934,7 @@ fun SettingsScreen(
     }
 
     if (showThemeDialog) {
-        ChoiceDialog(
+        RadioChoiceDialog(
             title = stringResource(R.string.settings_theme),
             options = THEME_OPTIONS,
             selected = s.themeMode,
@@ -970,7 +1012,7 @@ fun SettingsScreen(
         }
     }
     if (showUpdateIntervalDialog) {
-        ChoiceDialog(
+        RadioChoiceDialog(
             title = stringResource(R.string.settings_auto_check_dialog_title),
             options = UPDATE_INTERVAL_OPTIONS,
             selected = s.updateCheckInterval,
@@ -1304,44 +1346,5 @@ private fun Chevron() {
         Icons.AutoMirrored.Filled.KeyboardArrowRight,
         contentDescription = null,
         tint = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
-}
-
-@Composable
-private fun ChoiceDialog(
-    title: String,
-    options: List<Pair<String, Int>>,
-    selected: String,
-    onSelect: (String) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-        tonalElevation = 0.dp,
-        shape = MaterialTheme.shapes.large,
-        title = { Text(title) },
-        text = {
-            Column {
-                options.forEach { (key, labelRes) ->
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .selectable(
-                                selected = key == selected,
-                                role = Role.RadioButton,
-                                onClick = { onSelect(key) },
-                            )
-                            .padding(vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        RadioButton(selected = key == selected, onClick = null)
-                        Text(stringResource(labelRes))
-                    }
-                }
-            }
-        },
-        confirmButton = {},
     )
 }

@@ -154,17 +154,19 @@ class TomlIoScreenClipboardTest {
         composeRule.waitForIdle()
 
         // 1. Null ClipEntry
-        composeRule.onNodeWithText(context.getString(R.string.common_paste)).performClick()
+        val pasteLabel = context.getString(R.string.common_paste)
+        val emptyToast = context.getString(R.string.toml_clipboard_empty)
+        composeRule.onNodeWithText(pasteLabel).performClick()
         composeRule.waitForIdle()
-        assertEquals(context.getString(R.string.toml_clipboard_empty), ShadowToast.getTextOfLatestToast())
+        assertEquals(emptyToast, ShadowToast.getTextOfLatestToast())
 
         // 2. Non-text ClipData item (text == null)
         ShadowToast.reset()
         fakeClipboard.currentEntry = ClipEntry(
             ClipData.newIntent("intent", Intent(Intent.ACTION_VIEW)),
         )
-        composeRule.onNodeWithText(context.getString(R.string.common_paste)).performClick()
+        composeRule.onNodeWithText(pasteLabel).performClick()
         composeRule.waitForIdle()
-        assertEquals(context.getString(R.string.toml_clipboard_empty), ShadowToast.getTextOfLatestToast())
+        assertEquals(emptyToast, ShadowToast.getTextOfLatestToast())
     }
 }

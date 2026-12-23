@@ -42,11 +42,12 @@
     <!-- 网络（首页） -->
     <string name="networks_mine">我的网络</string>
     <string name="networks_empty_title">还没有网络</string>
-    <string name="networks_empty_hint">点击右下角「新建网络」创建你的第一个组网\n或从 TOML 配置文件导入</string>
+    <string name="networks_empty_hint">创建你的第一个组网\n或从 TOML 配置文件导入</string>
     <string name="networks_import_toml">导入 TOML 配置</string>
     <string name="networks_new">新建网络</string>
     <string name="networks_hero_not_running_no_selection">未运行 · 未勾选网络</string>
     <string name="networks_hero_not_running">未运行 · 已勾选 %1$d 个网络</string>
+    <string name="networks_hero_connecting">正在连接…</string>
     <string name="networks_hero_running">运行中 · %1$d/%2$d 个网络</string>
     <string name="networks_hero_offline">无网络连接 · 等待恢复</string>
     <string name="networks_hero_multi_running">%1$d 个网络运行中</string>
@@ -54,6 +55,8 @@
     <string name="networks_delete_title">删除网络</string>
     <string name="networks_delete_message">确定删除「%1$s」吗？</string>
     <string name="networks_deleted">已删除 %1$s</string>
+    <string name="networks_import_dup">已存在同名网络「%1$s」，请先修改其名称或删除</string>
+    <string name="networks_imported">已导入网络「%1$s」，点击卡片可编辑</string>
     <string name="networks_state_running">运行中</string>
     <string name="networks_state_running_ip">运行中 · %1$s</string>
     <string name="state_starting">正在启动…</string>
@@ -92,6 +95,23 @@
     <string name="status_action_open_networks">前往网络</string>
     <string name="status_peers_header">对等节点 · %1$d</string>
     <string name="status_peers_empty">暂无对等节点，等待其他节点加入…</string>
+    <string name="status_peers_search_placeholder">搜索主机名、IP、网络或协议…</string>
+    <string name="status_peers_filter_all">全部</string>
+    <string name="status_peers_filter_p2p">P2P</string>
+    <string name="status_peers_filter_relay">中转</string>
+    <string name="status_peers_filter_public_server">公共服务器</string>
+    <string name="status_peers_filter_empty">没有匹配的对等节点</string>
+    <string name="status_peers_filter_reset">重置筛选</string>
+    <string name="status_diag_title">实时延迟诊断</string>
+    <string name="status_diag_start">开始检测</string>
+    <string name="status_diag_stop">停止</string>
+    <string name="status_diag_running">采集中 · %1$ds</string>
+    <string name="status_diag_waiting">等待采样数据…</string>
+    <string name="status_diag_min">最小</string>
+    <string name="status_diag_avg">平均</string>
+    <string name="status_diag_max">最大</string>
+    <string name="status_diag_jitter">抖动</string>
+    <string name="status_diag_relay_note">当前节点经中转路径通信（无直连隧道），已回退显示路径延迟。</string>
     <string name="status_local_node">本机节点</string>
     <string name="status_traffic">流量</string>
     <string name="status_downlink">下行</string>
@@ -151,6 +171,7 @@
     <string name="editor_discard_confirm">放弃</string>
     <string name="editor_err_empty_name">网络名称不能为空</string>
     <string name="editor_err_dup_name">已存在同名网络「%1$s」，请修改名称后再保存</string>
+    <string name="editor_err_empty_public_server">公共服务器 URL 不能为空</string>
     <string name="editor_err_start_failed">启动服务失败</string>
     <string name="editor_section_basic">基本设置</string>
     <string name="editor_section_address">虚拟地址</string>
@@ -280,12 +301,34 @@
     <string name="settings_vpn_mode">VPN 模式</string>
     <string name="settings_vpn_mode_on_subtitle">通过系统 VPN 接管虚拟网段流量</string>
     <string name="settings_vpn_mode_off_subtitle">仅后台引擎运行，配合 SOCKS5 代理使用</string>
+    <string name="settings_split_tunnel">分应用代理</string>
+    <string name="settings_split_tunnel_summary_off">关闭</string>
+    <string name="settings_split_tunnel_summary_exclude">排除所选 · %1$d 个应用</string>
+    <string name="settings_split_tunnel_summary_include">仅代理所选 · %1$d 个应用</string>
+    <string name="settings_split_tunnel_summary_include_empty">仅代理所选 · 未选择（未生效）</string>
+    <string name="split_tunnel_mode_section">代理模式</string>
+    <string name="split_tunnel_mode_off">关闭</string>
+    <string name="split_tunnel_mode_off_desc">全部应用走 VPN 隧道</string>
+    <string name="split_tunnel_mode_exclude">排除所选应用</string>
+    <string name="split_tunnel_mode_exclude_desc">所选应用绕过 VPN，直接走物理网络</string>
+    <string name="split_tunnel_mode_include">仅代理所选应用</string>
+    <string name="split_tunnel_mode_include_desc">只有所选应用走 VPN，其余应用直连</string>
+    <string name="split_tunnel_off_hint">当前所有已安装应用均通过 VPN 隧道；EasyTier 自身始终排除在外，以确保 STUN 与 P2P 打洞正常工作。</string>
+    <string name="split_tunnel_include_empty_warn">尚未选择任何应用：在至少勾选一个应用前，系统将按「关闭」处理，所有应用仍走 VPN 隧道。</string>
+    <string name="split_tunnel_search_placeholder">搜索应用名或包名…</string>
+    <string name="split_tunnel_show_system">系统应用</string>
+    <string name="split_tunnel_selected_count">已选 %1$d 个应用</string>
+    <string name="split_tunnel_clear">清空</string>
+    <string name="split_tunnel_empty_title">未找到匹配的应用</string>
+    <string name="split_tunnel_empty_hint">试试换个关键词，或开启「系统应用」</string>
+    <string name="split_tunnel_system_badge">系统</string>
     <string name="settings_socks5">SOCKS5 代理</string>
     <string name="settings_socks5_on_subtitle">本地监听 127.0.0.1:%1$d</string>
     <string name="settings_socks5_off_subtitle">为 Clash 等代理客户端提供本地入口</string>
     <string name="settings_socks5_port">SOCKS5 端口</string>
     <string name="settings_clash_help">Clash 对接帮助</string>
     <string name="settings_clash_help_subtitle">路由覆写、防回环与后台保活指南</string>
+    <string name="settings_toml_io_subtitle">备份或恢复 TOML 配置</string>
     <string name="settings_battery_title">需要后台运行权限</string>
     <string name="settings_battery_body">关闭系统 VPN 后，SOCKS5 代理依赖应用在后台常驻。\n\n请允许「忽略电池优化」以免连接中断；部分系统（小米、OPPO、vivo 等）还需在应用信息中开启自启动。</string>
     <string name="settings_start_on_boot">开机自启</string>
@@ -366,8 +409,8 @@
     <string name="settings_port_invalid">端口需为 %1$d - %2$d 之间的数字</string>
     <string name="settings_port_dialog_label">端口（1024 - 65535）</string>
     <string name="settings_auto_check_dialog_title">自动检查更新</string>
-    <string name="settings_toml_io_subtitle">备份或恢复 TOML 配置</string>
     <string name="settings_keywords_vpn_mode">vpn tun proxy 代理</string>
+    <string name="settings_keywords_split_tunnel">split tunnel app bypass exclude include proxy 分应用 分流 应用 排除 白名单 黑名单</string>
     <string name="settings_keywords_socks5">socks socks5 proxy 代理</string>
     <string name="settings_keywords_socks5_port">socks socks5 port 端口 1080</string>
     <string name="settings_keywords_dns_upstream">dns dot doh magic 上游 域名</string>
@@ -438,7 +481,14 @@
     <string name="number_err_nan">请输入数字</string>
     <string name="number_err_range">需在 %1$s - %2$s 之间</string>
     <string name="hero_service_cd">EasyTier 服务</string>
+    <string name="toml_io_title">导入与导出</string>
+    <string name="toml_clipboard_empty">剪贴板为空</string>
+    <string name="toml_export_meta">%1$d 行 · %2$s</string>
+    <string name="toml_export_empty">暂无可导出配置</string>
+    <string name="toml_import_placeholder"># 在此粘贴 TOML 配置\n[network_identity]\nnetwork_name = \"office-mesh\"\nnetwork_secret = \"\"</string>
+    <string name="toml_detected_network">已识别网络：%1$s</string>
     <string name="toml_parse_failed">解析失败</string>
+    <string name="toml_import_warnings">已跳过 %1$d 条无效配置：%2$s</string>
     <string name="toml_file_empty">所选文件为空或无法读取</string>
     <string name="toml_file_read_failed">读取文件失败：%1$s</string>
     <string name="toml_write_failed">无法写入所选位置</string>
@@ -448,13 +498,7 @@
     <string name="toml_share">分享</string>
     <string name="toml_share_chooser">分享 TOML 配置</string>
     <string name="toml_save_as">存为文件</string>
-    <string name="toml_io_title">导入与导出</string>
-    <string name="toml_clipboard_empty">剪贴板为空</string>
-    <string name="toml_export_meta">%1$d 行 · %2$s</string>
-    <string name="toml_export_empty">暂无可导出配置</string>
     <string name="toml_choose_file">选择文件</string>
-    <string name="toml_import_placeholder"># 在此粘贴 TOML 配置\n[network_identity]\nnetwork_name = \"office-mesh\"\nnetwork_secret = \"\"</string>
-    <string name="toml_detected_network">已识别网络：%1$s</string>
 
     <!-- VPN 前台服务通知 -->
     <string name="vpn_channel_name">EasyTier VPN</string>

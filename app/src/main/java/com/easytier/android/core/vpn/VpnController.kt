@@ -25,6 +25,7 @@ import com.easytier.android.data.store.NetworksRepository
 import com.easytier.android.data.store.NetworksSource
 import com.easytier.android.data.store.SettingsRepository
 import com.easytier.android.data.store.SettingsSource
+import com.easytier.android.data.store.SplitTunnelMode
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineDispatcher
@@ -47,6 +48,23 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+
+/**
+ * 服务（引擎 + TUN）显式生命周期状态，作为控制器与各 UI 页面的单一事实来源。
+ */
+enum class ServiceLifecycleState {
+    /** 服务已停止，无活跃引擎实例或保活恢复任务。 */
+    Stopped,
+
+    /** 服务正在启动或等待首个实例进入运行态。 */
+    Starting,
+
+    /** 至少一个受管实例已进入运行态。 */
+    Running,
+
+    /** 服务处于开启/持久恢复态，但所需物理底层网络不可用。 */
+    Offline,
+}
 
 internal interface VpnServiceActions {
     fun startVpn(context: Context, spec: TunSpec)
@@ -164,6 +182,7 @@ class VpnController internal constructor(
     screenSleepMonitorFactory: ((ScreenSleepSnapshot) -> Unit) -> ScreenSleepMonitorPort,
     dispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val globalNetReloadDebounceMs: Long = GLOBAL_NET_RELOAD_DEBOUNCE_MS,
+    private val selfPackageName: String? = null,
     private val startEngineInstance: suspend (SavedNetwork, String) -> Result<Unit> = { net, toml ->
         engine.start(net, toml)
     },
@@ -195,6 +214,7 @@ class VpnController internal constructor(
         screenSleepMonitorFactory = { onStateChanged ->
             ScreenSleepMonitor(context, onStateChanged)
         },
+        selfPackageName = context.packageName,
     )
 
     internal constructor(
@@ -260,6 +280,7 @@ class VpnController internal constructor(
             sleepMonitorFactory(context, onStateChanged)
         },
         dispatcher = ioDispatcher,
+        selfPackageName = context.packageName,
         startEngineInstance = startEngineInstance,
         startEngineBatch = { entries ->
             entries.associate { (net, toml) ->
@@ -285,10 +306,47 @@ class VpnController internal constructor(
     /** 单调递增的生命周期纪元：防止快速开关时旧停止协程撕毁新启动，或延迟休眠清理误杀后续唤醒实例。 */
     private val lifecycleEpoch = AtomicLong(0L)
 
+    private val _lifecycleState = MutableStateFlow(ServiceLifecycleState.Stopped)
+
+    /** 服务显式生命周期状态（Stopped / Starting / Running / Offline），控制器与 UI 的单一事实来源。 */
+    val lifecycleState: StateFlow<ServiceLifecycleState> = _lifecycleState.asStateFlow()
+
     private val _serviceRunning = MutableStateFlow(false)
 
-    /** 服务（引擎 + TUN）开关状态，首页 Hero 卡绑定。 */
+    /** 派生布尔状态（非 [ServiceLifecycleState.Stopped] 即为 true），兼容开机恢复、休眠监听与快捷磁贴等调用方。 */
     val serviceRunning: StateFlow<Boolean> = _serviceRunning.asStateFlow()
+
+    private fun isServiceActive(): Boolean = _lifecycleState.value != ServiceLifecycleState.Stopped
+
+    private fun setLifecycleState(state: ServiceLifecycleState) {
+        _lifecycleState.value = state
+        _serviceRunning.value = state != ServiceLifecycleState.Stopped
+    }
+
+    /**
+     * 根据当前控制器与引擎状态收敛 [lifecycleState]（调用方需持有 [startMutex]）。
+     * 处于 [ServiceLifecycleState.Stopped] 或休眠态时不由此方法改写状态。
+     */
+    private fun reconcileLifecycleStateLocked(
+        states: Map<String, InstanceState> = engine.states.value,
+    ) {
+        if (_lifecycleState.value == ServiceLifecycleState.Stopped || _sleeping.value) return
+
+        val hasRunningInstance = runningConfigs.keys.any { name ->
+            states[name] is InstanceState.Running
+        }
+        val offlineWaiting = offlineWaitJob?.isActive == true
+        val physicalOnline = connectivityMonitor.hasPhysicalNetwork.value
+        val requiresPhysical = requiresPhysicalNetworkConfigs(runningConfigs.values)
+
+        val next = when {
+            !physicalOnline && (offlineWaiting || requiresPhysical || recoveryJobs.isNotEmpty()) ->
+                ServiceLifecycleState.Offline
+            hasRunningInstance -> ServiceLifecycleState.Running
+            else -> ServiceLifecycleState.Starting
+        }
+        setLifecycleState(next)
+    }
 
     private val _sleeping = MutableStateFlow(false)
 
@@ -389,6 +447,14 @@ class VpnController internal constructor(
         val dnsServers: List<String>,
     )
 
+    internal data class SplitTunnelOptions(
+        val mode: SplitTunnelMode = SplitTunnelMode.Off,
+        val apps: Set<String> = emptySet(),
+    )
+
+    @Volatile
+    private var splitTunnelOptions = SplitTunnelOptions()
+
     /** 是否需要用户授权 VPN（返回非 null 的 Intent 需交给 Activity 发起）。 */
     fun needsPermission(): Intent? = platform.prepareVpn()
 
@@ -413,7 +479,9 @@ class VpnController internal constructor(
             var prevVpnEnabled: Boolean? = null
             var prevSleepOptions: ScreenSleepOptions? = null
             var prevGlobalNetOptions: GlobalNetOptions? = null
+            var prevSplitTunnelOptions: SplitTunnelOptions? = null
             var globalNetReloadJob: Job? = null
+            var splitTunnelReloadJob: Job? = null
             settingsSource.settings.collect { settings ->
                 // VPN 开关变化实时生效：关闭即拆 TUN；开启且服务运行中则补建
                 val enabled = settings.enableVpn
@@ -438,6 +506,43 @@ class VpnController internal constructor(
                                 )
                             } else if (establishedTunSpecs.isNotEmpty()) {
                                 platform.stopForegroundService()
+                            }
+                        }
+                    }
+                }
+                // 分应用代理设置变更时防抖热重建 TUN（不重启 Rust 核心实例）
+                val splitTunnel = SplitTunnelOptions(
+                    mode = settings.splitTunnelMode,
+                    apps = settings.splitTunnelApps,
+                )
+                if (prevSplitTunnelOptions == null) {
+                    prevSplitTunnelOptions = splitTunnel
+                    val changedFromDefault = splitTunnelOptions != splitTunnel
+                    splitTunnelOptions = splitTunnel
+                    if (changedFromDefault) {
+                        lastTunPlanInputs.clear()
+                        if (_serviceRunning.value && !_sleeping.value && vpnEnabled && establishedTunSpecs.isNotEmpty()) {
+                            startMutex.withLock {
+                                if (_serviceRunning.value && !_sleeping.value && vpnEnabled) {
+                                    engine.states.value.forEach { (name, state) ->
+                                        (state as? InstanceState.Running)?.info?.let { reconcileTunLocked(name, it) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if (splitTunnel != prevSplitTunnelOptions) {
+                    prevSplitTunnelOptions = splitTunnel
+                    splitTunnelOptions = splitTunnel
+                    lastTunPlanInputs.clear()
+                    splitTunnelReloadJob?.cancel()
+                    splitTunnelReloadJob = scope.launch {
+                        delay(globalNetReloadDebounceMs)
+                        if (!_serviceRunning.value || _sleeping.value || !vpnEnabled) return@launch
+                        startMutex.withLock {
+                            if (!_serviceRunning.value || _sleeping.value || !vpnEnabled) return@withLock
+                            engine.states.value.forEach { (name, state) ->
+                                (state as? InstanceState.Running)?.info?.let { reconcileTunLocked(name, it) }
                             }
                         }
                     }
@@ -525,13 +630,16 @@ class VpnController internal constructor(
                     offlineAlertJob = null
                 }
                 wasOnline = online
+                startMutex.withLock {
+                    reconcileLifecycleStateLocked()
+                }
             }
         }
         scope.launch {
             // 同步实例运行错误/退出状态 + 已连上节点时提前撤除超时看门狗 + 建立/热更新 TUN。
             // 仅订阅拓扑/生命周期流，并先走无锁快路径，避免流量计数刷新无意义唤醒或争抢 startMutex。
             engine.topologyStates.collect { states ->
-                if (!_serviceRunning.value) return@collect
+                if (!isServiceActive()) return@collect
 
                 var hasFailedRunning = false
                 for ((name, state) in states) {
@@ -550,10 +658,15 @@ class VpnController internal constructor(
                 }
 
                 val updates = if (vpnEnabled) collectPendingTunUpdates(states) else null
-                if (!hasFailedRunning && updates == null) return@collect
+                val needsLifecycleReconcile = when (_lifecycleState.value) {
+                    ServiceLifecycleState.Starting -> runningConfigs.keys.any { states[it] is InstanceState.Running }
+                    ServiceLifecycleState.Running -> runningConfigs.keys.none { states[it] is InstanceState.Running }
+                    else -> false
+                }
+                if (!hasFailedRunning && updates == null && !needsLifecycleReconcile) return@collect
 
                 startMutex.withLock {
-                    if (!_serviceRunning.value) return@withLock
+                    if (!isServiceActive()) return@withLock
                     if (hasFailedRunning) {
                         for ((name, state) in states) {
                             val err = state as? InstanceState.Error ?: continue
@@ -584,6 +697,7 @@ class VpnController internal constructor(
                             }
                         }
                     }
+                    reconcileLifecycleStateLocked(states)
                 }
             }
         }
@@ -594,6 +708,7 @@ class VpnController internal constructor(
         val virtualIpv4: Ipv4Inet?,
         val routes: List<Route>,
         val planned: TunSpec?,
+        val splitTunnel: SplitTunnelOptions = SplitTunnelOptions(),
     ) {
         private data class RoutePlanKey(
             val ipv4Addr: Ipv4Inet?,
@@ -601,7 +716,12 @@ class VpnController internal constructor(
             val hostname: String,
         )
 
-        fun matches(config: NetworkConfig, info: NetworkInstanceRunningInfo): Boolean {
+        fun matches(
+            config: NetworkConfig,
+            info: NetworkInstanceRunningInfo,
+            splitTunnel: SplitTunnelOptions = SplitTunnelOptions(),
+        ): Boolean {
+            if (this.splitTunnel != splitTunnel) return false
             if (this.config != config) return false
             if (this.virtualIpv4 != info.myNodeInfo?.virtualIpv4) return false
             if (config.enableManualRoutes == true && !config.routes.isNullOrEmpty()) return true
@@ -649,19 +769,28 @@ class VpnController internal constructor(
         states: Map<String, InstanceState>,
     ): List<PendingTunUpdate>? {
         var pending: MutableList<PendingTunUpdate>? = null
+        val currentSplitTunnel = splitTunnelOptions
         for ((name, state) in states) {
             val info = (state as? InstanceState.Running)?.info ?: continue
             val config = runningConfigs[name] ?: continue
             val cached = lastTunPlanInputs[name]
-            val planned = if (cached != null && cached.matches(config, info)) {
+            val planned = if (cached != null && cached.matches(config, info, currentSplitTunnel)) {
                 cached.planned
             } else {
-                TunRoutePlanner.plan(name, config, info).also {
+                TunRoutePlanner.plan(
+                    instanceName = name,
+                    config = config,
+                    info = info,
+                    splitTunnelMode = currentSplitTunnel.mode,
+                    splitTunnelApps = currentSplitTunnel.apps,
+                    selfPackageName = selfPackageName,
+                ).also {
                     lastTunPlanInputs[name] = TunPlanInputSnapshot(
                         config = config,
                         virtualIpv4 = info.myNodeInfo?.virtualIpv4,
                         routes = info.routes,
                         planned = it,
+                        splitTunnel = currentSplitTunnel,
                     )
                 }
             }
@@ -677,7 +806,22 @@ class VpnController internal constructor(
     private fun reconcileTunLocked(name: String, info: NetworkInstanceRunningInfo) {
         if (!vpnEnabled) return
         val config = runningConfigs[name] ?: return
-        val planned = TunRoutePlanner.plan(name, config, info) ?: return
+        val currentSplitTunnel = splitTunnelOptions
+        val planned = TunRoutePlanner.plan(
+            instanceName = name,
+            config = config,
+            info = info,
+            splitTunnelMode = currentSplitTunnel.mode,
+            splitTunnelApps = currentSplitTunnel.apps,
+            selfPackageName = selfPackageName,
+        ) ?: return
+        lastTunPlanInputs[name] = TunPlanInputSnapshot(
+            config = config,
+            virtualIpv4 = info.myNodeInfo?.virtualIpv4,
+            routes = info.routes,
+            planned = planned,
+            splitTunnel = currentSplitTunnel,
+        )
         applyTunSpecLocked(name, planned)
     }
 
@@ -748,9 +892,10 @@ class VpnController internal constructor(
             establishedTunSpecs.remove(name)
             scheduleConnectWatchdog(name, finalConfig)
             connectivityMonitor.triggerDiscoveryBurst()
-            if (!vpnEnabled && _serviceRunning.value) {
+            if (!vpnEnabled && isServiceActive()) {
                 platform.startForegroundService(noTunText(runningConfigs.keys))
             }
+            reconcileLifecycleStateLocked()
         }
     }
 
@@ -947,7 +1092,7 @@ class VpnController internal constructor(
         }
     }
 
-    /** 停止单个网络实例；不影响服务开关。 */
+    /** 停止单个网络实例；若已无运行中或恢复中的网络，则同步停止服务并拆除 TUN。 */
     fun stopNetwork(network: SavedNetwork) {
         scope.launch {
             startMutex.withLock { stopNetworkLocked(network) }
@@ -957,10 +1102,21 @@ class VpnController internal constructor(
     private suspend fun stopNetworkLocked(network: SavedNetwork) {
         val name = network.config.networkName
         clearInstanceLocked(name)
+        sleepingNetworks.remove(name)
         stopEngineInstance(name)
-        if (!vpnEnabled && _serviceRunning.value && runningConfigs.isNotEmpty()) {
+        if (!isServiceActive()) return
+        if (runningConfigs.isEmpty() &&
+            recoveryJobs.isEmpty() &&
+            offlineWaitJob?.isActive != true &&
+            sleepingNetworks.isEmpty()
+        ) {
+            teardownServiceResourcesLocked(clearDesiredRunning = true)
+            return
+        }
+        if (!vpnEnabled && runningConfigs.isNotEmpty()) {
             platform.startForegroundService(noTunText(runningConfigs.keys))
         }
+        reconcileLifecycleStateLocked()
     }
 
     private fun clearInstanceLocked(name: String, keepRecoveryState: Boolean = false) {
@@ -1019,11 +1175,11 @@ class VpnController internal constructor(
         clearSleepScheduleJob()
         _sleeping.value = false
         sleepingNetworks.clear()
-        _serviceRunning.value = true
+        setLifecycleState(ServiceLifecycleState.Starting)
         engine.markTrafficActiveNow()
         return scope.launch {
             startMutex.withLock {
-                if (!_serviceRunning.value || lifecycleEpoch.get() != epoch) return@withLock
+                if (!isServiceActive() || lifecycleEpoch.get() != epoch) return@withLock
                 val requiresPhysical = requiresPhysicalNetwork(enabledNetworks)
                 val snapshot = if (requiresPhysical) connectivityMonitor.querySnapshot() else null
                 if (!persistentMode && snapshot != null && !snapshot.hasPhysicalNetwork) {
@@ -1045,10 +1201,11 @@ class VpnController internal constructor(
                             noTunText(enabledNetworks.map { it.config.networkName }),
                         )
                     }
-                    scheduleOfflineStartLocked(enabledNetworks)
+                    setLifecycleState(ServiceLifecycleState.Offline)
+                    scheduleOfflineStartLocked(enabledNetworks, epoch)
                     return@withLock
                 }
-                startEnabledNetworksLocked(enabledNetworks, persistentMode)
+                startEnabledNetworksLocked(enabledNetworks, persistentMode, epoch)
             }
         }
     }
@@ -1057,6 +1214,7 @@ class VpnController internal constructor(
     private suspend fun startEnabledNetworksLocked(
         enabledNetworks: List<SavedNetwork>,
         persistentMode: Boolean,
+        epoch: Long,
     ) {
         val settings = settingsSource.settings.first()
         syncNetworksBatchLocked(
@@ -1064,6 +1222,9 @@ class VpnController internal constructor(
             stopDeselected = true,
             settings = settings,
         )
+        if (!isServiceActive() || lifecycleEpoch.get() != epoch) {
+            return
+        }
         if (persistentMode) {
             enabledNetworks.forEach { network ->
                 if (runningConfigs[network.config.networkName] == null) {
@@ -1091,15 +1252,20 @@ class VpnController internal constructor(
                 )
             }
         }
+        reconcileLifecycleStateLocked()
     }
 
     /** 断网开机/恢复时等待物理网络就绪后再拉起实例。调用方需持有 [startMutex]。 */
-    private fun scheduleOfflineStartLocked(enabledNetworks: List<SavedNetwork>) {
+    private fun scheduleOfflineStartLocked(
+        enabledNetworks: List<SavedNetwork>,
+        epoch: Long,
+    ) {
         offlineWaitJob?.cancel()
         offlineWaitJob = scope.launch {
             connectivityMonitor.hasPhysicalNetwork.first { it }
             startMutex.withLock {
-                if (!_serviceRunning.value || !autoRecoverMode) return@withLock
+                if (!isServiceActive() || !autoRecoverMode || lifecycleEpoch.get() != epoch) return@withLock
+                offlineWaitJob = null
                 val latestEnabled = runCatching {
                     networksSource.networks.first().filter { it.enabled }
                 }.getOrDefault(enabledNetworks)
@@ -1107,7 +1273,8 @@ class VpnController internal constructor(
                     teardownServiceResourcesLocked(clearDesiredRunning = true)
                     return@withLock
                 }
-                startEnabledNetworksLocked(latestEnabled, persistentMode = true)
+                setLifecycleState(ServiceLifecycleState.Starting)
+                startEnabledNetworksLocked(latestEnabled, persistentMode = true, epoch = epoch)
             }
         }
     }
@@ -1237,7 +1404,7 @@ class VpnController internal constructor(
 
     /** 纯内存状态重置：无任何 Binder IPC，可在主线程同步调用以立即更新 UI 状态。 */
     private fun resetServiceStateInMemory() {
-        _serviceRunning.value = false
+        setLifecycleState(ServiceLifecycleState.Stopped)
         _sleeping.value = false
         autoRecoverMode = false
         sleepJob?.cancel()
@@ -1458,9 +1625,9 @@ class VpnController internal constructor(
 
     internal suspend fun exitSleep() {
         startMutex.withLock {
-            if (!_serviceRunning.value || !_sleeping.value) return@withLock
+            if (!isServiceActive() || !_sleeping.value) return@withLock
             platform.logI(TAG, "退出无流量休眠：恢复网络监听与核心实例")
-            lifecycleEpoch.incrementAndGet()
+            val wakeEpoch = lifecycleEpoch.incrementAndGet()
             _sleeping.value = false
             sleepJob?.cancel()
             sleepJob = null
@@ -1485,10 +1652,12 @@ class VpnController internal constructor(
                         noTunText(latestEnabled.map { it.config.networkName })
                     },
                 )
-                scheduleOfflineStartLocked(latestEnabled)
+                setLifecycleState(ServiceLifecycleState.Offline)
+                scheduleOfflineStartLocked(latestEnabled, wakeEpoch)
                 return@withLock
             }
-            startEnabledNetworksLocked(latestEnabled, persistentMode = autoRecoverMode)
+            setLifecycleState(ServiceLifecycleState.Starting)
+            startEnabledNetworksLocked(latestEnabled, persistentMode = autoRecoverMode, epoch = wakeEpoch)
         }
     }
 
