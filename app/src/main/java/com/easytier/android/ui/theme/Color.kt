@@ -40,20 +40,6 @@ val InversePrimary = Color(0xFF5B9BFF)
 val Background = Color(0xFFF5F6F8)
 val OnBackground = Color(0xFF181A1F)
 
-// ---- Fixed 色（对齐新 primary/tertiary 色相）----
-val PrimaryFixed = Color(0xFFE5EEFE)
-val PrimaryFixedDim = Color(0xFF9AC0FD)
-val OnPrimaryFixed = Color(0xFF08275E)
-val OnPrimaryFixedVariant = Color(0xFF1F68DB)
-val SecondaryFixed = Color(0xFFE8EEF8)
-val SecondaryFixedDim = Color(0xFFB3C7EC)
-val OnSecondaryFixed = Color(0xFF0E234A)
-val OnSecondaryFixedVariant = Color(0xFF284F96)
-val TertiaryFixed = Color(0xFFCCFBF1)
-val TertiaryFixedDim = Color(0xFF5EEAD4)
-val OnTertiaryFixed = Color(0xFF042F2E)
-val OnTertiaryFixedVariant = Color(0xFF0F766E)
-
 // ---- 深色（"Calm Instrument"：Linear 低眩光冷灰黑，非死黑）----
 val PrimaryDark = Color(0xFF5B9BFF)
 val OnPrimaryDark = Color(0xFF09224D)
