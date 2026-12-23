@@ -95,6 +95,18 @@ export SIGNING_KEY_PASSWORD=...
 > 核心引擎为 [EasyTier](https://github.com/EasyTier/EasyTier)（LGPL-3.0），以预编译
 > `libeasytier_android_jni.so` 动态链接，对应源码见上游仓库（版本/commit 以 `jni-*` Release 标注为准）。
 
+### 产物来源校验
+
+Release 发布的 APK 与 `jni-*` Release 发布的 `libeasytier_android_jni-arm64-v8a.so` 除随附 `.sha256` 校验和外，均会在 GitHub Actions 构建时生成签名的 SLSA Build Provenance（GitHub Artifact Attestations）。下载产物后可使用 [GitHub CLI](https://cli.github.com/) 验证其确实由本仓库工作流构建：
+
+```bash
+# 校验 Release APK
+gh attestation verify EasyTierAndroid-<version>-arm64-v8a.apk --repo xihale/easytier-android
+
+# 校验 JNI 预编译库
+gh attestation verify libeasytier_android_jni-arm64-v8a.so --repo xihale/easytier-android
+```
+
 ## 致谢
 
 - [EasyTier](https://github.com/EasyTier/EasyTier)：去中心化组网核心，遵循 LGPL-3.0。
