@@ -83,9 +83,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.easytier.android.R
-import com.easytier.android.core.engine.InstanceState
 import com.easytier.android.ui.icons.AppIcons
-import com.easytier.android.ui.theme.LocalStatusColors
 
 /** 系统触感强度键（Settings.System.HAPTIC_FEEDBACK_INTENSITY，公开 SDK 未暴露该常量）。 */
 private const val HAPTIC_FEEDBACK_INTENSITY_KEY = "haptic_feedback_intensity"
@@ -524,35 +522,6 @@ fun InfoRow(
             modifier = Modifier.weight(1f),
         )
     }
-}
-
-/** 速率/流量展示（上/下行，颜色与流量图曲线一致）。数值用等宽 tnum 字体防止抖动。 */
-@Composable
-fun RateRow(
-    icon: ImageVector,
-    rateText: String,
-    tint: Color = MaterialTheme.colorScheme.primary,
-) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Icon(icon, null, tint = tint, modifier = Modifier.size(16.dp))
-        Text(
-            rateText,
-            style = MaterialTheme.typography.labelLarge.copy(
-                fontFamily = FontFamily.Monospace,
-                fontFeatureSettings = "tnum",
-            ),
-            modifier = Modifier.padding(start = 4.dp),
-        )
-    }
-}
-
-/** 实例状态对应的强调色（点/图标/副标题共用一套语义色）。 */
-@Composable
-fun stateAccent(state: InstanceState?): Color = when (state) {
-    is InstanceState.Running -> LocalStatusColors.current.success
-    is InstanceState.Starting -> LocalStatusColors.current.warning
-    is InstanceState.Error -> MaterialTheme.colorScheme.error
-    null, InstanceState.Stopped -> MaterialTheme.colorScheme.outline
 }
 
 /**
