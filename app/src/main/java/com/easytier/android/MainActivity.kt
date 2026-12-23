@@ -223,7 +223,10 @@ private fun EasyTierAppNavHost(container: AppContainer) {
                 )
             }
             composable("status") {
-                StatusScreen(container = container)
+                StatusScreen(
+                    container = container,
+                    onOpenNetworks = { navController.navigateTopLevel("networks") },
+                )
             }
             composable("settings") {
                 SettingsScreen(

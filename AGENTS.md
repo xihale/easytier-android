@@ -5,6 +5,13 @@
 - Follow Conventional Commits: `<type>(<scope>): <subject>` (e.g. `feat(ui): ...`, `fix(vpn): ...`, `ci(release): ...`, `refactor(core): ...`, `docs: ...`).
 - Keep the subject imperative, lowercase, without a trailing period, and under 70 characters; keep body lines under 100 characters.
 
+## CI Verification
+
+- Run the same Gradle checks executed by `.github/workflows/ci.yml` locally before opening or updating a pull request:
+  - Unit tests: `./gradlew :app:testDebugUnitTest`
+  - Debug APK build: `./gradlew :app:assembleDebug`
+- Note: `.github/workflows/ci.yml` runs these commands automatically on `pull_request` and `push` events targeting `main` (after fetching the pinned prebuilt JNI libraries via `.github/actions/fetch-jni`).
+
 ## Release
 
 - Every release tag (`v*`) MUST be an annotated tag with a non-empty release message (`git tag -a vX.Y.Z -m "..."`), never a lightweight tag or an empty annotation.
@@ -17,5 +24,5 @@
   - <变更要点 2>
   ```
 
-- Pre-release checklist: ensure the working tree is clean, `./gradlew testDebugUnitTest` and `./gradlew :app:lintDebug` pass, then push both `main` and the annotated tag (`git push origin main vX.Y.Z`).
+- Pre-release checklist: ensure the working tree is clean, `bash .github/actions/fetch-jni/test_fetch_jni.sh`, `./gradlew testDebugUnitTest` and `./gradlew :app:lintDebug` pass, then push both `main` and the annotated tag (`git push origin main vX.Y.Z`).
 - `.github/workflows/release.yml` validates right after checkout that the `v*` ref is an annotated tag object (`git cat-file -t refs/tags/${TAG}` == `tag`) with a non-empty message (failing fast on violations), and publishes that message into the GitHub Release notes alongside the changelog link and LGPL-3.0 §4a notice.
