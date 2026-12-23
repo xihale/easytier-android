@@ -409,6 +409,7 @@
     <string name="number_err_range">需在 %1$s - %2$s 之间</string>
     <string name="hero_service_cd">EasyTier 服务</string>
     <string name="toml_parse_failed">解析失败</string>
+    <string name="toml_import_warnings">已跳过 %1$d 条无效配置：%2$s</string>
     <string name="toml_file_empty">所选文件为空或无法读取</string>
     <string name="toml_file_read_failed">读取文件失败：%1$s</string>
     <string name="toml_pick_file">从文件选择</string>

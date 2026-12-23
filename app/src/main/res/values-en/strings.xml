@@ -408,6 +408,7 @@
     <string name="number_err_range">Must be between %1$s and %2$s</string>
     <string name="hero_service_cd">EasyTier service</string>
     <string name="toml_parse_failed">Failed to parse</string>
+    <string name="toml_import_warnings">Skipped %1$d invalid entries: %2$s</string>
     <string name="toml_file_empty">Selected file is empty or unreadable</string>
     <string name="toml_file_read_failed">Failed to read file: %1$s</string>
     <string name="toml_pick_file">Choose from files</string>
