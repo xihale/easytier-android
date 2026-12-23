@@ -159,6 +159,16 @@ class SettingsRepository(
     suspend fun setVpnEnabled(enabled: Boolean) =
         context.settingsDataStore.edit { it[Keys.ENABLE_VPN] = enabled }
 
+    /**
+     * 关闭系统 VPN 模式并同步开启 SOCKS5 代理（单次 DataStore 原子写入），
+     * 避免切换到仅引擎模式后既无 TUN 又无 SOCKS5 导致虚拟网流量无本地入口。
+     */
+    suspend fun disableVpnWithSocks5() =
+        context.settingsDataStore.edit {
+            it[Keys.ENABLE_VPN] = false
+            it[Keys.SOCKS5_ENABLED] = true
+        }
+
     suspend fun setThemeMode(mode: String) {
         bootPrefs.edit().putString("theme_mode", mode).apply()
         context.settingsDataStore.edit { it[Keys.THEME] = mode }

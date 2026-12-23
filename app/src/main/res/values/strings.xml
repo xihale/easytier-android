@@ -281,7 +281,8 @@
     <string name="settings_section_about">关于与更新</string>
     <string name="settings_vpn_mode">VPN 模式</string>
     <string name="settings_vpn_mode_on_subtitle">通过系统 VPN 接管虚拟网段流量</string>
-    <string name="settings_vpn_mode_off_subtitle">仅后台引擎运行，配合 SOCKS5 代理使用</string>
+    <string name="settings_vpn_mode_off_subtitle">仅引擎运行 · SOCKS5 代理 127.0.0.1:%1$d</string>
+    <string name="settings_vpn_mode_off_no_socks5_subtitle">仅引擎运行，SOCKS5 已关闭（无本地流量入口）</string>
     <string name="settings_socks5">SOCKS5 代理</string>
     <string name="settings_socks5_on_subtitle">本地监听 127.0.0.1:%1$d</string>
     <string name="settings_socks5_off_subtitle">为 Clash 等代理客户端提供本地入口</string>
@@ -290,6 +291,9 @@
     <string name="settings_clash_help_subtitle">路由覆写、防回环与后台保活指南</string>
     <string name="settings_battery_title">需要后台运行权限</string>
     <string name="settings_battery_body">关闭系统 VPN 后，SOCKS5 代理依赖应用在后台常驻。\n\n请允许「忽略电池优化」以免连接中断；部分系统（小米、OPPO、vivo 等）还需在应用信息中开启自启动。</string>
+    <string name="settings_battery_continue_anyway">仍然继续</string>
+    <string name="settings_battery_not_whitelisted_snackbar">未开启电池优化白名单，已保持 VPN 模式开启</string>
+    <string name="settings_vpn_permission_denied_snackbar">未授予 VPN 权限，已保持关闭</string>
     <string name="settings_start_on_boot">开机自启</string>
     <string name="settings_start_on_boot_subtitle">设备重启后自动恢复运行</string>
     <string name="settings_sleep_entry">休眠设置</string>

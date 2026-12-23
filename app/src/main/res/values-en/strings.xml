@@ -280,7 +280,8 @@
     <string name="settings_section_about">About &amp; updates</string>
     <string name="settings_vpn_mode">VPN mode</string>
     <string name="settings_vpn_mode_on_subtitle">Route virtual subnets through Android VPN</string>
-    <string name="settings_vpn_mode_off_subtitle">Engine-only mode, use via SOCKS5 proxy</string>
+    <string name="settings_vpn_mode_off_subtitle">Engine-only mode · SOCKS5 proxy on 127.0.0.1:%1$d</string>
+    <string name="settings_vpn_mode_off_no_socks5_subtitle">Engine-only mode, SOCKS5 is off (no local traffic entry)</string>
     <string name="settings_socks5">SOCKS5 proxy</string>
     <string name="settings_socks5_on_subtitle">Listening on 127.0.0.1:%1$d</string>
     <string name="settings_socks5_off_subtitle">Expose a local proxy for Clash and other clients</string>
@@ -289,6 +290,9 @@
     <string name="settings_clash_help_subtitle">Routing override, loop prevention &amp; keep-alive</string>
     <string name="settings_battery_title">Background permission needed</string>
     <string name="settings_battery_body">With the system VPN off, the SOCKS5 proxy depends on the app staying in the background.\n\nAllow "ignore battery optimizations" so the proxy is not cut off. Some ROMs (Xiaomi, OPPO, vivo, etc.) also need autostart enabled in App info.</string>
+    <string name="settings_battery_continue_anyway">Continue anyway</string>
+    <string name="settings_battery_not_whitelisted_snackbar">Battery optimization not exempted; VPN mode stays on</string>
+    <string name="settings_vpn_permission_denied_snackbar">VPN permission denied; VPN mode stays off</string>
     <string name="settings_start_on_boot">Start on boot</string>
     <string name="settings_start_on_boot_subtitle">Resume automatically after device reboot</string>
     <string name="settings_sleep_entry">Sleep</string>
