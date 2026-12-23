@@ -761,45 +761,6 @@ private fun ExportContent(
 }
 
 @Composable
-private fun ScopeChip(
-    label: String,
-    selected: Boolean,
-    palette: TomlPalette,
-    onClick: () -> Unit,
-) {
-    val bgColor = if (selected) {
-        MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
-    } else {
-        palette.trackBg
-    }
-    val fgColor = if (selected) {
-        MaterialTheme.colorScheme.primary
-    } else {
-        MaterialTheme.colorScheme.onSurfaceVariant
-    }
-    Box(
-        modifier = Modifier
-            .height(34.dp)
-            .clip(CircleShape)
-            .background(bgColor)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodySmall.copy(
-                fontSize = 13.sp,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                letterSpacing = 0.sp,
-            ),
-            color = fgColor,
-            maxLines = 1,
-        )
-    }
-}
-
-@Composable
 private fun ImportContent(
     value: TextFieldValue,
     validation: ImportValidation,

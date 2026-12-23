@@ -1169,11 +1169,6 @@ class VpnController internal constructor(
         requestStopServiceAsync(clearDesiredRunning = true)
     }
 
-    /** 开机自启用：直接启动服务（引擎 + 勾选网络）。 */
-    fun startServiceWithNetworks(networks: List<SavedNetwork>) {
-        startService(networks.filter { it.enabled })
-    }
-
     /**
      * 开机自启挂起入口：等待 [startMutex] 内的实例与前台/VPN 服务启动调用完成后再返回，
      * 确保 [BootCompletedReceiver] 在调用 `PendingResult.finish()` 前已完成 `startForegroundService`。
