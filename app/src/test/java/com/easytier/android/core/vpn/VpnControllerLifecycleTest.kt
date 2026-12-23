@@ -5,6 +5,8 @@ import android.content.ContextWrapper
 import android.net.ConnectivityManager
 import com.easytier.android.R
 import com.easytier.android.core.engine.EasyTierEngine
+import com.easytier.android.core.engine.InstanceState
+import com.easytier.android.core.engine.NativeEngineBridge
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.NetworkingMethod
 import com.easytier.android.data.model.SavedNetwork
@@ -16,7 +18,10 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -380,4 +385,297 @@ class VpnControllerLifecycleTest {
             offlineHarness.close()
         }
     }
+
+    private class FakeNativeEngineBridge(
+        private val onRunInstance: ((String) -> Int)? = null,
+    ) : NativeEngineBridge {
+        val runCalls = AtomicInteger(0)
+        val retainCalls = AtomicInteger(0)
+        val stopAllCalls = AtomicInteger(0)
+
+        override fun runNetworkInstance(config: String): Int {
+            runCalls.incrementAndGet()
+            return onRunInstance?.invoke(config) ?: 0
+        }
+
+        override fun retainNetworkInstance(instanceNames: Array<String>?): Int {
+            retainCalls.incrementAndGet()
+            if (instanceNames == null) {
+                stopAllCalls.incrementAndGet()
+            }
+            return 0
+        }
+
+        override fun collectNetworkInfos(maxLength: Int): String? = null
+        override fun getLastError(): String? = null
+    }
+
+    private class EngineHarness(
+        onRunInstance: ((String) -> Int)? = null,
+        initialOnline: Boolean = true,
+        initialSettings: AppSettings = AppSettings(),
+        initialNetworks: List<SavedNetwork> = emptyList(),
+    ) {
+        val ioExecutor = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "vpn-lifecycle-engine-io")
+        }
+        val ioDispatcher = ioExecutor.asCoroutineDispatcher()
+        val nativeBridge = FakeNativeEngineBridge(onRunInstance)
+        val engine = EasyTierEngine(
+            appContext = null,
+            nativeBridge = nativeBridge,
+            ioDispatcher = ioDispatcher,
+        )
+
+        val online = MutableStateFlow(initialOnline)
+        val settingsFlow = MutableStateFlow(initialSettings)
+        val networksFlow = MutableStateFlow(initialNetworks)
+        val desiredRunningHistory: MutableList<Boolean> = Collections.synchronizedList(mutableListOf())
+        val stopTunCount = AtomicInteger(0)
+        val stopForegroundCount = AtomicInteger(0)
+        val startForegroundCount = AtomicInteger(0)
+
+        val connectivityMonitor = object : ConnectivityMonitorPort {
+            override val hasPhysicalNetwork = online
+            override fun querySnapshot() = NetworkConnectivityMonitor.ConnectivitySnapshot(
+                hasPhysicalNetwork = online.value,
+                hasValidatedInternet = online.value,
+            )
+
+            override fun start() = Unit
+            override fun stop() = Unit
+            override fun triggerDiscoveryBurst() = Unit
+            override fun cancelDiscoveryBurst() = Unit
+        }
+
+        val sleepMonitor = object : ScreenSleepMonitorPort {
+            @Volatile
+            override var isStarted: Boolean = false
+            override val screenInteractive: Boolean = true
+            override fun currentSnapshot() = ScreenSleepSnapshot(
+                screenInteractive = true,
+                isCharging = false,
+                isWirelessDebugging = false,
+            )
+
+            override fun refresh() = currentSnapshot()
+            override fun start() {
+                isStarted = true
+            }
+
+            override fun stop() {
+                isStarted = false
+            }
+        }
+
+        val platform = object : VpnPlatformBridge {
+            override fun prepareVpn() = null
+            override fun startVpnTun(spec: TunSpec) = Unit
+            override fun stopVpnTun() {
+                stopTunCount.incrementAndGet()
+            }
+
+            override fun startForegroundService(text: String) {
+                startForegroundCount.incrementAndGet()
+            }
+
+            override fun stopForegroundService() {
+                stopForegroundCount.incrementAndGet()
+            }
+
+            override fun showToast(message: String) = Unit
+            override fun getString(resId: Int, vararg formatArgs: Any): String = "res_$resId"
+            override fun currentElapsedRealtimeMs(): Long = 1_000L
+            override fun currentTimeMillis(): Long = 1_700_000_000_000L
+            override fun logD(tag: String, msg: String) = Unit
+            override fun logI(tag: String, msg: String) = Unit
+            override fun logW(tag: String, msg: String) = Unit
+            override fun logE(tag: String, msg: String, throwable: Throwable?) = Unit
+        }
+
+        val controller = VpnController(
+            engine = engine,
+            settingsSource = object : com.easytier.android.data.store.SettingsSource {
+                override val settings = settingsFlow
+                override suspend fun setServiceDesiredRunning(running: Boolean) {
+                    desiredRunningHistory.add(running)
+                    settingsFlow.value = settingsFlow.value.copy(serviceDesiredRunning = running)
+                }
+            },
+            networksSource = object : com.easytier.android.data.store.NetworksSource {
+                override val networks = networksFlow
+            },
+            platform = platform,
+            connectivityMonitorFactory = { _, _ -> connectivityMonitor },
+            screenSleepMonitorFactory = { _ -> sleepMonitor },
+            dispatcher = ioDispatcher,
+        )
+
+        suspend fun awaitState(expected: ServiceLifecycleState, timeoutMs: Long = 3_000L) {
+            withTimeout(timeoutMs) {
+                while (controller.lifecycleState.value != expected) {
+                    delay(10L)
+                }
+            }
+        }
+
+        fun close() {
+            controller.shutdown()
+            runCatching { ioExecutor.submit {}.get(2, TimeUnit.SECONDS) }
+            ioExecutor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `startService enters Starting before engine reports Running and promotes once instance runs`() = runBlocking {
+        val runEntered = CountDownLatch(1)
+        val allowRunFinish = CountDownLatch(1)
+        val harness = EngineHarness(
+            onRunInstance = {
+                runEntered.countDown()
+                allowRunFinish.await(5, TimeUnit.SECONDS)
+                0
+            },
+        )
+        try {
+            assertEquals(ServiceLifecycleState.Stopped, harness.controller.lifecycleState.value)
+            assertFalse(harness.controller.serviceRunning.value)
+
+            val net = sampleNetwork("mesh-promote")
+            assertTrue(harness.controller.startService(listOf(net)).isSuccess)
+
+            // Synchronously enters Starting before engine completes startup.
+            assertEquals(ServiceLifecycleState.Starting, harness.controller.lifecycleState.value)
+            assertTrue(harness.controller.serviceRunning.value)
+
+            // Even while native engine runNetworkInstance is executing, state remains Starting.
+            assertTrue(runEntered.await(5, TimeUnit.SECONDS))
+            assertEquals(ServiceLifecycleState.Starting, harness.controller.lifecycleState.value)
+            assertTrue(harness.engine.states.value["mesh-promote"] is InstanceState.Starting)
+
+            // Once engine instance enters Running, lifecycleState promotes to Running.
+            allowRunFinish.countDown()
+            harness.awaitState(ServiceLifecycleState.Running)
+            assertEquals(ServiceLifecycleState.Running, harness.controller.lifecycleState.value)
+            assertTrue(harness.controller.serviceRunning.value)
+            assertTrue(harness.engine.states.value["mesh-promote"] is InstanceState.Running)
+        } finally {
+            allowRunFinish.countDown()
+            harness.close()
+        }
+    }
+
+    @Test
+    fun `stopService while Starting cancels in-flight startup and returns cleanly to Stopped`() = runBlocking {
+        val runEntered = CountDownLatch(1)
+        val allowRunFinish = CountDownLatch(1)
+        val harness = EngineHarness(
+            onRunInstance = {
+                runEntered.countDown()
+                allowRunFinish.await(5, TimeUnit.SECONDS)
+                0
+            },
+        )
+        try {
+            val net = sampleNetwork("mesh-cancel")
+            assertTrue(harness.controller.startService(listOf(net)).isSuccess)
+            assertEquals(ServiceLifecycleState.Starting, harness.controller.lifecycleState.value)
+
+            assertTrue(runEntered.await(5, TimeUnit.SECONDS))
+            assertEquals(ServiceLifecycleState.Starting, harness.controller.lifecycleState.value)
+
+            // User toggles service switch off while still Starting.
+            harness.controller.stopService()
+            assertEquals(ServiceLifecycleState.Stopped, harness.controller.lifecycleState.value)
+            assertFalse(harness.controller.serviceRunning.value)
+
+            // Unblock in-flight native start; controller must stay Stopped and tear down resources.
+            allowRunFinish.countDown()
+            withTimeout(3_000L) {
+                while (harness.stopTunCount.get() < 1 || harness.stopForegroundCount.get() < 1) {
+                    delay(10L)
+                }
+            }
+            assertEquals(ServiceLifecycleState.Stopped, harness.controller.lifecycleState.value)
+            assertFalse(harness.controller.serviceRunning.value)
+            assertFalse(harness.settingsFlow.value.serviceDesiredRunning)
+            assertFalse(harness.sleepMonitor.isStarted)
+            assertEquals(0, harness.startForegroundCount.get())
+            assertTrue(harness.controller.runningConfigsSnapshot().isEmpty())
+        } finally {
+            allowRunFinish.countDown()
+            harness.close()
+        }
+    }
+
+    @Test
+    fun `unchecking or deleting last active network tears down TUN, foreground service, and transitions to Stopped`() =
+        runBlocking {
+            val net1 = sampleNetwork("mesh-last-1")
+            val net2 = sampleNetwork("mesh-last-2")
+            val harness = EngineHarness()
+            try {
+                // Start with 2 networks; stopping 1 keeps service Running.
+                assertTrue(harness.controller.startService(listOf(net1, net2)).isSuccess)
+                harness.awaitState(ServiceLifecycleState.Running)
+
+                harness.controller.onEnabledChanged(net1, false)
+                withTimeout(3_000L) {
+                    while (harness.controller.runningConfigsSnapshot().containsKey("mesh-last-1")) {
+                        delay(10L)
+                    }
+                }
+                assertEquals(ServiceLifecycleState.Running, harness.controller.lifecycleState.value)
+                assertTrue(harness.controller.serviceRunning.value)
+                assertEquals(0, harness.stopTunCount.get())
+
+                // Unchecking the final active network tears down the service completely.
+                harness.controller.onEnabledChanged(net2, false)
+                harness.awaitState(ServiceLifecycleState.Stopped)
+                assertFalse(harness.controller.serviceRunning.value)
+                assertFalse(harness.settingsFlow.value.serviceDesiredRunning)
+                assertEquals(1, harness.stopTunCount.get())
+                assertEquals(1, harness.stopForegroundCount.get())
+                assertFalse(harness.sleepMonitor.isStarted)
+
+                // Start again with 1 network and delete it via stopNetwork: also tears down to Stopped.
+                assertTrue(harness.controller.startService(listOf(net1)).isSuccess)
+                harness.awaitState(ServiceLifecycleState.Running)
+
+                harness.controller.stopNetwork(net1)
+                harness.awaitState(ServiceLifecycleState.Stopped)
+                assertFalse(harness.controller.serviceRunning.value)
+                assertFalse(harness.settingsFlow.value.serviceDesiredRunning)
+                assertEquals(2, harness.stopTunCount.get())
+                assertEquals(2, harness.stopForegroundCount.get())
+            } finally {
+                harness.close()
+            }
+        }
+
+    @Test
+    fun `persistent recovery stays Offline when waiting for connectivity and promotes to Running when online`() =
+        runBlocking {
+            val net = sampleNetwork("mesh-always-on")
+            val harness = EngineHarness(
+                initialOnline = false,
+                initialSettings = AppSettings(autoStartOnBoot = true),
+                initialNetworks = listOf(net),
+            )
+            try {
+                val recovered = harness.controller.recoverFromSystemRestart(isAlwaysOnVpn = true)
+                assertTrue(recovered)
+                assertEquals(ServiceLifecycleState.Offline, harness.controller.lifecycleState.value)
+                assertTrue(harness.controller.serviceRunning.value)
+                assertEquals(0, harness.stopTunCount.get())
+
+                // Physical connectivity returns -> transitions to Running.
+                harness.online.value = true
+                harness.awaitState(ServiceLifecycleState.Running)
+                assertEquals(ServiceLifecycleState.Running, harness.controller.lifecycleState.value)
+                assertTrue(harness.controller.serviceRunning.value)
+            } finally {
+                harness.close()
+            }
+        }
 }

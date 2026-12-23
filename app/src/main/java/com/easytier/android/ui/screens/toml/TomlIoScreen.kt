@@ -90,6 +90,7 @@ import androidx.compose.ui.unit.sp
 import com.easytier.android.R
 import com.easytier.android.core.toml.TomlGenerator
 import com.easytier.android.core.toml.TomlImporter
+import com.easytier.android.core.toml.TomlParseOutput
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.ui.components.rememberHaptics
@@ -128,6 +129,8 @@ internal data class TomlPalette(
     val secondaryButtonBg: Color,
     val validBg: Color,
     val validFg: Color,
+    val warningBg: Color,
+    val warningFg: Color,
     val errorBg: Color,
     val errorFg: Color,
 )
@@ -146,6 +149,8 @@ private val LightTomlPalette = TomlPalette(
     secondaryButtonBg = Color(0xFFEAEDF2),
     validBg = Color(0xFFDCFCE7),
     validFg = Color(0xFF16A34A),
+    warningBg = Color(0xFFFEF3C7),
+    warningFg = Color(0xFFB45309),
     errorBg = Color(0xFFFEE2E2),
     errorFg = Color(0xFFDC2626),
 )
@@ -164,6 +169,8 @@ internal val DarkTomlPalette = TomlPalette(
     secondaryButtonBg = Color(0xFF232730),
     validBg = Color(0xFF0D2F22),
     validFg = Color(0xFF34D399),
+    warningBg = Color(0xFF33250B),
+    warningFg = Color(0xFFFBBF24),
     errorBg = Color(0xFF331414),
     errorFg = Color(0xFFF87171),
 )
@@ -176,13 +183,15 @@ private val MonoCodeStyle = TextStyle(
     fontFeatureSettings = "tnum",
 )
 
-private const val SCOPE_ALL = "__ALL__"
-
 internal const val MAX_IMPORT_TOML_BYTES = 1024 * 1024
 
-private sealed interface ImportValidation {
+internal sealed interface ImportValidation {
     data object Empty : ImportValidation
-    data class Valid(val config: NetworkConfig, val networkName: String) : ImportValidation
+    data class Valid(
+        val config: NetworkConfig,
+        val networkName: String,
+        val warnings: List<String> = emptyList(),
+    ) : ImportValidation
     data class Invalid(val message: String) : ImportValidation
 }
 
@@ -223,9 +232,10 @@ fun TomlIoScreen(
         resolveInitialExportScope(effectiveNetworks, initialNetworkId)
     }
     var selectedScope by rememberSaveable { mutableStateOf(initialScope) }
-    LaunchedEffect(effectiveNetworks) {
-        if (selectedScope != SCOPE_ALL && effectiveNetworks.none { it.id == selectedScope }) {
-            selectedScope = effectiveNetworks.firstOrNull()?.id ?: SCOPE_ALL
+    LaunchedEffect(effectiveNetworks, initialNetworkId) {
+        if (effectiveNetworks.isEmpty()) return@LaunchedEffect
+        if (effectiveNetworks.none { it.id == selectedScope }) {
+            selectedScope = resolveInitialExportScope(effectiveNetworks, initialNetworkId)
         }
     }
 
@@ -234,12 +244,18 @@ fun TomlIoScreen(
     }
 
     // --- Import state ---
-    var importValue by remember { mutableStateOf(TextFieldValue(initialImportText)) }
+    var importValue by rememberSaveable(stateSaver = TextFieldValue.Saver) {
+        mutableStateOf(TextFieldValue(initialImportText))
+    }
+    val existingNetworkNames = remember(networks) {
+        networks.map { it.config.networkName.trim() }.toSet()
+    }
     val parseFailedFallback = stringResource(R.string.toml_parse_failed)
     val validation by produceState<ImportValidation>(
         initialValue = ImportValidation.Empty,
         key1 = importValue.text,
-        key2 = parseFailedFallback,
+        key2 = existingNetworkNames,
+        key3 = parseFailedFallback,
     ) {
         val raw = importValue.text
         if (raw.isBlank()) {
@@ -247,9 +263,15 @@ fun TomlIoScreen(
             return@produceState
         }
         delay(200)
-        value = withContext(Dispatchers.Default) {
-            validateToml(raw, parseFailedFallback)
+        val parsed = withContext(Dispatchers.Default) {
+            TomlImporter.parseWithWarnings(raw.trim())
         }
+        value = buildImportValidation(
+            parseResult = parsed,
+            existingNetworkNames = existingNetworkNames,
+            duplicateError = { name -> context.getString(R.string.networks_import_dup, name) },
+            fallbackError = parseFailedFallback,
+        )
     }
 
     fun toast(message: String) =
@@ -359,6 +381,7 @@ fun TomlIoScreen(
                         ExportContent(
                             networks = effectiveNetworks,
                             selectedScope = selectedScope,
+                            lockMode = lockMode,
                             payload = exportPayload,
                             palette = palette,
                             onSelectScope = { selectedScope = it },
@@ -397,7 +420,7 @@ fun TomlIoScreen(
                                         null
                                     }
                                     if (pasted.isNullOrBlank()) {
-                                        toast("剪贴板为空")
+                                        toast(context.getString(R.string.toml_clipboard_empty))
                                     } else {
                                         importValue = TextFieldValue(pasted)
                                     }
@@ -406,7 +429,12 @@ fun TomlIoScreen(
                             onConfirmImport = {
                                 val valid = validation as? ImportValidation.Valid
                                 if (valid != null) {
-                                    onImported(valid.config)
+                                    if (valid.networkName in existingNetworkNames) {
+                                        haptics.reject()
+                                        toast(context.getString(R.string.networks_import_dup, valid.networkName))
+                                    } else {
+                                        onImported(valid.config.copy(networkName = valid.networkName))
+                                    }
                                 } else {
                                     haptics.reject()
                                 }
@@ -432,7 +460,7 @@ private fun TomlTopBar(
     val title = when {
         lockMode && mode == TomlIoMode.Import -> stringResource(R.string.common_import)
         lockMode && mode == TomlIoMode.Export -> stringResource(R.string.editor_export_toml)
-        else -> "导入与导出"
+        else -> stringResource(R.string.toml_io_title)
     }
     Row(
         modifier = Modifier
@@ -525,7 +553,7 @@ private fun TomlSegmentedControl(
             modifier = Modifier.weight(1f),
         )
         SegmentedPill(
-            label = "导出",
+            label = stringResource(R.string.common_export),
             selected = mode == TomlIoMode.Export,
             palette = palette,
             onClick = { onModeChange(TomlIoMode.Export) },
@@ -572,6 +600,7 @@ private fun SegmentedPill(
             ),
             color = textColor,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -580,6 +609,7 @@ private fun SegmentedPill(
 private fun ExportContent(
     networks: List<SavedNetwork>,
     selectedScope: String,
+    lockMode: Boolean,
     payload: ExportPayload,
     palette: TomlPalette,
     onSelectScope: (String) -> Unit,
@@ -595,6 +625,26 @@ private fun ExportContent(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
+        if (!lockMode && networks.size > 1) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                networks.forEach { net ->
+                    ScopeChip(
+                        label = net.config.networkName.ifBlank { "default" },
+                        selected = selectedScope == net.id,
+                        palette = palette,
+                        onClick = { onSelectScope(net.id) },
+                    )
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+        }
+
         // Filename & byte size metadata row
         Row(
             modifier = Modifier
@@ -615,7 +665,7 @@ private fun ExportContent(
             )
             Spacer(Modifier.width(12.dp))
             Text(
-                text = "${payload.lineCount} 行 · ${formatBytes(payload.byteCount)}",
+                text = stringResource(R.string.toml_export_meta, payload.lineCount, formatBytes(payload.byteCount)),
                 style = MonoCodeStyle.copy(
                     fontSize = 12.sp,
                     color = palette.codeMuted,
@@ -641,7 +691,7 @@ private fun ExportContent(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = "暂无可导出配置",
+                        text = stringResource(R.string.toml_export_empty),
                         style = MaterialTheme.typography.bodyMedium.copy(letterSpacing = 0.sp),
                         color = palette.codeMuted,
                     )
@@ -727,12 +777,14 @@ private fun ExportContent(
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = if (copied) stringResource(R.string.common_copied) else "复制",
+                        text = stringResource(if (copied) R.string.common_copied else R.string.common_copy),
                         style = MaterialTheme.typography.labelLarge.copy(
                             fontWeight = FontWeight.Medium,
                             letterSpacing = 0.sp,
                         ),
                         color = if (copied) palette.validFg else MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -761,14 +813,55 @@ private fun ExportContent(
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = "保存",
+                    text = stringResource(R.string.common_save),
                     style = MaterialTheme.typography.labelLarge.copy(
                         fontWeight = FontWeight.Medium,
                         letterSpacing = 0.sp,
                     ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun ScopeChip(
+    label: String,
+    selected: Boolean,
+    palette: TomlPalette,
+    onClick: () -> Unit,
+) {
+    val bgColor = if (selected) {
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+    } else {
+        palette.trackBg
+    }
+    val fgColor = if (selected) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    Box(
+        modifier = Modifier
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .clip(CircleShape)
+            .background(bgColor)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall.copy(
+                fontSize = 13.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                letterSpacing = 0.sp,
+            ),
+            color = fgColor,
+            maxLines = 1,
+        )
     }
 }
 
@@ -817,14 +910,14 @@ private fun ImportContent(
         ) {
             QuickActionButton(
                 icon = AppIcons.FolderOpen,
-                label = "选择文件",
+                label = stringResource(R.string.toml_choose_file),
                 palette = palette,
                 onClick = onPickFile,
                 modifier = Modifier.weight(1f),
             )
             QuickActionButton(
                 icon = AppIcons.ContentCopy,
-                label = "粘贴",
+                label = stringResource(R.string.common_paste),
                 palette = palette,
                 onClick = onPasteClipboard,
                 modifier = Modifier.weight(1f),
@@ -878,7 +971,7 @@ private fun ImportContent(
                             Box {
                                 if (value.text.isEmpty()) {
                                     Text(
-                                        text = "# 在此粘贴 TOML 配置\n[network_identity]\nnetwork_name = \"office-mesh\"\nnetwork_secret = \"\"",
+                                        text = stringResource(R.string.toml_import_placeholder),
                                         style = MonoCodeStyle.copy(color = palette.codeMuted),
                                     )
                                 }
@@ -900,12 +993,27 @@ private fun ImportContent(
         ) {
             when (validation) {
                 is ImportValidation.Valid -> {
-                    ValidationBanner(
-                        dotColor = palette.validFg,
-                        bgColor = palette.validBg,
-                        textColor = palette.validFg,
-                        message = "已识别网络：${validation.networkName}",
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ValidationBanner(
+                            dotColor = palette.validFg,
+                            bgColor = palette.validBg,
+                            textColor = palette.validFg,
+                            message = stringResource(R.string.toml_detected_network, validation.networkName),
+                        )
+                        if (validation.warnings.isNotEmpty()) {
+                            ValidationBanner(
+                                dotColor = palette.warningFg,
+                                bgColor = palette.warningBg,
+                                textColor = palette.warningFg,
+                                message = stringResource(
+                                    R.string.toml_import_warnings,
+                                    validation.warnings.size,
+                                    validation.warnings.joinToString("; "),
+                                ),
+                                maxLines = 6,
+                            )
+                        }
+                    }
                 }
 
                 is ImportValidation.Invalid -> {
@@ -944,7 +1052,7 @@ private fun ImportContent(
                 .height(48.dp),
         ) {
             Text(
-                text = "导入",
+                text = stringResource(R.string.common_import),
                 style = MaterialTheme.typography.labelLarge.copy(
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Medium,
@@ -1008,6 +1116,7 @@ private fun ValidationBanner(
     bgColor: Color,
     textColor: Color,
     message: String,
+    maxLines: Int = 4,
 ) {
     Row(
         modifier = Modifier
@@ -1033,7 +1142,7 @@ private fun ValidationBanner(
                 letterSpacing = 0.sp,
             ),
             color = textColor,
-            maxLines = 4,
+            maxLines = maxLines,
             overflow = TextOverflow.Ellipsis,
         )
     }
@@ -1066,24 +1175,11 @@ internal fun resolveInitialExportScope(
 ): String = when {
     initialNetworkId != null && networks.any { it.id == initialNetworkId } -> initialNetworkId
     networks.isNotEmpty() -> networks.first().id
-    else -> SCOPE_ALL
+    else -> initialNetworkId.orEmpty()
 }
-
 internal fun buildExportPayload(networks: List<SavedNetwork>, scope: String): ExportPayload {
     if (networks.isEmpty()) {
         return ExportPayload(toml = "", fileName = "easytier.toml", byteCount = 0, lineCount = 0)
-    }
-    if (scope == SCOPE_ALL && networks.size > 1) {
-        val combined = networks.joinToString("\n\n") { net ->
-            val name = net.config.networkName.ifBlank { "default" }
-            "# ===== $name =====\n" + TomlGenerator.generate(net.config, includeInstanceId = false).trimEnd()
-        }
-        return ExportPayload(
-            toml = combined,
-            fileName = "easytier-all.toml",
-            byteCount = combined.toByteArray(Charsets.UTF_8).size,
-            lineCount = combined.count { it == '\n' } + 1,
-        )
     }
     val target = networks.firstOrNull { it.id == scope } ?: networks.first()
     val toml = TomlGenerator.generate(target.config, includeInstanceId = false).trimEnd()
@@ -1146,21 +1242,28 @@ internal suspend fun readTomlFromStream(
     }
 }
 
-private fun validateToml(raw: String, fallbackError: String): ImportValidation {
-    val trimmed = raw.trim()
-    if (trimmed.isEmpty()) return ImportValidation.Empty
-    return TomlImporter.parse(trimmed).fold(
-        onSuccess = { cfg ->
+internal fun buildImportValidation(
+    parseResult: Result<TomlParseOutput>,
+    existingNetworkNames: Set<String>,
+    duplicateError: (String) -> String,
+    fallbackError: String,
+): ImportValidation = parseResult.fold(
+    onSuccess = { output ->
+        val normalizedName = output.config.networkName.trim().ifBlank { "default" }
+        if (normalizedName in existingNetworkNames) {
+            ImportValidation.Invalid(duplicateError(normalizedName))
+        } else {
             ImportValidation.Valid(
-                config = cfg,
-                networkName = cfg.networkName.ifBlank { "default" },
+                config = output.config,
+                networkName = normalizedName,
+                warnings = output.warnings,
             )
-        },
-        onFailure = { e ->
-            ImportValidation.Invalid(e.message?.takeIf { it.isNotBlank() } ?: fallbackError)
-        },
-    )
-}
+        }
+    },
+    onFailure = { e ->
+        ImportValidation.Invalid(e.message?.takeIf { it.isNotBlank() } ?: fallbackError)
+    },
+)
 
 private val FILE_NAME_SANITIZE_REGEX = Regex("[\\\\/:*?\"<>|\\s]+")
 

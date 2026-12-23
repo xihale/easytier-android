@@ -14,6 +14,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -34,6 +36,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -70,6 +73,28 @@ class VpnPermissionTest {
 
     private fun registryOwner(registry: ActivityResultRegistry) = object : ActivityResultRegistryOwner {
         override val activityResultRegistry: ActivityResultRegistry = registry
+    }
+
+    @Before
+    fun resetState() {
+        val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
+        runBlocking {
+            app.container.networksRepository.getAll().forEach { app.container.networksRepository.delete(it.id) }
+            app.container.settingsRepository.setVpnEnabled(true)
+            app.container.settingsRepository.setNotificationPermissionPrompted(false)
+        }
+    }
+
+    private fun waitForContentDescription(description: String) {
+        composeRule.waitUntil(timeoutMillis = 3_000L) {
+            composeRule.onAllNodesWithContentDescription(description).fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    private fun waitForText(text: String) {
+        composeRule.waitUntil(timeoutMillis = 3_000L) {
+            composeRule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
+        }
     }
 
     @Test
@@ -207,6 +232,13 @@ class VpnPermissionTest {
     @Test
     fun `NetworksScreen shows no-enabled-networks snackbar without launching VpnService prepare`() {
         val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
+        val disabled = NetworksRepository.newNetwork(
+            NetworkConfig(
+                networkName = "disabled-net",
+                networkingMethod = NetworkingMethod.Standalone,
+            ),
+        ).copy(enabled = false)
+        runBlocking { app.container.networksRepository.save(disabled) }
         ShadowVpnService.setPrepareResult(Intent("com.easytier.test.VPN_PREPARE"))
         val registry = FakeActivityResultRegistry { _, _ ->
             ActivityResult(Activity.RESULT_OK, null)
@@ -226,6 +258,7 @@ class VpnPermissionTest {
         }
 
         val toggleCd = app.getString(R.string.hero_service_cd)
+        waitForContentDescription(toggleCd)
         composeRule.onNodeWithContentDescription(toggleCd).performClick()
         composeRule.waitForIdle()
 
@@ -267,12 +300,8 @@ class VpnPermissionTest {
             }
         }
 
-        composeRule.waitUntil(timeoutMillis = 3_000L) {
-            app.container.networksRepository.networks.let { true }
-        }
-        composeRule.waitForIdle()
-
         val toggleCd = app.getString(R.string.hero_service_cd)
+        waitForContentDescription(toggleCd)
         composeRule.onNodeWithContentDescription(toggleCd).performClick()
         composeRule.waitForIdle()
 
@@ -302,6 +331,7 @@ class VpnPermissionTest {
         }
 
         val saveAndEnableLabel = app.getString(R.string.editor_save_and_enable)
+        waitForText(saveAndEnableLabel)
         composeRule.onNodeWithText(saveAndEnableLabel).performClick()
         composeRule.waitForIdle()
 
