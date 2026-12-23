@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -36,10 +37,12 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
@@ -78,12 +81,14 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.easytier.android.AppContainer
 import com.easytier.android.R
+import com.easytier.android.core.vpn.ServiceLifecycleState
 import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.ui.components.AppSnackbarHost
 import com.easytier.android.ui.components.EmptyState
 import com.easytier.android.ui.components.GroupedListItemSurface
 import com.easytier.android.ui.components.SectionHeader
 import com.easytier.android.ui.components.ServiceHeroCard
+import com.easytier.android.ui.components.rememberFirstStartNotificationRequester
 import com.easytier.android.ui.components.rememberHaptics
 import com.easytier.android.ui.components.rememberWithVpnPermission
 import com.easytier.android.ui.icons.AppIcons
@@ -126,6 +131,9 @@ class NetworksViewModel(val container: AppContainer) : ViewModel() {
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
+    /** 服务显式生命周期状态（Stopped / Starting / Running / Offline）。 */
+    val lifecycleState = container.vpnController.lifecycleState
+
     /** 服务（引擎 + TUN）开关状态。 */
     val serviceRunning = container.vpnController.serviceRunning
 
@@ -143,6 +151,10 @@ class NetworksViewModel(val container: AppContainer) : ViewModel() {
             )
             container.vpnController.onEnabledChanged(network, enabled)
         }
+
+    /** 启动服务前的前置条件校验（不触发启动）。 */
+    fun checkStartPreconditions(enabledNetworks: List<SavedNetwork>): String? =
+        container.vpnController.checkStartPreconditions(enabledNetworks)
 
     /** 启动服务（引擎 + 勾选网络）；没有勾选的网络时报错并不启动。 */
     fun startService(enabledNetworks: List<SavedNetwork>): String? =
@@ -169,6 +181,7 @@ fun NetworksScreen(
     onEditNetwork: (String) -> Unit,
     onOpenStatus: () -> Unit,
     onOpenTomlIo: (() -> Unit)? = null,
+    onRequestNotificationPermission: (() -> Unit)? = null,
 ) {
     val vm: NetworksViewModel = viewModel { NetworksViewModel(container) }
     val networks by vm.networks.collectAsStateWithLifecycle()
@@ -200,41 +213,171 @@ fun NetworksScreen(
         container.settingsRepository.settings.map { it.enableVpn }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = true)
 
+    val defaultRequestNotification = rememberFirstStartNotificationRequester(container.settingsRepository)
+    val requestNotificationPermission = onRequestNotificationPermission ?: defaultRequestNotification
+    val vpnDeniedMessage = stringResource(R.string.error_vpn_permission_denied)
+
     // 开启服务（引擎）前先确保 VPN 已授权；授权通过后再真正启动
-    val startServiceWithPermission = rememberWithVpnPermission(enabled = enableVpn) {
-        vm.startService(networks.filter { it.enabled })?.let {
+    val startServiceWithPermission = rememberWithVpnPermission(
+        enabled = enableVpn,
+        onDenied = {
             haptics.reject()
-            showSnack(it)
+            showSnack(vpnDeniedMessage)
+        },
+    ) {
+        val error = vm.startService(networks.filter { it.enabled })
+        if (error != null) {
+            haptics.reject()
+            showSnack(error)
+        } else {
+            requestNotificationPermission()
         }
     }
 
-    Box(Modifier.fillMaxSize()) {
+    // 先校验已勾选网络与物理网络前置条件，避免零勾选或离线时弹出系统 VPN 授权框
+    val onStartService: () -> Unit = {
+        val enabledNetworks = networks.filter { it.enabled }
+        val preconditionError = vm.checkStartPreconditions(enabledNetworks)
+        if (preconditionError != null) {
+            haptics.reject()
+            showSnack(preconditionError)
+        } else {
+            startServiceWithPermission()
+        }
+    }
+
+    NetworksScreenContent(
+        networks = networks,
+        rowStatuses = rowStatuses,
+        snackbar = snackbar,
+        heroContent = {
+            NetworksHeroItem(
+                vm = vm,
+                onStartService = onStartService,
+                onOpenStatus = onOpenStatus,
+            )
+        },
+        onCreateNetwork = onCreateNetwork,
+        onImportToml = openTomlIoOrFallback,
+        onToggleEnabled = { network, enabled -> vm.setEnabled(network, enabled) },
+        onEditNetwork = onEditNetwork,
+        onRequestDelete = { pendingDelete = it },
+    )
+
+    // 左滑删除需确认，误滑可撤销（不落库）
+    pendingDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            shape = MaterialTheme.shapes.large,
+            containerColor = MaterialTheme.colorScheme.surface,
+            tonalElevation = 0.dp,
+            title = {
+                Text(
+                    text = stringResource(R.string.networks_delete_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            },
+            text = {
+                Text(
+                    text = stringResource(R.string.networks_delete_message, target.config.networkName),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingDelete = null
+                        vm.delete(target)
+                        showSnack(context.getString(R.string.networks_deleted, target.config.networkName))
+                    },
+                ) {
+                    Text(
+                        text = stringResource(R.string.common_delete),
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) {
+                    Text(
+                        text = stringResource(R.string.common_cancel),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+        )
+    }
+}
+
+@Composable
+internal fun NetworksScreenContent(
+    networks: List<SavedNetwork>,
+    rowStatuses: Map<String, NetworkRowStatus>,
+    snackbar: SnackbarHostState,
+    heroContent: @Composable () -> Unit,
+    onCreateNetwork: () -> Unit,
+    onImportToml: () -> Unit,
+    onToggleEnabled: (SavedNetwork, Boolean) -> Unit,
+    onEditNetwork: (String) -> Unit,
+    onRequestDelete: (SavedNetwork) -> Unit,
+) {
+    Scaffold(
+        containerColor = Color.Transparent,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        snackbarHost = { AppSnackbarHost(snackbar) },
+        floatingActionButton = {
+            if (networks.isNotEmpty()) {
+                // 唯一悬浮元素：56dp 圆形 primary FAB
+                FloatingActionButton(
+                    onClick = onCreateNetwork,
+                    shape = CircleShape,
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.size(56.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Add,
+                        contentDescription = stringResource(R.string.networks_new),
+                    )
+                }
+            }
+        },
+    ) { innerPadding ->
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
         ) {
-            item(key = "hero") {
-                NetworksHeroItem(
-                    vm = vm,
-                    onStartService = startServiceWithPermission,
-                    onOpenStatus = onOpenStatus,
-                )
-                Spacer(Modifier.height(20.dp))
+            if (networks.isNotEmpty()) {
+                item(key = "hero") {
+                    heroContent()
+                    Spacer(Modifier.height(20.dp))
+                }
             }
 
             item(key = "header") {
-                SectionHeader(stringResource(R.string.networks_mine)) {
-                    IconButton(
-                        onClick = openTomlIoOrFallback,
-                    ) {
-                        Icon(
-                            imageVector = AppIcons.Upload,
-                            contentDescription = stringResource(R.string.common_import),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                }
+                SectionHeader(
+                    title = stringResource(R.string.networks_mine),
+                    trailing = if (networks.isNotEmpty()) {
+                        {
+                            IconButton(
+                                onClick = onImportToml,
+                            ) {
+                                Icon(
+                                    imageVector = AppIcons.Upload,
+                                    contentDescription = stringResource(R.string.common_import),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                    } else {
+                        null
+                    },
+                )
                 Spacer(Modifier.height(4.dp))
             }
 
@@ -243,7 +386,7 @@ fun NetworksScreen(
                     Column(
                         Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 28.dp),
+                            .padding(vertical = 40.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         EmptyState(
@@ -251,8 +394,16 @@ fun NetworksScreen(
                             title = stringResource(R.string.networks_empty_title),
                             hint = stringResource(R.string.networks_empty_hint),
                         )
-                        Spacer(Modifier.height(12.dp))
-                        TextButton(onClick = openTomlIoOrFallback) {
+                        Spacer(Modifier.height(20.dp))
+                        Button(onClick = onCreateNetwork) {
+                            Icon(Icons.Filled.Add, null, Modifier.size(18.dp))
+                            Text(
+                                text = stringResource(R.string.networks_new),
+                                modifier = Modifier.padding(start = 6.dp),
+                            )
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        TextButton(onClick = onImportToml) {
                             Icon(AppIcons.Upload, null, Modifier.size(18.dp))
                             Text(
                                 text = stringResource(R.string.networks_import_toml),
@@ -270,14 +421,16 @@ fun NetworksScreen(
                     val isFirst = index == 0
                     val isLast = index == networks.lastIndex
                     val currentNetwork by rememberUpdatedState(network)
-                    val onToggleEnabled: (Boolean) -> Unit = remember(network.id, vm) {
-                        { on -> vm.setEnabled(currentNetwork, on) }
+                    val currentOnToggleEnabled by rememberUpdatedState(onToggleEnabled)
+                    val currentOnRequestDelete by rememberUpdatedState(onRequestDelete)
+                    val onToggle: (Boolean) -> Unit = remember(network.id) {
+                        { on -> currentOnToggleEnabled(currentNetwork, on) }
                     }
                     val onEdit = remember(network.id, onEditNetwork) {
                         { onEditNetwork(network.id) }
                     }
                     val onDelete = remember(network.id) {
-                        { pendingDelete = currentNetwork }
+                        { currentOnRequestDelete(currentNetwork) }
                     }
                     GroupedListItemSurface(
                         isFirst = isFirst,
@@ -286,7 +439,7 @@ fun NetworksScreen(
                         NetworkRow(
                             network = network,
                             status = rowStatuses[network.id] ?: NetworkRowStatus.Stopped,
-                            onToggleEnabled = onToggleEnabled,
+                            onToggleEnabled = onToggle,
                             onEdit = onEdit,
                             onDelete = onDelete,
                         )
@@ -294,76 +447,11 @@ fun NetworksScreen(
                 }
             }
         }
-
-        // 左滑删除需确认，误滑可撤销（不落库）
-        pendingDelete?.let { target ->
-            AlertDialog(
-                onDismissRequest = { pendingDelete = null },
-                shape = MaterialTheme.shapes.large,
-                containerColor = MaterialTheme.colorScheme.surface,
-                tonalElevation = 0.dp,
-                title = {
-                    Text(
-                        text = stringResource(R.string.networks_delete_title),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                },
-                text = {
-                    Text(
-                        text = stringResource(R.string.networks_delete_message, target.config.networkName),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                },
-                confirmButton = {
-                    TextButton(
-                        onClick = {
-                            pendingDelete = null
-                            vm.delete(target)
-                            showSnack(context.getString(R.string.networks_deleted, target.config.networkName))
-                        },
-                    ) {
-                        Text(
-                            text = stringResource(R.string.common_delete),
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = { pendingDelete = null }) {
-                        Text(
-                            text = stringResource(R.string.common_cancel),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                },
-            )
-        }
-
-        // 唯一悬浮元素：56dp 圆形 primary FAB
-        FloatingActionButton(
-            onClick = onCreateNetwork,
-            shape = CircleShape,
-            containerColor = MaterialTheme.colorScheme.primary,
-            contentColor = MaterialTheme.colorScheme.onPrimary,
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(16.dp)
-                .size(56.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Filled.Add,
-                contentDescription = stringResource(R.string.networks_new),
-            )
-        }
-
-        AppSnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
     }
 }
 
 /**
- * 独立作用域的 Hero 卡片容器：局部收集 heroSummary / serviceRunning / isNetworkAvailable，
+ * 独立作用域的 Hero 卡片容器：局部收集 heroSummary / lifecycleState / isNetworkAvailable，
  * 使 2 秒流量计数更新仅重组 ServiceHeroCard 而不波及下方列表。
  */
 @Composable
@@ -373,34 +461,53 @@ private fun NetworksHeroItem(
     onOpenStatus: () -> Unit,
 ) {
     val summary by vm.heroSummary.collectAsStateWithLifecycle()
-    val serviceRunning by vm.serviceRunning.collectAsStateWithLifecycle()
+    val lifecycleState by vm.lifecycleState.collectAsStateWithLifecycle()
     val isNetworkAvailable by vm.isNetworkAvailable.collectAsStateWithLifecycle()
-    val offlineWarning = serviceRunning && !isNetworkAvailable && summary.requiresNetwork
+    val effectiveState = when {
+        lifecycleState == ServiceLifecycleState.Stopped -> ServiceLifecycleState.Stopped
+        lifecycleState == ServiceLifecycleState.Offline -> ServiceLifecycleState.Offline
+        !isNetworkAvailable && summary.requiresNetwork -> ServiceLifecycleState.Offline
+        lifecycleState == ServiceLifecycleState.Running && summary.activeCount == 0 ->
+            ServiceLifecycleState.Starting
+        else -> lifecycleState
+    }
 
     ServiceHeroCard(
-        running = serviceRunning,
-        statusText = when {
-            !serviceRunning && summary.enabledCount == 0 ->
+        lifecycleState = effectiveState,
+        statusText = when (effectiveState) {
+            ServiceLifecycleState.Stopped -> if (summary.enabledCount == 0) {
                 stringResource(R.string.networks_hero_not_running_no_selection)
-            !serviceRunning ->
+            } else {
                 stringResource(R.string.networks_hero_not_running, summary.enabledCount)
-            offlineWarning ->
+            }
+            ServiceLifecycleState.Starting ->
+                stringResource(R.string.networks_hero_connecting)
+            ServiceLifecycleState.Offline ->
                 stringResource(R.string.networks_hero_offline)
-            else ->
+            ServiceLifecycleState.Running ->
                 stringResource(R.string.networks_hero_running, summary.activeCount, summary.totalCount)
         },
         headline = when {
-            summary.runningCount == 0 -> null
+            effectiveState == ServiceLifecycleState.Stopped ||
+                effectiveState == ServiceLifecycleState.Starting ||
+                summary.runningCount == 0 -> null
             summary.runningCount == 1 -> summary.singleRunningIp
             else -> stringResource(R.string.networks_hero_multi_running, summary.runningCount)
         },
         // 箭头方向由 Hero 卡内图标表达，字符串不再带 ↑/↓ 前缀避免双重箭头
-        stats = if (!serviceRunning || summary.runningCount == 0) emptyList() else buildList {
-            add(stringResource(R.string.networks_hero_nodes, summary.nodeCount))
-            add(Format.bytes(summary.txTotal))
-            add(Format.bytes(summary.rxTotal))
+        stats = if (
+            effectiveState == ServiceLifecycleState.Stopped ||
+            effectiveState == ServiceLifecycleState.Starting ||
+            summary.runningCount == 0
+        ) {
+            emptyList()
+        } else {
+            buildList {
+                add(stringResource(R.string.networks_hero_nodes, summary.nodeCount))
+                add(Format.bytes(summary.txTotal))
+                add(Format.bytes(summary.rxTotal))
+            }
         },
-        offlineWarning = offlineWarning,
         onToggle = { on ->
             if (on) {
                 onStartService()
@@ -408,7 +515,7 @@ private fun NetworksHeroItem(
                 vm.stopService()
             }
         },
-        onClick = if (serviceRunning) onOpenStatus else null,
+        onClick = if (effectiveState != ServiceLifecycleState.Stopped) onOpenStatus else null,
     )
 }
 

@@ -15,8 +15,43 @@ class ConfigValidatorTest {
 
     @Test
     fun `default valid config produces no errors`() {
-        val errors = ConfigValidator.validate(NetworkConfig(networkName = "office"))
+        val errors = ConfigValidator.validate(
+            NetworkConfig(
+                networkName = "office",
+                publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+            ),
+        )
         assertTrue("Expected no errors, got $errors", errors.isEmpty())
+    }
+
+    @Test
+    fun `public server mode rejects blank and invalid publicServerUrl`() {
+        val blankErr = ConfigValidator.validate(
+            NetworkConfig(
+                networkName = "office",
+                networkingMethod = NetworkingMethod.PublicServer,
+                publicServerUrl = "   ",
+            ),
+        )
+        assertEquals(ValidationError.EmptyPublicServerUrl, blankErr[ConfigValidator.PUBLIC_SERVER_URL])
+
+        val invalidErr = ConfigValidator.validate(
+            NetworkConfig(
+                networkName = "office",
+                networkingMethod = NetworkingMethod.PublicServer,
+                publicServerUrl = "not-a-uri",
+            ),
+        )
+        assertEquals(ValidationError.InvalidPublicServerUrl, invalidErr[ConfigValidator.PUBLIC_SERVER_URL])
+
+        val standaloneOk = ConfigValidator.validate(
+            NetworkConfig(
+                networkName = "office",
+                networkingMethod = NetworkingMethod.Standalone,
+                publicServerUrl = null,
+            ),
+        )
+        assertTrue(standaloneOk.isEmpty())
     }
 
     @Test
@@ -52,22 +87,61 @@ class ConfigValidatorTest {
         )
 
         val validStatic = ConfigValidator.validate(
-            NetworkConfig(networkName = "net", dhcp = false, virtualIpv4 = "10.126.126.1", networkLength = 24),
+            NetworkConfig(
+                networkName = "net",
+                publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+                dhcp = false,
+                virtualIpv4 = "10.126.126.1",
+                networkLength = 24,
+            ),
         )
         assertTrue(validStatic.isEmpty())
 
         // dhcp == true ignores blank/invalid virtualIpv4
         val dhcpOn = ConfigValidator.validate(
-            NetworkConfig(networkName = "net", dhcp = true, virtualIpv4 = "not-an-ip", networkLength = 99),
+            NetworkConfig(
+                networkName = "net",
+                publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+                dhcp = true,
+                virtualIpv4 = "not-an-ip",
+                networkLength = 99,
+            ),
         )
         assertTrue(dhcpOn.isEmpty())
     }
 
     @Test
     fun `optional numeric fields allow null and validate ranges when set`() {
-        assertTrue(ConfigValidator.validate(NetworkConfig(networkName = "n", mtu = null, instanceRecvBpsLimit = null)).isEmpty())
-        assertTrue(ConfigValidator.validate(NetworkConfig(networkName = "n", mtu = 400, instanceRecvBpsLimit = 0L)).isEmpty())
-        assertTrue(ConfigValidator.validate(NetworkConfig(networkName = "n", mtu = 1380, instanceRecvBpsLimit = 100_000_000L)).isEmpty())
+        assertTrue(
+            ConfigValidator.validate(
+                NetworkConfig(
+                    networkName = "n",
+                    publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+                    mtu = null,
+                    instanceRecvBpsLimit = null,
+                ),
+            ).isEmpty(),
+        )
+        assertTrue(
+            ConfigValidator.validate(
+                NetworkConfig(
+                    networkName = "n",
+                    publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+                    mtu = 400,
+                    instanceRecvBpsLimit = 0L,
+                ),
+            ).isEmpty(),
+        )
+        assertTrue(
+            ConfigValidator.validate(
+                NetworkConfig(
+                    networkName = "n",
+                    publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+                    mtu = 1380,
+                    instanceRecvBpsLimit = 100_000_000L,
+                ),
+            ).isEmpty(),
+        )
 
         val lowMtu = ConfigValidator.validate(NetworkConfig(networkName = "n", mtu = 399))
         assertEquals(ValidationError.NumberOutOfRange(400L, 1380L), lowMtu[ConfigValidator.MTU])
@@ -108,6 +182,7 @@ class ConfigValidatorTest {
         val validEntries = ConfigValidator.validate(
             NetworkConfig(
                 networkName = "n",
+                publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
                 portForwards = listOf(
                     PortForwardEntry(bindIp = "0.0.0.0", bindPort = 8080, dstIp = "10.126.126.2", dstPort = 80),
                     PortForwardEntry(bindIp = "[::]", bindPort = 443, dstIp = "[fd00::1]", dstPort = 8443, proto = "udp"),

@@ -67,12 +67,15 @@ import com.easytier.android.R
 import com.easytier.android.core.validation.ConfigValidator
 import com.easytier.android.core.validation.ValidationError
 import com.easytier.android.data.model.NetworkConfig
+import com.easytier.android.data.model.NetworkingMethod
 import com.easytier.android.data.model.SavedNetwork
+import com.easytier.android.data.store.NetworksRepository
 import com.easytier.android.ui.components.AppSnackbarHost
 import com.easytier.android.ui.components.ConfirmDialog
 import com.easytier.android.ui.components.EmptyState
 import com.easytier.android.ui.components.InlineSearchBar
 import com.easytier.android.ui.components.PillBadge
+import com.easytier.android.ui.components.rememberFirstStartNotificationRequester
 import com.easytier.android.ui.components.rememberHaptics
 import com.easytier.android.ui.components.rememberWithVpnPermission
 import com.easytier.android.ui.icons.AppIcons
@@ -84,6 +87,17 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+
+/** 按现有网络名挑选首个未占用的默认名：default、default-2、default-3... */
+internal fun nextDefaultNetworkName(existingNames: Collection<String>): String {
+    val taken = existingNames.mapTo(HashSet()) { it.trim() }
+    if ("default" !in taken) return "default"
+    var suffix = 2
+    while ("default-$suffix" in taken) {
+        suffix++
+    }
+    return "default-$suffix"
+}
 
 private object FallbackEditorErrorFormatter : EditorErrorFormatter {
     override fun formatError(error: ValidationError): String = error.toString()
@@ -106,7 +120,7 @@ internal interface EditorGateway {
 private class AppContainerEditorGateway(private val container: AppContainer) : EditorGateway {
     override val serviceRunning: StateFlow<Boolean> = container.vpnController.serviceRunning
     override suspend fun getNetwork(id: String): SavedNetwork? = container.networksRepository.get(id)
-    override suspend fun allNetworks(): List<SavedNetwork> = container.networksRepository.networks.first()
+    override suspend fun allNetworks(): List<SavedNetwork> = container.networksRepository.getAll()
     override suspend fun saveNetwork(network: SavedNetwork) = container.networksRepository.save(network)
     override suspend fun onEnabledChanged(network: SavedNetwork, enabled: Boolean) =
         container.vpnController.onEnabledChanged(network, enabled)
@@ -135,6 +149,7 @@ private class AndroidEditorErrorFormatter(
             error.min.toString(),
             error.max.toString(),
         )
+        ValidationError.EmptyPublicServerUrl -> context.getString(R.string.editor_err_empty_public_server)
         ValidationError.InvalidPublicServerUrl -> context.getString(R.string.editor_err_peer_url_invalid)
         ValidationError.InvalidPeerUrl -> context.getString(R.string.editor_err_peer_url_invalid)
         ValidationError.InvalidListenerUrl -> context.getString(R.string.editor_err_listener_url_invalid)
@@ -188,9 +203,7 @@ private class AndroidEditorErrorFormatter(
 class EditorViewModel internal constructor(
     private val gateway: EditorGateway,
     private val formatter: EditorErrorFormatter,
-    private val createNewNetwork: () -> SavedNetwork = {
-        com.easytier.android.data.store.NetworksRepository.newNetwork()
-    },
+    private val createNewNetwork: (() -> SavedNetwork)? = null,
 ) : ViewModel() {
 
     constructor(container: AppContainer) : this(
@@ -258,6 +271,10 @@ class EditorViewModel internal constructor(
     private val _fieldErrors = MutableStateFlow<Map<String, String>>(emptyMap())
     val fieldErrors: StateFlow<Map<String, String>> = _fieldErrors.asStateFlow()
 
+    /** 公共服务器模式 URL 行内校验提示（与 fieldErrors[PUBLIC_SERVER_URL] 保持同步）。 */
+    private val _publicServerError = MutableStateFlow<String?>(null)
+    val publicServerError = _publicServerError.asStateFlow()
+
     /** 暂存非法数值输入框的原始文本，确保跨 Tab 销毁重建时不丢失用户正在修正的输入。 */
     private val _rawFieldTexts = MutableStateFlow<Map<String, String>>(emptyMap())
     val rawFieldTexts: StateFlow<Map<String, String>> = _rawFieldTexts.asStateFlow()
@@ -291,9 +308,20 @@ class EditorViewModel internal constructor(
             liveFieldErrors.clear()
             modelFieldErrors.clear()
             _fieldErrors.value = emptyMap()
+            _publicServerError.value = null
             _rawFieldTexts.value = emptyMap()
             if (id == null) {
-                val created = createNewNetwork()
+                val created = createNewNetwork?.invoke() ?: run {
+                    val existingNames = gateway.allNetworks()
+                        .map { it.config.networkName }
+                    val defaultName = nextDefaultNetworkName(existingNames)
+                    NetworksRepository.newNetwork(
+                        NetworkConfig(
+                            networkName = defaultName,
+                            publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+                        ),
+                    )
+                }
                 _network.value = created
                 _original.value = created
                 _notFound.value = false
@@ -415,6 +443,7 @@ class EditorViewModel internal constructor(
             .sortedWith(compareBy({ ConfigValidator.fieldSortOrder(it.key).first }, { ConfigValidator.fieldSortOrder(it.key).second }))
             .associateTo(LinkedHashMap()) { it.key to it.value }
         _fieldErrors.value = sorted
+        _publicServerError.value = sorted[ConfigValidator.PUBLIC_SERVER_URL]
         return sorted
     }
 
@@ -445,11 +474,21 @@ class EditorViewModel internal constructor(
             }
 
             val name = current.config.networkName.trim()
+            val trimmedPublicServer = current.config.publicServerUrl?.trim()
+            val updatedConfig = current.config.copy(
+                networkName = name,
+                publicServerUrl = if (current.config.networkingMethod == NetworkingMethod.PublicServer) {
+                    trimmedPublicServer
+                } else {
+                    current.config.publicServerUrl
+                },
+            )
             val updated = current.copy(
-                config = current.config.copy(networkName = name),
+                config = updatedConfig,
                 enabled = current.enabled || startEnabled,
                 updatedAt = System.currentTimeMillis(),
             )
+            _publicServerError.value = null
             _saveError.value = null
             gateway.saveNetwork(updated)
             _network.value = updated
@@ -481,6 +520,7 @@ fun NetworkEditorScreen(
     onBack: () -> Unit,
     onSaved: (String) -> Unit = { _ -> onBack() },
     onOpenExportToml: ((SavedNetwork) -> Unit)? = null,
+    onRequestNotificationPermission: (() -> Unit)? = null,
 ) {
     val vm: EditorViewModel = viewModel { EditorViewModel(container) }
     val network by vm.network.collectAsStateWithLifecycle()
@@ -564,8 +604,21 @@ fun NetworkEditorScreen(
         container.settingsRepository.settings.map { it.enableVpn }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = true)
 
-    val saveAndEnableWithPermission = rememberWithVpnPermission(enabled = enableVpn) {
-        vm.save(true) { id -> onSaved(id) }
+    val defaultRequestNotification = rememberFirstStartNotificationRequester(container.settingsRepository)
+    val requestNotificationPermission = onRequestNotificationPermission ?: defaultRequestNotification
+    val vpnDeniedMessage = stringResource(R.string.error_vpn_permission_denied)
+
+    val saveAndEnableWithPermission = rememberWithVpnPermission(
+        enabled = enableVpn,
+        onDenied = {
+            haptics.reject()
+            scope.launch { snackbar.showSnackbar(vpnDeniedMessage) }
+        },
+    ) {
+        vm.save(true) { id ->
+            requestNotificationPermission()
+            onSaved(id)
+        }
     }
 
     fun saveOnly() {

@@ -650,6 +650,66 @@ class TomlRoundTripTest {
     }
 
     @Test
+    fun `parseWithWarnings returns no warnings for valid proxy_network and port_forward`() {
+        val toml = """
+            [network_identity]
+            network_name = "clean"
+            [[proxy_network]]
+            cidr = "10.0.0.0/24"
+            mapped_cidr = "10.1.0.0/24"
+            [[port_forward]]
+            bind_addr = "127.0.0.1:8080"
+            dst_addr = "10.0.0.2:80"
+            proto = "tcp"
+        """.trimIndent()
+
+        val output = TomlImporter.parseWithWarnings(toml).getOrThrow()
+        assertEquals(emptyList<String>(), output.warnings)
+        assertEquals(listOf("10.0.0.0/24->10.1.0.0/24"), output.config.proxyCidrs)
+        assertEquals(1, output.config.portForwards.size)
+        assertEquals(output.config, TomlImporter.parse(toml).getOrThrow())
+    }
+
+    @Test
+    fun `parseWithWarnings records warnings when proxy_network or port_forward entries are skipped`() {
+        val toml = """
+            [network_identity]
+            network_name = "warned"
+            [[proxy_network]]
+            cidr = "10.0.0.0/24"
+            [[proxy_network]]
+            cidr = ""
+            [[proxy_network]]
+            cidr = "10.0.0.0/24->10.2.0.0/24"
+            [[proxy_network]]
+            cidr = "10.3.0.0/24"
+            mapped_cidr = "bad mapped"
+            [[port_forward]]
+            bind_addr = "127.0.0.1:8080"
+            dst_addr = "10.0.0.2:80"
+            proto = "tcp"
+            [[port_forward]]
+            bind_addr = "127.0.0.1:8081"
+            [[port_forward]]
+            bind_addr = "bad addr:8082"
+            dst_addr = "10.0.0.2:80"
+            proto = "tcp"
+        """.trimIndent()
+
+        val output = TomlImporter.parseWithWarnings(toml).getOrThrow()
+        assertEquals(listOf("10.0.0.0/24"), output.config.proxyCidrs)
+        assertEquals(1, output.config.portForwards.size)
+        assertEquals(5, output.warnings.size)
+        assertTrue(output.warnings[0].contains("proxy_network[2]"))
+        assertTrue(output.warnings[1].contains("proxy_network[3]"))
+        assertTrue(output.warnings[2].contains("proxy_network[4]"))
+        assertTrue(output.warnings[3].contains("port_forward[2]"))
+        assertTrue(output.warnings[4].contains("port_forward[3]"))
+        // Existing parse() wrapper remains compatible
+        assertEquals(output.config, TomlImporter.parse(toml).getOrThrow())
+    }
+
+    @Test
     fun `private mode and quic flags round-trip through generator and importer`() {
         val original = NetworkConfig(
             networkName = "quic-net",

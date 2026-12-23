@@ -72,7 +72,6 @@ import com.easytier.android.ui.components.StringListEditor
 import com.easytier.android.ui.components.SwitchRow
 import com.easytier.android.ui.icons.AppIcons
 
-private const val OFFICIAL_PUBLIC_SERVER = "tcp://public.easytier.cn:11010"
 private val PEER_PROTOCOL_PREFIXES = listOf("tcp://", "udp://", "wg://", "ws://", "wss://")
 private val LISTENER_PROTOCOL_PREFIXES = listOf("tcp://", "udp://", "wg://", "ws://", "wss://")
 
@@ -143,7 +142,11 @@ internal fun BasicTab(
                 label = "networkingMethodInput",
             ) { method ->
                 when (method) {
-                    NetworkingMethod.PublicServer -> PublicServerField(config.publicServerUrl, update, validation)
+                    NetworkingMethod.PublicServer -> PublicServerField(
+                        publicServerUrl = config.publicServerUrl,
+                        update = update,
+                        error = validation.fieldErrors[ConfigValidator.PUBLIC_SERVER_URL],
+                    )
                     NetworkingMethod.Manual -> PeerUrlsField(config.peerUrls, update, validation)
                     NetworkingMethod.Standalone -> Text(
                         stringResource(R.string.editor_standalone_desc),
@@ -437,7 +440,11 @@ private fun RenderSearchSettingItem(
         )
         EditorSettingId.VirtualIpv4 -> VirtualIpv4Fields(config.virtualIpv4, config.networkLength, update, validation)
         EditorSettingId.NetworkingMethod -> NetworkingMethodControl(config.networkingMethod, update)
-        EditorSettingId.PublicServerUrl -> PublicServerField(config.publicServerUrl, update, validation)
+        EditorSettingId.PublicServerUrl -> PublicServerField(
+            publicServerUrl = config.publicServerUrl,
+            update = update,
+            error = validation.fieldErrors[ConfigValidator.PUBLIC_SERVER_URL],
+        )
         EditorSettingId.PeerUrls -> PeerUrlsField(config.peerUrls, update, validation)
         EditorSettingId.EnableExitNode -> ExitNodeSwitch(config.enableExitNode, update)
         EditorSettingId.Hostname -> HostnameField(config.hostname, update)
@@ -659,18 +666,17 @@ private fun NetworkingMethodControl(
 }
 
 @Composable
-private fun PublicServerField(
+internal fun PublicServerField(
     publicServerUrl: String?,
     update: ((NetworkConfig) -> NetworkConfig) -> Unit,
-    validation: EditorValidationCallbacks,
+    error: String? = null,
 ) {
-    val error = validation.fieldErrors[ConfigValidator.PUBLIC_SERVER_URL]
     Column(CardInnerModifier) {
         OutlinedTextField(
             value = publicServerUrl ?: "",
             onValueChange = { v -> update { it.copy(publicServerUrl = v) } },
             label = { Text(stringResource(R.string.editor_public_server_url)) },
-            placeholder = { Text(OFFICIAL_PUBLIC_SERVER) },
+            placeholder = { Text(NetworkConfig.OFFICIAL_PUBLIC_SERVER) },
             isError = error != null,
             supportingText = error?.let { msg -> { Text(msg) } },
             textStyle = MaterialTheme.typography.bodyLarge.copy(
@@ -680,9 +686,9 @@ private fun PublicServerField(
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
-        if (publicServerUrl?.trim() != OFFICIAL_PUBLIC_SERVER) {
+        if (publicServerUrl?.trim() != NetworkConfig.OFFICIAL_PUBLIC_SERVER) {
             TextButton(
-                onClick = { update { it.copy(publicServerUrl = OFFICIAL_PUBLIC_SERVER) } },
+                onClick = { update { it.copy(publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER) } },
                 modifier = Modifier.padding(top = 2.dp),
             ) {
                 Text(stringResource(R.string.editor_use_official_server))

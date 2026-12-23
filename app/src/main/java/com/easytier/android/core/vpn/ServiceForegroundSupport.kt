@@ -41,7 +41,9 @@ internal fun Service.safeStartForeground(
             startForeground(notificationId, notification)
         }
     }.onFailure { err ->
-        Log.w(logTag, "startForeground 受限降级为普通状态通知: ${err.message}")
+        val msg = "startForeground 受限降级为普通状态通知: ${err.message}"
+        Log.w(logTag, msg)
+        runCatching { EasyTierApp.get().container.diagnosticLogStore.w(logTag, msg) }
         runCatching {
             getSystemService(NotificationManager::class.java)
                 ?.notify(notificationId, notification)

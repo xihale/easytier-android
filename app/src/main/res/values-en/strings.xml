@@ -12,6 +12,9 @@
     <string name="common_back">Back</string>
     <string name="common_delete">Delete</string>
     <string name="common_import">Import</string>
+    <string name="common_export">Export</string>
+    <string name="common_save">Save</string>
+    <string name="common_paste">Paste</string>
     <string name="common_copy">Copy</string>
     <string name="common_copied">Copied</string>
     <string name="common_turn_on">Turn on</string>
@@ -38,11 +41,12 @@
     <!-- Networks (home) -->
     <string name="networks_mine">My networks</string>
     <string name="networks_empty_title">No networks yet</string>
-    <string name="networks_empty_hint">Tap "New network" at the bottom right to create your first network,\nor import one from a TOML config file</string>
+    <string name="networks_empty_hint">Create your first mesh network,\nor import one from a TOML config file</string>
     <string name="networks_import_toml">Import TOML config</string>
     <string name="networks_new">New network</string>
     <string name="networks_hero_not_running_no_selection">Not running · No network selected</string>
     <string name="networks_hero_not_running">Not running · %1$d selected</string>
+    <string name="networks_hero_connecting">Connecting…</string>
     <string name="networks_hero_running">Running · %1$d/%2$d networks</string>
     <string name="networks_hero_offline">No network · Waiting to reconnect</string>
     <string name="networks_hero_multi_running">%1$d networks running</string>
@@ -50,6 +54,8 @@
     <string name="networks_delete_title">Delete network</string>
     <string name="networks_delete_message">Delete "%1$s"?</string>
     <string name="networks_deleted">Deleted %1$s</string>
+    <string name="networks_import_dup">A network named "%1$s" already exists. Rename it or delete it first.</string>
+    <string name="networks_imported">Imported "%1$s". Tap the card to edit.</string>
     <string name="networks_state_running">Running</string>
     <string name="networks_state_running_ip">Running · %1$s</string>
     <string name="state_starting">Starting…</string>
@@ -88,6 +94,23 @@
     <string name="status_action_open_networks">Go to Networks</string>
     <string name="status_peers_header">Peers · %1$d</string>
     <string name="status_peers_empty">No peers yet. Waiting for others to join…</string>
+    <string name="status_peers_search_placeholder">Search hostname, IP, network, or protocol…</string>
+    <string name="status_peers_filter_all">All</string>
+    <string name="status_peers_filter_p2p">P2P</string>
+    <string name="status_peers_filter_relay">Relay</string>
+    <string name="status_peers_filter_public_server">Public Server</string>
+    <string name="status_peers_filter_empty">No matching peers</string>
+    <string name="status_peers_filter_reset">Reset filters</string>
+    <string name="status_diag_title">Live latency diagnostics</string>
+    <string name="status_diag_start">Start check</string>
+    <string name="status_diag_stop">Stop</string>
+    <string name="status_diag_running">Sampling · %1$ds</string>
+    <string name="status_diag_waiting">Waiting for samples…</string>
+    <string name="status_diag_min">Min</string>
+    <string name="status_diag_avg">Avg</string>
+    <string name="status_diag_max">Max</string>
+    <string name="status_diag_jitter">Jitter</string>
+    <string name="status_diag_relay_note">This peer uses a relay path with no direct tunnel; showing path latency instead.</string>
     <string name="status_local_node">This node</string>
     <string name="status_traffic">Traffic</string>
     <string name="status_downlink">Down</string>
@@ -101,6 +124,7 @@
     <string name="status_no_listeners">No public listeners</string>
     <string name="status_cost_p2p_proto">P2P · %1$s</string>
     <string name="status_cost_p2p">P2P</string>
+    <string name="status_cost_relay">Relay (%1$d)</string>
     <string name="status_peer_connecting">Connecting</string>
     <string name="status_peer_latency">%1$d ms</string>
     <string name="status_a11y_view_peer">View peer details</string>
@@ -118,7 +142,20 @@
     <string name="status_latency">Latency</string>
     <string name="status_rx_tx">Rx / Tx</string>
     <string name="status_loss_rate">Packet loss</string>
+    <string name="status_hops">Hops</string>
+    <string name="status_section_connection">Connection details</string>
+    <string name="status_section_node_info">Node info</string>
+    <string name="status_network">Network</string>
     <string name="status_conn_id">Connection ID</string>
+    <string name="status_exit_node">Exit node</string>
+    <string name="status_exit_node_none">None</string>
+    <string name="status_exit_node_none_subtitle">Direct internet access</string>
+    <string name="status_exit_node_picker_title">Select exit node</string>
+    <string name="status_exit_node_capable_badge">Exit node</string>
+    <string name="status_exit_node_manual_routes_notice">Manual routes are enabled for this network and override exit nodes. Disable manual routes to switch exit nodes automatically.</string>
+    <string name="status_exit_node_manual_routes_short">Overridden by manual routes</string>
+    <string name="status_exit_node_empty_peers">No live peers with a valid IPv4 address</string>
+    <string name="status_a11y_pick_exit_node">Select exit node</string>
 
     <!-- Network editor -->
     <string name="editor_new">New network</string>
@@ -142,6 +179,7 @@
     <string name="editor_discard_confirm">Discard</string>
     <string name="editor_err_empty_name">Network name cannot be empty</string>
     <string name="editor_err_dup_name">A network named "%1$s" already exists. Rename it before saving.</string>
+    <string name="editor_err_empty_public_server">Public server URL cannot be empty</string>
     <string name="editor_err_start_failed">Failed to start service</string>
     <string name="editor_err_field_summary">Please fix %1$s: %2$s</string>
     <string name="editor_err_virtual_ipv4_empty">Virtual IPv4 is required when DHCP is off</string>
@@ -286,21 +324,52 @@
     <string name="settings_section_about">About &amp; updates</string>
     <string name="settings_vpn_mode">VPN mode</string>
     <string name="settings_vpn_mode_on_subtitle">Route virtual subnets through Android VPN</string>
-    <string name="settings_vpn_mode_off_subtitle">Engine-only mode, use via SOCKS5 proxy</string>
+    <string name="settings_vpn_mode_off_subtitle">Engine-only mode · SOCKS5 proxy on 127.0.0.1:%1$d</string>
+    <string name="settings_vpn_mode_off_no_socks5_subtitle">Engine-only mode, SOCKS5 is off (no local traffic entry)</string>
+    <string name="settings_split_tunnel">Split tunneling</string>
+    <string name="settings_split_tunnel_summary_off">Off</string>
+    <string name="settings_split_tunnel_summary_exclude">Exclude · %1$d apps</string>
+    <string name="settings_split_tunnel_summary_include">Include · %1$d apps</string>
+    <string name="settings_split_tunnel_summary_include_empty">Include · 0 apps (inactive)</string>
+    <string name="split_tunnel_mode_section">Mode</string>
+    <string name="split_tunnel_mode_off">Off</string>
+    <string name="split_tunnel_mode_off_desc">Route all apps through the VPN tunnel</string>
+    <string name="split_tunnel_mode_exclude">Exclude selected apps</string>
+    <string name="split_tunnel_mode_exclude_desc">Selected apps bypass the VPN and use the physical network</string>
+    <string name="split_tunnel_mode_include">Include only selected apps</string>
+    <string name="split_tunnel_mode_include_desc">Only selected apps use the VPN; all others connect directly</string>
+    <string name="split_tunnel_off_hint">All installed apps currently route through the VPN. EasyTier itself is always excluded so STUN and P2P hole punching continue to work.</string>
+    <string name="split_tunnel_include_empty_warn">No apps selected. Until you select at least one app, split tunneling is treated as Off and all apps continue using the VPN.</string>
+    <string name="split_tunnel_search_placeholder">Search app name or package…</string>
+    <string name="split_tunnel_show_system">System apps</string>
+    <string name="split_tunnel_selected_count">%1$d selected</string>
+    <string name="split_tunnel_clear">Clear</string>
+    <string name="split_tunnel_empty_title">No matching apps</string>
+    <string name="split_tunnel_empty_hint">Try another keyword or enable "System apps"</string>
+    <string name="split_tunnel_system_badge">System</string>
     <string name="settings_socks5">SOCKS5 proxy</string>
     <string name="settings_socks5_on_subtitle">Listening on 127.0.0.1:%1$d</string>
     <string name="settings_socks5_off_subtitle">Expose a local proxy for Clash and other clients</string>
     <string name="settings_socks5_port">SOCKS5 port</string>
     <string name="settings_clash_help">Clash integration help</string>
     <string name="settings_clash_help_subtitle">Routing override, loop prevention &amp; keep-alive</string>
+    <string name="settings_toml_io_subtitle">Back up or restore TOML configs</string>
     <string name="settings_battery_title">Background permission needed</string>
     <string name="settings_battery_body">With the system VPN off, the SOCKS5 proxy depends on the app staying in the background.\n\nAllow "ignore battery optimizations" so the proxy is not cut off. Some ROMs (Xiaomi, OPPO, vivo, etc.) also need autostart enabled in App info.</string>
+    <string name="settings_battery_continue_anyway">Continue anyway</string>
+    <string name="settings_battery_not_whitelisted_snackbar">Battery optimization not exempted; VPN mode stays on</string>
+    <string name="settings_vpn_permission_denied_snackbar">VPN permission denied; VPN mode stays off</string>
     <string name="settings_start_on_boot">Start on boot</string>
     <string name="settings_start_on_boot_subtitle">Resume automatically after device reboot</string>
     <string name="settings_sleep_entry">Sleep</string>
     <string name="settings_sleep_summary_off">Off</string>
     <string name="settings_sleep_summary_always">On</string>
     <string name="settings_sleep_summary_window">%1$s – %2$s</string>
+    <string name="sleep_section_rules">Rules</string>
+    <string name="sleep_section_window">Active window</string>
+    <string name="sleep_description">Automatically sleeps after the screen is off with no traffic for the set duration to save battery; wakes automatically on traffic or screen on.</string>
+    <string name="sleep_section_policy">Sleep policy</string>
+    <string name="sleep_section_exemptions">Exemptions</string>
     <string name="sleep_delay_5m">5 min</string>
     <string name="sleep_delay_10m">10 min</string>
     <string name="sleep_delay_15m">15 min</string>
@@ -368,6 +437,21 @@
     <string name="settings_port_invalid">Port must be a number between %1$d and %2$d</string>
     <string name="settings_port_dialog_label">Port (1024 - 65535)</string>
     <string name="settings_auto_check_dialog_title">Auto-check updates</string>
+    <string name="settings_keywords_vpn_mode">vpn tun proxy</string>
+    <string name="settings_keywords_split_tunnel">split tunnel app bypass exclude include proxy</string>
+    <string name="settings_keywords_socks5">socks socks5 proxy</string>
+    <string name="settings_keywords_socks5_port">socks socks5 port 1080</string>
+    <string name="settings_keywords_dns_upstream">dns dot doh magic upstream domain</string>
+    <string name="settings_keywords_clash_help">clash mihomo override routing loop</string>
+    <string name="settings_keywords_toml_io">toml import export config backup restore</string>
+    <string name="settings_keywords_auto_start">boot autostart startup</string>
+    <string name="settings_keywords_sleep">sleep idle screen schedule night bedtime battery power adb debug wireless</string>
+    <string name="settings_keywords_theme">theme dark light system</string>
+    <string name="settings_keywords_diagnostic_logs">log logs diagnostic debug error export bug</string>
+    <string name="settings_keywords_check_update">update version release</string>
+    <string name="settings_keywords_auto_check">update interval auto check</string>
+    <string name="settings_keywords_project_home">github repo homepage open source</string>
+    <string name="settings_keywords_licenses">license lgpl mit oss</string>
 
     <!-- Clash integration help -->
     <string name="clash_help_title">Clash integration</string>
@@ -403,6 +487,9 @@
     <string name="dns_title">DNS upstream</string>
     <string name="dns_empty">No upstreams added. Using core built-in defaults (plain UDP).</string>
     <string name="dns_add">Add upstream</string>
+    <string name="dns_add_server">Add server</string>
+    <string name="dns_reset_default">Reset to defaults</string>
+    <string name="dns_drag_reorder_cd">Drag to reorder</string>
     <string name="dns_edit_title">Edit DNS upstream</string>
     <string name="dns_dup_snack">Already added</string>
     <string name="dns_invalid_snack">Invalid format. Supported: udp://, tcp://, tls:// (DoT), https:// (DoH)</string>
@@ -422,7 +509,14 @@
     <string name="number_err_nan">Enter a number</string>
     <string name="number_err_range">Must be between %1$s and %2$s</string>
     <string name="hero_service_cd">EasyTier service</string>
+    <string name="toml_io_title">Import &amp; export</string>
+    <string name="toml_clipboard_empty">Clipboard is empty</string>
+    <string name="toml_export_meta">%1$d lines · %2$s</string>
+    <string name="toml_export_empty">No configurations to export</string>
+    <string name="toml_import_placeholder"># Paste TOML config here\n[network_identity]\nnetwork_name = \"office-mesh\"\nnetwork_secret = \"\"</string>
+    <string name="toml_detected_network">Detected network: %1$s</string>
     <string name="toml_parse_failed">Failed to parse</string>
+    <string name="toml_import_warnings">Skipped %1$d invalid entries: %2$s</string>
     <string name="toml_file_empty">Selected file is empty or unreadable</string>
     <string name="toml_file_read_failed">Failed to read file: %1$s</string>
     <string name="toml_write_failed">Cannot write to selected location</string>
@@ -431,6 +525,8 @@
     <string name="toml_copied_clipboard">Copied to clipboard</string>
     <string name="toml_share">Share</string>
     <string name="toml_share_chooser">Share TOML config</string>
+    <string name="toml_save_as">Save as file</string>
+    <string name="toml_choose_file">Choose file</string>
 
     <!-- VPN foreground service notifications -->
     <string name="vpn_channel_name">EasyTier VPN</string>
@@ -456,10 +552,37 @@
     <string name="error_instance_start_failed">Failed to start "%1$s": %2$s</string>
     <string name="error_instance_runtime_failed">"%1$s" connection error: %2$s</string>
     <string name="error_vpn_start_failed">Failed to start VPN service: %1$s</string>
+    <string name="error_vpn_permission_denied">VPN permission denied. Authorization is required to create the TUN interface.</string>
     <string name="fg_channel_name">EasyTier Background Service</string>
     <string name="fg_channel_desc">EasyTier core engine and SOCKS5 proxy keep-alive status</string>
     <string name="fg_state_running_default">Core engine running</string>
     <string name="fg_state_sleeping">Sleeping · resumes on screen on</string>
     <string name="fg_state_no_tun">Running (no-TUN mode)</string>
     <string name="fg_state_no_tun_networks">Running (no-TUN) · %1$s</string>
+
+    <!-- Diagnostic logs -->
+    <string name="settings_diagnostic_logs">Diagnostic logs</string>
+    <string name="settings_diagnostic_logs_subtitle">Inspect engine, controller, and VPN events or export for troubleshooting</string>
+    <string name="status_view_logs">View diagnostic logs</string>
+    <string name="logs_title">Diagnostic logs</string>
+    <string name="logs_search_placeholder">Search logs or components…</string>
+    <string name="logs_filter_all">All</string>
+    <string name="logs_filter_warning">Warning</string>
+    <string name="logs_filter_error">Error</string>
+    <string name="logs_auto_scroll">Auto-scroll</string>
+    <string name="logs_copy_all">Copy all</string>
+    <string name="logs_clear">Clear logs</string>
+    <string name="logs_export_share">Share as file</string>
+    <string name="logs_share_subject">EasyTier diagnostic logs</string>
+    <string name="logs_share_chooser">Share diagnostic logs</string>
+    <string name="logs_copied">Copied %1$d log entries</string>
+    <string name="logs_cleared">Diagnostic log buffer cleared</string>
+    <string name="logs_nothing_to_copy">No logs to copy</string>
+    <string name="logs_nothing_to_export">No logs to export</string>
+    <string name="logs_export_failed">Failed to export logs: %1$s</string>
+    <string name="logs_count_summary">%1$d / %2$d</string>
+    <string name="logs_empty_title">No diagnostic logs yet</string>
+    <string name="logs_empty_hint">Engine, controller, and VPN events will appear here in real time</string>
+    <string name="logs_filter_empty_title">No matching logs</string>
+    <string name="logs_filter_empty_hint">Try a different severity level or clear your search query</string>
 </resources>

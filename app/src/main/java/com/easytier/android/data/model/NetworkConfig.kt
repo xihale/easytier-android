@@ -86,7 +86,11 @@ data class NetworkConfig(
     @SerialName("port_forwards") val portForwards: List<PortForwardEntry> = emptyList(),
     // --- ACL ---
     @SerialName("acl") val acl: String? = null, // TOML 内联 ACL 片段
-)
+) {
+    companion object {
+        const val OFFICIAL_PUBLIC_SERVER = "tcp://public.easytier.cn:11010"
+    }
+}
 
 @Serializable
 enum class NetworkingMethod {

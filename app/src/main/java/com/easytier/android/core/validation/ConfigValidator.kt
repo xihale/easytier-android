@@ -140,8 +140,9 @@ object ConfigValidator {
         when (config.networkingMethod) {
             NetworkingMethod.PublicServer -> {
                 val url = config.publicServerUrl?.trim().orEmpty()
-                if (url.isNotEmpty() && !isValidUri(url)) {
-                    errors[PUBLIC_SERVER_URL] = ValidationError.InvalidPublicServerUrl
+                when {
+                    url.isEmpty() -> errors[PUBLIC_SERVER_URL] = ValidationError.EmptyPublicServerUrl
+                    !isValidUri(url) -> errors[PUBLIC_SERVER_URL] = ValidationError.InvalidPublicServerUrl
                 }
             }
             NetworkingMethod.Manual -> {
@@ -401,6 +402,7 @@ sealed class ValidationError {
     data object EmptyVirtualIpv4 : ValidationError()
     data object InvalidIpv4 : ValidationError()
     data class NumberOutOfRange(val min: Long, val max: Long) : ValidationError()
+    data object EmptyPublicServerUrl : ValidationError()
     data object InvalidPublicServerUrl : ValidationError()
     data object InvalidPeerUrl : ValidationError()
     data object InvalidListenerUrl : ValidationError()
