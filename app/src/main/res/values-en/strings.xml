@@ -418,6 +418,7 @@
     <string name="settings_keywords_auto_start">boot autostart startup</string>
     <string name="settings_keywords_sleep">sleep idle screen schedule night bedtime battery power adb debug wireless</string>
     <string name="settings_keywords_theme">theme dark light system</string>
+    <string name="settings_keywords_diagnostic_logs">log logs diagnostic debug error export bug</string>
     <string name="settings_keywords_check_update">update version release</string>
     <string name="settings_keywords_auto_check">update interval auto check</string>
     <string name="settings_keywords_project_home">github repo homepage open source</string>
@@ -528,4 +529,30 @@
     <string name="fg_state_sleeping">Sleeping · resumes on screen on</string>
     <string name="fg_state_no_tun">Running (no-TUN mode)</string>
     <string name="fg_state_no_tun_networks">Running (no-TUN) · %1$s</string>
+
+    <!-- Diagnostic logs -->
+    <string name="settings_diagnostic_logs">Diagnostic logs</string>
+    <string name="settings_diagnostic_logs_subtitle">Inspect engine, controller, and VPN events or export for troubleshooting</string>
+    <string name="status_view_logs">View diagnostic logs</string>
+    <string name="logs_title">Diagnostic logs</string>
+    <string name="logs_search_placeholder">Search logs or components…</string>
+    <string name="logs_filter_all">All</string>
+    <string name="logs_filter_warning">Warning</string>
+    <string name="logs_filter_error">Error</string>
+    <string name="logs_auto_scroll">Auto-scroll</string>
+    <string name="logs_copy_all">Copy all</string>
+    <string name="logs_clear">Clear logs</string>
+    <string name="logs_export_share">Share as file</string>
+    <string name="logs_share_subject">EasyTier diagnostic logs</string>
+    <string name="logs_share_chooser">Share diagnostic logs</string>
+    <string name="logs_copied">Copied %1$d log entries</string>
+    <string name="logs_cleared">Diagnostic log buffer cleared</string>
+    <string name="logs_nothing_to_copy">No logs to copy</string>
+    <string name="logs_nothing_to_export">No logs to export</string>
+    <string name="logs_export_failed">Failed to export logs: %1$s</string>
+    <string name="logs_count_summary">%1$d / %2$d</string>
+    <string name="logs_empty_title">No diagnostic logs yet</string>
+    <string name="logs_empty_hint">Engine, controller, and VPN events will appear here in real time</string>
+    <string name="logs_filter_empty_title">No matching logs</string>
+    <string name="logs_filter_empty_hint">Try a different severity level or clear your search query</string>
 </resources>

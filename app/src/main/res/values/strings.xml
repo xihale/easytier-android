@@ -419,6 +419,7 @@
     <string name="settings_keywords_auto_start">boot autostart 开机 自启</string>
     <string name="settings_keywords_sleep">sleep idle screen schedule night bedtime battery power adb debug wireless 休眠 省电 息屏 空闲 定时 睡觉 夜间 无线调试 调试</string>
     <string name="settings_keywords_theme">theme dark light system 主题 深色 浅色</string>
+    <string name="settings_keywords_diagnostic_logs">log logs diagnostic debug error export bug 日志 诊断 排障 排查 导出 故障</string>
     <string name="settings_keywords_check_update">update version release 更新 版本</string>
     <string name="settings_keywords_auto_check">update interval auto 自动 检查</string>
     <string name="settings_keywords_project_home">github repo homepage 开源 主页</string>
@@ -529,4 +530,30 @@
     <string name="fg_state_sleeping">休眠中 · 亮屏后自动恢复</string>
     <string name="fg_state_no_tun">运行中 (无 TUN 模式)</string>
     <string name="fg_state_no_tun_networks">运行中 (无 TUN) · %1$s</string>
+
+    <!-- 诊断日志 -->
+    <string name="settings_diagnostic_logs">诊断日志</string>
+    <string name="settings_diagnostic_logs_subtitle">查看引擎、控制器与 VPN 事件并导出排障</string>
+    <string name="status_view_logs">查看诊断日志</string>
+    <string name="logs_title">诊断日志</string>
+    <string name="logs_search_placeholder">搜索日志内容或组件…</string>
+    <string name="logs_filter_all">全部</string>
+    <string name="logs_filter_warning">警告</string>
+    <string name="logs_filter_error">错误</string>
+    <string name="logs_auto_scroll">自动滚动</string>
+    <string name="logs_copy_all">复制全部</string>
+    <string name="logs_clear">清空日志</string>
+    <string name="logs_export_share">导出并分享</string>
+    <string name="logs_share_subject">EasyTier 诊断日志</string>
+    <string name="logs_share_chooser">分享诊断日志</string>
+    <string name="logs_copied">已复制 %1$d 条日志</string>
+    <string name="logs_cleared">已清空日志缓冲</string>
+    <string name="logs_nothing_to_copy">当前没有可复制的日志</string>
+    <string name="logs_nothing_to_export">当前没有可导出的日志</string>
+    <string name="logs_export_failed">导出日志失败：%1$s</string>
+    <string name="logs_count_summary">%1$d / %2$d 条</string>
+    <string name="logs_empty_title">暂无诊断日志</string>
+    <string name="logs_empty_hint">启动网络或触发连接事件后，引擎与 VPN 日志会实时显示在此处</string>
+    <string name="logs_filter_empty_title">没有匹配的日志</string>
+    <string name="logs_filter_empty_hint">请尝试切换日志级别或清除搜索关键词</string>
 </resources>

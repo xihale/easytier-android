@@ -9,6 +9,7 @@ import android.os.SystemClock
 import android.util.Log
 import android.widget.Toast
 import com.easytier.android.R
+import com.easytier.android.core.diagnostics.DiagnosticLogStore
 import com.easytier.android.core.engine.EasyTierEngine
 import com.easytier.android.core.engine.InstanceState
 import com.easytier.android.core.toml.TomlGenerator
@@ -101,6 +102,7 @@ internal interface VpnPlatformBridge {
 
 internal class AndroidVpnPlatformBridge(
     private val context: Context,
+    private val diagnosticLogStore: DiagnosticLogStore? = null,
 ) : VpnPlatformBridge {
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
 
@@ -142,18 +144,22 @@ internal class AndroidVpnPlatformBridge(
 
     override fun logD(tag: String, msg: String) {
         Log.d(tag, msg)
+        diagnosticLogStore?.d(tag, msg)
     }
 
     override fun logI(tag: String, msg: String) {
         Log.i(tag, msg)
+        diagnosticLogStore?.i(tag, msg)
     }
 
     override fun logW(tag: String, msg: String) {
         Log.w(tag, msg)
+        diagnosticLogStore?.w(tag, msg)
     }
 
     override fun logE(tag: String, msg: String, throwable: Throwable?) {
         if (throwable != null) Log.e(tag, msg, throwable) else Log.e(tag, msg)
+        diagnosticLogStore?.e(tag, msg, throwable)
     }
 }
 
@@ -196,11 +202,12 @@ class VpnController internal constructor(
         engine: EasyTierEngine,
         settingsRepository: SettingsRepository,
         networksRepository: NetworksRepository,
+        diagnosticLogStore: DiagnosticLogStore? = null,
     ) : this(
         engine = engine,
         settingsSource = settingsRepository,
         networksSource = networksRepository,
-        platform = AndroidVpnPlatformBridge(context),
+        platform = AndroidVpnPlatformBridge(context, diagnosticLogStore),
         connectivityMonitorFactory = { scope, onChanged ->
             NetworkConnectivityMonitor(context, scope, onChanged)
         },
@@ -1667,6 +1674,7 @@ class VpnController internal constructor(
     }
 
     private fun emitServiceError(message: String) {
+        platform.logE(TAG, message)
         _serviceErrors.tryEmit(message)
         if (notifyBackgroundErrors && _serviceErrors.subscriptionCount.value == 0) {
             platform.showToast(message)

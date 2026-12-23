@@ -616,6 +616,7 @@ class StatusViewModel(
 @Composable
 fun StatusScreen(
     container: AppContainer,
+    onOpenLogs: () -> Unit = {},
     onOpenNetworks: () -> Unit = {},
 ) {
     val vm: StatusViewModel = viewModel { StatusViewModel(container) }
@@ -689,6 +690,7 @@ fun StatusScreen(
         onStartDiagnostics = vm::startPeerDiagnostics,
         onStopDiagnostics = { vm.stopPeerDiagnostics(clearSamples = false) },
         onDismissDiagnostics = { vm.stopPeerDiagnostics(clearSamples = true) },
+        onOpenLogs = onOpenLogs,
         onRetry = retryWithPermission,
         onOpenNetworks = onOpenNetworks,
     )
@@ -716,6 +718,7 @@ internal fun StatusScreenContent(
     onStartDiagnostics: (network: String, peerId: Long) -> Unit = { _, _ -> },
     onStopDiagnostics: () -> Unit = {},
     onDismissDiagnostics: () -> Unit = onStopDiagnostics,
+    onOpenLogs: () -> Unit = {},
     onRetry: () -> Unit = {},
     onOpenNetworks: () -> Unit = {},
 ) {
@@ -763,7 +766,28 @@ internal fun StatusScreenContent(
                     },
                     isLoading = starting && errorMessage == null,
                     action = when {
-                        errorMessage != null || offlineEmpty -> {
+                        errorMessage != null -> {
+                            {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    FilledTonalButton(onClick = onRetry) {
+                                        Text(stringResource(R.string.status_action_retry))
+                                    }
+                                    FilledTonalButton(onClick = onOpenLogs) {
+                                        Icon(
+                                            AppIcons.Terminal,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(stringResource(R.string.status_view_logs))
+                                    }
+                                }
+                            }
+                        }
+                        offlineEmpty -> {
                             {
                                 FilledTonalButton(onClick = onRetry) {
                                     Text(stringResource(R.string.status_action_retry))

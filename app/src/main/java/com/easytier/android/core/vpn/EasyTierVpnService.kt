@@ -14,6 +14,7 @@ import androidx.core.app.NotificationCompat
 import com.easytier.android.EasyTierApp
 import com.easytier.android.R
 import com.easytier.android.core.clash.ClashRouteGenerator
+import com.easytier.android.core.diagnostics.DiagnosticLogStore
 import com.easytier.android.data.store.SplitTunnelMode
 import com.easytier.jni.EasyTierJNI
 import kotlinx.coroutines.CancellationException
@@ -180,6 +181,7 @@ class EasyTierVpnService : VpnService() {
                     .onFailure { err ->
                         if (err is CancellationException || stopped || !isActive) return@onFailure
                         Log.e(TAG, "VPN 建立失败", err)
+                        logDiagnosticE("VPN 建立失败", err)
                         onEstablishFailed(err)
                     }
             }
@@ -217,7 +219,11 @@ class EasyTierVpnService : VpnService() {
             builder.addDnsServer(MAGIC_DNS_FAKE_IP)
             spec.dnsZone?.let { zone ->
                 runCatching { builder.addSearchDomain(zone) }
-                    .onFailure { Log.w(TAG, "添加 DNS 搜索域失败: ${it.message}") }
+                    .onFailure {
+                        val msg = "添加 DNS 搜索域失败: ${it.message}"
+                        Log.w(TAG, msg)
+                        logDiagnosticW(msg)
+                    }
             }
         }
         // 关闭 Magic DNS 时不调用 addDnsServer：Android 分流模式下会自动沿用底层物理网络
@@ -225,7 +231,11 @@ class EasyTierVpnService : VpnService() {
 
         // 与官方 TauriVpnService 对齐：给 TUN 一个 ULA IPv6 地址，避免核心 IPv6 路径无接口。
         runCatching { builder.addAddress("fd00::1", 128) }
-            .onFailure { Log.w(TAG, "添加 IPv6 地址失败: ${it.message}") }
+            .onFailure {
+                val msg = "添加 IPv6 地址失败: ${it.message}"
+                Log.w(TAG, msg)
+                logDiagnosticW(msg)
+            }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             builder.setMetered(false)
@@ -244,6 +254,7 @@ class EasyTierVpnService : VpnService() {
             },
             onSelfRuleError = { err ->
                 Log.e(TAG, "无法排除自身应用出 VPN，打洞会走隧道", err)
+                logDiagnosticE("无法排除自身应用出 VPN，打洞会走隧道", err)
             },
             onRuleError = { pkg, err ->
                 Log.w(TAG, "应用分流规则失败 $pkg: ${err.message}")
@@ -253,17 +264,25 @@ class EasyTierVpnService : VpnService() {
         spec.routes.forEach { rawCidr ->
             val normalized = ClashRouteGenerator.normalizeCidr(rawCidr)
             if (normalized == null) {
-                Log.w(TAG, "跳过无效路由: $rawCidr")
+                val msg = "跳过无效路由: $rawCidr"
+                Log.w(TAG, msg)
+                logDiagnosticW(msg)
                 return@forEach
             }
             if (TunRoutePlanner.isReservedNonRoutableCidr(normalized)) {
-                Log.w(TAG, "跳过保留或不可路由网段: $normalized")
+                val msg = "跳过保留或不可路由网段: $normalized"
+                Log.w(TAG, msg)
+                logDiagnosticW(msg)
                 return@forEach
             }
             runCatching {
                 val (routeIp, routePrefix) = splitCidr(normalized, 24)
                 builder.addRoute(routeIp, routePrefix)
-            }.onFailure { Log.w(TAG, "无效路由 $rawCidr: ${it.message}") }
+            }.onFailure {
+                val msg = "无效路由 $rawCidr: ${it.message}"
+                Log.w(TAG, msg)
+                logDiagnosticW(msg)
+            }
         }
 
         val newTun = builder.establish()
@@ -305,11 +324,10 @@ class EasyTierVpnService : VpnService() {
         }
         runCatching { oldTun?.close() }
 
-        Log.i(
-            TAG,
-            "TUN 已就绪: $ip/$prefix, MTU=${spec.mtu}, 路由 ${spec.routes.size} 条" +
-                if (spec.magicDns) ", Magic DNS(${spec.dnsZone})" else "",
-        )
+        val readyMsg = "TUN 已就绪: $ip/$prefix, MTU=${spec.mtu}, 路由 ${spec.routes.size} 条" +
+            if (spec.magicDns) ", Magic DNS(${spec.dnsZone})" else ""
+        Log.i(TAG, readyMsg)
+        logDiagnosticI(readyMsg)
     }
 
     private fun stopVpn() {
@@ -324,10 +342,28 @@ class EasyTierVpnService : VpnService() {
     }
 
     override fun onRevoke() {
+        val msg = "VPN 权限被系统撤销，停止 TUN 与核心实例"
+        Log.w(TAG, msg)
+        logDiagnosticW(msg)
         stopVpn()
         // VPN 被挤掉即整体收摊：核心实例一起停，进程不留在后台空转、不再阻碍系统休眠
         stopAllExternally(TAG)
         stopSelf()
+    }
+
+    private fun diagnosticLogStore(): DiagnosticLogStore? =
+        runCatching { EasyTierApp.get().container.diagnosticLogStore }.getOrNull()
+
+    private fun logDiagnosticI(message: String) {
+        diagnosticLogStore()?.i(TAG, message)
+    }
+
+    private fun logDiagnosticW(message: String) {
+        diagnosticLogStore()?.w(TAG, message)
+    }
+
+    private fun logDiagnosticE(message: String, throwable: Throwable? = null) {
+        diagnosticLogStore()?.e(TAG, message, throwable)
     }
 
     /**

@@ -4,6 +4,8 @@ import android.content.Context
 import android.os.SystemClock
 import android.util.Log
 import com.easytier.android.R
+import com.easytier.android.core.diagnostics.DiagnosticLogLevel
+import com.easytier.android.core.diagnostics.DiagnosticLogStore
 import com.easytier.android.data.model.Ipv4Inet
 import com.easytier.android.data.model.NetworkInstanceRunningInfo
 import com.easytier.android.data.model.NetworkInstanceRunningInfoMap
@@ -70,10 +72,15 @@ class EasyTierEngine internal constructor(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val onPollWake: () -> Unit = {},
     private val clockMs: () -> Long = { runCatching { SystemClock.elapsedRealtime() }.getOrDefault(0L) },
+    private val diagnosticLogStore: DiagnosticLogStore? = null,
 ) {
-    constructor(appContext: Context? = null) : this(
+    constructor(
+        appContext: Context? = null,
+        diagnosticLogStore: DiagnosticLogStore? = null,
+    ) : this(
         appContext = appContext,
         nativeBridge = JniNativeEngineBridge,
+        diagnosticLogStore = diagnosticLogStore,
     )
 
     /** 展示给用户的兜底错误文案（网络卡副标题/状态页提示），随应用语言本地化。 */
@@ -229,6 +236,7 @@ class EasyTierEngine internal constructor(
                 for ((network, _) in entries) {
                     val name = network.config.networkName
                     startingUpdates[name] = InstanceState.Starting
+                    emitEvent("启动实例 $name")
                 }
                 _states.value = _states.value + startingUpdates
                 _topologyStates.value = _topologyStates.value + startingUpdates
@@ -255,10 +263,12 @@ class EasyTierEngine internal constructor(
                         Unit
                     }.onSuccess {
                         finalUpdates[name] = InstanceState.Running(NetworkInstanceRunningInfo())
+                        emitEvent("实例 $name 已启动")
                     }.onFailure { err ->
                         coreSynced = false
                         val msg = err.message ?: "start failed"
                         finalUpdates[name] = InstanceState.Error(msg)
+                        emitEvent("实例 $name 启动失败: $msg", DiagnosticLogLevel.ERROR)
                     }
                     results[name] = result
                 }
@@ -287,9 +297,11 @@ class EasyTierEngine internal constructor(
                 coreSynced = true
                 runningInstances.remove(networkName)
                 updateInstanceState(networkName, InstanceState.Stopped)
+                emitEvent("实例 $networkName 已停止")
                 if (runningInstances.isEmpty()) stopPolling()
             }.onFailure {
                 coreSynced = false
+                emitEvent("停止 $networkName 失败: ${it.message}", DiagnosticLogLevel.ERROR)
             }
         }
     }
@@ -312,9 +324,13 @@ class EasyTierEngine internal constructor(
                     }
                     _states.value = updated
                     _topologyStates.value = updatedTopology
+                    for (name in targets) {
+                        emitEvent("实例 $name 已停止")
+                    }
                     if (runningInstances.isEmpty()) stopPolling()
                 }.onFailure {
                     coreSynced = false
+                    emitEvent("批量停止 ${targets.joinToString(", ")} 失败: ${it.message}", DiagnosticLogLevel.ERROR)
                 }
             }
         }
@@ -332,6 +348,7 @@ class EasyTierEngine internal constructor(
                 }
             runningInstances.remove(networkName)
             updateInstanceState(networkName, InstanceState.Error(message))
+            emitEvent("实例 $networkName 连接失败: $message", DiagnosticLogLevel.ERROR)
             if (runningInstances.isEmpty()) stopPolling()
         }
     }
@@ -353,6 +370,7 @@ class EasyTierEngine internal constructor(
                 runningInstances.clear()
                 _states.value = _states.value.mapValues { InstanceState.Stopped as InstanceState }
                 _topologyStates.value = _topologyStates.value.mapValues { InstanceState.Stopped as InstanceState }
+                emitEvent("全部实例已停止")
                 stopPolling()
             }.onFailure {
                 coreSynced = false
@@ -395,7 +413,9 @@ class EasyTierEngine internal constructor(
                     pollWakeSignal.receive()
                 }
                 if (!isActive || runningInstances.isEmpty()) break
-                runCatching { pollOnce() }
+                runCatching { pollOnce() }.onFailure {
+                    emitEvent("状态轮询失败: ${it.message}", DiagnosticLogLevel.WARN)
+                }
             }
         }
     }
@@ -441,6 +461,7 @@ class EasyTierEngine internal constructor(
             RuntimeJson.json.decodeFromString<NetworkInstanceRunningInfoMap>(raw)
         }.onFailure {
             runCatching { Log.w(TAG, "运行信息解析失败: ${it.message}") }
+            diagnosticLogStore?.w(TAG, "运行信息解析失败: ${it.message}")
         }.getOrNull() ?: return
 
         applyPolledInfos(parsed.map)
@@ -477,7 +498,9 @@ class EasyTierEngine internal constructor(
             } else {
                 coreSynced = false
                 runningInstances.remove(name)
-                InstanceState.Error(info.errorMsg ?: notRunningMessage)
+                val errMsg = info.errorMsg ?: notRunningMessage
+                emitEvent("实例 $name 异常停止: $errMsg", DiagnosticLogLevel.ERROR)
+                InstanceState.Error(errMsg)
             }
             val prevTopologyState = oldTopologyStates[name]
             if (!isSameTopologyState(prevTopologyState, nextState)) {
@@ -545,6 +568,12 @@ class EasyTierEngine internal constructor(
         }
     }
 
+    private fun emitEvent(
+        message: String,
+        level: DiagnosticLogLevel = DiagnosticLogLevel.INFO,
+    ) {
+        diagnosticLogStore?.append(level = level, tag = TAG, message = message)
+    }
     companion object {
         private const val TAG = "EasyTierEngine"
         internal const val FAST_POLL_INTERVAL_MS = 500L
