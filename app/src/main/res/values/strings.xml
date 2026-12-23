@@ -54,6 +54,8 @@
     <string name="networks_delete_title">删除网络</string>
     <string name="networks_delete_message">确定删除「%1$s」吗？</string>
     <string name="networks_deleted">已删除 %1$s</string>
+    <string name="networks_import_dup">已存在同名网络「%1$s」，请先修改其名称或删除</string>
+    <string name="networks_imported">已导入网络「%1$s」，点击卡片可编辑</string>
     <string name="networks_state_running">运行中</string>
     <string name="networks_state_running_ip">运行中 · %1$s</string>
     <string name="state_starting">正在启动…</string>
@@ -444,6 +446,7 @@
     <string name="toml_import_placeholder"># 在此粘贴 TOML 配置\n[network_identity]\nnetwork_name = \"office-mesh\"\nnetwork_secret = \"\"</string>
     <string name="toml_detected_network">已识别网络：%1$s</string>
     <string name="toml_parse_failed">解析失败</string>
+    <string name="toml_import_warnings">已跳过 %1$d 条无效配置：%2$s</string>
     <string name="toml_file_empty">所选文件为空或无法读取</string>
     <string name="toml_file_read_failed">读取文件失败：%1$s</string>
     <string name="toml_write_failed">无法写入所选位置</string>
