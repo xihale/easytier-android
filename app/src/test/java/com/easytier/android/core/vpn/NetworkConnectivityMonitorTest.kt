@@ -1,18 +1,48 @@
 package com.easytier.android.core.vpn
 
+import android.content.Context
 import android.net.ConnectivityManager
+import android.net.IpPrefix
+import android.net.LinkAddress
+import android.net.LinkProperties
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.net.RouteInfo
+import com.easytier.android.R
+import com.easytier.android.core.engine.EasyTierEngine
+import com.easytier.android.data.model.NetworkConfig
+import com.easytier.android.data.model.NetworkingMethod
+import com.easytier.android.data.model.SavedNetwork
+import com.easytier.android.data.store.AppSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.shadows.ShadowConnectivityManager
+import org.robolectric.shadows.ShadowNetwork
+import org.robolectric.shadows.ShadowNetworkCapabilities
+import org.robolectric.shadows.ShadowVpnService
+import org.robolectric.util.ReflectionHelpers
+import java.net.InetAddress
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -20,7 +50,190 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
 class NetworkConnectivityMonitorTest {
+    @Implements(ConnectivityManager::class)
+    class RecordingConnectivityManagerShadow : ShadowConnectivityManager() {
+        val defaultCallbackCalls = AtomicInteger(0)
+        val requestCallbackCalls = AtomicInteger(0)
+
+        @Implementation
+        override fun registerDefaultNetworkCallback(networkCallback: ConnectivityManager.NetworkCallback) {
+            defaultCallbackCalls.incrementAndGet()
+            super.registerDefaultNetworkCallback(networkCallback)
+        }
+
+        @Implementation
+        override fun registerNetworkCallback(
+            request: NetworkRequest,
+            networkCallback: ConnectivityManager.NetworkCallback,
+        ) {
+            requestCallbackCalls.incrementAndGet()
+            super.registerNetworkCallback(request, networkCallback)
+        }
+    }
+
+    private class FakeMulticastLock : NetworkConnectivityMonitor.MulticastLockHandle {
+        val held = AtomicBoolean(false)
+        val acquireCalls = AtomicInteger(0)
+        val releaseCalls = AtomicInteger(0)
+
+        override val isHeld: Boolean get() = held.get()
+
+        override fun acquire() {
+            held.set(true)
+            acquireCalls.incrementAndGet()
+        }
+
+        override fun release() {
+            held.set(false)
+            releaseCalls.incrementAndGet()
+        }
+    }
+
+    private class RecordingBridge(
+        var systemSnapshot: NetworkConnectivityMonitor.ConnectivitySnapshot =
+            NetworkConnectivityMonitor.ConnectivitySnapshot(
+                hasPhysicalNetwork = true,
+                hasValidatedInternet = true,
+            ),
+        var screenInteractive: Boolean = true,
+        val lock: FakeMulticastLock = FakeMulticastLock(),
+    ) : NetworkConnectivityMonitor.SystemBridge {
+        var registeredCallback: ConnectivityManager.NetworkCallback? = null
+        val queryCalls = AtomicInteger(0)
+        val registerCalls = AtomicInteger(0)
+        val unregisterCalls = AtomicInteger(0)
+
+        override fun querySystemConnectivity(): NetworkConnectivityMonitor.ConnectivitySnapshot {
+            queryCalls.incrementAndGet()
+            return systemSnapshot
+        }
+
+        override fun registerNetworkCallback(callback: ConnectivityManager.NetworkCallback) {
+            registerCalls.incrementAndGet()
+            registeredCallback = callback
+        }
+
+        override fun unregisterNetworkCallback(callback: ConnectivityManager.NetworkCallback) {
+            unregisterCalls.incrementAndGet()
+            if (registeredCallback === callback) {
+                registeredCallback = null
+            }
+        }
+
+        override fun isScreenInteractive(): Boolean = screenInteractive
+
+        override fun createMulticastLock(): NetworkConnectivityMonitor.MulticastLockHandle = lock
+    }
+
+    private fun capabilities(
+        transports: List<Int>,
+        caps: List<Int>,
+    ): NetworkCapabilities {
+        val nc = ShadowNetworkCapabilities.newInstance()
+        val shadow = Shadows.shadowOf(nc)
+        shadow.removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+        transports.forEach { shadow.addTransportType(it) }
+        caps.forEach { shadow.addCapability(it) }
+        return nc
+    }
+
+    private fun physicalWifiCaps(validated: Boolean = true): NetworkCapabilities =
+        capabilities(
+            transports = listOf(NetworkCapabilities.TRANSPORT_WIFI),
+            caps =
+                buildList {
+                    add(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    add(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                    if (validated) add(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                },
+        )
+
+    private fun physicalCellCaps(validated: Boolean = true): NetworkCapabilities =
+        capabilities(
+            transports = listOf(NetworkCapabilities.TRANSPORT_CELLULAR),
+            caps =
+                buildList {
+                    add(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    add(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                    if (validated) add(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                },
+        )
+
+    private fun vpnCaps(
+        includeNotVpn: Boolean = false,
+        includeTransportVpn: Boolean = true,
+    ): NetworkCapabilities =
+        capabilities(
+            transports =
+                if (includeTransportVpn) {
+                    listOf(NetworkCapabilities.TRANSPORT_VPN)
+                } else {
+                    listOf(NetworkCapabilities.TRANSPORT_WIFI)
+                },
+            caps =
+                buildList {
+                    add(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    add(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                    if (includeNotVpn) add(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                },
+        )
+
+    private fun linkAddress(
+        ip: String,
+        prefixLength: Int,
+    ): LinkAddress =
+        ReflectionHelpers.callConstructor(
+            LinkAddress::class.java,
+            ReflectionHelpers.ClassParameter.from(InetAddress::class.java, InetAddress.getByName(ip)),
+            ReflectionHelpers.ClassParameter.from(Int::class.javaPrimitiveType, prefixLength),
+        )
+
+    private fun defaultRoute(
+        gatewayIp: String,
+        iface: String,
+    ): RouteInfo {
+        val gateway = InetAddress.getByName(gatewayIp)
+        val anyDest =
+            if (gateway.address.size == 4) {
+                InetAddress.getByName("0.0.0.0")
+            } else {
+                InetAddress.getByName("::")
+            }
+        val prefix =
+            ReflectionHelpers.callConstructor(
+                IpPrefix::class.java,
+                ReflectionHelpers.ClassParameter.from(InetAddress::class.java, anyDest),
+                ReflectionHelpers.ClassParameter.from(Int::class.javaPrimitiveType, 0),
+            )
+        return ReflectionHelpers.callConstructor(
+            RouteInfo::class.java,
+            ReflectionHelpers.ClassParameter.from(IpPrefix::class.java, prefix),
+            ReflectionHelpers.ClassParameter.from(InetAddress::class.java, gateway),
+            ReflectionHelpers.ClassParameter.from(String::class.java, iface),
+            ReflectionHelpers.ClassParameter.from(Int::class.javaPrimitiveType, RouteInfo.RTN_UNICAST),
+        )
+    }
+
+    private fun buildLinkProperties(
+        iface: String = "wlan0",
+        addresses: List<Pair<String, Int>> =
+            listOf(
+                "192.168.1.42" to 24,
+                "2001:db8:abcd:0001:1111:2222:3333:4444" to 64,
+                "fe80::1234" to 64,
+            ),
+        defaultGateways: List<String> = listOf("192.168.1.1", "fe80::1"),
+    ): LinkProperties =
+        LinkProperties().apply {
+            interfaceName = iface
+            setLinkAddresses(addresses.map { (ip, prefix) -> linkAddress(ip, prefix) })
+            defaultGateways.forEach { gw -> addRoute(defaultRoute(gw, iface)) }
+        }
+
     @Test
     fun `constructor performs zero ConnectivityManager calls and updates hasPhysicalNetwork asynchronously`() {
         val callerThread = Thread.currentThread().name
@@ -199,6 +412,518 @@ class NetworkConnectivityMonitorTest {
             executor.shutdownNow()
         }
     }
+
+    @Test
+    @Config(shadows = [RecordingConnectivityManagerShadow::class])
+    fun `AndroidSystemBridge uses registerDefaultNetworkCallback instead of registerNetworkCallback`() {
+        val context = RuntimeEnvironment.getApplication()
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val shadowCm =
+            org.robolectric.shadow.api.Shadow
+                .extract<RecordingConnectivityManagerShadow>(cm)
+
+        val bridge = NetworkConnectivityMonitor.AndroidSystemBridge(context)
+        val callback = object : ConnectivityManager.NetworkCallback() {}
+
+        bridge.registerNetworkCallback(callback)
+
+        assertEquals(1, shadowCm.defaultCallbackCalls.get())
+        assertEquals(0, shadowCm.requestCallbackCalls.get())
+        assertTrue(shadowCm.networkCallbacks.contains(callback))
+
+        bridge.unregisterNetworkCallback(callback)
+        assertFalse(shadowCm.networkCallbacks.contains(callback))
+    }
+
+    @Test
+    fun `AndroidSystemBridge querySystemConnectivity rejects VPN activeNetwork lacking NOT_VPN or with TRANSPORT_VPN`() {
+        val context = RuntimeEnvironment.getApplication()
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val shadowCm = Shadows.shadowOf(cm)
+        val bridge = NetworkConnectivityMonitor.AndroidSystemBridge(context)
+
+        val activeNet = requireNotNull(cm.activeNetwork)
+
+        // 1. Active VPN without NET_CAPABILITY_NOT_VPN -> must report false.
+        shadowCm.setNetworkCapabilities(activeNet, vpnCaps(includeNotVpn = false, includeTransportVpn = true))
+
+        val vpnSnap = bridge.querySystemConnectivity()
+        assertFalse(vpnSnap.hasPhysicalNetwork)
+        assertFalse(vpnSnap.hasValidatedInternet)
+
+        // 2. Active network missing NOT_VPN even without TRANSPORT_VPN -> must report false.
+        shadowCm.setNetworkCapabilities(
+            activeNet,
+            vpnCaps(includeNotVpn = false, includeTransportVpn = false),
+        )
+
+        assertFalse(bridge.querySystemConnectivity().hasPhysicalNetwork)
+
+        // 3. Active network carrying TRANSPORT_VPN even if NOT_VPN is set -> must report false.
+        shadowCm.setNetworkCapabilities(
+            activeNet,
+            vpnCaps(includeNotVpn = true, includeTransportVpn = true),
+        )
+
+        assertFalse(bridge.querySystemConnectivity().hasPhysicalNetwork)
+
+        // 4. Physical Wi-Fi with INTERNET + NOT_VPN + VALIDATED -> must report true.
+        shadowCm.setNetworkCapabilities(activeNet, physicalWifiCaps(validated = true))
+
+        val wifiSnap = bridge.querySystemConnectivity()
+        assertTrue(wifiSnap.hasPhysicalNetwork)
+        assertTrue(wifiSnap.hasValidatedInternet)
+    }
+
+    @Test
+    fun `non-default and VPN-only callbacks do not trigger onPhysicalNetworkChanged or MulticastLock`() =
+        runTest {
+            val notifyCount = AtomicInteger(0)
+            val bridge = RecordingBridge()
+            val monitor =
+                NetworkConnectivityMonitor(
+                    scope = backgroundScope,
+                    onPhysicalNetworkChanged = { notifyCount.incrementAndGet() },
+                    bridge = bridge,
+                )
+            runCurrent()
+            monitor.start()
+            val callback = requireNotNull(bridge.registeredCallback)
+
+            // VPN-only default network lacking NOT_VPN: must not trigger notify or multicast lock.
+            val vpnNet = ShadowNetwork.newInstance(200)
+            callback.onAvailable(vpnNet)
+            callback.onCapabilitiesChanged(vpnNet, vpnCaps(includeNotVpn = false, includeTransportVpn = true))
+            callback.onLinkPropertiesChanged(vpnNet, buildLinkProperties(iface = "tun0"))
+            advanceTimeBy(NetworkConnectivityMonitor.HANDOFF_DEBOUNCE_MS + 100L)
+            runCurrent()
+
+            assertEquals(0, notifyCount.get())
+            assertEquals(0, bridge.lock.acquireCalls.get())
+            assertFalse(monitor.hasPhysicalNetwork.value)
+            assertFalse(monitor.querySnapshot().hasPhysicalNetwork)
+
+            // Establish active physical Wi-Fi default network.
+            val wifiNet = ShadowNetwork.newInstance(201)
+            callback.onAvailable(wifiNet)
+            callback.onCapabilitiesChanged(wifiNet, physicalWifiCaps())
+            callback.onLinkPropertiesChanged(wifiNet, buildLinkProperties(iface = "wlan0"))
+            advanceTimeBy(NetworkConnectivityMonitor.HANDOFF_DEBOUNCE_MS + 100L)
+            runCurrent()
+
+            assertEquals(1, notifyCount.get())
+            val acquiresAfterWifi = bridge.lock.acquireCalls.get()
+            assertEquals(1, acquiresAfterWifi)
+
+            // Non-default / VPN callbacks while Wi-Fi is active must be ignored.
+            val otherNet = ShadowNetwork.newInstance(202)
+            callback.onAvailable(otherNet)
+            callback.onCapabilitiesChanged(otherNet, vpnCaps(includeNotVpn = false, includeTransportVpn = true))
+            callback.onLinkPropertiesChanged(otherNet, buildLinkProperties(iface = "rmnet_data0"))
+            callback.onLost(otherNet)
+            advanceTimeBy(NetworkConnectivityMonitor.HANDOFF_DEBOUNCE_MS + 100L)
+            runCurrent()
+
+            assertEquals(1, notifyCount.get())
+            assertEquals(acquiresAfterWifi, bridge.lock.acquireCalls.get())
+            assertTrue(monitor.hasPhysicalNetwork.value)
+            assertTrue(monitor.querySnapshot().hasPhysicalNetwork)
+
+            monitor.stop()
+        }
+
+    @Test
+    fun `rotating temporary IPv6 host bits on same prefix64 does not change fingerprint or trigger notify or multicast lock`() =
+        runTest {
+            val lpInitial =
+                buildLinkProperties(
+                    iface = "wlan0",
+                    addresses =
+                        listOf(
+                            "192.168.1.42" to 24,
+                            "2001:db8:abcd:0001:1111:2222:3333:4444" to 64,
+                            "2001:db8:abcd:0001::100" to 128,
+                            "fe80::1234" to 64,
+                            "fd00:1234::1" to 64,
+                        ),
+                    defaultGateways = listOf("192.168.1.1", "fe80::1"),
+                )
+            val lpRotated =
+                buildLinkProperties(
+                    iface = "wlan0",
+                    addresses =
+                        listOf(
+                            "192.168.1.42" to 24,
+                            "2001:db8:abcd:0001:9999:8888:7777:6666" to 64,
+                            "2001:db8:abcd:0001::999" to 128,
+                            "fe80::5678" to 64,
+                            "fd00:1234::999" to 64,
+                        ),
+                    defaultGateways = listOf("192.168.1.1", "fe80::1"),
+                )
+
+            assertEquals(
+                NetworkConnectivityMonitor.computeRouteFingerprint(lpInitial),
+                NetworkConnectivityMonitor.computeRouteFingerprint(lpRotated),
+            )
+
+            val notifyCount = AtomicInteger(0)
+            val bridge = RecordingBridge()
+            val monitor =
+                NetworkConnectivityMonitor(
+                    scope = backgroundScope,
+                    onPhysicalNetworkChanged = { notifyCount.incrementAndGet() },
+                    bridge = bridge,
+                )
+            runCurrent()
+            monitor.start()
+            val callback = requireNotNull(bridge.registeredCallback)
+
+            val wifiNet = ShadowNetwork.newInstance(300)
+            callback.onAvailable(wifiNet)
+            callback.onCapabilitiesChanged(wifiNet, physicalWifiCaps())
+            callback.onLinkPropertiesChanged(wifiNet, lpInitial)
+            advanceTimeBy(NetworkConnectivityMonitor.HANDOFF_DEBOUNCE_MS + 100L)
+            runCurrent()
+
+            assertEquals(1, notifyCount.get())
+            assertEquals(1, bridge.lock.acquireCalls.get())
+
+            // Rotate temporary IPv6 privacy addresses repeatedly: zero notify, zero multicast lock acquisitions.
+            monitor.cancelDiscoveryBurst()
+            callback.onLinkPropertiesChanged(wifiNet, lpRotated)
+            advanceTimeBy(NetworkConnectivityMonitor.HANDOFF_DEBOUNCE_MS + 100L)
+            runCurrent()
+
+            assertEquals(1, notifyCount.get())
+            assertEquals(1, bridge.lock.acquireCalls.get())
+            assertFalse(bridge.lock.isHeld)
+
+            monitor.stop()
+        }
+
+    @Test
+    fun `changing IPv4 address, IPv6 prefix64, interface name, or default gateway triggers onPhysicalNetworkChanged`() =
+        runTest {
+            val baseLp = buildLinkProperties()
+            val changedIpv4Lp =
+                buildLinkProperties(
+                    addresses =
+                        listOf(
+                            "192.168.1.99" to 24,
+                            "2001:db8:abcd:0001:1111:2222:3333:4444" to 64,
+                            "fe80::1234" to 64,
+                        ),
+                )
+            val changedIpv6PrefixLp =
+                buildLinkProperties(
+                    addresses =
+                        listOf(
+                            "192.168.1.99" to 24,
+                            "2001:db8:abcd:0002:1111:2222:3333:4444" to 64,
+                            "fe80::1234" to 64,
+                        ),
+                )
+            val changedIfaceLp =
+                buildLinkProperties(
+                    iface = "wlan1",
+                    addresses =
+                        listOf(
+                            "192.168.1.99" to 24,
+                            "2001:db8:abcd:0002:1111:2222:3333:4444" to 64,
+                            "fe80::1234" to 64,
+                        ),
+                )
+            val changedGatewayLp =
+                buildLinkProperties(
+                    iface = "wlan1",
+                    addresses =
+                        listOf(
+                            "192.168.1.99" to 24,
+                            "2001:db8:abcd:0002:1111:2222:3333:4444" to 64,
+                            "fe80::1234" to 64,
+                        ),
+                    defaultGateways = listOf("192.168.1.254", "fe80::1"),
+                )
+
+            assertNotEquals(
+                NetworkConnectivityMonitor.computeRouteFingerprint(baseLp),
+                NetworkConnectivityMonitor.computeRouteFingerprint(changedIpv4Lp),
+            )
+            assertNotEquals(
+                NetworkConnectivityMonitor.computeRouteFingerprint(changedIpv4Lp),
+                NetworkConnectivityMonitor.computeRouteFingerprint(changedIpv6PrefixLp),
+            )
+            assertNotEquals(
+                NetworkConnectivityMonitor.computeRouteFingerprint(changedIpv6PrefixLp),
+                NetworkConnectivityMonitor.computeRouteFingerprint(changedIfaceLp),
+            )
+            assertNotEquals(
+                NetworkConnectivityMonitor.computeRouteFingerprint(changedIfaceLp),
+                NetworkConnectivityMonitor.computeRouteFingerprint(changedGatewayLp),
+            )
+
+            val notifyCount = AtomicInteger(0)
+            val bridge = RecordingBridge()
+            val monitor =
+                NetworkConnectivityMonitor(
+                    scope = backgroundScope,
+                    onPhysicalNetworkChanged = { notifyCount.incrementAndGet() },
+                    bridge = bridge,
+                )
+            runCurrent()
+            monitor.start()
+            val callback = requireNotNull(bridge.registeredCallback)
+
+            val wifiNet = ShadowNetwork.newInstance(400)
+            callback.onAvailable(wifiNet)
+            callback.onCapabilitiesChanged(wifiNet, physicalWifiCaps())
+            callback.onLinkPropertiesChanged(wifiNet, baseLp)
+            advanceTimeBy(NetworkConnectivityMonitor.HANDOFF_DEBOUNCE_MS + 100L)
+            runCurrent()
+            assertEquals(1, notifyCount.get())
+
+            // 1. IPv4 change
+            callback.onLinkPropertiesChanged(wifiNet, changedIpv4Lp)
+            advanceTimeBy(NetworkConnectivityMonitor.HANDOFF_DEBOUNCE_MS + 100L)
+            runCurrent()
+            assertEquals(2, notifyCount.get())
+
+            // 2. IPv6 /64 prefix change
+            callback.onLinkPropertiesChanged(wifiNet, changedIpv6PrefixLp)
+            advanceTimeBy(NetworkConnectivityMonitor.HANDOFF_DEBOUNCE_MS + 100L)
+            runCurrent()
+            assertEquals(3, notifyCount.get())
+
+            // 3. Interface name change
+            callback.onLinkPropertiesChanged(wifiNet, changedIfaceLp)
+            advanceTimeBy(NetworkConnectivityMonitor.HANDOFF_DEBOUNCE_MS + 100L)
+            runCurrent()
+            assertEquals(4, notifyCount.get())
+
+            // 4. Default gateway change
+            callback.onLinkPropertiesChanged(wifiNet, changedGatewayLp)
+            advanceTimeBy(NetworkConnectivityMonitor.HANDOFF_DEBOUNCE_MS + 100L)
+            runCurrent()
+            assertEquals(5, notifyCount.get())
+
+            monitor.stop()
+        }
+
+    @Test
+    fun `Wi-Fi to cellular default handoff notifies after debounce and releases MulticastLock`() =
+        runTest {
+            val notifyCount = AtomicInteger(0)
+            val bridge = RecordingBridge()
+            val monitor =
+                NetworkConnectivityMonitor(
+                    scope = backgroundScope,
+                    onPhysicalNetworkChanged = { notifyCount.incrementAndGet() },
+                    bridge = bridge,
+                )
+            runCurrent()
+            monitor.start()
+            val callback = requireNotNull(bridge.registeredCallback)
+
+            val wifiNet = ShadowNetwork.newInstance(500)
+            callback.onAvailable(wifiNet)
+            callback.onCapabilitiesChanged(wifiNet, physicalWifiCaps())
+            advanceTimeBy(NetworkConnectivityMonitor.HANDOFF_DEBOUNCE_MS + 100L)
+            runCurrent()
+
+            assertEquals(1, notifyCount.get())
+            assertTrue(bridge.lock.isHeld)
+
+            // Handoff to cellular default network without prior onLost(wifiNet).
+            val cellNet = ShadowNetwork.newInstance(501)
+            callback.onAvailable(cellNet)
+            callback.onCapabilitiesChanged(cellNet, physicalCellCaps())
+
+            // MulticastLock must be released immediately on switching away from Wi-Fi.
+            assertFalse(bridge.lock.isHeld)
+            assertEquals(1, notifyCount.get())
+
+            // Notify fires after HANDOFF_DEBOUNCE_MS.
+            advanceTimeBy(NetworkConnectivityMonitor.HANDOFF_DEBOUNCE_MS + 100L)
+            runCurrent()
+            assertEquals(2, notifyCount.get())
+            assertTrue(monitor.querySnapshot().hasPhysicalNetwork)
+
+            monitor.stop()
+        }
+
+    @Test
+    fun `querySnapshot returns false when default physical network is lost without falling back to system query`() =
+        runTest {
+            val bridge =
+                RecordingBridge(
+                    systemSnapshot =
+                        NetworkConnectivityMonitor.ConnectivitySnapshot(
+                            hasPhysicalNetwork = true,
+                            hasValidatedInternet = true,
+                        ),
+                )
+            val monitor =
+                NetworkConnectivityMonitor(
+                    scope = backgroundScope,
+                    onPhysicalNetworkChanged = {},
+                    bridge = bridge,
+                )
+            runCurrent()
+            monitor.start()
+            val callback = requireNotNull(bridge.registeredCallback)
+
+            val wifiNet = ShadowNetwork.newInstance(600)
+            callback.onAvailable(wifiNet)
+            callback.onCapabilitiesChanged(wifiNet, physicalWifiCaps())
+            assertTrue(monitor.querySnapshot().hasPhysicalNetwork)
+
+            val queryCallsBeforeLost = bridge.queryCalls.get()
+            callback.onLost(wifiNet)
+
+            val snap = monitor.querySnapshot()
+            assertFalse(snap.hasPhysicalNetwork)
+            assertFalse(snap.hasValidatedInternet)
+            assertFalse(monitor.hasPhysicalNetwork.value)
+            assertEquals(
+                "querySnapshot must not fall back to querySystemConnectivity after active default network is lost",
+                queryCallsBeforeLost,
+                bridge.queryCalls.get(),
+            )
+
+            monitor.stop()
+        }
+
+    @Test
+    fun `VpnController scheduleInstanceRecoveryLocked waits on hasPhysicalNetwork when physical network drops while VPN stays active`() =
+        runTest {
+            ShadowVpnService.setPrepareResult(null)
+            val testDispatcher = StandardTestDispatcher(testScheduler)
+            val bridge =
+                RecordingBridge(
+                    systemSnapshot =
+                        NetworkConnectivityMonitor.ConnectivitySnapshot(
+                            hasPhysicalNetwork = true,
+                            hasValidatedInternet = true,
+                        ),
+                )
+            val startAttempts = AtomicInteger(0)
+            val net =
+                SavedNetwork(
+                    id = "mesh-offline-recovery",
+                    enabled = true,
+                    config =
+                        NetworkConfig(
+                            networkName = "mesh-offline-recovery",
+                            networkingMethod = NetworkingMethod.PublicServer,
+                        ),
+                )
+            val settingsFlow = MutableStateFlow(AppSettings(autoStartOnBoot = true))
+            val networksFlow = MutableStateFlow(listOf(net))
+            val sleepMonitor =
+                object : ScreenSleepController {
+                    override var isStarted: Boolean = false
+                    override val screenInteractive: Boolean = true
+
+                    override fun start() {
+                        isStarted = true
+                    }
+
+                    override fun stop() {
+                        isStarted = false
+                    }
+
+                    override fun currentSnapshot() =
+                        ScreenSleepSnapshot(
+                            screenInteractive = true,
+                            isCharging = false,
+                            isWirelessDebugging = false,
+                        )
+
+                    override fun refresh() = currentSnapshot()
+                }
+            val serviceActions =
+                object : VpnServiceActions {
+                    override fun startVpn(
+                        context: Context,
+                        spec: TunSpec,
+                    ) = Unit
+
+                    override fun stopTun(context: Context) = Unit
+
+                    override fun startForeground(
+                        context: Context,
+                        text: String,
+                    ) = Unit
+
+                    override fun stopForeground(context: Context) = Unit
+                }
+
+            val controller =
+                VpnController(
+                    context = RuntimeEnvironment.getApplication(),
+                    engine = EasyTierEngine(null),
+                    settingsFlow = settingsFlow,
+                    networksFlow = networksFlow,
+                    setServiceDesiredRunning = {},
+                    ioDispatcher = testDispatcher,
+                    connectivityBridge = bridge,
+                    sleepMonitorFactory = { _, _ -> sleepMonitor },
+                    serviceActions = serviceActions,
+                    startEngineInstance = { _, _ ->
+                        val attempt = startAttempts.incrementAndGet()
+                        if (attempt == 1) {
+                            Result.failure(IllegalStateException("initial transient failure"))
+                        } else {
+                            Result.success(Unit)
+                        }
+                    },
+                    stopEngineInstance = {},
+                    stopAllEngineInstances = {},
+                    stringProvider = { resId ->
+                        when (resId) {
+                            R.string.error_no_network -> "error_no_network"
+                            R.string.error_no_enabled_networks -> "error_no_enabled_networks"
+                            R.string.vpn_state_starting -> "vpn_state_starting"
+                            else -> "res_$resId"
+                        }
+                    },
+                )
+
+            try {
+                // Start persistent recovery while online: attempt 1 fails and schedules scheduleInstanceRecoveryLocked.
+                val recovered = controller.recoverFromSystemRestart(isAlwaysOnVpn = true)
+                runCurrent()
+                assertTrue(recovered)
+                assertEquals(1, startAttempts.get())
+
+                val callback = requireNotNull(bridge.registeredCallback)
+                assertNotNull(callback)
+
+                // Establish physical Wi-Fi, then drop it while VPN TUN remains active.
+                val wifiNet = ShadowNetwork.newInstance(700)
+                callback.onAvailable(wifiNet)
+                callback.onCapabilitiesChanged(wifiNet, physicalWifiCaps())
+                callback.onLost(wifiNet)
+                assertFalse(controller.connectivityMonitor.hasPhysicalNetwork.value)
+                assertFalse(controller.connectivityMonitor.querySnapshot().hasPhysicalNetwork)
+
+                // Advance past recovery backoff: recovery must pause waiting on hasPhysicalNetwork (zero restarts).
+                advanceTimeBy(60_000L)
+                runCurrent()
+                assertEquals(1, startAttempts.get())
+
+                // Physical network returns -> recovery immediately resumes and restarts the engine instance.
+                val cellNet = ShadowNetwork.newInstance(701)
+                callback.onAvailable(cellNet)
+                callback.onCapabilitiesChanged(cellNet, physicalCellCaps())
+                runCurrent()
+                assertEquals(2, startAttempts.get())
+            } finally {
+                controller.shutdown()
+                runCurrent()
+            }
+        }
 
     @Test
     fun `interleaving triggerDiscoveryBurst with cancelDiscoveryBurst releases multicast lock without holding lockGuard`() {
