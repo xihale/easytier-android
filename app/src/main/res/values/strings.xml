@@ -528,6 +528,7 @@
     <string name="error_instance_start_failed">启动「%1$s」失败：%2$s</string>
     <string name="error_instance_runtime_failed">「%1$s」连接异常：%2$s</string>
     <string name="error_vpn_start_failed">VPN 服务启动失败：%1$s</string>
+    <string name="error_vpn_permission_denied">未授予 VPN 权限，无法创建 TUN 虚拟网卡</string>
     <string name="fg_channel_name">EasyTier 后台服务</string>
     <string name="fg_channel_desc">EasyTier 网络核心与 SOCKS5 代理常驻状态</string>
     <string name="fg_state_running_default">网络核心运行中</string>

@@ -1141,21 +1141,28 @@ class VpnController internal constructor(
     }
 
     /**
-     * 启动服务（引擎 + TUN），拉起全部勾选的网络。
-     * 没有勾选的网络或设备完全无网络连接时报错并不启动。
+     * 校验启动服务的同步前置条件：至少有一个已勾选网络，且需要物理网络时设备在线。
+     * 返回本地化错误文案；通过校验时返回 null。
      */
-    fun startService(enabledNetworks: List<SavedNetwork>): Result<Unit> {
+    fun checkStartPreconditions(enabledNetworks: List<SavedNetwork>): String? {
         if (enabledNetworks.isEmpty()) {
-            return Result.failure(
-                IllegalStateException(platform.getString(R.string.error_no_enabled_networks)),
-            )
+            return platform.getString(R.string.error_no_enabled_networks)
         }
         if (requiresPhysicalNetwork(enabledNetworks) &&
             !connectivityMonitor.hasPhysicalNetwork.value
         ) {
-            return Result.failure(
-                IllegalStateException(platform.getString(R.string.error_no_network)),
-            )
+            return platform.getString(R.string.error_no_network)
+        }
+        return null
+    }
+
+    /**
+     * 启动服务（引擎 + TUN），拉起全部勾选的网络。
+     * 没有勾选的网络或设备完全无网络连接时报错并不启动。
+     */
+    fun startService(enabledNetworks: List<SavedNetwork>): Result<Unit> {
+        checkStartPreconditions(enabledNetworks)?.let { message ->
+            return Result.failure(IllegalStateException(message))
         }
         startServiceAsync(enabledNetworks, notifyBackgroundError = true, persistentMode = false)
         return Result.success(Unit)
