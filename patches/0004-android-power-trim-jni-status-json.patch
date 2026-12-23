@@ -1,0 +1,161 @@
+diff --git a/easytier-contrib/easytier-android-jni/src/network_api.rs b/easytier-contrib/easytier-android-jni/src/network_api.rs
+index 7d11b10..5574caa 100644
+--- a/easytier-contrib/easytier-android-jni/src/network_api.rs
++++ b/easytier-contrib/easytier-android-jni/src/network_api.rs
+@@ -1,6 +1,5 @@
+ use std::{ffi::CStr, ptr};
+ 
+-use easytier::proto::api::manage::{NetworkInstanceRunningInfo, NetworkInstanceRunningInfoMap};
+ use easytier_ffi::{
+     KeyValuePair, collect_network_infos, delete_network_instance, free_string, list_instance,
+     parse_config, retain_network_instance, run_network_instance, set_tun_fd,
+@@ -183,6 +182,23 @@ fn retain_all(env: &mut JNIEnv) -> jint {
+     }
+ }
+ 
++fn append_network_info_entry(json_str: &mut String, first: &mut bool, key: &str, val: &str) {
++    let val = val.trim();
++    if val.is_empty() {
++        return;
++    }
++    let Ok(encoded_key) = serde_json::to_string(key) else {
++        return;
++    };
++    if !*first {
++        json_str.push(',');
++    }
++    *first = false;
++    json_str.push_str(&encoded_key);
++    json_str.push(':');
++    json_str.push_str(val);
++}
++
+ pub(crate) fn collect_network_infos_jni(
+     mut env: JNIEnv,
+     _class: JClass,
+@@ -206,29 +222,33 @@ pub(crate) fn collect_network_infos_jni(
+             return ptr::null_mut();
+         }
+ 
+-        let mut ret = NetworkInstanceRunningInfoMap::default();
++        // Splice pre-serialized FFI JSON entries directly into {"map":{...}} to avoid
++        // a redundant Rust deserialize + re-serialize pass on every Android status poll.
++        let mut json_str = String::from("{\"map\":{");
++        let mut first = true;
+         for info in infos.iter().take(count as usize) {
+             let key_ptr = info.key;
+             let val_ptr = info.value;
+             if key_ptr.is_null() || val_ptr.is_null() {
+-                break;
++                if !key_ptr.is_null() {
++                    free_string(key_ptr);
++                }
++                if !val_ptr.is_null() {
++                    free_string(val_ptr);
++                }
++                continue;
+             }
+ 
+-            let key = CStr::from_ptr(key_ptr).to_string_lossy().into_owned();
+-            let val = CStr::from_ptr(val_ptr).to_string_lossy().into_owned();
++            {
++                let key = CStr::from_ptr(key_ptr).to_string_lossy();
++                let val = CStr::from_ptr(val_ptr).to_string_lossy();
++                append_network_info_entry(&mut json_str, &mut first, key.as_ref(), val.as_ref());
++            }
+             free_string(key_ptr);
+             free_string(val_ptr);
+-            let value = match serde_json::from_str::<NetworkInstanceRunningInfo>(&val) {
+-                Ok(v) => v,
+-                Err(_) => {
+-                    throw_exception(&mut env, "Failed to parse JSON");
+-                    continue;
+-                }
+-            };
+-            ret.map.insert(key, value);
+         }
++        json_str.push_str("}}");
+ 
+-        let json_str = serde_json::to_string(&ret).unwrap_or_else(|_| "{}".to_string());
+         match env.new_string(&json_str) {
+             Ok(jstr) => jstr.into_raw(),
+             Err(_) => {
+@@ -283,3 +303,38 @@ pub(crate) fn list_instances_jni(mut env: JNIEnv, _class: JClass, max_length: ji
+         }
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::append_network_info_entry;
++
++    fn splice_entries(entries: &[(&str, &str)]) -> String {
++        let mut json_str = String::from("{\"map\":{");
++        let mut first = true;
++        for (key, val) in entries {
++            append_network_info_entry(&mut json_str, &mut first, key, val);
++        }
++        json_str.push_str("}}");
++        json_str
++    }
++
++    #[test]
++    fn splice_empty_entries_returns_empty_map() {
++        assert_eq!(splice_entries(&[]), "{\"map\":{}}");
++    }
++
++    #[test]
++    fn splice_escapes_keys_and_skips_empty_values() {
++        let spliced = splice_entries(&[
++            ("skip-empty", "   "),
++            ("net \"a\"\\b\nc", "{\"running\":true}"),
++            ("mesh-2", "{\"running\":false,\"error_msg\":\"down\"}"),
++        ]);
++        let parsed: serde_json::Value =
++            serde_json::from_str(&spliced).expect("spliced payload must be valid JSON");
++        assert_eq!(parsed["map"]["net \"a\"\\b\nc"]["running"], true);
++        assert_eq!(parsed["map"]["mesh-2"]["running"], false);
++        assert_eq!(parsed["map"]["mesh-2"]["error_msg"], "down");
++        assert!(parsed["map"].get("skip-empty").is_none());
++    }
++}
+diff --git a/easytier-contrib/easytier-ffi/src/instance_api.rs b/easytier-contrib/easytier-ffi/src/instance_api.rs
+index 285d0ea..2490e61 100644
+--- a/easytier-contrib/easytier-ffi/src/instance_api.rs
++++ b/easytier-contrib/easytier-ffi/src/instance_api.rs
+@@ -202,7 +202,7 @@ pub(crate) unsafe fn collect_network_infos(
+         std::slice::from_raw_parts_mut(infos, max_length)
+     };
+ 
+-    let collected_infos = match ffi_context().manager.collect_network_infos_sync() {
++    let mut collected_infos = match ffi_context().manager.collect_network_infos_sync() {
+         Ok(infos) => infos,
+         Err(e) => {
+             set_error_msg(&format!("failed to collect network infos: {}", e));
+@@ -211,7 +211,7 @@ pub(crate) unsafe fn collect_network_infos(
+     };
+ 
+     let mut index = 0;
+-    for (instance_id, value) in collected_infos.iter() {
++    for (instance_id, value) in collected_infos.iter_mut() {
+         if index >= max_length {
+             break;
+         }
+@@ -222,8 +222,16 @@ pub(crate) unsafe fn collect_network_infos(
+         else {
+             continue;
+         };
++        // Android RuntimeModels.kt ignores these fields and computes peerRoutePairs()
++        // from routes and peers; clear them before JSON serialization to cut poll CPU/heap.
++        #[cfg(target_os = "android")]
++        {
++            value.events.clear();
++            value.peer_route_pairs.clear();
++            value.foreign_network_summary = None;
++        }
+         // convert value to json string
+-        let value = match serde_json::to_string(&value) {
++        let value = match serde_json::to_string(&*value) {
+             Ok(value) => value,
+             Err(e) => {
+                 set_error_msg(&format!("failed to serialize instance info: {}", e));

@@ -4,10 +4,13 @@ import com.easytier.android.data.model.Ipv4Addr
 import com.easytier.android.data.model.Ipv4Inet
 import com.easytier.android.data.model.MyNodeInfo
 import com.easytier.android.data.model.NetworkInstanceRunningInfo
+import com.easytier.android.data.model.NetworkInstanceRunningInfoMap
 import com.easytier.android.data.model.PeerConnInfo
 import com.easytier.android.data.model.PeerConnStats
 import com.easytier.android.data.model.PeerInfo
 import com.easytier.android.data.model.Route
+import com.easytier.android.data.model.RuntimeJson
+import com.easytier.android.data.model.peerRoutePairs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -510,5 +513,129 @@ class EasyTierEnginePollingTest {
         } finally {
             engine.shutdown()
         }
+    }
+
+    @Test
+    fun `trimmed and legacy full JNI JSON payloads decode to identical state and topology outputs`() {
+        val coreInstanceFields =
+            """
+            "dev_name":"tun0",
+            "my_node_info":{
+              "virtual_ipv4":{"address":{"addr":177246210},"network_length":24},
+              "hostname":"pixel",
+              "version":"2.3.1",
+              "stun_info":{"udp_nat_type":"FullCone","tcp_nat_type":"Unknown","public_ip":["1.2.3.4"]},
+              "listeners":[{"url":"tcp://0.0.0.0:11010"}],
+              "peer_id":100
+            },
+            "routes":[
+              {
+                "peer_id":20,
+                "ipv4_addr":{"address":{"addr":177246215},"network_length":24},
+                "next_hop_peer_id":20,
+                "cost":1,
+                "path_latency":18,
+                "proxy_cidrs":["192.168.1.0/24"],
+                "hostname":"peer-b",
+                "version":"2.3.1"
+              },
+              {
+                "peer_id":10,
+                "ipv4_addr":{"address":{"addr":177246211},"network_length":24},
+                "next_hop_peer_id":10,
+                "cost":1,
+                "path_latency":9,
+                "proxy_cidrs":[],
+                "hostname":"relay-a",
+                "version":"2.3.1",
+                "feature_flag":{"is_public_server":true,"avoid_relay_data":false}
+              }
+            ],
+            "peers":[
+              {
+                "peer_id":20,
+                "conns":[
+                  {
+                    "conn_id":"conn-20",
+                    "tunnel":{"tunnel_type":"udp"},
+                    "stats":{"rx_bytes":"4096","tx_bytes":"2048","latency_us":"18000"},
+                    "loss_rate":0.0,
+                    "is_client":true,
+                    "is_closed":false
+                  }
+                ]
+              }
+            ],
+            "running":true,
+            "error_msg":null
+            """.trimIndent()
+
+        val trimmedPayload = """{"map":{"mesh":{$coreInstanceFields}}}"""
+        val legacyFullPayload =
+            """
+            {
+              "map":{
+                "mesh":{
+                  $coreInstanceFields,
+                  "events":["{\"time\":\"2026-12-22T00:00:00Z\",\"event\":\"PeerAdded\"}"],
+                  "peer_route_pairs":[{"route":{"peer_id":20},"peer":{"peer_id":20,"conns":[]}}],
+                  "foreign_network_summary":{"infos":{"10":{"foreign_peer_ids":[99]}}}
+                }
+              }
+            }
+            """.trimIndent()
+
+        val trimmedMap = RuntimeJson.json.decodeFromString<NetworkInstanceRunningInfoMap>(trimmedPayload)
+        val legacyMap = RuntimeJson.json.decodeFromString<NetworkInstanceRunningInfoMap>(legacyFullPayload)
+
+        assertEquals(legacyMap, trimmedMap)
+
+        val trimmedInfo = trimmedMap.map.getValue("mesh")
+        val legacyInfo = legacyMap.map.getValue("mesh")
+        assertEquals(legacyInfo.peerRoutePairs(), trimmedInfo.peerRoutePairs())
+        assertEquals(listOf(10L, 20L), trimmedInfo.peerRoutePairs().map { it.route.peerId })
+        assertEquals("conn-20", trimmedInfo.peerRoutePairs()[1].defaultConn?.connId)
+
+        val trimmedEngine = EasyTierEngine()
+        val legacyEngine = EasyTierEngine()
+        try {
+            trimmedEngine.registerRunningInstance("mesh", NetworkInstanceRunningInfo(running = true))
+            legacyEngine.registerRunningInstance("mesh", NetworkInstanceRunningInfo(running = true))
+
+            trimmedEngine.applyPolledInfos(trimmedMap.map, nowElapsed = 1_000L)
+            legacyEngine.applyPolledInfos(legacyMap.map, nowElapsed = 1_000L)
+
+            assertEquals(legacyEngine.states.value, trimmedEngine.states.value)
+            assertEquals(legacyEngine.topologyStates.value, trimmedEngine.topologyStates.value)
+            assertTrue(
+                EasyTierEngine.isSameTopologyState(
+                    trimmedEngine.states.value["mesh"],
+                    legacyEngine.states.value["mesh"],
+                ),
+            )
+        } finally {
+            trimmedEngine.shutdown()
+            legacyEngine.shutdown()
+        }
+    }
+
+    @Test
+    fun `empty map and spliced escaped instance names decode cleanly`() {
+        val emptyMap = RuntimeJson.json.decodeFromString<NetworkInstanceRunningInfoMap>("""{"map":{}}""")
+        assertTrue(emptyMap.map.isEmpty())
+
+        val splicedEscapedPayload =
+            """{"map":{"net \"a\"\\b\nc":{"dev_name":"tun0","running":true},"backup":{"running":false,"error_msg":"disconnected"}}}"""
+        val decoded = RuntimeJson.json.decodeFromString<NetworkInstanceRunningInfoMap>(splicedEscapedPayload)
+
+        assertEquals(2, decoded.map.size)
+        val escapedEntry = decoded.map.getValue("net \"a\"\\b\nc")
+        assertTrue(escapedEntry.running)
+        assertEquals("tun0", escapedEntry.devName)
+        assertTrue(escapedEntry.peerRoutePairs().isEmpty())
+
+        val backupEntry = decoded.map.getValue("backup")
+        assertFalse(backupEntry.running)
+        assertEquals("disconnected", backupEntry.errorMsg)
     }
 }
