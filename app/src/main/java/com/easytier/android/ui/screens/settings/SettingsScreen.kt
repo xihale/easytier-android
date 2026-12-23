@@ -33,7 +33,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -45,7 +44,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
@@ -70,7 +68,6 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -98,6 +95,7 @@ import com.easytier.android.ui.components.GroupedSection
 import com.easytier.android.ui.components.InlineSearchBar
 import com.easytier.android.ui.components.OssLicensesDialog
 import com.easytier.android.ui.components.PillBadge
+import com.easytier.android.ui.components.RadioChoiceDialog
 import com.easytier.android.ui.components.SectionHeader
 import com.easytier.android.ui.components.SettingRow
 import com.easytier.android.ui.components.SwitchRow
@@ -873,7 +871,7 @@ fun SettingsScreen(
     }
 
     if (showThemeDialog) {
-        ChoiceDialog(
+        RadioChoiceDialog(
             title = stringResource(R.string.settings_theme),
             options = THEME_OPTIONS,
             selected = s.themeMode,
@@ -951,7 +949,7 @@ fun SettingsScreen(
         }
     }
     if (showUpdateIntervalDialog) {
-        ChoiceDialog(
+        RadioChoiceDialog(
             title = stringResource(R.string.settings_auto_check_dialog_title),
             options = UPDATE_INTERVAL_OPTIONS,
             selected = s.updateCheckInterval,
@@ -1285,44 +1283,5 @@ private fun Chevron() {
         Icons.AutoMirrored.Filled.KeyboardArrowRight,
         contentDescription = null,
         tint = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
-}
-
-@Composable
-private fun ChoiceDialog(
-    title: String,
-    options: List<Pair<String, Int>>,
-    selected: String,
-    onSelect: (String) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-        tonalElevation = 0.dp,
-        shape = MaterialTheme.shapes.large,
-        title = { Text(title) },
-        text = {
-            Column {
-                options.forEach { (key, labelRes) ->
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .selectable(
-                                selected = key == selected,
-                                role = Role.RadioButton,
-                                onClick = { onSelect(key) },
-                            )
-                            .padding(vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        RadioButton(selected = key == selected, onClick = null)
-                        Text(stringResource(labelRes))
-                    }
-                }
-            }
-        },
-        confirmButton = {},
     )
 }
