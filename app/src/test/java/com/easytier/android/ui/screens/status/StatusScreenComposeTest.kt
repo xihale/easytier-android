@@ -1,5 +1,6 @@
 package com.easytier.android.ui.screens.status
 
+import android.content.Context
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -21,6 +22,8 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
+import androidx.test.core.app.ApplicationProvider
+import com.easytier.android.R
 import com.easytier.android.core.engine.InstanceState
 import com.easytier.android.data.model.Ipv4Addr
 import com.easytier.android.data.model.Ipv4Inet
@@ -188,7 +191,8 @@ class StatusScreenComposeTest {
         composeRule.onNodeWithText("peer-node-001").performClick()
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithText("所属网络").assertIsDisplayed()
+        val networkLabel = ApplicationProvider.getApplicationContext<Context>().getString(R.string.status_network)
+        composeRule.onNodeWithText(networkLabel).assertIsDisplayed()
         composeRule.onNodeWithText("mesh").assertIsDisplayed()
     }
 

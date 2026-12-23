@@ -1,10 +1,12 @@
 package com.easytier.android.ui.screens.settings
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -61,6 +63,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -228,13 +231,13 @@ private val UPDATE_INTERVAL_OPTIONS = listOf(
     "weekly" to R.string.update_freq_weekly,
 )
 
-private enum class AppSettingSection(val titleRes: Int) {
+internal enum class AppSettingSection(@StringRes val titleRes: Int) {
     Connection(R.string.settings_section_connection),
     General(R.string.settings_section_general),
     About(R.string.settings_section_about),
 }
 
-private enum class AppSettingId {
+internal enum class AppSettingId {
     VpnMode,
     Socks5Toggle,
     Socks5Port,
@@ -250,93 +253,115 @@ private enum class AppSettingId {
     Licenses,
 }
 
-private data class AppSettingMeta(
+internal data class AppSettingMeta(
     val id: AppSettingId,
     val section: AppSettingSection,
-    val titleRes: Int,
-    val keywords: List<String>,
+    @StringRes val titleRes: Int,
+    @StringRes val keywordsRes: Int,
 )
 
-private val APP_SETTINGS_META = listOf(
+internal val APP_SETTINGS_META = listOf(
     AppSettingMeta(
         AppSettingId.VpnMode,
         AppSettingSection.Connection,
         R.string.settings_vpn_mode,
-        listOf("vpn", "tun", "proxy", "代理"),
+        R.string.settings_keywords_vpn_mode,
     ),
     AppSettingMeta(
         AppSettingId.Socks5Toggle,
         AppSettingSection.Connection,
         R.string.settings_socks5,
-        listOf("socks", "socks5", "proxy", "代理"),
+        R.string.settings_keywords_socks5,
     ),
     AppSettingMeta(
         AppSettingId.Socks5Port,
         AppSettingSection.Connection,
         R.string.settings_socks5_port,
-        listOf("socks", "socks5", "port", "端口", "1080"),
+        R.string.settings_keywords_socks5_port,
     ),
     AppSettingMeta(
         AppSettingId.DnsUpstream,
         AppSettingSection.Connection,
         R.string.settings_dns_upstream,
-        listOf("dns", "dot", "doh", "magic", "上游", "域名"),
+        R.string.settings_keywords_dns_upstream,
     ),
     AppSettingMeta(
         AppSettingId.ClashHelp,
         AppSettingSection.Connection,
         R.string.settings_clash_help,
-        listOf("clash", "mihomo", "覆写", "override", "分流", "回环"),
+        R.string.settings_keywords_clash_help,
     ),
     AppSettingMeta(
         AppSettingId.TomlIo,
         AppSettingSection.Connection,
-        R.string.editor_import_toml,
-        listOf("toml", "import", "export", "config", "导入", "导出", "配置", "备份"),
+        R.string.toml_io_title,
+        R.string.settings_keywords_toml_io,
     ),
     AppSettingMeta(
         AppSettingId.AutoStart,
         AppSettingSection.General,
         R.string.settings_start_on_boot,
-        listOf("boot", "autostart", "开机", "自启"),
+        R.string.settings_keywords_auto_start,
     ),
     AppSettingMeta(
         AppSettingId.Sleep,
         AppSettingSection.General,
         R.string.settings_sleep_entry,
-        listOf("sleep", "idle", "screen", "schedule", "night", "bedtime", "battery", "power", "adb", "debug", "wireless", "休眠", "省电", "息屏", "空闲", "定时", "睡觉", "夜间", "无线调试", "调试"),
+        R.string.settings_keywords_sleep,
     ),
     AppSettingMeta(
         AppSettingId.Theme,
         AppSettingSection.General,
         R.string.settings_theme,
-        listOf("theme", "dark", "light", "system", "主题", "深色", "浅色"),
+        R.string.settings_keywords_theme,
     ),
     AppSettingMeta(
         AppSettingId.CheckUpdate,
         AppSettingSection.About,
         R.string.settings_check_update,
-        listOf("update", "version", "release", "更新", "版本"),
+        R.string.settings_keywords_check_update,
     ),
     AppSettingMeta(
         AppSettingId.AutoCheckInterval,
         AppSettingSection.About,
         R.string.settings_auto_check,
-        listOf("update", "interval", "auto", "自动", "检查"),
+        R.string.settings_keywords_auto_check,
     ),
     AppSettingMeta(
         AppSettingId.ProjectHome,
         AppSettingSection.About,
         R.string.settings_project_home,
-        listOf("github", "repo", "homepage", "开源", "主页"),
+        R.string.settings_keywords_project_home,
     ),
     AppSettingMeta(
         AppSettingId.Licenses,
         AppSettingSection.About,
         R.string.settings_licenses,
-        listOf("license", "lgpl", "mit", "oss", "许可"),
+        R.string.settings_keywords_licenses,
     ),
 )
+
+internal fun buildAppSettingHaystacks(context: Context): Map<AppSettingId, String> =
+    APP_SETTINGS_META.associate { meta ->
+        meta.id to "${context.getString(meta.titleRes)} ${context.getString(meta.keywordsRes)}".lowercase()
+    }
+
+internal fun filterAppSettings(
+    query: String,
+    enableSocks5: Boolean,
+    staticHaystacks: Map<AppSettingId, String>,
+    dynamicExtras: Map<AppSettingId, String> = emptyMap(),
+): List<AppSettingMeta> {
+    val tokens = query.trim().lowercase().split(WHITESPACE_REGEX).filter { it.isNotEmpty() }
+    if (tokens.isEmpty()) return APP_SETTINGS_META
+    return APP_SETTINGS_META.filter { meta ->
+        if (meta.id == AppSettingId.Socks5Port && !enableSocks5) return@filter false
+        val extra = dynamicExtras[meta.id].orEmpty()
+        val base = staticHaystacks[meta.id].orEmpty()
+        val haystack = if (extra.isEmpty()) base else "$base ${extra.lowercase()}"
+        tokens.all { it in haystack }
+    }
+}
 
 @Composable
 fun SettingsScreen(
@@ -452,6 +477,7 @@ fun SettingsScreen(
         stringResource(R.string.settings_socks5_off_subtitle)
     }
     val clashSubtitle = stringResource(R.string.settings_clash_help_subtitle)
+    val tomlIoSubtitle = stringResource(R.string.settings_toml_io_subtitle)
     val bootSubtitle = stringResource(R.string.settings_start_on_boot_subtitle)
     val sleepEntrySubtitle = when {
         s.idleSleepMinutes <= 0 ->
@@ -465,10 +491,9 @@ fun SettingsScreen(
         else -> stringResource(R.string.settings_sleep_summary_always)
     }
 
-    val staticHaystacks = remember(context) {
-        APP_SETTINGS_META.associate { meta ->
-            meta.id to "${context.getString(meta.titleRes)} ${meta.keywords.joinToString(" ")}".lowercase()
-        }
+    val configuration = LocalConfiguration.current
+    val staticHaystacks = remember(context, configuration) {
+        buildAppSettingHaystacks(context)
     }
     val isSearching = searchActive && searchQuery.isNotBlank()
     val filteredMetas = remember(
@@ -482,6 +507,7 @@ fun SettingsScreen(
         socksSubtitle,
         dnsSummary,
         clashSubtitle,
+        tomlIoSubtitle,
         bootSubtitle,
         sleepEntrySubtitle,
         themeLabel,
@@ -490,26 +516,23 @@ fun SettingsScreen(
         if (!isSearching) {
             APP_SETTINGS_META
         } else {
-            val tokens = searchQuery.trim().lowercase().split(WHITESPACE_REGEX).filter { it.isNotEmpty() }
-            APP_SETTINGS_META.filter { meta ->
-                if (meta.id == AppSettingId.Socks5Port && !s.enableSocks5) return@filter false
-                val extra = when (meta.id) {
-                    AppSettingId.VpnMode -> vpnSubtitle
-                    AppSettingId.Socks5Toggle -> socksSubtitle
-                    AppSettingId.Socks5Port -> s.socks5Port.toString()
-                    AppSettingId.DnsUpstream -> "$dnsSummary ${s.dnsServers.joinToString(" ")}"
-                    AppSettingId.ClashHelp -> clashSubtitle
-                    AppSettingId.TomlIo -> "导入与导出 备份 恢复 toml"
-                    AppSettingId.AutoStart -> bootSubtitle
-                    AppSettingId.Sleep -> sleepEntrySubtitle
-                    AppSettingId.Theme -> themeLabel
-                    AppSettingId.AutoCheckInterval -> updateIntervalLabel
-                    else -> ""
-                }
-                val base = staticHaystacks[meta.id].orEmpty()
-                val haystack = if (extra.isEmpty()) base else "$base ${extra.lowercase()}"
-                tokens.all { it in haystack }
-            }
+            filterAppSettings(
+                query = searchQuery,
+                enableSocks5 = s.enableSocks5,
+                staticHaystacks = staticHaystacks,
+                dynamicExtras = mapOf(
+                    AppSettingId.VpnMode to vpnSubtitle,
+                    AppSettingId.Socks5Toggle to socksSubtitle,
+                    AppSettingId.Socks5Port to s.socks5Port.toString(),
+                    AppSettingId.DnsUpstream to "$dnsSummary ${s.dnsServers.joinToString(" ")}",
+                    AppSettingId.ClashHelp to clashSubtitle,
+                    AppSettingId.TomlIo to tomlIoSubtitle,
+                    AppSettingId.AutoStart to bootSubtitle,
+                    AppSettingId.Sleep to sleepEntrySubtitle,
+                    AppSettingId.Theme to themeLabel,
+                    AppSettingId.AutoCheckInterval to updateIntervalLabel,
+                ),
+            )
         }
     }
 
@@ -615,8 +638,8 @@ fun SettingsScreen(
                     trailing = { Chevron() },
                 )
                 AppSettingId.TomlIo -> SettingRow(
-                    title = "导入与导出",
-                    subtitle = "备份或恢复 TOML 配置",
+                    title = stringResource(R.string.toml_io_title),
+                    subtitle = tomlIoSubtitle,
                     icon = AppIcons.Upload,
                     onClick = onOpenTomlIo,
                     trailing = { Chevron() },

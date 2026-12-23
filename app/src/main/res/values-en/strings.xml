@@ -13,6 +13,9 @@
     <string name="common_delete">Delete</string>
     <string name="common_add">Add</string>
     <string name="common_import">Import</string>
+    <string name="common_export">Export</string>
+    <string name="common_save">Save</string>
+    <string name="common_paste">Paste</string>
     <string name="common_copy">Copy</string>
     <string name="common_copied">Copied</string>
     <string name="common_turn_on">Turn on</string>
@@ -126,6 +129,10 @@
     <string name="status_latency">Latency</string>
     <string name="status_rx_tx">Rx / Tx</string>
     <string name="status_loss_rate">Packet loss</string>
+    <string name="status_hops">Hops</string>
+    <string name="status_section_connection">Connection details</string>
+    <string name="status_section_node_info">Node info</string>
+    <string name="status_network">Network</string>
     <string name="status_conn_id">Connection ID</string>
 
     <!-- Network editor -->
@@ -297,6 +304,9 @@
     <string name="settings_sleep_summary_window">%1$s – %2$s</string>
     <string name="sleep_section_rules">Rules</string>
     <string name="sleep_section_window">Active window</string>
+    <string name="sleep_description">Automatically sleeps after the screen is off with no traffic for the set duration to save battery; wakes automatically on traffic or screen on.</string>
+    <string name="sleep_section_policy">Sleep policy</string>
+    <string name="sleep_section_exemptions">Exemptions</string>
     <string name="sleep_delay_5m">5 min</string>
     <string name="sleep_delay_10m">10 min</string>
     <string name="sleep_delay_15m">15 min</string>
@@ -353,6 +363,20 @@
     <string name="settings_port_invalid">Port must be a number between %1$d and %2$d</string>
     <string name="settings_port_dialog_label">Port (1024 - 65535)</string>
     <string name="settings_auto_check_dialog_title">Auto-check updates</string>
+    <string name="settings_toml_io_subtitle">Back up or restore TOML configs</string>
+    <string name="settings_keywords_vpn_mode">vpn tun proxy</string>
+    <string name="settings_keywords_socks5">socks socks5 proxy</string>
+    <string name="settings_keywords_socks5_port">socks socks5 port 1080</string>
+    <string name="settings_keywords_dns_upstream">dns dot doh magic upstream domain</string>
+    <string name="settings_keywords_clash_help">clash mihomo override routing loop</string>
+    <string name="settings_keywords_toml_io">toml import export config backup restore</string>
+    <string name="settings_keywords_auto_start">boot autostart startup</string>
+    <string name="settings_keywords_sleep">sleep idle screen schedule night bedtime battery power adb debug wireless</string>
+    <string name="settings_keywords_theme">theme dark light system</string>
+    <string name="settings_keywords_check_update">update version release</string>
+    <string name="settings_keywords_auto_check">update interval auto check</string>
+    <string name="settings_keywords_project_home">github repo homepage open source</string>
+    <string name="settings_keywords_licenses">license lgpl mit oss</string>
 
     <!-- Clash integration help -->
     <string name="clash_help_title">Clash integration</string>
@@ -388,6 +412,9 @@
     <string name="dns_title">DNS upstream</string>
     <string name="dns_empty">No upstreams added. Using core built-in defaults (plain UDP).</string>
     <string name="dns_add">Add upstream</string>
+    <string name="dns_add_server">Add server</string>
+    <string name="dns_reset_default">Reset to defaults</string>
+    <string name="dns_drag_reorder_cd">Drag to reorder</string>
     <string name="dns_edit_title">Edit DNS upstream</string>
     <string name="dns_dup_snack">Already added</string>
     <string name="dns_invalid_snack">Invalid format. Supported: udp://, tcp://, tls:// (DoT), https:// (DoH)</string>
@@ -418,6 +445,13 @@
     <string name="toml_share">Share</string>
     <string name="toml_share_chooser">Share TOML config</string>
     <string name="toml_save_as">Save as file</string>
+    <string name="toml_io_title">Import &amp; export</string>
+    <string name="toml_clipboard_empty">Clipboard is empty</string>
+    <string name="toml_export_meta">%1$d lines · %2$s</string>
+    <string name="toml_export_empty">No configurations to export</string>
+    <string name="toml_choose_file">Choose file</string>
+    <string name="toml_import_placeholder"># Paste TOML config here\n[network_identity]\nnetwork_name = \"office-mesh\"\nnetwork_secret = \"\"</string>
+    <string name="toml_detected_network">Detected network: %1$s</string>
 
     <!-- VPN foreground service notifications -->
     <string name="vpn_channel_name">EasyTier VPN</string>
