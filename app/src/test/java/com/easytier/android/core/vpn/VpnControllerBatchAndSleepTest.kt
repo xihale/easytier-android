@@ -1,6 +1,7 @@
 package com.easytier.android.core.vpn
 
 import android.content.Intent
+import com.easytier.android.R
 import com.easytier.android.core.engine.EasyTierEngine
 import com.easytier.android.core.engine.InstanceState
 import com.easytier.android.core.engine.NativeEngineBridge
@@ -145,6 +146,7 @@ class VpnControllerBatchAndSleepTest {
         private val failingName: String? = null,
         private val simulatedRunDelayMs: Long = 0L,
         private val simulatedRetainDelayMs: Long = 0L,
+        private val onRun: (() -> Unit)? = null,
         private val onStopAll: (() -> Unit)? = null,
     ) : NativeEngineBridge {
         val runCalls = AtomicInteger(0)
@@ -153,6 +155,7 @@ class VpnControllerBatchAndSleepTest {
         val startedTomls = CopyOnWriteArrayList<String>()
 
         override fun runNetworkInstance(config: String): Int {
+            onRun?.invoke()
             if (simulatedRunDelayMs > 0L) Thread.sleep(simulatedRunDelayMs)
             runCalls.incrementAndGet()
             startedTomls.add(config)
@@ -722,4 +725,232 @@ class VpnControllerBatchAndSleepTest {
             engine.shutdown()
         }
     }
+
+    @Test
+    fun `restarting service resets sleepScheduleDeadlineMs and sleepScheduleKey before re-evaluation`() =
+        runBlocking {
+            val runEntered = CompletableDeferred<Unit>()
+            val allowRunFinish = CompletableDeferred<Unit>()
+            val blockNextRun = AtomicBoolean(false)
+
+            val bridge = CountingNativeBridge(
+                onRun = {
+                    if (blockNextRun.compareAndSet(true, false)) {
+                        runEntered.complete(Unit)
+                        runBlocking { allowRunFinish.await() }
+                    }
+                },
+            )
+            val elapsedMs = AtomicLong(1_000L)
+            val engine = EasyTierEngine(
+                appContext = null,
+                nativeBridge = bridge,
+                ioDispatcher = Dispatchers.IO,
+                clockMs = { elapsedMs.get() },
+            )
+            val settingsSource = FakeSettingsSource(
+                AppSettings(
+                    enableVpn = false,
+                    idleSleepMinutes = 1,
+                    sleepScheduleEnabled = true,
+                    sleepScheduleStartMinutes = 23 * 60,
+                    sleepScheduleEndMinutes = 7 * 60,
+                ),
+            )
+            val networks = listOf(network("sched-1"))
+            val networksSource = FakeNetworksSource(networks)
+            val platform = FakePlatformBridge(elapsedMs)
+            val connectivity = FakeConnectivityMonitor()
+            val sleepMonitor = FakeScreenSleepMonitor(initialInteractive = true)
+
+            val controller = VpnController(
+                engine = engine,
+                settingsSource = settingsSource,
+                networksSource = networksSource,
+                platform = platform,
+                connectivityMonitorFactory = { _, _ -> connectivity },
+                screenSleepMonitorFactory = { _ -> sleepMonitor },
+                dispatcher = Dispatchers.IO,
+            )
+            try {
+                delay(50L)
+                assertTrue(controller.startServiceWithNetworksAndAwait(networks).isSuccess)
+
+                val (initialDeadline, initialKey) = controller.sleepScheduleSnapshot()
+                assertTrue("Expected positive sleep schedule deadline", initialDeadline > 0L)
+                assertEquals(23 * 60 to 7 * 60, initialKey)
+
+                // Hold startMutex via an in-flight single-network start so startServiceAsync's
+                // coroutine cannot immediately run evaluateScreenSleepState().
+                blockNextRun.set(true)
+                controller.startNetwork(network("sched-2"))
+                withTimeout(2_000L) { runEntered.await() }
+                assertTrue(controller.isStartMutexLocked())
+
+                // Restarting the service must immediately clear sleepScheduleDeadlineMs and sleepScheduleKey.
+                assertTrue(controller.startService(networks).isSuccess)
+                assertEquals(0L to null, controller.sleepScheduleSnapshot())
+
+                // Release startMutex and verify the restarted service schedules a fresh boundary.
+                allowRunFinish.complete(Unit)
+                awaitCondition {
+                    val (deadline, key) = controller.sleepScheduleSnapshot()
+                    deadline > 0L && key == (23 * 60 to 7 * 60)
+                }
+            } finally {
+                if (!allowRunFinish.isCompleted) allowRunFinish.complete(Unit)
+                controller.shutdown()
+                engine.shutdown()
+            }
+        }
+
+    @Test
+    fun `enterSleep preserves screenInteractive early return and resets idle countdown on keep-awake release`() =
+        runBlocking {
+            val bridge = CountingNativeBridge()
+            val elapsedMs = AtomicLong(1_000L)
+            val engine = EasyTierEngine(
+                appContext = null,
+                nativeBridge = bridge,
+                ioDispatcher = Dispatchers.IO,
+                clockMs = { elapsedMs.get() },
+            )
+            val settingsSource = FakeSettingsSource(
+                AppSettings(
+                    enableVpn = false,
+                    idleSleepMinutes = 1,
+                    keepAwakeWhileCharging = true,
+                    keepAwakeOnWirelessDebugging = false,
+                ),
+            )
+            val networks = listOf(network("hold-1"))
+            val networksSource = FakeNetworksSource(networks)
+            val platform = FakePlatformBridge(elapsedMs)
+            val connectivity = FakeConnectivityMonitor()
+            val sleepMonitor = FakeScreenSleepMonitor(initialInteractive = true).apply {
+                isCharging = true
+            }
+
+            val controller = VpnController(
+                engine = engine,
+                settingsSource = settingsSource,
+                networksSource = networksSource,
+                platform = platform,
+                connectivityMonitorFactory = { _, _ -> connectivity },
+                screenSleepMonitorFactory = { _ -> sleepMonitor },
+                dispatcher = Dispatchers.IO,
+            )
+            try {
+                delay(50L)
+                assertTrue(controller.startServiceWithNetworksAndAwait(networks).isSuccess)
+                assertEquals(setOf("hold-1"), controller.runningConfigsSnapshot().keys)
+
+                // Unplug charger while screen is still interactive and advance past idleSleepMinutes.
+                // enterSleep must return early before clearing keepAwakeHoldActive.
+                sleepMonitor.isCharging = false
+                elapsedMs.set(1_000L + 120_000L)
+                controller.enterSleep()
+                assertFalse(controller.isSleeping.value)
+
+                // Turn screen off and invoke enterSleep: because keepAwakeHoldActive was preserved,
+                // this call must release the hold, reset the countdown from nowElapsed, and stay awake.
+                sleepMonitor.screenInteractive = false
+                controller.enterSleep()
+                assertFalse(controller.isSleeping.value)
+                assertEquals(setOf("hold-1"), controller.runningConfigsSnapshot().keys)
+
+                // 30s after release is still under idleSleepMinutes (60s), so enterSleep stays awake.
+                elapsedMs.addAndGet(30_000L)
+                controller.enterSleep()
+                assertFalse(controller.isSleeping.value)
+
+                // Once full idleSleepMinutes has elapsed after keep-awake release, enterSleep sleeps.
+                elapsedMs.addAndGet(35_000L)
+                controller.enterSleep()
+                assertTrue(controller.isSleeping.value)
+            } finally {
+                controller.shutdown()
+                engine.shutdown()
+            }
+        }
+
+    @Test
+    fun `single network start resolves global settings, port avoidance, and failure reporting consistently with batch`() =
+        runBlocking {
+            val bridge = CountingNativeBridge(failingName = "fail-net")
+            val elapsedMs = AtomicLong(1_000L)
+            val engine = EasyTierEngine(
+                appContext = null,
+                nativeBridge = bridge,
+                ioDispatcher = Dispatchers.IO,
+                clockMs = { elapsedMs.get() },
+            )
+            val settingsSource = FakeSettingsSource(
+                AppSettings(
+                    enableVpn = false,
+                    enableSocks5 = true,
+                    socks5Port = 1080,
+                    dnsServers = listOf("udp://1.1.1.1:53"),
+                    idleSleepMinutes = 0,
+                ),
+            )
+            val initialBatch = listOf(network("net-1"), network("net-2"))
+            val networksSource = FakeNetworksSource(initialBatch)
+            val platform = FakePlatformBridge(elapsedMs)
+            val connectivity = FakeConnectivityMonitor()
+            val sleepMonitor = FakeScreenSleepMonitor(initialInteractive = true)
+
+            val controller = VpnController(
+                engine = engine,
+                settingsSource = settingsSource,
+                networksSource = networksSource,
+                platform = platform,
+                connectivityMonitorFactory = { _, _ -> connectivity },
+                screenSleepMonitorFactory = { _ -> sleepMonitor },
+                dispatcher = Dispatchers.IO,
+            )
+            try {
+                delay(50L)
+                val errors = CopyOnWriteArrayList<String>()
+                val errorJob = async(Dispatchers.IO) {
+                    controller.serviceErrors.collect { errors.add(it) }
+                }
+                delay(20L)
+
+                assertTrue(controller.startServiceWithNetworksAndAwait(initialBatch).isSuccess)
+                val batchConfigs = controller.runningConfigsSnapshot()
+                assertEquals(setOf("net-1", "net-2"), batchConfigs.keys)
+                assertEquals(setOf(1080, 1081), batchConfigs.values.mapNotNull { it.socks5Port }.toSet())
+                assertTrue(batchConfigs.values.all { it.dnsForwardServers == listOf("udp://1.1.1.1:53") })
+
+                // Start a 3rd network through the single-network startNetworkLocked path.
+                controller.startNetwork(network("net-3"))
+                awaitCondition { "net-3" in controller.runningConfigsSnapshot() }
+
+                val allConfigs = controller.runningConfigsSnapshot()
+                val singleConfig = allConfigs.getValue("net-3")
+                assertEquals(true, singleConfig.enableSocks5)
+                assertEquals(1082, singleConfig.socks5Port)
+                assertEquals(listOf("udp://1.1.1.1:53"), singleConfig.dnsForwardServers)
+                val tcpListenerPorts = allConfigs.values.map { cfg ->
+                    cfg.listenerUrls.first { it.startsWith("tcp://") }.substringAfterLast(':').toInt()
+                }.toSet()
+                assertEquals(3, tcpListenerPorts.size)
+
+                // Verify single-network failure reporting matches batch failure formatting.
+                controller.startNetwork(network("fail-net"))
+                awaitCondition { errors.isNotEmpty() }
+                val expectedError = platform.getString(
+                    R.string.error_instance_start_failed,
+                    "fail-net",
+                    "simulated error for fail-net",
+                )
+                assertEquals(listOf(expectedError), errors.toList())
+                assertEquals(setOf("net-1", "net-2", "net-3"), controller.runningConfigsSnapshot().keys)
+                errorJob.cancel()
+            } finally {
+                controller.shutdown()
+                engine.shutdown()
+            }
+        }
 }

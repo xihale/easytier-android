@@ -715,24 +715,14 @@ class VpnController internal constructor(
     /** 单网络启动逻辑，调用方需持有 [startMutex]（供勾选单个网络与单实例恢复使用）。 */
     private suspend fun startNetworkLocked(network: SavedNetwork) {
         val settings = settingsSource.settings.first()
-        // 应用层设置覆盖网络配置里的同名项（编辑器已不再暴露 SOCKS5）；
-        // DNS 上游与 SOCKS5 同为全局设置，注入全部网络
-        val config = network.config.copy(
-            enableSocks5 = settings.enableSocks5,
-            socks5Port = if (settings.enableSocks5) settings.socks5Port else null,
-            dnsForwardServers = settings.dnsServers.takeIf { it.isNotEmpty() },
+        val resolved = resolveNetworkConfig(
+            network = network,
+            settings = settings,
+            occupiedConfigs = runningConfigs.values,
         )
-        val effective = network.copy(config = config)
-        val name = config.networkName
-        // 多实例端口避让：监听/SOCKS5/VPN Portal 端口被其他运行实例占用时改用空闲端口，
-        // 否则第二个网络会因 Address already in use 启动失败。
-        val finalConfig = PortAvoidance.resolve(
-            config = config,
-            runningConfigs = runningConfigs.values,
-            selfName = name,
-            socks5Enabled = settings.enableSocks5,
-            requestedSocks5Port = settings.socks5Port,
-        )
+        val effective = resolved.effective
+        val finalConfig = resolved.finalConfig
+        val name = finalConfig.networkName
         val configChanged = runningConfigs[name] != null &&
             runningConfigs[name] != finalConfig
         val alreadyRunning = engine.states.value[name] is InstanceState.Running
@@ -744,14 +734,7 @@ class VpnController internal constructor(
             startEngineInstance(effective, TomlGenerator.generate(finalConfig))
                 .onFailure { err ->
                     runningNetworks.remove(name)
-                    platform.logE(TAG, "实例启动失败: ${err.message}")
-                    emitServiceError(
-                        platform.getString(
-                            R.string.error_instance_start_failed,
-                            name,
-                            err.message ?: platform.getString(R.string.vpn_alert_unknown),
-                        ),
-                    )
+                    reportInstanceStartFailure(name, err)
                     return
                 }
             runningConfigs[name] = finalConfig
@@ -762,6 +745,54 @@ class VpnController internal constructor(
                 platform.startForegroundService(noTunText(runningConfigs.keys))
             }
         }
+    }
+
+    private data class ResolvedNetworkConfig(
+        val effective: SavedNetwork,
+        val finalConfig: NetworkConfig,
+    )
+
+    /**
+     * 注入全局 SOCKS5 / DNS 设置，并基于 [occupiedConfigs] 执行多实例端口避让。
+     * 不生成 TOML，由调用方在确认需要启动/重启时按需调用 [TomlGenerator.generate]。
+     */
+    private fun resolveNetworkConfig(
+        network: SavedNetwork,
+        settings: AppSettings,
+        occupiedConfigs: Collection<NetworkConfig>,
+    ): ResolvedNetworkConfig {
+        // 应用层设置覆盖网络配置里的同名项（编辑器已不再暴露 SOCKS5）；
+        // DNS 上游与 SOCKS5 同为全局设置，注入全部网络
+        val config = network.config.copy(
+            enableSocks5 = settings.enableSocks5,
+            socks5Port = if (settings.enableSocks5) settings.socks5Port else null,
+            dnsForwardServers = settings.dnsServers.takeIf { it.isNotEmpty() },
+        )
+        val effective = network.copy(config = config)
+        // 多实例端口避让：监听/SOCKS5/VPN Portal 端口被其他运行实例占用时改用空闲端口，
+        // 否则第二个网络会因 Address already in use 启动失败。
+        val finalConfig = PortAvoidance.resolve(
+            config = config,
+            runningConfigs = occupiedConfigs,
+            selfName = config.networkName,
+            socks5Enabled = settings.enableSocks5,
+            requestedSocks5Port = settings.socks5Port,
+        )
+        return ResolvedNetworkConfig(
+            effective = effective,
+            finalConfig = finalConfig,
+        )
+    }
+
+    private fun reportInstanceStartFailure(name: String, err: Throwable?) {
+        platform.logE(TAG, "实例启动失败: ${err?.message}")
+        emitServiceError(
+            platform.getString(
+                R.string.error_instance_start_failed,
+                name,
+                err?.message ?: platform.getString(R.string.vpn_alert_unknown),
+            ),
+        )
     }
 
     private data class PlannedNetworkStart(
@@ -800,20 +831,14 @@ class VpnController internal constructor(
         val entriesToStart = ArrayList<PlannedNetworkStart>(targetNetworks.size)
 
         for (network in targetNetworks) {
-            val config = network.config.copy(
-                enableSocks5 = settings.enableSocks5,
-                socks5Port = if (settings.enableSocks5) settings.socks5Port else null,
-                dnsForwardServers = settings.dnsServers.takeIf { it.isNotEmpty() },
+            val resolved = resolveNetworkConfig(
+                network = network,
+                settings = settings,
+                occupiedConfigs = stagedConfigs.values,
             )
-            val effective = network.copy(config = config)
-            val name = config.networkName
-            val finalConfig = PortAvoidance.resolve(
-                config = config,
-                runningConfigs = stagedConfigs.values,
-                selfName = name,
-                socks5Enabled = settings.enableSocks5,
-                requestedSocks5Port = settings.socks5Port,
-            )
+            val effective = resolved.effective
+            val finalConfig = resolved.finalConfig
+            val name = finalConfig.networkName
             stagedConfigs[name] = finalConfig
 
             val prevConfig = runningConfigs[name]
@@ -859,15 +884,7 @@ class VpnController internal constructor(
                 } else {
                     runningNetworks.remove(name)
                     runningConfigs.remove(name)
-                    val err = result?.exceptionOrNull()
-                    platform.logE(TAG, "实例启动失败: ${err?.message}")
-                    emitServiceError(
-                        platform.getString(
-                            R.string.error_instance_start_failed,
-                            name,
-                            err?.message ?: platform.getString(R.string.vpn_alert_unknown),
-                        ),
-                    )
+                    reportInstanceStartFailure(name, result?.exceptionOrNull())
                 }
             }
         }
@@ -992,8 +1009,7 @@ class VpnController internal constructor(
         autoRecoverMode = persistentMode
         sleepJob?.cancel()
         sleepJob = null
-        sleepScheduleJob?.cancel()
-        sleepScheduleJob = null
+        clearSleepScheduleJob()
         _sleeping.value = false
         sleepingNetworks.clear()
         _serviceRunning.value = true
@@ -1164,14 +1180,12 @@ class VpnController internal constructor(
 
     internal fun isStartMutexLocked(): Boolean = startMutex.isLocked
 
+    internal fun sleepScheduleSnapshot(): Pair<Long, Pair<Int, Int>?> =
+        sleepScheduleDeadlineMs to sleepScheduleKey
+
     /** 停止服务（引擎 + TUN 全停）。 */
     fun stopService() {
         requestStopServiceAsync(clearDesiredRunning = true)
-    }
-
-    /** 开机自启用：直接启动服务（引擎 + 勾选网络）。 */
-    fun startServiceWithNetworks(networks: List<SavedNetwork>) {
-        startService(networks.filter { it.enabled })
     }
 
     /**
@@ -1221,10 +1235,7 @@ class VpnController internal constructor(
         autoRecoverMode = false
         sleepJob?.cancel()
         sleepJob = null
-        sleepScheduleJob?.cancel()
-        sleepScheduleJob = null
-        sleepScheduleDeadlineMs = 0L
-        sleepScheduleKey = null
+        clearSleepScheduleJob()
         keepAwakeHoldActive = false
         keepAwakeReleasedAtMs = 0L
         sleepingNetworks.clear()
@@ -1256,53 +1267,75 @@ class VpnController internal constructor(
         }
     }
 
-    private fun evaluateScreenSleepState() {
-        if (!_serviceRunning.value) {
-            sleepScheduleJob?.cancel()
-            sleepScheduleJob = null
-            sleepScheduleDeadlineMs = 0L
-            sleepScheduleKey = null
-            return
-        }
-        val opts = sleepOptions
-        val state = if (screenSleepMonitor.isStarted) {
+    private fun clearSleepScheduleJob() {
+        sleepScheduleJob?.cancel()
+        sleepScheduleJob = null
+        sleepScheduleDeadlineMs = 0L
+        sleepScheduleKey = null
+    }
+
+    private fun currentScreenSleepSnapshot(): ScreenSleepSnapshot =
+        if (screenSleepMonitor.isStarted) {
             screenSleepMonitor.currentSnapshot()
         } else {
             screenSleepMonitor.refresh()
         }
+
+    private fun isKeepAwakeHeld(
+        opts: ScreenSleepOptions,
+        state: ScreenSleepSnapshot,
+    ): Boolean = isKeepAwakeHeld(
+        keepAwakeWhileCharging = opts.keepAwakeWhileCharging,
+        isCharging = state.isCharging,
+        keepAwakeOnWirelessDebugging = opts.keepAwakeOnWirelessDebugging,
+        isWirelessDebugging = state.isWirelessDebugging,
+    )
+
+    private fun computeCurrentSleepDecision(
+        opts: ScreenSleepOptions,
+        state: ScreenSleepSnapshot,
+        nowElapsedMs: Long,
+        nowMillis: Long,
+    ): SleepDecision = computeSleepDecision(
+        serviceRunning = _serviceRunning.value,
+        screenInteractive = state.screenInteractive,
+        keepAwakeWhileCharging = opts.keepAwakeWhileCharging,
+        isCharging = state.isCharging,
+        keepAwakeOnWirelessDebugging = opts.keepAwakeOnWirelessDebugging,
+        isWirelessDebugging = state.isWirelessDebugging,
+        idleSleepMinutes = opts.idleSleepMinutes,
+        lastActiveTrafficAtMs = maxOf(engine.lastActiveTrafficAtMs.value, keepAwakeReleasedAtMs),
+        nowElapsedMs = nowElapsedMs,
+        sleepScheduleEnabled = opts.scheduleEnabled,
+        sleepScheduleStartMinutes = opts.scheduleStartMinutes,
+        sleepScheduleEndMinutes = opts.scheduleEndMinutes,
+        minuteOfDay = currentMinuteOfDay(nowMillis),
+    )
+
+    private fun evaluateScreenSleepState() {
+        if (!_serviceRunning.value) {
+            clearSleepScheduleJob()
+            return
+        }
+        val opts = sleepOptions
+        val state = currentScreenSleepSnapshot()
         val nowElapsed = platform.currentElapsedRealtimeMs()
         val nowMillis = platform.currentTimeMillis()
-        val heldByConnection = isKeepAwakeHeld(
-            keepAwakeWhileCharging = opts.keepAwakeWhileCharging,
-            isCharging = state.isCharging,
-            keepAwakeOnWirelessDebugging = opts.keepAwakeOnWirelessDebugging,
-            isWirelessDebugging = state.isWirelessDebugging,
-        )
-        if (heldByConnection) {
+        if (isKeepAwakeHeld(opts, state)) {
             keepAwakeHoldActive = true
         } else if (keepAwakeHoldActive) {
             // 连接（充电/无线调试）断开时刷新倒计时起点，等到无连接满 idleSleepMinutes 后再休眠
             keepAwakeHoldActive = false
             keepAwakeReleasedAtMs = nowElapsed
         }
-        val effectiveLastActiveAtMs = maxOf(engine.lastActiveTrafficAtMs.value, keepAwakeReleasedAtMs)
 
         scheduleNextBoundaryCheck(opts, nowMillis)
 
-        val decision = computeSleepDecision(
-            serviceRunning = _serviceRunning.value,
-            screenInteractive = state.screenInteractive,
-            keepAwakeWhileCharging = opts.keepAwakeWhileCharging,
-            isCharging = state.isCharging,
-            keepAwakeOnWirelessDebugging = opts.keepAwakeOnWirelessDebugging,
-            isWirelessDebugging = state.isWirelessDebugging,
-            idleSleepMinutes = opts.idleSleepMinutes,
-            lastActiveTrafficAtMs = effectiveLastActiveAtMs,
+        val decision = computeCurrentSleepDecision(
+            opts = opts,
+            state = state,
             nowElapsedMs = nowElapsed,
-            sleepScheduleEnabled = opts.scheduleEnabled,
-            sleepScheduleStartMinutes = opts.scheduleStartMinutes,
-            sleepScheduleEndMinutes = opts.scheduleEndMinutes,
-            minuteOfDay = currentMinuteOfDay(nowMillis),
+            nowMillis = nowMillis,
         )
 
         when (decision) {
@@ -1334,10 +1367,7 @@ class VpnController internal constructor(
 
     private fun scheduleNextBoundaryCheck(opts: ScreenSleepOptions, nowMillis: Long) {
         if (!_serviceRunning.value || !opts.scheduleEnabled || opts.idleSleepMinutes <= 0) {
-            sleepScheduleJob?.cancel()
-            sleepScheduleJob = null
-            sleepScheduleDeadlineMs = 0L
-            sleepScheduleKey = null
+            clearSleepScheduleJob()
             return
         }
         val delayMs = millisUntilNextScheduleBoundary(
@@ -1345,10 +1375,7 @@ class VpnController internal constructor(
             startMinutes = opts.scheduleStartMinutes,
             endMinutes = opts.scheduleEndMinutes,
         ) ?: run {
-            sleepScheduleJob?.cancel()
-            sleepScheduleJob = null
-            sleepScheduleDeadlineMs = 0L
-            sleepScheduleKey = null
+            clearSleepScheduleJob()
             return
         }
         val targetDeadlineMs = nowMillis + delayMs
@@ -1375,17 +1402,8 @@ class VpnController internal constructor(
         val sleepEpoch = startMutex.withLock {
             if (!_serviceRunning.value || _sleeping.value) return@withLock null
             val opts = sleepOptions
-            val state = if (screenSleepMonitor.isStarted) {
-                screenSleepMonitor.currentSnapshot()
-            } else {
-                screenSleepMonitor.refresh()
-            }
-            val heldByConnection = isKeepAwakeHeld(
-                keepAwakeWhileCharging = opts.keepAwakeWhileCharging,
-                isCharging = state.isCharging,
-                keepAwakeOnWirelessDebugging = opts.keepAwakeOnWirelessDebugging,
-                isWirelessDebugging = state.isWirelessDebugging,
-            )
+            val state = currentScreenSleepSnapshot()
+            val heldByConnection = isKeepAwakeHeld(opts, state)
             if (opts.idleSleepMinutes <= 0 || state.screenInteractive) return@withLock null
             if (heldByConnection) {
                 keepAwakeHoldActive = true
@@ -1398,21 +1416,11 @@ class VpnController internal constructor(
                 scope.launch { evaluateScreenSleepState() }
                 return@withLock null
             }
-            val effectiveLastActiveAtMs = maxOf(engine.lastActiveTrafficAtMs.value, keepAwakeReleasedAtMs)
-            val decision = computeSleepDecision(
-                serviceRunning = _serviceRunning.value,
-                screenInteractive = state.screenInteractive,
-                keepAwakeWhileCharging = opts.keepAwakeWhileCharging,
-                isCharging = state.isCharging,
-                keepAwakeOnWirelessDebugging = opts.keepAwakeOnWirelessDebugging,
-                isWirelessDebugging = state.isWirelessDebugging,
-                idleSleepMinutes = opts.idleSleepMinutes,
-                lastActiveTrafficAtMs = effectiveLastActiveAtMs,
+            val decision = computeCurrentSleepDecision(
+                opts = opts,
+                state = state,
                 nowElapsedMs = nowElapsed,
-                sleepScheduleEnabled = opts.scheduleEnabled,
-                sleepScheduleStartMinutes = opts.scheduleStartMinutes,
-                sleepScheduleEndMinutes = opts.scheduleEndMinutes,
-                minuteOfDay = currentMinuteOfDay(platform.currentTimeMillis()),
+                nowMillis = platform.currentTimeMillis(),
             )
             if (decision != SleepDecision.SleepNow) {
                 scope.launch { evaluateScreenSleepState() }

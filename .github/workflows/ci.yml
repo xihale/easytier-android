@@ -3,10 +3,15 @@ name: CI
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
@@ -16,6 +21,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Test fetch-jni action
+        run: bash .github/actions/fetch-jni/test_fetch_jni.sh
 
       - name: Set up JDK 17
         uses: actions/setup-java@v5
@@ -31,6 +39,9 @@ jobs:
 
       - name: Unit tests
         run: ./gradlew :app:testDebugUnitTest
+
+      - name: Android Lint
+        run: ./gradlew :app:lintDebug
 
       - name: Build debug APK
         run: ./gradlew :app:assembleDebug

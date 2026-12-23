@@ -29,7 +29,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
@@ -42,7 +41,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Surface
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
@@ -61,7 +59,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -84,6 +81,7 @@ import com.easytier.android.R
 import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.ui.components.AppSnackbarHost
 import com.easytier.android.ui.components.EmptyState
+import com.easytier.android.ui.components.GroupedListItemSurface
 import com.easytier.android.ui.components.SectionHeader
 import com.easytier.android.ui.components.ServiceHeroCard
 import com.easytier.android.ui.components.rememberHaptics
@@ -101,10 +99,6 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-
-private val GroupSingleShape = RoundedCornerShape(16.dp)
-private val GroupFirstShape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
-private val GroupLastShape = RoundedCornerShape(bottomStart = 16.dp, bottomEnd = 16.dp)
 
 /** 首页 ViewModel：网络列表 + 投影状态 + 服务开关状态。 */
 class NetworksViewModel(val container: AppContainer) : ViewModel() {
@@ -275,12 +269,6 @@ fun NetworksScreen(
                 ) { index, network ->
                     val isFirst = index == 0
                     val isLast = index == networks.lastIndex
-                    val shape = when {
-                        isFirst && isLast -> GroupSingleShape
-                        isFirst -> GroupFirstShape
-                        isLast -> GroupLastShape
-                        else -> RectangleShape
-                    }
                     val currentNetwork by rememberUpdatedState(network)
                     val onToggleEnabled: (Boolean) -> Unit = remember(network.id, vm) {
                         { on -> vm.setEnabled(currentNetwork, on) }
@@ -291,29 +279,17 @@ fun NetworksScreen(
                     val onDelete = remember(network.id) {
                         { pendingDelete = currentNetwork }
                     }
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = shape,
-                        color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                        tonalElevation = 0.dp,
-                        shadowElevation = 0.dp,
+                    GroupedListItemSurface(
+                        isFirst = isFirst,
+                        isLast = isLast,
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(
-                                    top = if (isFirst) 4.dp else 0.dp,
-                                    bottom = if (isLast) 4.dp else 0.dp,
-                                ),
-                        ) {
-                            NetworkRow(
-                                network = network,
-                                status = rowStatuses[network.id] ?: NetworkRowStatus.Stopped,
-                                onToggleEnabled = onToggleEnabled,
-                                onEdit = onEdit,
-                                onDelete = onDelete,
-                            )
-                        }
+                        NetworkRow(
+                            network = network,
+                            status = rowStatuses[network.id] ?: NetworkRowStatus.Stopped,
+                            onToggleEnabled = onToggleEnabled,
+                            onEdit = onEdit,
+                            onDelete = onDelete,
+                        )
                     }
                 }
             }
@@ -432,7 +408,7 @@ private fun NetworksHeroItem(
                 vm.stopService()
             }
         },
-        onClick = onOpenStatus,
+        onClick = if (serviceRunning) onOpenStatus else null,
     )
 }
 
