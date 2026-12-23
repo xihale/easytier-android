@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -201,6 +202,7 @@ fun TomlIoScreen(
     initialNetworkId: String? = null,
     initialImportText: String = "",
     lockMode: Boolean = false,
+    draftNetwork: SavedNetwork? = null,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -214,23 +216,21 @@ fun TomlIoScreen(
     var mode by rememberSaveable { mutableStateOf(initialMode) }
 
     // --- Export state ---
-    val initialScope = remember(networks, initialNetworkId) {
-        when {
-            initialNetworkId != null && networks.any { it.id == initialNetworkId } -> initialNetworkId
-            networks.size == 1 -> networks.first().id
-            networks.isNotEmpty() -> networks.first().id
-            else -> SCOPE_ALL
-        }
+    val effectiveNetworks = remember(networks, draftNetwork) {
+        mergeDraftNetwork(networks, draftNetwork)
+    }
+    val initialScope = remember(effectiveNetworks, initialNetworkId) {
+        resolveInitialExportScope(effectiveNetworks, initialNetworkId)
     }
     var selectedScope by rememberSaveable { mutableStateOf(initialScope) }
-    LaunchedEffect(networks) {
-        if (selectedScope != SCOPE_ALL && networks.none { it.id == selectedScope }) {
-            selectedScope = networks.firstOrNull()?.id ?: SCOPE_ALL
+    LaunchedEffect(effectiveNetworks) {
+        if (selectedScope != SCOPE_ALL && effectiveNetworks.none { it.id == selectedScope }) {
+            selectedScope = effectiveNetworks.firstOrNull()?.id ?: SCOPE_ALL
         }
     }
 
-    val exportPayload = remember(networks, selectedScope) {
-        buildExportPayload(networks, selectedScope)
+    val exportPayload = remember(effectiveNetworks, selectedScope) {
+        buildExportPayload(effectiveNetworks, selectedScope)
     }
 
     // --- Import state ---
@@ -357,7 +357,7 @@ fun TomlIoScreen(
                 when (currentMode) {
                     TomlIoMode.Export -> {
                         ExportContent(
-                            networks = networks,
+                            networks = effectiveNetworks,
                             selectedScope = selectedScope,
                             payload = exportPayload,
                             palette = palette,
@@ -558,7 +558,7 @@ private fun SegmentedPill(
     )
     Box(
         modifier = modifier
-            .height(36.dp)
+            .defaultMinSize(minHeight = 48.dp)
             .clip(RoundedCornerShape(9.dp))
             .background(bgColor)
             .clickable(onClick = onClick),
@@ -965,7 +965,7 @@ private fun QuickActionButton(
 ) {
     Surface(
         modifier = modifier
-            .height(44.dp)
+            .height(48.dp)
             .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(14.dp),
@@ -1040,14 +1040,36 @@ private fun ValidationBanner(
 }
 
 @Immutable
-private data class ExportPayload(
+internal data class ExportPayload(
     val toml: String,
     val fileName: String,
     val byteCount: Int,
     val lineCount: Int,
 )
 
-private fun buildExportPayload(networks: List<SavedNetwork>, scope: String): ExportPayload {
+internal fun mergeDraftNetwork(
+    networks: List<SavedNetwork>,
+    draftNetwork: SavedNetwork?,
+): List<SavedNetwork> {
+    if (draftNetwork == null) return networks
+    val index = networks.indexOfFirst { it.id == draftNetwork.id }
+    return if (index >= 0) {
+        networks.toMutableList().apply { this[index] = draftNetwork }
+    } else {
+        networks + draftNetwork
+    }
+}
+
+internal fun resolveInitialExportScope(
+    networks: List<SavedNetwork>,
+    initialNetworkId: String?,
+): String = when {
+    initialNetworkId != null && networks.any { it.id == initialNetworkId } -> initialNetworkId
+    networks.isNotEmpty() -> networks.first().id
+    else -> SCOPE_ALL
+}
+
+internal fun buildExportPayload(networks: List<SavedNetwork>, scope: String): ExportPayload {
     if (networks.isEmpty()) {
         return ExportPayload(toml = "", fileName = "easytier.toml", byteCount = 0, lineCount = 0)
     }

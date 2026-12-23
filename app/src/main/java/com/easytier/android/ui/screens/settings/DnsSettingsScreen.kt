@@ -459,7 +459,7 @@ private fun ServerRow(
         ) {
             Box(
                 modifier = dragHandleModifier
-                    .size(40.dp),
+                    .size(48.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
@@ -493,7 +493,7 @@ private fun ServerRow(
             IconButton(
                 onClick = onEdit,
                 enabled = !isDragging,
-                modifier = Modifier.size(40.dp),
+                modifier = Modifier.size(48.dp),
             ) {
                 Icon(
                     imageVector = Icons.Filled.Edit,
@@ -506,7 +506,7 @@ private fun ServerRow(
             IconButton(
                 onClick = onDelete,
                 enabled = !isDragging,
-                modifier = Modifier.size(40.dp),
+                modifier = Modifier.size(48.dp),
             ) {
                 Icon(
                     imageVector = AppIcons.Close,
