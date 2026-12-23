@@ -190,7 +190,7 @@ internal object TunRoutePlanner {
         }
     }
 
-    private fun matchesExitNode(route: Route, exitNodes: Set<String>): Boolean {
+    internal fun matchesExitNode(route: Route, exitNodes: Set<String>): Boolean {
         if (exitNodes.isEmpty()) return false
         val peerIp = route.ipv4Addr?.toIpString()
         if (peerIp != null && exitNodes.any { it.equals(peerIp, ignoreCase = true) }) {
@@ -205,6 +205,26 @@ internal object TunRoutePlanner {
             return true
         }
         return false
+    }
+
+    /**
+     * 判断远端对等节点是否通告了默认路由（`0.0.0.0/0`）或拆分默认路由（`0.0.0.0/1`、`128.0.0.0/1`），
+     * 复用与 [plan] 一致的 `extractTargetCidr` 与 CIDR 归一化规则。
+     */
+    internal fun isExitCapableRoute(route: Route): Boolean =
+        route.proxyCidrs.any { proxy ->
+            val target = extractTargetCidr(proxy)
+            val normalized = ClashRouteGenerator.normalizeCidr(target) ?: return@any false
+            normalized == "0.0.0.0/0" || normalized == "0.0.0.0/1" || normalized == "128.0.0.0/1"
+        }
+
+    /**
+     * 校验出口节点 IPv4 字符串是否合法且非全零地址，确保写入 `NetworkConfig.exitNodes` 后
+     * EasyTier 核心 TOML 解析 `Vec<IpAddr>` 不会失败。
+     */
+    internal fun isValidExitNodeIpv4(ip: String): Boolean {
+        val parsed = ClashRouteGenerator.parseIpv4(ip.trim()) ?: return false
+        return parsed != 0L
     }
 
     /**

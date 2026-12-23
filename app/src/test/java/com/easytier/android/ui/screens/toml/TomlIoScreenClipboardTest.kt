@@ -136,6 +136,8 @@ class TomlIoScreenClipboardTest {
     fun `import paste shows empty toast when clipboard entry is null or non-text`() {
         val fakeClipboard = FakeClipboard(initialEntry = null)
         val context = ApplicationProvider.getApplicationContext<Context>()
+        val pasteLabel = context.getString(R.string.common_paste)
+        val emptyToast = context.getString(R.string.toml_clipboard_empty)
 
         composeRule.setContent {
             EasyTierTheme {
@@ -154,8 +156,6 @@ class TomlIoScreenClipboardTest {
         composeRule.waitForIdle()
 
         // 1. Null ClipEntry
-        val pasteLabel = context.getString(R.string.common_paste)
-        val emptyToast = context.getString(R.string.toml_clipboard_empty)
         composeRule.onNodeWithText(pasteLabel).performClick()
         composeRule.waitForIdle()
         assertEquals(emptyToast, ShadowToast.getTextOfLatestToast())

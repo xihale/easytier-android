@@ -148,6 +148,15 @@
     <string name="status_section_node_info">节点信息</string>
     <string name="status_network">所属网络</string>
     <string name="status_conn_id">连接 ID</string>
+    <string name="status_exit_node">出口节点</string>
+    <string name="status_exit_node_none">无</string>
+    <string name="status_exit_node_none_subtitle">直接访问互联网</string>
+    <string name="status_exit_node_picker_title">选择出口节点</string>
+    <string name="status_exit_node_capable_badge">出口节点</string>
+    <string name="status_exit_node_manual_routes_notice">当前网络已启用手动路由，出口节点选择将被忽略。请先关闭手动路由后再自动切换。</string>
+    <string name="status_exit_node_manual_routes_short">手动路由已覆盖</string>
+    <string name="status_exit_node_empty_peers">暂无具备有效 IPv4 地址的在线节点</string>
+    <string name="status_a11y_pick_exit_node">切换出口节点</string>
 
     <!-- 网络编辑页 -->
     <string name="editor_new">新建网络</string>
