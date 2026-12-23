@@ -88,6 +88,7 @@ import com.easytier.android.AppContainer
 import com.easytier.android.R
 import com.easytier.android.core.engine.EasyTierEngine
 import com.easytier.android.core.engine.InstanceState
+import com.easytier.android.core.vpn.ServiceLifecycleState
 import com.easytier.android.data.model.LatencyTier
 import com.easytier.android.data.model.NetworkInstanceRunningInfo
 import com.easytier.android.data.model.PeerLatencyBadge
@@ -445,6 +446,7 @@ class StatusViewModel(
 ) : ViewModel() {
 
     val states = container.engine.states
+    val lifecycleState = container.vpnController.lifecycleState
     val serviceRunning = container.vpnController.serviceRunning
     val isNetworkAvailable = container.vpnController.isNetworkAvailable
     val serviceErrors = container.vpnController.serviceErrors
@@ -618,6 +620,7 @@ fun StatusScreen(
 ) {
     val vm: StatusViewModel = viewModel { StatusViewModel(container) }
     val uiState by vm.uiState.collectAsStateWithLifecycle()
+    val lifecycleState by vm.lifecycleState.collectAsStateWithLifecycle()
     val serviceRunning by vm.serviceRunning.collectAsStateWithLifecycle()
     val isNetworkAvailable by vm.isNetworkAvailable.collectAsStateWithLifecycle()
     val searchQuery by vm.searchQuery.collectAsStateWithLifecycle()
@@ -676,6 +679,7 @@ fun StatusScreen(
         rxRateHistory = vm.rxRateHistory,
         txRateHistory = vm.txRateHistory,
         snackbarHostState = snackbarHostState,
+        lifecycleState = lifecycleState,
         searchQuery = searchQuery,
         onSearchQueryChange = vm::setSearchQuery,
         selectedFilter = selectedFilter,
@@ -698,6 +702,11 @@ internal fun StatusScreenContent(
     rxRateHistory: StateFlow<List<Long>>,
     txRateHistory: StateFlow<List<Long>>,
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
+    lifecycleState: ServiceLifecycleState = if (serviceRunning) {
+        ServiceLifecycleState.Running
+    } else {
+        ServiceLifecycleState.Stopped
+    },
     searchQuery: String = "",
     onSearchQueryChange: (String) -> Unit = {},
     selectedFilter: PeerFilterType = PeerFilterType.ALL,
@@ -729,11 +738,14 @@ internal fun StatusScreenContent(
         (showSearchBar || uiState.hasMultiplePeerTypes || selectedFilter != PeerFilterType.ALL)
     val displayedPeers = uiState.filteredPeers
 
+    val isOffline = lifecycleState == ServiceLifecycleState.Offline ||
+        (lifecycleState != ServiceLifecycleState.Stopped && !isNetworkAvailable)
+
     Box(Modifier.fillMaxSize()) {
         if (uiState.running.isEmpty()) {
-            val starting = uiState.isStarting
+            val starting = uiState.isStarting || lifecycleState == ServiceLifecycleState.Starting
             val errorMessage = uiState.errorMessage
-            val offlineEmpty = errorMessage == null && !starting && serviceRunning && !isNetworkAvailable
+            val offlineEmpty = errorMessage == null && !starting && isOffline
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 EmptyState(
                     icon = AppIcons.CloudOff,
@@ -775,7 +787,7 @@ internal fun StatusScreenContent(
                     Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 28.dp),
                 ) {
-                    if (serviceRunning && !isNetworkAvailable) {
+                    if (isOffline) {
                         item(key = "offline_banner", contentType = "offline_banner") {
                             Box(Modifier.padding(bottom = 20.dp)) {
                                 AppCard {
@@ -1389,7 +1401,7 @@ internal fun PeerRow(
         peer.isPublicServer -> stringResource(R.string.method_public_server)
         isDirect && proto != null -> stringResource(R.string.status_cost_p2p_proto, proto)
         isDirect -> stringResource(R.string.status_cost_p2p)
-        else -> "Relay (${peer.cost})"
+        else -> stringResource(R.string.status_cost_relay, peer.cost)
     }
 
     val badge = peer.latencyBadge
@@ -1791,7 +1803,7 @@ private fun PeerDetailDialog(
                     )
                     HeroMetricColumn(
                         value = route.cost.toString(),
-                        label = "跳数",
+                        label = stringResource(R.string.status_hops),
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -1808,7 +1820,7 @@ private fun PeerDetailDialog(
 
                 // 连接详情
                 Column(Modifier.fillMaxWidth().padding(top = 28.dp)) {
-                    SheetSectionTitle("连接详情")
+                    SheetSectionTitle(stringResource(R.string.status_section_connection))
                     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                         SheetKeyValueRow(connTypeLabelTitle, connTypeLabel, monospace = false)
                         SheetKeyValueRow(
@@ -1852,7 +1864,7 @@ private fun PeerDetailDialog(
 
             // 版本与环境
             Column(Modifier.fillMaxWidth().padding(top = 28.dp, bottom = 24.dp)) {
-                SheetSectionTitle("节点信息")
+                SheetSectionTitle(stringResource(R.string.status_section_node_info))
                 Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     SheetKeyValueRow(hostLabel, route.hostname.ifBlank { "--" }, monospace = false)
                     SheetKeyValueRow("Peer ID", route.peerId.toString())
@@ -1860,7 +1872,7 @@ private fun PeerDetailDialog(
                     route.stunInfo?.let {
                         SheetKeyValueRow(natTypeLabel, stringResource(it.udpNatType.labelRes), monospace = false)
                     }
-                    SheetKeyValueRow("所属网络", network, monospace = false)
+                    SheetKeyValueRow(stringResource(R.string.status_network), network, monospace = false)
                 }
             }
         }

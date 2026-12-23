@@ -11,6 +11,7 @@ import com.easytier.android.data.model.PeerConnStats
 import com.easytier.android.data.model.PeerInfo
 import com.easytier.android.data.model.Route
 import com.easytier.android.data.model.RuntimeJson
+import com.easytier.android.data.store.SplitTunnelMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -281,5 +282,85 @@ class TunRoutePlannerTest {
             routes = listOf(r1, r3.copy(hostname = "peer-3"), r2),
         )
         assertFalse(snapshot.matches(cfg, changedHostname))
+
+        val changedSplitTunnel = VpnController.SplitTunnelOptions(
+            mode = SplitTunnelMode.Exclude,
+            apps = setOf("com.example.bank"),
+        )
+        assertFalse(snapshot.matches(cfg, baseInfo, changedSplitTunnel))
+    }
+
+    @Test
+    fun `TunSpec equality reflects split tunnel mode and normalized sorted package list`() {
+        val cfg = NetworkConfig(networkName = "mesh")
+        val info = NetworkInstanceRunningInfo(
+            myNodeInfo = MyNodeInfo(virtualIpv4 = inet("10.144.144.2", 24)),
+        )
+        val selfPkg = "com.easytier.android.native"
+
+        val offA = TunRoutePlanner.plan(
+            instanceName = "mesh",
+            config = cfg,
+            info = info,
+            splitTunnelMode = SplitTunnelMode.Off,
+            splitTunnelApps = listOf("com.bank.app"),
+            selfPackageName = selfPkg,
+        )!!
+        val offB = TunRoutePlanner.plan(
+            instanceName = "mesh",
+            config = cfg,
+            info = info,
+            splitTunnelMode = SplitTunnelMode.Off,
+            splitTunnelApps = emptyList(),
+            selfPackageName = selfPkg,
+        )!!
+        assertEquals(SplitTunnelMode.Off, offA.splitTunnelMode)
+        assertEquals(emptyList<String>(), offA.splitTunnelApps)
+        assertEquals(offA, offB)
+
+        val excludeUnordered = TunRoutePlanner.plan(
+            instanceName = "mesh",
+            config = cfg,
+            info = info,
+            splitTunnelMode = SplitTunnelMode.Exclude,
+            splitTunnelApps = listOf(" com.z.app ", "com.a.app", "com.z.app", selfPkg, ""),
+            selfPackageName = selfPkg,
+        )!!
+        val excludeOrdered = TunRoutePlanner.plan(
+            instanceName = "mesh",
+            config = cfg,
+            info = info,
+            splitTunnelMode = SplitTunnelMode.Exclude,
+            splitTunnelApps = listOf("com.a.app", "com.z.app"),
+            selfPackageName = selfPkg,
+        )!!
+        assertEquals(SplitTunnelMode.Exclude, excludeUnordered.splitTunnelMode)
+        assertEquals(listOf("com.a.app", "com.z.app"), excludeUnordered.splitTunnelApps)
+        assertEquals(excludeOrdered, excludeUnordered)
+        assertNotEquals(offA, excludeOrdered)
+
+        val includeSameApps = TunRoutePlanner.plan(
+            instanceName = "mesh",
+            config = cfg,
+            info = info,
+            splitTunnelMode = SplitTunnelMode.Include,
+            splitTunnelApps = listOf("com.a.app", "com.z.app"),
+            selfPackageName = selfPkg,
+        )!!
+        assertEquals(SplitTunnelMode.Include, includeSameApps.splitTunnelMode)
+        assertNotEquals(excludeOrdered, includeSameApps)
+
+        // Empty include list (or containing only self package) falls back to Off
+        val emptyInclude = TunRoutePlanner.plan(
+            instanceName = "mesh",
+            config = cfg,
+            info = info,
+            splitTunnelMode = SplitTunnelMode.Include,
+            splitTunnelApps = listOf(selfPkg, "  "),
+            selfPackageName = selfPkg,
+        )!!
+        assertEquals(SplitTunnelMode.Off, emptyInclude.splitTunnelMode)
+        assertEquals(emptyList<String>(), emptyInclude.splitTunnelApps)
+        assertEquals(offA, emptyInclude)
     }
 }
