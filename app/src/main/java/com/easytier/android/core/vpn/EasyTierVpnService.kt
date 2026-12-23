@@ -6,6 +6,9 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -45,6 +48,9 @@ class EasyTierVpnService : VpnService() {
     private var vpnInterface: ParcelFileDescriptor? = null
     private var appliedSpec: TunSpec? = null
     private val fdLock = Any()
+    private val networkCallbackLock = Any()
+    private var defaultNetworkCallback: ConnectivityManager.NetworkCallback? = null
+    private var activePhysicalNetwork: Network? = null
     private val tunMutex = Mutex()
     private var applyJob: Job? = null
     private var recoveryJob: Job? = null
@@ -256,8 +262,29 @@ class EasyTierVpnService : VpnService() {
                 logDiagnosticW(msg)
             }
 
+        val defaultNetworkCallbackActive = registerDefaultNetworkCallbackIfNeeded()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            builder.setMetered(false)
+            val cm = connectivityManager()
+            val activeNetwork = runCatching { cm?.activeNetwork }.getOrNull()
+            val activeCaps =
+                activeNetwork?.let { network ->
+                    runCatching {
+                        inspectNetworkCapabilities(cm?.getNetworkCapabilities(network))
+                    }.getOrNull()
+                }
+            val fallbackMetered =
+                if (!defaultNetworkCallbackActive && activeCaps == null) {
+                    runCatching { cm?.isActiveNetworkMetered }.getOrNull()
+                } else {
+                    null
+                }
+            val builderMetered =
+                resolveBuilderMetered(
+                    defaultNetworkCallbackActive = defaultNetworkCallbackActive,
+                    activeCapabilities = activeCaps,
+                    fallbackActiveNetworkMetered = fallbackMetered,
+                )
+            builder.setMetered(builderMetered)
         }
 
         // 分应用代理规则：Android VpnService.Builder 禁止混用 addAllowedApplication 与
@@ -344,6 +371,7 @@ class EasyTierVpnService : VpnService() {
             return
         }
         runCatching { oldTun?.close() }
+        syncUnderlyingNetworks()
 
         val readyMsg =
             "TUN 已就绪: $ip/$prefix, MTU=${spec.mtu}, 路由 ${spec.routes.size} 条" +
@@ -359,9 +387,156 @@ class EasyTierVpnService : VpnService() {
                 appliedSpec = null
                 vpnInterface.also { vpnInterface = null }
             }
+        unregisterDefaultNetworkCallback()
         applyJob?.cancel()
         applyJob = null
         runCatching { old?.close() }
+    }
+
+    private fun connectivityManager(): ConnectivityManager? = runCatching { getSystemService(ConnectivityManager::class.java) }.getOrNull()
+
+    private fun hasActiveTun(): Boolean =
+        synchronized(fdLock) {
+            !stopped && vpnInterface != null
+        }
+
+    private fun registerDefaultNetworkCallbackIfNeeded(): Boolean {
+        if (stopped) return false
+        val cm = connectivityManager() ?: return false
+        val callback =
+            synchronized(networkCallbackLock) {
+                if (stopped) return false
+                if (defaultNetworkCallback != null) return true
+                createDefaultNetworkCallback().also { defaultNetworkCallback = it }
+            }
+        val registered =
+            runCatching {
+                cm.registerDefaultNetworkCallback(callback)
+                true
+            }.onFailure { err ->
+                val msg = "注册默认网络回调失败，回退静态计费状态: ${err.message}"
+                Log.w(TAG, msg)
+                logDiagnosticW(msg)
+            }.getOrDefault(false)
+        if (!registered) {
+            synchronized(networkCallbackLock) {
+                if (defaultNetworkCallback === callback) {
+                    defaultNetworkCallback = null
+                }
+            }
+            return false
+        }
+        if (stopped) {
+            synchronized(networkCallbackLock) {
+                if (defaultNetworkCallback === callback) {
+                    defaultNetworkCallback = null
+                }
+            }
+            runCatching { cm.unregisterNetworkCallback(callback) }
+            return false
+        }
+        return true
+    }
+
+    private fun unregisterDefaultNetworkCallback() {
+        val callback =
+            synchronized(networkCallbackLock) {
+                activePhysicalNetwork = null
+                defaultNetworkCallback.also { defaultNetworkCallback = null }
+            } ?: return
+        runCatching {
+            connectivityManager()?.unregisterNetworkCallback(callback)
+        }.onFailure { err ->
+            Log.w(TAG, "注销默认网络回调失败: ${err.message}")
+        }
+    }
+
+    private fun createDefaultNetworkCallback(): ConnectivityManager.NetworkCallback =
+        object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                val caps =
+                    runCatching {
+                        inspectNetworkCapabilities(
+                            connectivityManager()?.getNetworkCapabilities(network),
+                        )
+                    }.getOrNull()
+                if (resolveUnderlyingNetworkUpdate(caps) == UnderlyingNetworkAction.SET_NETWORK) {
+                    synchronized(networkCallbackLock) {
+                        if (stopped || defaultNetworkCallback !== this) return
+                        activePhysicalNetwork = network
+                    }
+                    if (hasActiveTun()) {
+                        applyUnderlyingNetworks(arrayOf(network))
+                    }
+                }
+            }
+
+            override fun onCapabilitiesChanged(
+                network: Network,
+                networkCapabilities: NetworkCapabilities,
+            ) {
+                val caps = inspectNetworkCapabilities(networkCapabilities)
+                if (resolveUnderlyingNetworkUpdate(caps) == UnderlyingNetworkAction.SET_NETWORK) {
+                    synchronized(networkCallbackLock) {
+                        if (stopped || defaultNetworkCallback !== this) return
+                        activePhysicalNetwork = network
+                    }
+                    if (hasActiveTun()) {
+                        applyUnderlyingNetworks(arrayOf(network))
+                    }
+                }
+            }
+
+            override fun onLost(network: Network) {
+                val shouldClear =
+                    synchronized(networkCallbackLock) {
+                        if (stopped || defaultNetworkCallback !== this) return
+                        val action = resolveUnderlyingNetworkLoss(activePhysicalNetwork, network)
+                        if (action == UnderlyingNetworkAction.SET_EMPTY) {
+                            activePhysicalNetwork = null
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                if (shouldClear && hasActiveTun()) {
+                    applyUnderlyingNetworks(emptyArray())
+                }
+            }
+        }
+
+    private fun syncUnderlyingNetworks() {
+        if (!hasActiveTun()) return
+        val cm = connectivityManager()
+        val activeNetwork = runCatching { cm?.activeNetwork }.getOrNull()
+        val activeCaps =
+            activeNetwork?.let { network ->
+                runCatching {
+                    inspectNetworkCapabilities(cm?.getNetworkCapabilities(network))
+                }.getOrNull()
+            }
+        val physicalNetwork =
+            if (activeNetwork != null && isPhysicalNetwork(activeCaps)) {
+                activeNetwork
+            } else {
+                null
+            }
+        val networks =
+            synchronized(networkCallbackLock) {
+                if (stopped) return
+                activePhysicalNetwork = physicalNetwork
+                if (physicalNetwork != null) arrayOf(physicalNetwork) else emptyArray()
+            }
+        if (hasActiveTun()) {
+            applyUnderlyingNetworks(networks)
+        }
+    }
+
+    private fun applyUnderlyingNetworks(networks: Array<Network>) {
+        runCatching { setUnderlyingNetworks(networks) }
+            .onFailure { err ->
+                Log.w(TAG, "更新 VPN 底层物理网络失败: ${err.message}")
+            }
     }
 
     override fun onRevoke() {
@@ -417,6 +592,7 @@ class EasyTierVpnService : VpnService() {
         stopped = true
         scope.cancel()
         stopVpn()
+        unregisterDefaultNetworkCallback()
         runCatching {
             getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
         }
@@ -617,6 +793,71 @@ class EasyTierVpnService : VpnService() {
                 }
             }
         }
+
+        internal enum class UnderlyingNetworkAction {
+            SET_NETWORK,
+            SET_EMPTY,
+            IGNORE,
+        }
+
+        internal data class PhysicalNetworkCapabilities(
+            val hasNotVpn: Boolean,
+            val hasNotMetered: Boolean,
+        )
+
+        internal fun inspectNetworkCapabilities(capabilities: NetworkCapabilities?): PhysicalNetworkCapabilities? {
+            if (capabilities == null) return null
+            return PhysicalNetworkCapabilities(
+                hasNotVpn = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN),
+                hasNotMetered = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED),
+            )
+        }
+
+        internal fun isPhysicalNetwork(capabilities: PhysicalNetworkCapabilities?): Boolean = capabilities?.hasNotVpn == true
+
+        /**
+         * 决定 API 29+ 上 [VpnService.Builder.setMetered] 的布尔参数：
+         * - 默认网络回调已注册时固定传 `false`，由系统根据 [setUnderlyingNetworks] 动态推导计费状态；
+         * - 回调注册失败时回退静态推导：优先使用物理网络的 `NET_CAPABILITY_NOT_METERED`，
+         *   若能力不可用则回退 [fallbackActiveNetworkMetered]，否则（含无 ConnectivityManager 或返回 VPN 网络）
+         *   保守视为计费网络（`true`）。
+         */
+        internal fun resolveBuilderMetered(
+            defaultNetworkCallbackActive: Boolean,
+            activeCapabilities: PhysicalNetworkCapabilities?,
+            fallbackActiveNetworkMetered: Boolean? = null,
+        ): Boolean {
+            if (defaultNetworkCallbackActive) {
+                return false
+            }
+            if (activeCapabilities != null) {
+                return if (activeCapabilities.hasNotVpn) {
+                    !activeCapabilities.hasNotMetered
+                } else {
+                    true
+                }
+            }
+            return fallbackActiveNetworkMetered ?: true
+        }
+
+        /** 决定网络可用/能力变更时是否更新 [setUnderlyingNetworks]（仅绑定非 VPN 物理网络）。 */
+        internal fun resolveUnderlyingNetworkUpdate(capabilities: PhysicalNetworkCapabilities?): UnderlyingNetworkAction =
+            if (isPhysicalNetwork(capabilities)) {
+                UnderlyingNetworkAction.SET_NETWORK
+            } else {
+                UnderlyingNetworkAction.IGNORE
+            }
+
+        /** 决定网络丢失时是否清空 [setUnderlyingNetworks]（忽略已被新网络取代的旧网络回调）。 */
+        internal fun resolveUnderlyingNetworkLoss(
+            currentNetwork: Any?,
+            lostNetwork: Any,
+        ): UnderlyingNetworkAction =
+            if (currentNetwork == null || currentNetwork == lostNetwork) {
+                UnderlyingNetworkAction.SET_EMPTY
+            } else {
+                UnderlyingNetworkAction.IGNORE
+            }
 
         private fun splitCidr(
             cidr: String,
