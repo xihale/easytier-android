@@ -128,6 +128,9 @@ class EasyTierEngine internal constructor(
     private var fastBootstrapUntilMs: Long = 0L
 
     @Volatile
+    private var diagnosticFastPollUntilMs: Long = 0L
+
+    @Volatile
     private var idleBackoffSteps: Int = 0
 
     @Volatile
@@ -151,6 +154,8 @@ class EasyTierEngine internal constructor(
         isForeground = foreground
         if (foreground && !prevForeground) {
             markTrafficActiveNow()
+        } else if (!foreground) {
+            stopDiagnosticPolling()
         }
         onLiveTelemetryTransition(prevLive)
     }
@@ -162,7 +167,28 @@ class EasyTierEngine internal constructor(
     fun setLiveTelemetryActive(active: Boolean) {
         val prevLive = isLiveTelemetryEffective
         isLiveTelemetryRoute = active
+        if (!active) {
+            stopDiagnosticPolling()
+        }
         onLiveTelemetryTransition(prevLive)
+    }
+
+    /**
+     * 启动有界 500ms 高频诊断轮询窗口（默认且上限 60 秒），并立即唤醒轮询循环。
+     * 仅在前台实时遥测可见时生效；关闭弹窗、切换页签或退到后台时自动取消。
+     */
+    fun startDiagnosticPolling(durationMs: Long = DIAGNOSTIC_POLL_MAX_DURATION_MS) {
+        val boundedMs = durationMs.coerceIn(FAST_POLL_INTERVAL_MS, DIAGNOSTIC_POLL_MAX_DURATION_MS)
+        diagnosticFastPollUntilMs = currentElapsedMs() + boundedMs
+        idleBackoffSteps = 0
+        if (runningInstances.isNotEmpty() && isLiveTelemetryEffective) {
+            wakePoll()
+        }
+    }
+
+    /** 停止高频诊断轮询，立即恢复正常前/后台轮询节拍。 */
+    fun stopDiagnosticPolling() {
+        diagnosticFastPollUntilMs = 0L
     }
 
     private fun onLiveTelemetryTransition(prevLive: Boolean) {
@@ -402,11 +428,17 @@ class EasyTierEngine internal constructor(
         pollJob = null
         idleBackoffSteps = 0
         fastBootstrapUntilMs = 0L
+        diagnosticFastPollUntilMs = 0L
     }
 
     internal fun currentPollIntervalMs(): Long {
         val nowElapsed = currentElapsedMs()
         val inFastWindow = nowElapsed in 1 until fastBootstrapUntilMs
+        val diagUntil = diagnosticFastPollUntilMs
+        val inDiagnosticBurst = diagUntil > 0L && nowElapsed < diagUntil && isLiveTelemetryEffective
+        if (diagUntil > 0L && nowElapsed >= diagUntil) {
+            diagnosticFastPollUntilMs = 0L
+        }
         val currentMap = _states.value
         val allSettled = runningInstances.all { name ->
             when (val s = currentMap[name]) {
@@ -421,6 +453,7 @@ class EasyTierEngine internal constructor(
             inFastWindow = inFastWindow,
             allSettled = allSettled,
             idleBackoffSteps = idleBackoffSteps,
+            inDiagnosticBurst = inDiagnosticBurst,
         )
     }
 
@@ -553,6 +586,7 @@ class EasyTierEngine internal constructor(
         internal const val BG_CONVERGING_POLL_INTERVAL_MS = 5_000L
         internal const val BG_IDLE_POLL_INTERVAL_MS = 30_000L
         internal const val BG_DEEP_IDLE_POLL_INTERVAL_MS = 60_000L
+        internal const val DIAGNOSTIC_POLL_MAX_DURATION_MS = 60_000L
 
         private const val FAST_BOOTSTRAP_WINDOW_MS = 12_000L
         private const val NETWORK_HANDOFF_WINDOW_MS = 8_000L
@@ -613,7 +647,9 @@ class EasyTierEngine internal constructor(
             allSettled: Boolean,
             idleBackoffSteps: Int,
             isLiveTelemetryActive: Boolean = true,
+            inDiagnosticBurst: Boolean = false,
         ): Long = when {
+            inDiagnosticBurst && isForeground && isLiveTelemetryActive -> FAST_POLL_INTERVAL_MS
             inFastWindow && !allSettled -> FAST_POLL_INTERVAL_MS
             isForeground && isLiveTelemetryActive -> FOREGROUND_POLL_INTERVAL_MS
             !allSettled -> when {

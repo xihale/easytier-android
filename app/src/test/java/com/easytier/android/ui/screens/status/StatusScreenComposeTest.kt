@@ -17,10 +17,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
+import androidx.test.core.app.ApplicationProvider
+import android.content.Context
+import com.easytier.android.R
 import com.easytier.android.core.engine.InstanceState
 import com.easytier.android.data.model.Ipv4Addr
 import com.easytier.android.data.model.Ipv4Inet
@@ -326,6 +333,175 @@ class StatusScreenComposeTest {
         assertEquals(peerCount * ticks, baselineRecomps50Ticks)
         assertEquals(ticks, postFixRecomps50Ticks)
         assertEquals(0, postFixUnchangedRecomps50Ticks)
+    }
+
+    @Test
+    fun `search bar and filter chips filter peers, update count, and reset empty-filter state`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val rxHistory = MutableStateFlow(listOf(0L))
+        val txHistory = MutableStateFlow(listOf(0L))
+        val baseState = projectStatusUiState(
+            buildSyntheticMeshState(peerCount = 4, changedPeerIndex = 0, changedLatencyMs = 25L, tick = 0),
+        )
+
+        composeRule.setContent {
+            EasyTierTheme {
+                var query by remember { mutableStateOf("") }
+                var filter by remember { mutableStateOf(PeerFilterType.ALL) }
+                val uiState = remember(baseState, query, filter) {
+                    baseState.copy(filteredPeers = filterPeers(baseState.peers, query, filter))
+                }
+                androidx.compose.foundation.layout.Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    StatusScreenContent(
+                        uiState = uiState,
+                        serviceRunning = true,
+                        isNetworkAvailable = true,
+                        rxRateHistory = rxHistory,
+                        txRateHistory = txHistory,
+                        searchQuery = query,
+                        onSearchQueryChange = { query = it },
+                        selectedFilter = filter,
+                        onFilterChange = { filter = it },
+                        onResetFilters = {
+                            query = ""
+                            filter = PeerFilterType.ALL
+                        },
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Initially 4 peers visible; filter chips shown because both P2P and Relay peers exist.
+        composeRule.onNodeWithText(context.getString(R.string.status_peers_header, 4)).assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.status_peers_filter_relay)).performClick()
+        composeRule.waitForIdle()
+
+        // Only peer-node-001 is Relay (cost = 2); visible count updates to 1.
+        composeRule.onNodeWithText(context.getString(R.string.status_peers_header, 1)).assertIsDisplayed()
+        composeRule.onNodeWithText("peer-node-001").assertIsDisplayed()
+        composeRule.onNodeWithText("peer-node-000").assertDoesNotExist()
+
+        // Reset back to All, open search bar, type partial hostname, and clear query.
+        composeRule.onNodeWithText(context.getString(R.string.status_peers_filter_all)).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(context.getString(R.string.status_peers_header, 4)).assertIsDisplayed()
+
+        composeRule.onNodeWithContentDescription(context.getString(R.string.common_search)).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(context.getString(R.string.status_peers_search_placeholder)).assertIsDisplayed()
+        composeRule.onNode(hasSetTextAction()).performTextInput("002")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(context.getString(R.string.status_peers_header, 1)).assertIsDisplayed()
+        composeRule.onNodeWithText("peer-node-002").assertIsDisplayed()
+        composeRule.onNodeWithText("peer-node-000").assertDoesNotExist()
+
+        composeRule.onNodeWithContentDescription(context.getString(R.string.common_clear)).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(context.getString(R.string.status_peers_header, 4)).assertIsDisplayed()
+
+        // Filter to Public Server (none present) -> shows empty-filter state + reset button.
+        composeRule.onNodeWithText(context.getString(R.string.status_peers_filter_public_server)).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(context.getString(R.string.status_peers_header, 0)).assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.status_peers_filter_empty)).assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.status_peers_filter_reset)).performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText(context.getString(R.string.status_peers_header, 4)).assertIsDisplayed()
+        composeRule.onNodeWithText("peer-node-000").assertIsDisplayed()
+    }
+
+    @Test
+    fun `PeerDetailDialog live diagnostics toggle starts and stops check and shows relay path latency note`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val rxHistory = MutableStateFlow(listOf(0L))
+        val txHistory = MutableStateFlow(listOf(0L))
+        val relayOnlyState = projectStatusUiState(
+            mapOf(
+                "mesh" to InstanceState.Running(
+                    NetworkInstanceRunningInfo(
+                        myNodeInfo = MyNodeInfo(
+                            virtualIpv4 = Ipv4Inet(address = Ipv4Addr(0x0A9000FFL), networkLength = 24),
+                            hostname = "local-android",
+                            peerId = 9999L,
+                        ),
+                        routes = listOf(
+                            Route(
+                                peerId = 42L,
+                                ipv4Addr = Ipv4Inet(address = Ipv4Addr(0x0A90002AL), networkLength = 24),
+                                nextHopPeerId = 1L,
+                                cost = 2L,
+                                pathLatency = 54L,
+                                hostname = "relay-peer",
+                            ),
+                        ),
+                        peers = emptyList(),
+                        running = true,
+                    ),
+                ),
+            ),
+        )
+
+        var startCalls = 0
+        var stopCalls = 0
+        composeRule.setContent {
+            EasyTierTheme {
+                var diagState by remember { mutableStateOf(PeerDiagnosticUiState()) }
+                androidx.compose.foundation.layout.Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    StatusScreenContent(
+                        uiState = relayOnlyState,
+                        serviceRunning = true,
+                        isNetworkAvailable = true,
+                        rxRateHistory = rxHistory,
+                        txRateHistory = txHistory,
+                        diagnosticState = diagState,
+                        onStartDiagnostics = { network, peerId ->
+                            startCalls++
+                            diagState = PeerDiagnosticUiState(
+                                targetKey = network to peerId,
+                                isRunning = true,
+                                latencySamples = listOf(50L, 54L, 58L),
+                                latestLatencyMs = 58L,
+                                minLatencyMs = 50L,
+                                avgLatencyMs = 54L,
+                                maxLatencyMs = 58L,
+                                jitterMs = 4L,
+                                usesPathLatency = true,
+                                isRelayed = true,
+                                remainingSeconds = 59,
+                            )
+                        },
+                        onStopDiagnostics = {
+                            stopCalls++
+                            diagState = diagState.copy(isRunning = false, remainingSeconds = 0)
+                        },
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("relay-peer").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText(context.getString(R.string.status_diag_title)).assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.status_diag_start))
+            .assertIsDisplayed()
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+
+        assertEquals(1, startCalls)
+        composeRule.onNodeWithText(context.getString(R.string.status_diag_stop)).assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.status_diag_relay_note)).assertIsDisplayed()
+        composeRule.onNodeWithText("50 ms").assertIsDisplayed()
+        composeRule.onNodeWithText("58 ms").assertIsDisplayed()
+
+        composeRule.onNodeWithText(context.getString(R.string.status_diag_stop))
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+        assertTrue(stopCalls >= 1)
+        composeRule.onNodeWithText(context.getString(R.string.status_diag_start)).assertIsDisplayed()
     }
 }
 

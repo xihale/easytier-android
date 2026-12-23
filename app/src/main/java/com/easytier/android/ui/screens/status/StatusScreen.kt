@@ -12,6 +12,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,8 +34,13 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -42,8 +48,10 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -69,6 +77,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -77,6 +86,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.easytier.android.AppContainer
 import com.easytier.android.R
+import com.easytier.android.core.engine.EasyTierEngine
 import com.easytier.android.core.engine.InstanceState
 import com.easytier.android.data.model.LatencyTier
 import com.easytier.android.data.model.NetworkInstanceRunningInfo
@@ -90,6 +100,8 @@ import com.easytier.android.ui.components.AppCard
 import com.easytier.android.ui.components.AppSnackbarHost
 import com.easytier.android.ui.components.EmptyState
 import com.easytier.android.ui.components.InfoRow
+import com.easytier.android.ui.components.InlineSearchBar
+import com.easytier.android.ui.components.LatencySparkline
 import com.easytier.android.ui.components.PillBadge
 import com.easytier.android.ui.components.RateChart
 import com.easytier.android.ui.components.SectionHeader
@@ -102,15 +114,20 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.roundToLong
 
 /** 不可变对等节点行展示模型：仅包含 PeerRow 渲染所需的稳定基础类型，便于 Compose 跳过未变化行的重组。 */
 @Immutable
@@ -128,12 +145,48 @@ data class PeerRowUiModel(
     val showNetworkName: Boolean,
 )
 
-/** 状态页不可变聚合快照：在后台线程完成排序、投影与流量汇总，主线程零推导开销。 */
+/** 对等节点连接类型单选筛选枚举。 */
+enum class PeerFilterType {
+    ALL,
+    P2P,
+    RELAY,
+    PUBLIC_SERVER,
+}
+
+/** 节点实时延迟诊断单次采样。 */
+@Immutable
+data class PeerLatencySample(
+    val latencyMs: Long?,
+    val lossPercent: Float?,
+    val usesPathLatencyFallback: Boolean,
+    val isRelayed: Boolean,
+)
+
+/** 节点实时延迟诊断 UI 状态：保存最多 30 拍滚动采样与聚合统计。 */
+@Immutable
+data class PeerDiagnosticUiState(
+    val targetKey: Pair<String, Long>? = null,
+    val isRunning: Boolean = false,
+    val latencySamples: List<Long> = emptyList(),
+    val latestLatencyMs: Long? = null,
+    val minLatencyMs: Long? = null,
+    val avgLatencyMs: Long? = null,
+    val maxLatencyMs: Long? = null,
+    val jitterMs: Long? = null,
+    val currentLossPercent: Float? = null,
+    val usesPathLatency: Boolean = false,
+    val isRelayed: Boolean = false,
+    val remainingSeconds: Int = 0,
+)
+
+/** 状态页不可变聚合快照：在后台线程完成排序、投影、筛选与流量汇总，主线程零推导开销。 */
 @Immutable
 data class StatusUiState(
     val running: List<Pair<String, NetworkInstanceRunningInfo>> = emptyList(),
     val peers: List<PeerRowUiModel> = emptyList(),
+    val filteredPeers: List<PeerRowUiModel> = peers,
     val hasDirectPeer: Boolean = false,
+    val hasMultiplePeerTypes: Boolean = false,
     val rxTotal: Long = 0L,
     val txTotal: Long = 0L,
     val isStarting: Boolean = false,
@@ -199,11 +252,133 @@ internal fun projectStatusUiState(states: Map<String, InstanceState>): StatusUiS
     return StatusUiState(
         running = running,
         peers = peers,
+        filteredPeers = peers,
         hasDirectPeer = hasDirectPeer,
+        hasMultiplePeerTypes = hasMultiplePeerTypes(peers),
         rxTotal = rxTotal,
         txTotal = txTotal,
     )
 }
+
+internal fun hasMultiplePeerTypes(peers: List<PeerRowUiModel>): Boolean {
+    var hasP2p = false
+    var hasRelay = false
+    var hasPublicServer = false
+    var typeCount = 0
+    for (peer in peers) {
+        when {
+            peer.isPublicServer -> if (!hasPublicServer) {
+                hasPublicServer = true
+                typeCount++
+            }
+            peer.isDirect -> if (!hasP2p) {
+                hasP2p = true
+                typeCount++
+            }
+            else -> if (!hasRelay) {
+                hasRelay = true
+                typeCount++
+            }
+        }
+        if (typeCount > 1) return true
+    }
+    return false
+}
+
+internal fun filterPeers(
+    peers: List<PeerRowUiModel>,
+    query: String,
+    filter: PeerFilterType,
+): List<PeerRowUiModel> {
+    val trimmed = query.trim()
+    if (trimmed.isEmpty() && filter == PeerFilterType.ALL) return peers
+    return peers.filter { peer ->
+        val matchesType = when (filter) {
+            PeerFilterType.ALL -> true
+            PeerFilterType.P2P -> peer.isDirect
+            PeerFilterType.RELAY -> !peer.isDirect && !peer.isPublicServer
+            PeerFilterType.PUBLIC_SERVER -> peer.isPublicServer
+        }
+        if (!matchesType) return@filter false
+        if (trimmed.isEmpty()) return@filter true
+        peer.hostname.contains(trimmed, ignoreCase = true) ||
+            (peer.ip?.contains(trimmed, ignoreCase = true) == true) ||
+            peer.network.contains(trimmed, ignoreCase = true) ||
+            (peer.protoLabel?.contains(trimmed, ignoreCase = true) == true)
+    }
+}
+
+internal fun extractPeerDiagnosticSample(pair: PeerRoutePair): PeerLatencySample {
+    val route = pair.route
+    val conn = pair.defaultConn
+    val directLatencyMs = conn?.stats?.latencyMs?.takeIf { it > 0L }
+    val pathLatencyMs = route.pathLatency.takeIf { it > 0L }
+    val effectiveLatencyMs = directLatencyMs ?: pathLatencyMs
+    val usesPathFallback = directLatencyMs == null && (conn == null || pathLatencyMs != null)
+    val lossPercent = conn?.let { (it.lossRate * 100f).coerceIn(0f, 100f) }
+    val isRelayed = conn == null || (!route.isDirect && !route.isPublicServer)
+    return PeerLatencySample(
+        latencyMs = effectiveLatencyMs,
+        lossPercent = lossPercent,
+        usesPathLatencyFallback = usesPathFallback,
+        isRelayed = isRelayed,
+    )
+}
+
+internal fun appendDiagnosticSample(
+    current: PeerDiagnosticUiState,
+    sample: PeerLatencySample,
+    remainingSeconds: Int,
+    maxSamples: Int = DIAGNOSTIC_WINDOW_SIZE,
+): PeerDiagnosticUiState {
+    val updatedSamples = if (sample.latencyMs != null) {
+        val next = ArrayList<Long>((current.latencySamples.size + 1).coerceAtMost(maxSamples))
+        val drop = (current.latencySamples.size + 1 - maxSamples).coerceAtLeast(0)
+        for (i in drop until current.latencySamples.size) {
+            next.add(current.latencySamples[i])
+        }
+        next.add(sample.latencyMs)
+        next
+    } else {
+        current.latencySamples
+    }
+
+    var minMs: Long? = null
+    var maxMs: Long? = null
+    var sum = 0L
+    for (v in updatedSamples) {
+        if (minMs == null || v < minMs) minMs = v
+        if (maxMs == null || v > maxMs) maxMs = v
+        sum += v
+    }
+    val avgMs = if (updatedSamples.isEmpty()) null else (sum.toDouble() / updatedSamples.size).roundToLong()
+    val jitterMs = if (updatedSamples.size >= 2) {
+        var deltaSum = 0L
+        for (i in 1 until updatedSamples.size) {
+            deltaSum += abs(updatedSamples[i] - updatedSamples[i - 1])
+        }
+        (deltaSum.toDouble() / (updatedSamples.size - 1)).roundToLong()
+    } else if (updatedSamples.size == 1) {
+        0L
+    } else {
+        null
+    }
+
+    return current.copy(
+        latencySamples = updatedSamples,
+        latestLatencyMs = sample.latencyMs ?: current.latestLatencyMs,
+        minLatencyMs = minMs,
+        avgLatencyMs = avgMs,
+        maxLatencyMs = maxMs,
+        jitterMs = jitterMs,
+        currentLossPercent = sample.lossPercent,
+        usesPathLatency = sample.usesPathLatencyFallback,
+        isRelayed = sample.isRelayed,
+        remainingSeconds = remainingSeconds.coerceAtLeast(0),
+    )
+}
+
+internal const val DIAGNOSTIC_WINDOW_SIZE = 30
 
 internal fun resolvePeerDetail(
     running: List<Pair<String, NetworkInstanceRunningInfo>>,
@@ -237,6 +412,23 @@ internal fun projectStatusUiStateFlow(
         initialValue = StatusUiState(),
     )
 
+internal fun filterStatusUiStateFlow(
+    baseState: StateFlow<StatusUiState>,
+    searchQuery: StateFlow<String>,
+    filterType: StateFlow<PeerFilterType>,
+    scope: CoroutineScope,
+    dispatcher: CoroutineDispatcher = Dispatchers.Default,
+): StateFlow<StatusUiState> = combine(baseState, searchQuery, filterType) { state, query, filter ->
+    val filtered = filterPeers(state.peers, query, filter)
+    if (filtered === state.filteredPeers) state else state.copy(filteredPeers = filtered)
+}
+    .flowOn(dispatcher)
+    .stateIn(
+        scope = scope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = StatusUiState(),
+    )
+
 /** 测试用重组观察点：生产环境恒为 null，无运行时订阅开销。 */
 internal val LocalPeerRowCompositionObserver = staticCompositionLocalOf<((String) -> Unit)?> { null }
 
@@ -255,11 +447,104 @@ class StatusViewModel(
     val isNetworkAvailable = container.vpnController.isNetworkAvailable
     val serviceErrors = container.vpnController.serviceErrors
 
-    val uiState: StateFlow<StatusUiState> = projectStatusUiStateFlow(
+    private val _searchQuery = MutableStateFlow("")
+    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+
+    private val _selectedFilter = MutableStateFlow(PeerFilterType.ALL)
+    val selectedFilter: StateFlow<PeerFilterType> = _selectedFilter.asStateFlow()
+
+    private val baseUiState: StateFlow<StatusUiState> = projectStatusUiStateFlow(
         states = states,
         scope = viewModelScope,
         dispatcher = projectionDispatcher,
     )
+
+    val uiState: StateFlow<StatusUiState> = filterStatusUiStateFlow(
+        baseState = baseUiState,
+        searchQuery = _searchQuery,
+        filterType = _selectedFilter,
+        scope = viewModelScope,
+        dispatcher = projectionDispatcher,
+    )
+
+    private val _diagnosticState = MutableStateFlow(PeerDiagnosticUiState())
+    val diagnosticState: StateFlow<PeerDiagnosticUiState> = _diagnosticState.asStateFlow()
+
+    private var diagnosticJob: Job? = null
+
+    fun setSearchQuery(query: String) {
+        _searchQuery.value = query
+    }
+
+    fun setFilter(filter: PeerFilterType) {
+        _selectedFilter.value = filter
+    }
+
+    fun resetPeerFilters() {
+        _searchQuery.value = ""
+        _selectedFilter.value = PeerFilterType.ALL
+    }
+
+    /** 启动针对指定节点的有界 500ms 实时延迟诊断（最长 60 秒，保留最近 30 个采样点）。 */
+    fun startPeerDiagnostics(network: String, peerId: Long) {
+        diagnosticJob?.cancel()
+        val target = network to peerId
+        val totalSeconds = (DIAGNOSTIC_DURATION_MS / 1000L).toInt()
+        _diagnosticState.value = PeerDiagnosticUiState(
+            targetKey = target,
+            isRunning = true,
+            remainingSeconds = totalSeconds,
+        )
+        container.engine.startDiagnosticPolling(DIAGNOSTIC_DURATION_MS)
+
+        diagnosticJob = viewModelScope.launch {
+            try {
+                val totalSteps = (DIAGNOSTIC_DURATION_MS / DIAGNOSTIC_SAMPLE_INTERVAL_MS).toInt()
+                for (step in 0 until totalSteps) {
+                    val remainingMs = DIAGNOSTIC_DURATION_MS - step * DIAGNOSTIC_SAMPLE_INTERVAL_MS
+                    val remainingSec = ((remainingMs + 999L) / 1000L).toInt()
+                    val runningInfo = (states.value[network] as? InstanceState.Running)?.info
+                    if (runningInfo != null) {
+                        val route = runningInfo.routes.firstOrNull { it.peerId == peerId }
+                        if (route != null) {
+                            val peer = runningInfo.peers.firstOrNull { it.peerId == peerId }
+                            val sample = extractPeerDiagnosticSample(PeerRoutePair(route = route, peer = peer))
+                            _diagnosticState.value = appendDiagnosticSample(
+                                current = _diagnosticState.value,
+                                sample = sample,
+                                remainingSeconds = remainingSec,
+                            )
+                        }
+                    }
+                    if (!isActive) break
+                    delay(DIAGNOSTIC_SAMPLE_INTERVAL_MS)
+                }
+            } finally {
+                container.engine.stopDiagnosticPolling()
+                val cur = _diagnosticState.value
+                if (cur.targetKey == target && cur.isRunning) {
+                    _diagnosticState.value = cur.copy(isRunning = false, remainingSeconds = 0)
+                }
+            }
+        }
+    }
+
+    /** 停止实时延迟诊断并恢复引擎正常轮询节拍。 */
+    fun stopPeerDiagnostics(clearSamples: Boolean = false) {
+        diagnosticJob?.cancel()
+        diagnosticJob = null
+        container.engine.stopDiagnosticPolling()
+        _diagnosticState.value = if (clearSamples) {
+            PeerDiagnosticUiState()
+        } else {
+            _diagnosticState.value.copy(isRunning = false, remainingSeconds = 0)
+        }
+    }
+
+    override fun onCleared() {
+        stopPeerDiagnostics(clearSamples = true)
+        super.onCleared()
+    }
 
     private val rxHistoryDeque = ArrayDeque<Long>(HISTORY_LEN)
     private val txHistoryDeque = ArrayDeque<Long>(HISTORY_LEN)
@@ -307,6 +592,8 @@ class StatusViewModel(
     companion object {
         private const val HISTORY_LEN = 60
         private const val TICK_SEC = 2L
+        internal const val DIAGNOSTIC_SAMPLE_INTERVAL_MS = EasyTierEngine.FAST_POLL_INTERVAL_MS
+        internal const val DIAGNOSTIC_DURATION_MS = EasyTierEngine.DIAGNOSTIC_POLL_MAX_DURATION_MS
     }
 }
 
@@ -319,6 +606,9 @@ fun StatusScreen(
     val uiState by vm.uiState.collectAsStateWithLifecycle()
     val serviceRunning by vm.serviceRunning.collectAsStateWithLifecycle()
     val isNetworkAvailable by vm.isNetworkAvailable.collectAsStateWithLifecycle()
+    val searchQuery by vm.searchQuery.collectAsStateWithLifecycle()
+    val selectedFilter by vm.selectedFilter.collectAsStateWithLifecycle()
+    val diagnosticState by vm.diagnosticState.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -329,6 +619,19 @@ fun StatusScreen(
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, vm) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                vm.stopPeerDiagnostics()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            vm.stopPeerDiagnostics(clearSamples = true)
+        }
+    }
+
     LaunchedEffect(lifecycleOwner) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
@@ -345,6 +648,15 @@ fun StatusScreen(
         rxRateHistory = vm.rxRateHistory,
         txRateHistory = vm.txRateHistory,
         snackbarHostState = snackbarHostState,
+        searchQuery = searchQuery,
+        onSearchQueryChange = vm::setSearchQuery,
+        selectedFilter = selectedFilter,
+        onFilterChange = vm::setFilter,
+        onResetFilters = vm::resetPeerFilters,
+        diagnosticState = diagnosticState,
+        onStartDiagnostics = vm::startPeerDiagnostics,
+        onStopDiagnostics = { vm.stopPeerDiagnostics(clearSamples = false) },
+        onDismissDiagnostics = { vm.stopPeerDiagnostics(clearSamples = true) },
     )
 }
 
@@ -356,6 +668,15 @@ internal fun StatusScreenContent(
     rxRateHistory: StateFlow<List<Long>>,
     txRateHistory: StateFlow<List<Long>>,
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
+    searchQuery: String = "",
+    onSearchQueryChange: (String) -> Unit = {},
+    selectedFilter: PeerFilterType = PeerFilterType.ALL,
+    onFilterChange: (PeerFilterType) -> Unit = {},
+    onResetFilters: () -> Unit = {},
+    diagnosticState: PeerDiagnosticUiState = PeerDiagnosticUiState(),
+    onStartDiagnostics: (network: String, peerId: Long) -> Unit = { _, _ -> },
+    onStopDiagnostics: () -> Unit = {},
+    onDismissDiagnostics: () -> Unit = onStopDiagnostics,
 ) {
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
@@ -368,6 +689,11 @@ internal fun StatusScreenContent(
     }
 
     var selectedPeerKey by remember { mutableStateOf<Pair<String, Long>?>(null) }
+    var searchActive by remember { mutableStateOf(false) }
+    val showSearchBar = searchActive && uiState.peers.isNotEmpty()
+    val showFilterChips = uiState.peers.isNotEmpty() &&
+        (showSearchBar || uiState.hasMultiplePeerTypes || selectedFilter != PeerFilterType.ALL)
+    val displayedPeers = uiState.filteredPeers
 
     Box(Modifier.fillMaxSize()) {
         if (uiState.running.isEmpty()) {
@@ -441,9 +767,66 @@ internal fun StatusScreenContent(
 
                     item(key = "peers_header", contentType = "peers_header") {
                         SectionHeader(
-                            stringResource(R.string.status_peers_header, uiState.peers.size),
+                            title = stringResource(R.string.status_peers_header, displayedPeers.size),
                             modifier = Modifier.padding(top = 0.dp, bottom = 8.dp),
+                            trailing = if (uiState.peers.isNotEmpty()) {
+                                {
+                                    IconButton(
+                                        onClick = {
+                                            if (searchActive) {
+                                                searchActive = false
+                                                onSearchQueryChange("")
+                                            } else {
+                                                searchActive = true
+                                            }
+                                        },
+                                        modifier = Modifier.size(32.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = if (searchActive) AppIcons.Close else Icons.Filled.Search,
+                                            contentDescription = if (searchActive) {
+                                                stringResource(R.string.common_close)
+                                            } else {
+                                                stringResource(R.string.common_search)
+                                            },
+                                            tint = if (searchActive) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
+                                }
+                            } else {
+                                null
+                            },
                         )
+                    }
+
+                    if (showSearchBar) {
+                        item(key = "peers_search_bar", contentType = "peers_search_bar") {
+                            InlineSearchBar(
+                                query = searchQuery,
+                                onQueryChange = onSearchQueryChange,
+                                onClose = {
+                                    searchActive = false
+                                    onSearchQueryChange("")
+                                },
+                                placeholder = stringResource(R.string.status_peers_search_placeholder),
+                                modifier = Modifier.padding(bottom = 8.dp),
+                            )
+                        }
+                    }
+
+                    if (showFilterChips) {
+                        item(key = "peers_filter_chips", contentType = "peers_filter_chips") {
+                            PeerFilterChipsRow(
+                                selected = selectedFilter,
+                                onSelect = onFilterChange,
+                                modifier = Modifier.padding(bottom = 10.dp),
+                            )
+                        }
                     }
 
                     if (uiState.peers.isEmpty()) {
@@ -469,10 +852,42 @@ internal fun StatusScreenContent(
                                 }
                             }
                         }
+                    } else if (displayedPeers.isEmpty()) {
+                        item(key = "peers_filter_empty", contentType = "peers_filter_empty") {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = PeerRowShapeSingle,
+                                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                                tonalElevation = 0.dp,
+                                shadowElevation = 0.dp,
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 20.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        stringResource(R.string.status_peers_filter_empty),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    TextButton(
+                                        onClick = {
+                                            searchActive = false
+                                            onResetFilters()
+                                        },
+                                    ) {
+                                        Text(stringResource(R.string.status_peers_filter_reset))
+                                    }
+                                }
+                            }
+                        }
                     } else {
-                        val lastIndex = uiState.peers.lastIndex
+                        val lastIndex = displayedPeers.lastIndex
                         itemsIndexed(
-                            items = uiState.peers,
+                            items = displayedPeers,
                             key = { _, peer -> peer.key },
                             contentType = { _, _ -> "peer_row" },
                         ) { index, peer ->
@@ -531,14 +946,64 @@ internal fun StatusScreenContent(
                 resolvePeerDetail(uiState.running, network, peerId)
             }
             if (detail != null) {
+                val peerDiagnostic = if (diagnosticState.targetKey == (network to peerId)) {
+                    diagnosticState
+                } else {
+                    PeerDiagnosticUiState()
+                }
                 PeerDetailDialog(
                     network = detail.network,
                     pair = detail.pair,
                     hostnames = detail.hostnames,
+                    diagnosticState = peerDiagnostic,
+                    onStartDiagnostics = { onStartDiagnostics(network, peerId) },
+                    onStopDiagnostics = onStopDiagnostics,
                     onCopyIp = copyIpToClipboard,
-                    onDismiss = { selectedPeerKey = null },
+                    onDismiss = {
+                        onDismissDiagnostics()
+                        selectedPeerKey = null
+                    },
                 )
             }
+        }
+    }
+}
+
+/** 对等节点连接类型单选筛选条（全部 / P2P / 中转 / 公共服务器）。 */
+@Composable
+private fun PeerFilterChipsRow(
+    selected: PeerFilterType,
+    onSelect: (PeerFilterType) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        PeerFilterType.entries.forEach { type ->
+            val labelRes = when (type) {
+                PeerFilterType.ALL -> R.string.status_peers_filter_all
+                PeerFilterType.P2P -> R.string.status_peers_filter_p2p
+                PeerFilterType.RELAY -> R.string.status_peers_filter_relay
+                PeerFilterType.PUBLIC_SERVER -> R.string.status_peers_filter_public_server
+            }
+            FilterChip(
+                selected = selected == type,
+                onClick = { onSelect(type) },
+                label = {
+                    Text(
+                        text = stringResource(labelRes),
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                },
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                ),
+            )
         }
     }
 }
@@ -1107,9 +1572,18 @@ private fun PeerDetailDialog(
     network: String,
     pair: PeerRoutePair,
     hostnames: Map<Long, String>,
+    diagnosticState: PeerDiagnosticUiState,
+    onStartDiagnostics: () -> Unit,
+    onStopDiagnostics: () -> Unit,
     onCopyIp: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    DisposableEffect(network, pair.route.peerId) {
+        onDispose {
+            onStopDiagnostics()
+        }
+    }
+
     val statusColors = LocalStatusColors.current
     val route = pair.route
     val conn = pair.defaultConn
@@ -1284,7 +1758,11 @@ private fun PeerDetailDialog(
                 ) {
                     HeroMetricColumn(
                         value = heroLatencyText,
-                        label = stringResource(R.string.status_latency),
+                        label = if (conn == null && route.pathLatency > 0) {
+                            pathLatencyLabel
+                        } else {
+                            stringResource(R.string.status_latency)
+                        },
                         valueColor = heroLatencyColor,
                         modifier = Modifier.weight(1f),
                     )
@@ -1300,6 +1778,16 @@ private fun PeerDetailDialog(
                         modifier = Modifier.weight(1f),
                     )
                 }
+
+                // 实时延迟诊断（500ms 高频采样 + 折线图 + 最小/平均/最大/抖动/丢包统计）
+                PeerDiagnosticsSection(
+                    diagnosticState = diagnosticState,
+                    hasDirectConn = conn != null,
+                    fallbackLossText = heroLossText,
+                    latencyFmt = latencyFmt,
+                    onStart = onStartDiagnostics,
+                    onStop = onStopDiagnostics,
+                )
 
                 // 连接详情
                 Column(Modifier.fillMaxWidth().padding(top = 28.dp)) {
@@ -1359,5 +1847,180 @@ private fun PeerDetailDialog(
                 }
             }
         }
+    }
+}
+
+/** 节点详情页实时延迟诊断区块：500ms 采样开关、折线图、最小/平均/最大/抖动与中转回退提示。 */
+@Composable
+private fun PeerDiagnosticsSection(
+    diagnosticState: PeerDiagnosticUiState,
+    hasDirectConn: Boolean,
+    fallbackLossText: String,
+    latencyFmt: String,
+    onStart: () -> Unit,
+    onStop: () -> Unit,
+) {
+    val statusColors = LocalStatusColors.current
+    val latestMs = diagnosticState.latestLatencyMs
+    val sparklineColor = when {
+        latestMs == null -> MaterialTheme.colorScheme.primary
+        latestMs < 80L -> statusColors.success
+        latestMs < 200L -> statusColors.warning
+        else -> MaterialTheme.colorScheme.error
+    }
+    val usesPathLatency = diagnosticState.usesPathLatency || !hasDirectConn
+    val showRelayNote = !hasDirectConn || diagnosticState.isRelayed
+    val showBody = diagnosticState.isRunning || diagnosticState.latencySamples.isNotEmpty()
+    val lossText = diagnosticState.currentLossPercent?.let { pct ->
+        if (pct > 0.05f) "%.1f%%".format(pct) else "0%"
+    } ?: fallbackLossText
+
+    Column(Modifier.fillMaxWidth().padding(top = 28.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.status_diag_title),
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontWeight = FontWeight.Medium,
+                        letterSpacing = 0.2.sp,
+                    ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (diagnosticState.isRunning) {
+                    Text(
+                        text = stringResource(R.string.status_diag_running, diagnosticState.remainingSeconds),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                } else if (usesPathLatency && showBody) {
+                    Text(
+                        text = stringResource(R.string.status_path_latency),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                }
+            }
+            FilledTonalButton(
+                onClick = if (diagnosticState.isRunning) onStop else onStart,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+            ) {
+                Text(
+                    text = if (diagnosticState.isRunning) {
+                        stringResource(R.string.status_diag_stop)
+                    } else {
+                        stringResource(R.string.status_diag_start)
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                )
+            }
+        }
+
+        if (showBody) {
+            Spacer(Modifier.height(12.dp))
+            if (showRelayNote) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.status_diag_relay_note),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    )
+                }
+            }
+
+            if (diagnosticState.latencySamples.isEmpty()) {
+                Text(
+                    text = stringResource(R.string.status_diag_waiting),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 8.dp),
+                )
+            } else {
+                if (usesPathLatency && diagnosticState.isRunning) {
+                    Text(
+                        text = stringResource(R.string.status_path_latency),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(bottom = 4.dp),
+                    )
+                }
+                LatencySparkline(
+                    samples = diagnosticState.latencySamples,
+                    lineColor = sparklineColor,
+                )
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    DiagnosticStatColumn(
+                        label = stringResource(R.string.status_diag_min),
+                        value = diagnosticState.minLatencyMs?.let { latencyFmt.format(it) } ?: "--",
+                        modifier = Modifier.weight(1f),
+                    )
+                    DiagnosticStatColumn(
+                        label = stringResource(R.string.status_diag_avg),
+                        value = diagnosticState.avgLatencyMs?.let { latencyFmt.format(it) } ?: "--",
+                        modifier = Modifier.weight(1f),
+                    )
+                    DiagnosticStatColumn(
+                        label = stringResource(R.string.status_diag_max),
+                        value = diagnosticState.maxLatencyMs?.let { latencyFmt.format(it) } ?: "--",
+                        modifier = Modifier.weight(1f),
+                    )
+                    DiagnosticStatColumn(
+                        label = stringResource(R.string.status_diag_jitter),
+                        value = diagnosticState.jitterMs?.let { latencyFmt.format(it) } ?: "--",
+                        modifier = Modifier.weight(1f),
+                    )
+                    DiagnosticStatColumn(
+                        label = stringResource(R.string.status_loss_rate),
+                        value = lossText,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiagnosticStatColumn(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier) {
+        Text(
+            text = value,
+            style = MaterialTheme.typography.labelLarge.copy(
+                fontFamily = FontFamily.Monospace,
+                fontFeatureSettings = "tnum",
+                fontWeight = FontWeight.SemiBold,
+            ),
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
