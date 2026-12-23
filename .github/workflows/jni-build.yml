@@ -23,6 +23,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@v4
 
@@ -60,7 +62,7 @@ jobs:
           done
 
       - name: Set up Rust toolchain
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: '1.95'
           targets: aarch64-linux-android
@@ -100,6 +102,11 @@ jobs:
             cd "$RUNNER_TEMP/jni" && \
             sha256sum libeasytier_android_jni-arm64-v8a.so > libeasytier_android_jni-arm64-v8a.so.sha256
           )
+
+      - name: Attest JNI library provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: ${{ runner.temp }}/jni/libeasytier_android_jni-arm64-v8a.so
 
       - name: Determine release tag
         id: tag
@@ -167,6 +174,12 @@ jobs:
             echo ""
             echo '```json'
             cat "$RUNNER_TEMP/jni/jni-lock.json"
+            echo '```'
+            echo ""
+            echo "### 产物校验"
+            echo ""
+            echo '```bash'
+            echo "gh attestation verify libeasytier_android_jni-arm64-v8a.so --repo ${GITHUB_REPOSITORY}"
             echo '```'
           } > "$RUNNER_TEMP/jni/release-notes.md"
 

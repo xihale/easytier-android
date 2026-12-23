@@ -11,6 +11,8 @@ jobs:
     environment: release
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       # fetch-depth: 0 拉全量历史和 tag，构建脚本用 git describe 派生版本号
       - uses: actions/checkout@v4
@@ -85,9 +87,15 @@ jobs:
           sha256sum "${APK_NAME}" > "${APK_NAME}.sha256"
           cat "${APK_NAME}.sha256"
 
+      - name: Attest release APK provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: EasyTierAndroid-*-arm64-v8a.apk
+
       - name: Prepare release notes
         run: |
           TAG="${GITHUB_REF_NAME}"
+          APK_NAME="EasyTierAndroid-${TAG#v}-arm64-v8a.apk"
           PREV_TAG="$(git describe --tags --abbrev=0 --match 'v*' "${TAG}^" 2>/dev/null || true)"
           TAG_MSG="$(git for-each-ref --format='%(contents)' "refs/tags/${TAG}" | sed '/^-----BEGIN PGP SIGNATURE-----$/,$d' | sed -e '/./,$!d' -e :a -e '/^\n*$/{$d;N;ba' -e '}')"
           if [ -z "$TAG_MSG" ]; then
@@ -100,6 +108,10 @@ jobs:
               printf '**Full Changelog**: https://github.com/%s/compare/%s...%s\n\n' \
                 "$GITHUB_REPOSITORY" "$PREV_TAG" "$TAG"
             fi
+            printf '### 产物校验\n\n'
+            printf '```bash\n'
+            printf 'gh attestation verify %s --repo %s\n' "$APK_NAME" "$GITHUB_REPOSITORY"
+            printf '```\n\n'
             printf '> 核心引擎为 [EasyTier](https://github.com/EasyTier/EasyTier)（LGPL-3.0），以预编译\n'
             printf '> `libeasytier_android_jni.so` 动态链接，对应源码见上游仓库（版本/commit 以 `jni-*` Release 标注为准）。\n'
           } > "$RUNNER_TEMP/release-notes.md"
