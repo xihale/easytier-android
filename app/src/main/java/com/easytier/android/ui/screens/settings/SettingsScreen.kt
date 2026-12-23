@@ -20,6 +20,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -44,7 +45,9 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -80,6 +83,7 @@ import com.easytier.android.core.vpn.formatMinutesOfDay
 import com.easytier.android.data.store.AppSettings
 import com.easytier.android.data.store.SettingsRepository
 import com.easytier.android.data.update.ApkDownloadState
+import com.easytier.android.data.update.ApkUpdateError
 import com.easytier.android.data.update.ApkUpdater
 import com.easytier.android.data.update.ReleaseInfo
 import com.easytier.android.data.update.UpdateCheckResult
@@ -99,6 +103,7 @@ import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.util.BackgroundPermission
 import com.easytier.android.util.Format
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -113,17 +118,40 @@ import kotlinx.coroutines.withContext
 
 private val WHITESPACE_REGEX = Regex("\\s+")
 
-class SettingsViewModel : ViewModel() {
+class SettingsViewModel internal constructor(
+    private val repoProvider: () -> SettingsRepository,
+    private val apkUpdaterProvider: () -> ApkUpdater,
+    private val checkUpdateAction: suspend () -> UpdateCheckResult,
+    private val recordUpdateCheckAction: suspend (
+        checkedAt: Long,
+        pendingUpdate: ReleaseInfo?,
+        clearPending: Boolean,
+    ) -> Unit,
+    private val nowMillisProvider: () -> Long = System::currentTimeMillis,
+) : ViewModel() {
 
-    private val repo: SettingsRepository =
-        EasyTierApp.get().container.settingsRepository
+    constructor() : this(
+        repoProvider = { EasyTierApp.get().container.settingsRepository },
+        apkUpdaterProvider = { EasyTierApp.get().container.apkUpdater },
+        checkUpdateAction = { EasyTierApp.get().container.updateChecker.checkNow() },
+        recordUpdateCheckAction = { checkedAt, pendingUpdate, clearPending ->
+            EasyTierApp.get().container.settingsRepository.recordUpdateCheck(
+                checkedAt = checkedAt,
+                pendingUpdate = pendingUpdate,
+                clearPending = clearPending,
+            )
+        },
+    )
 
-    val settings: StateFlow<AppSettings> =
+    private val repo: SettingsRepository by lazy(repoProvider)
+
+    val settings: StateFlow<AppSettings> by lazy {
         repo.settings.stateIn(
             viewModelScope,
             SharingStarted.Eagerly,
             repo.initialSettings(),
         )
+    }
 
     fun setTheme(mode: String) = launchIO { repo.setThemeMode(mode) }
 
@@ -157,10 +185,9 @@ class SettingsViewModel : ViewModel() {
 
     fun setUpdateInterval(mode: String) = launchIO { repo.setUpdateInterval(mode) }
 
-    private val apkUpdater: ApkUpdater =
-        EasyTierApp.get().container.apkUpdater
+    private val apkUpdater: ApkUpdater by lazy(apkUpdaterProvider)
 
-    val apkDownloadState: StateFlow<ApkDownloadState> = apkUpdater.state
+    val apkDownloadState: StateFlow<ApkDownloadState> by lazy { apkUpdater.state }
 
     fun startApkDownload(info: ReleaseInfo) = apkUpdater.startDownload(info)
 
@@ -187,26 +214,39 @@ class SettingsViewModel : ViewModel() {
     val updateEvents: Flow<UpdateUiEvent> = _updateEvents.receiveAsFlow()
 
     // 手动「检查更新」：发一次性事件（轻提示/弹窗），同时落库（用于自动检查触发与关于卡展示）
-    fun checkUpdate() = viewModelScope.launch {
-        _updateCheckResult.value = UpdateCheckResult.Checking
-        val result = EasyTierApp.get().container.updateChecker.checkNow()
-        _updateCheckResult.value = result
-        val now = System.currentTimeMillis()
-        val settingsRepo = EasyTierApp.get().container.settingsRepository
-        when (result) {
-            is UpdateCheckResult.Newer -> {
-                settingsRepo.recordUpdateCheck(checkedAt = now, pendingUpdate = result.info)
-                _updateEvents.trySend(UpdateUiEvent.Newer(result.info))
+    fun checkUpdate() {
+        while (true) {
+            val current = _updateCheckResult.value
+            if (current is UpdateCheckResult.Checking) return
+            if (_updateCheckResult.compareAndSet(current, UpdateCheckResult.Checking)) break
+        }
+        viewModelScope.launch {
+            try {
+                val result = checkUpdateAction()
+                _updateCheckResult.value = result
+                val now = nowMillisProvider()
+                when (result) {
+                    is UpdateCheckResult.Newer -> {
+                        recordUpdateCheckAction(now, result.info, false)
+                        _updateEvents.trySend(UpdateUiEvent.Newer(result.info))
+                    }
+                    is UpdateCheckResult.UpToDate -> {
+                        recordUpdateCheckAction(now, null, true)
+                        _updateEvents.trySend(UpdateUiEvent.UpToDate)
+                    }
+                    UpdateCheckResult.Error -> {
+                        recordUpdateCheckAction(now, null, false)
+                        _updateEvents.trySend(UpdateUiEvent.Failed)
+                    }
+                    UpdateCheckResult.Checking, UpdateCheckResult.Idle ->
+                        recordUpdateCheckAction(now, null, false)
+                }
+            } catch (e: CancellationException) {
+                if (_updateCheckResult.value is UpdateCheckResult.Checking) {
+                    _updateCheckResult.value = UpdateCheckResult.Idle
+                }
+                throw e
             }
-            is UpdateCheckResult.UpToDate -> {
-                settingsRepo.recordUpdateCheck(checkedAt = now, clearPending = true)
-                _updateEvents.trySend(UpdateUiEvent.UpToDate)
-            }
-            UpdateCheckResult.Error -> {
-                settingsRepo.recordUpdateCheck(checkedAt = now)
-                _updateEvents.trySend(UpdateUiEvent.Failed)
-            }
-            UpdateCheckResult.Checking, UpdateCheckResult.Idle -> settingsRepo.recordUpdateCheck(checkedAt = now)
         }
     }
 
@@ -358,44 +398,44 @@ fun SettingsScreen(
     var showUpdateIntervalDialog by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     var updateDialogInfo by remember { mutableStateOf<ReleaseInfo?>(null) }
+    var isBackgrounded by rememberSaveable { mutableStateOf(false) }
     val checkState by vm.updateCheckResult.collectAsStateWithLifecycle()
     var pendingInstallFile by remember { mutableStateOf<File?>(null) }
-    var autoInstalledVersion by remember { mutableStateOf<String?>(null) }
+    var autoInstalledVersion by rememberSaveable { mutableStateOf<String?>(null) }
 
-    fun openInstallOrRequestPermission(file: File) {
-        if (!ApkUpdater.canInstallPackages(context)) {
-            pendingInstallFile = file
-            scope.launch {
-                snackbar.showSnackbar(context.getString(R.string.update_install_permission_hint))
-            }
-            return
-        }
-        ApkUpdater.installApk(context, file).onFailure { err ->
-            scope.launch {
-                snackbar.showSnackbar(
-                    context.getString(R.string.update_install_failed, err.message ?: err.javaClass.simpleName),
-                )
-            }
-        }
-    }
+    lateinit var launchInstall: (File) -> Unit
 
     val installPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
     ) {
         val file = pendingInstallFile
         pendingInstallFile = null
-        if (file != null && ApkUpdater.canInstallPackages(context)) {
-            ApkUpdater.installApk(context, file).onFailure { err ->
+        if (file != null) {
+            if (ApkUpdater.canInstallPackages(context)) {
+                ApkUpdater.installApk(context, file).onFailure { err ->
+                    scope.launch {
+                        snackbar.showSnackbar(
+                            context.getString(R.string.update_install_failed, err.message ?: err.javaClass.simpleName),
+                        )
+                    }
+                }
+            } else {
                 scope.launch {
-                    snackbar.showSnackbar(
-                        context.getString(R.string.update_install_failed, err.message ?: err.javaClass.simpleName),
+                    val result = snackbar.showSnackbar(
+                        message = context.getString(R.string.update_install_permission_denied),
+                        actionLabel = context.getString(R.string.update_retry),
+                        withDismissAction = true,
+                        duration = SnackbarDuration.Long,
                     )
+                    if (result == SnackbarResult.ActionPerformed) {
+                        launchInstall(file)
+                    }
                 }
             }
         }
     }
 
-    fun launchInstall(file: File) {
+    launchInstall = { file ->
         if (!ApkUpdater.canInstallPackages(context)) {
             pendingInstallFile = file
             scope.launch {
@@ -411,9 +451,15 @@ fun SettingsScreen(
                     )
                 }
             }
-            return
+        } else {
+            ApkUpdater.installApk(context, file).onFailure { err ->
+                scope.launch {
+                    snackbar.showSnackbar(
+                        context.getString(R.string.update_install_failed, err.message ?: err.javaClass.simpleName),
+                    )
+                }
+            }
         }
-        openInstallOrRequestPermission(file)
     }
 
     var showBatteryDialog by remember { mutableStateOf(false) }
@@ -641,21 +687,24 @@ fun SettingsScreen(
                     icon = AppIcons.DarkMode,
                     onClick = { showThemeDialog = true },
                 )
-                AppSettingId.CheckUpdate -> SettingRow(
-                    title = stringResource(R.string.settings_check_update),
-                    icon = AppIcons.Download,
-                    onClick = { vm.checkUpdate() },
-                    trailing = {
-                        if (checkState is UpdateCheckResult.Checking) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(20.dp),
-                                strokeWidth = 2.dp,
-                            )
-                        } else {
-                            Chevron()
-                        }
-                    },
-                )
+                AppSettingId.CheckUpdate -> {
+                    val isChecking = checkState is UpdateCheckResult.Checking
+                    SettingRow(
+                        title = stringResource(R.string.settings_check_update),
+                        icon = AppIcons.Download,
+                        onClick = if (isChecking) null else ({ vm.checkUpdate() }),
+                        trailing = {
+                            if (isChecking) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.dp,
+                                )
+                            } else {
+                                Chevron()
+                            }
+                        },
+                    )
+                }
                 AppSettingId.AutoCheckInterval -> ChoiceRow(
                     title = stringResource(R.string.settings_auto_check),
                     value = updateIntervalLabel,
@@ -770,6 +819,7 @@ fun SettingsScreen(
                                 title = stringResource(R.string.update_new_version_title, s.pendingUpdateVersion),
                                 icon = AppIcons.Download,
                                 onClick = {
+                                    isBackgrounded = false
                                     updateDialogInfo = ReleaseInfo(
                                         version = s.pendingUpdateVersion,
                                         url = s.pendingUpdateUrl,
@@ -865,7 +915,10 @@ fun SettingsScreen(
                     snackbar.showSnackbar(context.getString(R.string.settings_uptodate))
                 SettingsViewModel.UpdateUiEvent.Failed ->
                     snackbar.showSnackbar(context.getString(R.string.settings_check_failed))
-                is SettingsViewModel.UpdateUiEvent.Newer -> updateDialogInfo = event.info
+                is SettingsViewModel.UpdateUiEvent.Newer -> {
+                    isBackgrounded = false
+                    updateDialogInfo = event.info
+                }
             }
         }
     }
@@ -886,9 +939,22 @@ fun SettingsScreen(
     LaunchedEffect(vm) {
         vm.apkDownloadState.collect { state ->
             val ready = state as? ApkDownloadState.Ready ?: return@collect
-            if (autoInstalledVersion != ready.version) {
-                autoInstalledVersion = ready.version
+            if (autoInstalledVersion == ready.version) return@collect
+            autoInstalledVersion = ready.version
+            if (!isBackgrounded && updateDialogInfo?.version == ready.version) {
                 launchInstall(ready.file)
+            } else {
+                launch {
+                    val result = snackbar.showSnackbar(
+                        message = context.getString(R.string.update_ready_snackbar, ready.version),
+                        actionLabel = context.getString(R.string.update_install_now),
+                        withDismissAction = true,
+                        duration = SnackbarDuration.Long,
+                    )
+                    if (result == SnackbarResult.ActionPerformed) {
+                        launchInstall(ready.file)
+                    }
+                }
             }
         }
     }
@@ -909,9 +975,17 @@ fun SettingsScreen(
             cachedApk = cachedFile,
             onStartDownload = {
                 autoInstalledVersion = null
+                isBackgrounded = false
                 vm.startApkDownload(info)
             },
-            onCancelDownload = { vm.cancelApkDownload() },
+            onCancelDownload = {
+                isBackgrounded = false
+                vm.cancelApkDownload()
+            },
+            onBackground = {
+                isBackgrounded = true
+                updateDialogInfo = null
+            },
             onInstall = { file -> launchInstall(file) },
             onOpenBrowser = {
                 if (UpdateUrlValidator.isValidReleasePageUrl(info.url)) {
@@ -919,9 +993,13 @@ fun SettingsScreen(
                         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(info.url)))
                     }
                 }
+                isBackgrounded = false
                 updateDialogInfo = null
             },
-            onDismiss = { updateDialogInfo = null },
+            onDismiss = {
+                isBackgrounded = false
+                updateDialogInfo = null
+            },
         )
     }
 }
@@ -953,12 +1031,26 @@ private fun PendingUpdateBadge(
 }
 
 @Composable
+private fun apkUpdateErrorMessage(error: ApkUpdateError): String = when (error) {
+    is ApkUpdateError.HttpError -> stringResource(R.string.update_err_http, error.code)
+    ApkUpdateError.NetworkError -> stringResource(R.string.update_err_network)
+    ApkUpdateError.TooManyRedirects -> stringResource(R.string.update_err_too_many_redirects)
+    ApkUpdateError.UntrustedUrl -> stringResource(R.string.update_err_untrusted_url)
+    ApkUpdateError.ChecksumMissing -> stringResource(R.string.update_err_checksum_missing)
+    ApkUpdateError.ChecksumMismatch -> stringResource(R.string.update_err_checksum_mismatch)
+    ApkUpdateError.EmptyFile -> stringResource(R.string.update_err_empty_file)
+    ApkUpdateError.SignatureMismatch -> stringResource(R.string.update_err_signature_mismatch)
+    ApkUpdateError.Unknown -> stringResource(R.string.update_err_unknown)
+}
+
+@Composable
 private fun InAppUpdateDialog(
     info: ReleaseInfo,
     downloadStateFlow: StateFlow<ApkDownloadState>,
     cachedApk: File?,
     onStartDownload: () -> Unit,
     onCancelDownload: () -> Unit,
+    onBackground: () -> Unit,
     onInstall: (File) -> Unit,
     onOpenBrowser: () -> Unit,
     onDismiss: () -> Unit,
@@ -975,7 +1067,9 @@ private fun InAppUpdateDialog(
     val hasDirectApk = !info.apkUrl.isNullOrBlank()
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            if (activeDownload != null) onBackground() else onDismiss()
+        },
         containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
         tonalElevation = 0.dp,
         shape = MaterialTheme.shapes.large,
@@ -1033,11 +1127,24 @@ private fun InAppUpdateDialog(
                         )
                     }
                     failedState != null -> {
-                        Text(
-                            text = stringResource(R.string.update_failed_hint, failedState.message),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.error,
-                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = stringResource(
+                                    R.string.update_failed_hint,
+                                    apkUpdateErrorMessage(failedState.error),
+                                ),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                            if (hasDirectApk) {
+                                TextButton(
+                                    onClick = onOpenBrowser,
+                                    contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp),
+                                ) {
+                                    Text(stringResource(R.string.update_open_browser))
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1045,7 +1152,7 @@ private fun InAppUpdateDialog(
         confirmButton = {
             when {
                 activeDownload != null -> {
-                    TextButton(onClick = onDismiss) {
+                    TextButton(onClick = onBackground) {
                         Text(stringResource(R.string.update_download_background))
                     }
                 }
@@ -1079,8 +1186,8 @@ private fun InAppUpdateDialog(
                     }
                 }
                 failedState != null -> {
-                    TextButton(onClick = onOpenBrowser) {
-                        Text(stringResource(R.string.update_open_browser))
+                    TextButton(onClick = onDismiss) {
+                        Text(stringResource(R.string.common_close))
                     }
                 }
                 else -> {

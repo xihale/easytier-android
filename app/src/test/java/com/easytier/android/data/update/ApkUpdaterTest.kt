@@ -16,7 +16,12 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.IOException
+import java.io.InputStream
+import java.net.HttpURLConnection
+import java.net.URL
 import java.security.MessageDigest
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -278,5 +283,199 @@ class ApkUpdaterTest {
         assertNotNull(cached)
         assertEquals(apkFile, cached)
         assertEquals(probesAfterReady, probeCount.get())
+    }
+
+    private fun testReleaseInfo(
+        version: String = "0.3.0",
+        apkUrl: String = "https://github.com/xihale/easytier-android/releases/download/v$version/EasyTierAndroid-$version-arm64-v8a.apk",
+        apkSize: Long = 1024L,
+        apkSha256: String? = "a".repeat(64),
+        apkChecksumUrl: String? = null,
+    ) = ReleaseInfo(
+        version = version,
+        url = "https://github.com/xihale/easytier-android/releases/tag/v$version",
+        notes = null,
+        apkUrl = apkUrl,
+        apkSize = apkSize,
+        apkSha256 = apkSha256,
+        apkChecksumUrl = apkChecksumUrl,
+    )
+
+    private suspend fun awaitFailed(updater: ApkUpdater): ApkDownloadState.Failed =
+        withTimeout(3_000L) {
+            updater.state.first { it is ApkDownloadState.Failed } as ApkDownloadState.Failed
+        }
+
+    @Test
+    fun `startDownload emits HttpError on non-2xx response`() = runBlocking {
+        val updater = ApkUpdater(
+            cacheDirProvider = { tempDir.root },
+            scope = testScope,
+            connectionFactory = { url -> StubHttpURLConnection(url = url, statusCode = 404) },
+            apkVerifier = { _, _ -> },
+        )
+
+        updater.startDownload(testReleaseInfo())
+
+        val failed = awaitFailed(updater)
+        assertEquals(ApkUpdateError.HttpError(404), failed.error)
+    }
+
+    @Test
+    fun `startDownload emits NetworkError on IO failure`() = runBlocking {
+        val updater = ApkUpdater(
+            cacheDirProvider = { tempDir.root },
+            scope = testScope,
+            connectionFactory = { _ -> throw IOException("Connection reset by peer") },
+            apkVerifier = { _, _ -> },
+        )
+
+        updater.startDownload(testReleaseInfo())
+
+        val failed = awaitFailed(updater)
+        assertEquals(ApkUpdateError.NetworkError, failed.error)
+    }
+
+    @Test
+    fun `startDownload emits TooManyRedirects when redirect limit exceeded`() = runBlocking {
+        val target = "https://objects.githubusercontent.com/github-production-release-asset/1/app.apk"
+        val updater = ApkUpdater(
+            cacheDirProvider = { tempDir.root },
+            scope = testScope,
+            connectionFactory = { url ->
+                StubHttpURLConnection(
+                    url = url,
+                    statusCode = 302,
+                    headers = mapOf("Location" to target),
+                )
+            },
+            apkVerifier = { _, _ -> },
+        )
+
+        updater.startDownload(testReleaseInfo())
+
+        val failed = awaitFailed(updater)
+        assertEquals(ApkUpdateError.TooManyRedirects, failed.error)
+    }
+
+    @Test
+    fun `startDownload emits UntrustedUrl on disallowed download host`() = runBlocking {
+        val updater = ApkUpdater(
+            cacheDirProvider = { tempDir.root },
+            scope = testScope,
+            connectionFactory = { _ -> throw AssertionError("Should not open connection") },
+            apkVerifier = { _, _ -> },
+        )
+
+        updater.startDownload(testReleaseInfo(apkUrl = "http://evil.example.com/app.apk"))
+
+        val failed = awaitFailed(updater)
+        assertEquals(ApkUpdateError.UntrustedUrl, failed.error)
+    }
+
+    @Test
+    fun `startDownload emits ChecksumMissing when neither digest nor checksum URL is provided`() = runBlocking {
+        val updater = ApkUpdater(
+            cacheDirProvider = { tempDir.root },
+            scope = testScope,
+            connectionFactory = { _ -> throw AssertionError("Should not open connection") },
+            apkVerifier = { _, _ -> },
+        )
+
+        updater.startDownload(testReleaseInfo(apkSha256 = null, apkChecksumUrl = null))
+
+        val failed = awaitFailed(updater)
+        assertEquals(ApkUpdateError.ChecksumMissing, failed.error)
+    }
+
+    @Test
+    fun `startDownload emits ChecksumMissing when checksum file is invalid`() = runBlocking {
+        val checksumUrl = "https://github.com/xihale/easytier-android/releases/download/v0.3.0/SHA256SUMS"
+        val updater = ApkUpdater(
+            cacheDirProvider = { tempDir.root },
+            scope = testScope,
+            connectionFactory = { url ->
+                StubHttpURLConnection(
+                    url = url,
+                    statusCode = 200,
+                    body = "not-a-valid-sha256-file".toByteArray(),
+                )
+            },
+            apkVerifier = { _, _ -> },
+        )
+
+        updater.startDownload(testReleaseInfo(apkSha256 = null, apkChecksumUrl = checksumUrl))
+
+        val failed = awaitFailed(updater)
+        assertEquals(ApkUpdateError.ChecksumMissing, failed.error)
+    }
+
+    @Test
+    fun `startDownload emits ChecksumMismatch when SHA-256 does not match`() = runBlocking {
+        val payload = "apk-bytes".toByteArray()
+        val updater = ApkUpdater(
+            cacheDirProvider = { tempDir.root },
+            scope = testScope,
+            connectionFactory = { url -> StubHttpURLConnection(url = url, statusCode = 200, body = payload) },
+            apkVerifier = { _, _ -> },
+        )
+
+        updater.startDownload(testReleaseInfo(apkSize = payload.size.toLong(), apkSha256 = "0".repeat(64)))
+
+        val failed = awaitFailed(updater)
+        assertEquals(ApkUpdateError.ChecksumMismatch, failed.error)
+    }
+
+    @Test
+    fun `startDownload emits EmptyFile when response body is empty`() = runBlocking {
+        val updater = ApkUpdater(
+            cacheDirProvider = { tempDir.root },
+            scope = testScope,
+            connectionFactory = { url -> StubHttpURLConnection(url = url, statusCode = 200, body = ByteArray(0)) },
+            apkVerifier = { _, _ -> },
+        )
+
+        updater.startDownload(testReleaseInfo(apkSize = 0L))
+
+        val failed = awaitFailed(updater)
+        assertEquals(ApkUpdateError.EmptyFile, failed.error)
+    }
+
+    @Test
+    fun `startDownload emits SignatureMismatch when apkVerifier throws SecurityException`() = runBlocking {
+        val payload = "verified-sha-bad-sig".toByteArray()
+        val updater = ApkUpdater(
+            cacheDirProvider = { tempDir.root },
+            scope = testScope,
+            connectionFactory = { url -> StubHttpURLConnection(url = url, statusCode = 200, body = payload) },
+            apkVerifier = { _, _ -> throw SecurityException("APK signing certificate mismatch") },
+        )
+
+        updater.startDownload(testReleaseInfo(apkSize = payload.size.toLong(), apkSha256 = sha256Hex(payload)))
+
+        val failed = awaitFailed(updater)
+        assertEquals(ApkUpdateError.SignatureMismatch, failed.error)
+    }
+
+    @Test
+    fun `mapUpdateError falls back to Unknown for unexpected exceptions`() {
+        assertEquals(ApkUpdateError.Unknown, mapUpdateError(IllegalStateException("boom")))
+    }
+
+    private class StubHttpURLConnection(
+        url: URL,
+        private val statusCode: Int,
+        private val headers: Map<String, String> = emptyMap(),
+        private val body: ByteArray = ByteArray(0),
+    ) : HttpURLConnection(url) {
+        override fun connect() = Unit
+        override fun disconnect() = Unit
+        override fun usingProxy(): Boolean = false
+        override fun getResponseCode(): Int = statusCode
+        override fun getHeaderField(name: String?): String? =
+            headers.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value
+        override fun getContentLength(): Int = body.size
+        override fun getContentLengthLong(): Long = body.size.toLong()
+        override fun getInputStream(): InputStream = ByteArrayInputStream(body)
     }
 }
