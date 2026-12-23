@@ -14,6 +14,13 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- 应用内下载更新后调起系统 APK 安装器 -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- 扫描二维码导入 TOML 配置（仅用户主动点击扫码时动态申请） -->
+    <uses-permission android:name="android.permission.CAMERA" />
+
+    <uses-feature
+        android:name="android.hardware.camera"
+        android:required="false" />
+
     <!-- 分应用代理（Split Tunneling）：Android 11+ 枚举已安装用户与系统应用列表 -->
     <uses-permission
         android:name="android.permission.QUERY_ALL_PACKAGES"
