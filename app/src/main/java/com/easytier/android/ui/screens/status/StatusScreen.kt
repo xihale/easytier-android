@@ -35,6 +35,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -314,6 +315,7 @@ class StatusViewModel(
 @Composable
 fun StatusScreen(
     container: AppContainer,
+    onOpenLogs: () -> Unit = {},
 ) {
     val vm: StatusViewModel = viewModel { StatusViewModel(container) }
     val uiState by vm.uiState.collectAsStateWithLifecycle()
@@ -345,6 +347,7 @@ fun StatusScreen(
         rxRateHistory = vm.rxRateHistory,
         txRateHistory = vm.txRateHistory,
         snackbarHostState = snackbarHostState,
+        onOpenLogs = onOpenLogs,
     )
 }
 
@@ -356,6 +359,7 @@ internal fun StatusScreenContent(
     rxRateHistory: StateFlow<List<Long>>,
     txRateHistory: StateFlow<List<Long>>,
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
+    onOpenLogs: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
@@ -375,20 +379,34 @@ internal fun StatusScreenContent(
             val errorMessage = uiState.errorMessage
             val offlineEmpty = errorMessage == null && !starting && serviceRunning && !isNetworkAvailable
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                EmptyState(
-                    icon = AppIcons.CloudOff,
-                    title = when {
-                        errorMessage != null -> stringResource(R.string.status_empty_error)
-                        offlineEmpty -> stringResource(R.string.status_empty_offline)
-                        starting -> stringResource(R.string.state_starting)
-                        else -> stringResource(R.string.status_empty_none)
-                    },
-                    hint = when {
-                        errorMessage != null -> errorMessage
-                        offlineEmpty -> stringResource(R.string.status_empty_offline_hint)
-                        else -> stringResource(R.string.status_empty_hint)
-                    },
-                )
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    EmptyState(
+                        icon = AppIcons.CloudOff,
+                        title = when {
+                            errorMessage != null -> stringResource(R.string.status_empty_error)
+                            offlineEmpty -> stringResource(R.string.status_empty_offline)
+                            starting -> stringResource(R.string.state_starting)
+                            else -> stringResource(R.string.status_empty_none)
+                        },
+                        hint = when {
+                            errorMessage != null -> errorMessage
+                            offlineEmpty -> stringResource(R.string.status_empty_offline_hint)
+                            else -> stringResource(R.string.status_empty_hint)
+                        },
+                    )
+                    if (errorMessage != null) {
+                        Spacer(Modifier.height(16.dp))
+                        FilledTonalButton(onClick = onOpenLogs) {
+                            Icon(
+                                AppIcons.Terminal,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(stringResource(R.string.status_view_logs))
+                        }
+                    }
+                }
             }
         } else {
             SharedPulseProvider(enabled = uiState.hasDirectPeer && selectedPeerKey == null) {

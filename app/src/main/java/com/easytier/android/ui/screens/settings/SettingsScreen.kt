@@ -244,6 +244,7 @@ private enum class AppSettingId {
     AutoStart,
     Sleep,
     Theme,
+    DiagnosticLogs,
     CheckUpdate,
     AutoCheckInterval,
     ProjectHome,
@@ -313,6 +314,12 @@ private val APP_SETTINGS_META = listOf(
         listOf("theme", "dark", "light", "system", "主题", "深色", "浅色"),
     ),
     AppSettingMeta(
+        AppSettingId.DiagnosticLogs,
+        AppSettingSection.General,
+        R.string.settings_diagnostic_logs,
+        listOf("log", "logs", "diagnostic", "debug", "error", "export", "bug", "日志", "诊断", "排障", "排查", "导出", "故障"),
+    ),
+    AppSettingMeta(
         AppSettingId.CheckUpdate,
         AppSettingSection.About,
         R.string.settings_check_update,
@@ -344,6 +351,7 @@ fun SettingsScreen(
     onOpenClashHelp: () -> Unit = {},
     onOpenSleep: () -> Unit = {},
     onOpenTomlIo: () -> Unit = {},
+    onOpenLogs: () -> Unit = {},
 ) {
     val vm: SettingsViewModel = viewModel()
     val settings by vm.settings.collectAsStateWithLifecycle()
@@ -453,6 +461,7 @@ fun SettingsScreen(
     }
     val clashSubtitle = stringResource(R.string.settings_clash_help_subtitle)
     val bootSubtitle = stringResource(R.string.settings_start_on_boot_subtitle)
+    val logsSubtitle = stringResource(R.string.settings_diagnostic_logs_subtitle)
     val sleepEntrySubtitle = when {
         s.idleSleepMinutes <= 0 ->
             stringResource(R.string.settings_sleep_summary_off)
@@ -485,6 +494,7 @@ fun SettingsScreen(
         bootSubtitle,
         sleepEntrySubtitle,
         themeLabel,
+        logsSubtitle,
         updateIntervalLabel,
     ) {
         if (!isSearching) {
@@ -503,6 +513,7 @@ fun SettingsScreen(
                     AppSettingId.AutoStart -> bootSubtitle
                     AppSettingId.Sleep -> sleepEntrySubtitle
                     AppSettingId.Theme -> themeLabel
+                    AppSettingId.DiagnosticLogs -> logsSubtitle
                     AppSettingId.AutoCheckInterval -> updateIntervalLabel
                     else -> ""
                 }
@@ -641,6 +652,13 @@ fun SettingsScreen(
                     icon = AppIcons.DarkMode,
                     onClick = { showThemeDialog = true },
                 )
+                AppSettingId.DiagnosticLogs -> SettingRow(
+                    title = stringResource(R.string.settings_diagnostic_logs),
+                    subtitle = logsSubtitle,
+                    icon = AppIcons.Terminal,
+                    onClick = onOpenLogs,
+                    trailing = { Chevron() },
+                )
                 AppSettingId.CheckUpdate -> SettingRow(
                     title = stringResource(R.string.settings_check_update),
                     icon = AppIcons.Download,
@@ -753,6 +771,7 @@ fun SettingsScreen(
                         RenderSettingRow(AppSettingId.AutoStart)
                         RenderSettingRow(AppSettingId.Sleep)
                         RenderSettingRow(AppSettingId.Theme)
+                        RenderSettingRow(AppSettingId.DiagnosticLogs)
                     }
 
                     SectionHeader(

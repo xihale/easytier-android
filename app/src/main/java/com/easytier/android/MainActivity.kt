@@ -53,6 +53,7 @@ import com.easytier.android.ui.nav.TopDestination
 import com.easytier.android.ui.screens.editor.NetworkEditorScreen
 import com.easytier.android.ui.screens.networks.NetworksScreen
 import com.easytier.android.ui.screens.settings.ClashHelpScreen
+import com.easytier.android.ui.screens.settings.DiagnosticLogsScreen
 import com.easytier.android.ui.screens.settings.DnsSettingsScreen
 import com.easytier.android.ui.screens.settings.SleepSettingsScreen
 import com.easytier.android.ui.screens.settings.SettingsScreen
@@ -223,7 +224,10 @@ private fun EasyTierAppNavHost(container: AppContainer) {
                 )
             }
             composable("status") {
-                StatusScreen(container = container)
+                StatusScreen(
+                    container = container,
+                    onOpenLogs = { navController.navigate("settings/logs") },
+                )
             }
             composable("settings") {
                 SettingsScreen(
@@ -231,6 +235,7 @@ private fun EasyTierAppNavHost(container: AppContainer) {
                     onOpenClashHelp = { navController.navigate("settings/clash") },
                     onOpenSleep = { navController.navigate("settings/sleep") },
                     onOpenTomlIo = { navController.navigate("toml_io?mode=import") },
+                    onOpenLogs = { navController.navigate("settings/logs") },
                 )
             }
             composable("settings/dns") {
@@ -241,6 +246,12 @@ private fun EasyTierAppNavHost(container: AppContainer) {
             }
             composable("settings/sleep") {
                 SleepSettingsScreen(onBack = { navController.popBackStack() })
+            }
+            composable("settings/logs") {
+                DiagnosticLogsScreen(
+                    container = container,
+                    onBack = { navController.popBackStack() },
+                )
             }
             composable(
                 route = "toml_io?mode={mode}&networkId={networkId}&locked={locked}",
