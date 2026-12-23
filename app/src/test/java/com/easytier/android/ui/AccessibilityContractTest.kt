@@ -24,7 +24,6 @@ import com.easytier.android.ui.components.CollapsibleCardSection
 import com.easytier.android.ui.components.InlineSearchBar
 import com.easytier.android.ui.components.StringListEditor
 import com.easytier.android.ui.components.SwitchRow
-import com.easytier.android.ui.screens.settings.SleepSwitchRow
 import com.easytier.android.ui.theme.Background
 import com.easytier.android.ui.theme.EasyTierTheme
 import com.easytier.android.ui.theme.OnPrimary
@@ -88,39 +87,6 @@ class AccessibilityContractTest {
         assertTrue(checked)
         row.assertIsOn()
             .assert(SemanticsMatcher.expectValue(SemanticsProperties.ToggleableState, ToggleableState.On))
-    }
-
-    @Test
-    fun sleepSwitchRow_exposesToggleableStateAndFiresOncePerClick() {
-        var checked by mutableStateOf(true)
-        var calls = 0
-
-        composeRule.setContent {
-            EasyTierTheme(darkTheme = false) {
-                SleepSwitchRow(
-                    title = "Sleep on screen off",
-                    subtitle = "Pause tunnel while idle",
-                    checked = checked,
-                    onCheckedChange = { next ->
-                        calls++
-                        checked = next
-                    },
-                )
-            }
-        }
-
-        val row = composeRule.onNodeWithText("Sleep on screen off")
-        row.assertIsToggleable()
-            .assertIsOn()
-            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch))
-
-        row.performClick()
-        composeRule.waitForIdle()
-
-        assertEquals(1, calls)
-        assertEquals(false, checked)
-        row.assertIsOff()
-            .assert(SemanticsMatcher.expectValue(SemanticsProperties.ToggleableState, ToggleableState.Off))
     }
 
     @Test

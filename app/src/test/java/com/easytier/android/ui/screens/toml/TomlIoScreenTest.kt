@@ -185,17 +185,20 @@ class TomlIoScreenTest {
                 }
             }
         }
+        val detectedMsg = context.getString(R.string.toml_detected_network, "warn-net")
         composeRule.mainClock.advanceTimeBy(300)
         composeRule.waitUntil(timeoutMillis = 5_000) {
-            composeRule.onAllNodesWithText("已识别网络：warn-net").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithText(detectedMsg).fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithText("已识别网络：warn-net").assertIsDisplayed()
+        composeRule.onNodeWithText(detectedMsg).assertIsDisplayed()
         composeRule.onNodeWithText("proxy_network[1]", substring = true).assertIsDisplayed()
         composeRule.onNodeWithText("port_forward[1]", substring = true).assertIsDisplayed()
 
-        composeRule.onNode(hasText("导入") and hasClickAction()).assertIsEnabled().performClick()
+        composeRule.onNode(hasText(context.getString(R.string.common_import)) and hasClickAction())
+            .assertIsEnabled()
+            .performClick()
         composeRule.waitForIdle()
         assertEquals("warn-net", imported?.networkName)
     }
@@ -231,7 +234,8 @@ class TomlIoScreenTest {
         composeRule.waitForIdle()
 
         composeRule.onNodeWithText(expectedDupMsg).assertIsDisplayed()
-        composeRule.onNode(hasText("导入") and hasClickAction()).assertIsNotEnabled()
+        composeRule.onNode(hasText(context.getString(R.string.common_import)) and hasClickAction())
+            .assertIsNotEnabled()
         assertEquals(0, importedCount)
     }
 }

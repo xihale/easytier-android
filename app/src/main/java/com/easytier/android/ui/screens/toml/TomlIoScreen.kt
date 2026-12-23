@@ -211,6 +211,7 @@ fun TomlIoScreen(
     initialNetworkId: String? = null,
     initialImportText: String = "",
     lockMode: Boolean = false,
+    draftNetwork: SavedNetwork? = null,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -224,26 +225,22 @@ fun TomlIoScreen(
     var mode by rememberSaveable { mutableStateOf(initialMode) }
 
     // --- Export state ---
-    val initialScope = remember(networks, initialNetworkId) {
-        when {
-            initialNetworkId != null && networks.any { it.id == initialNetworkId } -> initialNetworkId
-            networks.isNotEmpty() -> networks.first().id
-            else -> initialNetworkId.orEmpty()
-        }
+    val effectiveNetworks = remember(networks, draftNetwork) {
+        mergeDraftNetwork(networks, draftNetwork)
+    }
+    val initialScope = remember(effectiveNetworks, initialNetworkId) {
+        resolveInitialExportScope(effectiveNetworks, initialNetworkId)
     }
     var selectedScope by rememberSaveable { mutableStateOf(initialScope) }
-    LaunchedEffect(networks, initialNetworkId) {
-        if (networks.isEmpty()) return@LaunchedEffect
-        if (networks.none { it.id == selectedScope }) {
-            selectedScope = when {
-                initialNetworkId != null && networks.any { it.id == initialNetworkId } -> initialNetworkId
-                else -> networks.first().id
-            }
+    LaunchedEffect(effectiveNetworks, initialNetworkId) {
+        if (effectiveNetworks.isEmpty()) return@LaunchedEffect
+        if (effectiveNetworks.none { it.id == selectedScope }) {
+            selectedScope = resolveInitialExportScope(effectiveNetworks, initialNetworkId)
         }
     }
 
-    val exportPayload = remember(networks, selectedScope) {
-        buildExportPayload(networks, selectedScope)
+    val exportPayload = remember(effectiveNetworks, selectedScope) {
+        buildExportPayload(effectiveNetworks, selectedScope)
     }
 
     // --- Import state ---
@@ -382,7 +379,7 @@ fun TomlIoScreen(
                 when (currentMode) {
                     TomlIoMode.Export -> {
                         ExportContent(
-                            networks = networks,
+                            networks = effectiveNetworks,
                             selectedScope = selectedScope,
                             lockMode = lockMode,
                             payload = exportPayload,
@@ -423,7 +420,7 @@ fun TomlIoScreen(
                                         null
                                     }
                                     if (pasted.isNullOrBlank()) {
-                                        toast("剪贴板为空")
+                                        toast(context.getString(R.string.toml_clipboard_empty))
                                     } else {
                                         importValue = TextFieldValue(pasted)
                                     }
@@ -463,7 +460,7 @@ private fun TomlTopBar(
     val title = when {
         lockMode && mode == TomlIoMode.Import -> stringResource(R.string.common_import)
         lockMode && mode == TomlIoMode.Export -> stringResource(R.string.editor_export_toml)
-        else -> "导入与导出"
+        else -> stringResource(R.string.toml_io_title)
     }
     Row(
         modifier = Modifier
@@ -556,7 +553,7 @@ private fun TomlSegmentedControl(
             modifier = Modifier.weight(1f),
         )
         SegmentedPill(
-            label = "导出",
+            label = stringResource(R.string.common_export),
             selected = mode == TomlIoMode.Export,
             palette = palette,
             onClick = { onModeChange(TomlIoMode.Export) },
@@ -603,6 +600,7 @@ private fun SegmentedPill(
             ),
             color = textColor,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -667,7 +665,7 @@ private fun ExportContent(
             )
             Spacer(Modifier.width(12.dp))
             Text(
-                text = "${payload.lineCount} 行 · ${formatBytes(payload.byteCount)}",
+                text = stringResource(R.string.toml_export_meta, payload.lineCount, formatBytes(payload.byteCount)),
                 style = MonoCodeStyle.copy(
                     fontSize = 12.sp,
                     color = palette.codeMuted,
@@ -693,7 +691,7 @@ private fun ExportContent(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = "暂无可导出配置",
+                        text = stringResource(R.string.toml_export_empty),
                         style = MaterialTheme.typography.bodyMedium.copy(letterSpacing = 0.sp),
                         color = palette.codeMuted,
                     )
@@ -779,12 +777,14 @@ private fun ExportContent(
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = if (copied) stringResource(R.string.common_copied) else "复制",
+                        text = stringResource(if (copied) R.string.common_copied else R.string.common_copy),
                         style = MaterialTheme.typography.labelLarge.copy(
                             fontWeight = FontWeight.Medium,
                             letterSpacing = 0.sp,
                         ),
                         color = if (copied) palette.validFg else MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -813,11 +813,13 @@ private fun ExportContent(
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = "保存",
+                    text = stringResource(R.string.common_save),
                     style = MaterialTheme.typography.labelLarge.copy(
                         fontWeight = FontWeight.Medium,
                         letterSpacing = 0.sp,
                     ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -908,14 +910,14 @@ private fun ImportContent(
         ) {
             QuickActionButton(
                 icon = AppIcons.FolderOpen,
-                label = "选择文件",
+                label = stringResource(R.string.toml_choose_file),
                 palette = palette,
                 onClick = onPickFile,
                 modifier = Modifier.weight(1f),
             )
             QuickActionButton(
                 icon = AppIcons.ContentCopy,
-                label = "粘贴",
+                label = stringResource(R.string.common_paste),
                 palette = palette,
                 onClick = onPasteClipboard,
                 modifier = Modifier.weight(1f),
@@ -969,7 +971,7 @@ private fun ImportContent(
                             Box {
                                 if (value.text.isEmpty()) {
                                     Text(
-                                        text = "# 在此粘贴 TOML 配置\n[network_identity]\nnetwork_name = \"office-mesh\"\nnetwork_secret = \"\"",
+                                        text = stringResource(R.string.toml_import_placeholder),
                                         style = MonoCodeStyle.copy(color = palette.codeMuted),
                                     )
                                 }
@@ -996,7 +998,7 @@ private fun ImportContent(
                             dotColor = palette.validFg,
                             bgColor = palette.validBg,
                             textColor = palette.validFg,
-                            message = "已识别网络：${validation.networkName}",
+                            message = stringResource(R.string.toml_detected_network, validation.networkName),
                         )
                         if (validation.warnings.isNotEmpty()) {
                             ValidationBanner(
@@ -1050,7 +1052,7 @@ private fun ImportContent(
                 .height(48.dp),
         ) {
             Text(
-                text = "导入",
+                text = stringResource(R.string.common_import),
                 style = MaterialTheme.typography.labelLarge.copy(
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Medium,
@@ -1154,6 +1156,27 @@ internal data class ExportPayload(
     val lineCount: Int,
 )
 
+internal fun mergeDraftNetwork(
+    networks: List<SavedNetwork>,
+    draftNetwork: SavedNetwork?,
+): List<SavedNetwork> {
+    if (draftNetwork == null) return networks
+    val index = networks.indexOfFirst { it.id == draftNetwork.id }
+    return if (index >= 0) {
+        networks.toMutableList().apply { this[index] = draftNetwork }
+    } else {
+        networks + draftNetwork
+    }
+}
+
+internal fun resolveInitialExportScope(
+    networks: List<SavedNetwork>,
+    initialNetworkId: String?,
+): String = when {
+    initialNetworkId != null && networks.any { it.id == initialNetworkId } -> initialNetworkId
+    networks.isNotEmpty() -> networks.first().id
+    else -> initialNetworkId.orEmpty()
+}
 internal fun buildExportPayload(networks: List<SavedNetwork>, scope: String): ExportPayload {
     if (networks.isEmpty()) {
         return ExportPayload(toml = "", fileName = "easytier.toml", byteCount = 0, lineCount = 0)

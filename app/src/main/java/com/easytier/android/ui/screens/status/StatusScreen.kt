@@ -931,7 +931,7 @@ internal fun PeerRow(
         peer.isPublicServer -> stringResource(R.string.method_public_server)
         isDirect && proto != null -> stringResource(R.string.status_cost_p2p_proto, proto)
         isDirect -> stringResource(R.string.status_cost_p2p)
-        else -> "Relay (${peer.cost})"
+        else -> stringResource(R.string.status_cost_relay, peer.cost)
     }
 
     val badge = peer.latencyBadge
@@ -1320,14 +1320,14 @@ private fun PeerDetailDialog(
                     )
                     HeroMetricColumn(
                         value = route.cost.toString(),
-                        label = "跳数",
+                        label = stringResource(R.string.status_hops),
                         modifier = Modifier.weight(1f),
                     )
                 }
 
                 // 连接详情
                 Column(Modifier.fillMaxWidth().padding(top = 28.dp)) {
-                    SheetSectionTitle("连接详情")
+                    SheetSectionTitle(stringResource(R.string.status_section_connection))
                     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                         SheetKeyValueRow(connTypeLabelTitle, connTypeLabel, monospace = false)
                         SheetKeyValueRow(
@@ -1371,7 +1371,7 @@ private fun PeerDetailDialog(
 
             // 版本与环境
             Column(Modifier.fillMaxWidth().padding(top = 28.dp, bottom = 24.dp)) {
-                SheetSectionTitle("节点信息")
+                SheetSectionTitle(stringResource(R.string.status_section_node_info))
                 Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     SheetKeyValueRow(hostLabel, route.hostname.ifBlank { "--" }, monospace = false)
                     SheetKeyValueRow("Peer ID", route.peerId.toString())
@@ -1379,7 +1379,7 @@ private fun PeerDetailDialog(
                     route.stunInfo?.let {
                         SheetKeyValueRow(natTypeLabel, stringResource(it.udpNatType.labelRes), monospace = false)
                     }
-                    SheetKeyValueRow("所属网络", network, monospace = false)
+                    SheetKeyValueRow(stringResource(R.string.status_network), network, monospace = false)
                 }
             }
         }
