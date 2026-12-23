@@ -1,5 +1,6 @@
 package com.easytier.android.core.vpn
 
+import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -16,9 +17,14 @@ import java.util.TimeZone
 
 internal data class ScreenSleepSnapshot(
     val screenInteractive: Boolean,
+    val userUnlocked: Boolean = screenInteractive,
     val isCharging: Boolean,
     val isWirelessDebugging: Boolean,
-)
+) {
+    /** 仅当屏幕处于交互态且锁屏已解除时，才视为用户正在主动使用设备。 */
+    val isUserEngaged: Boolean
+        get() = screenInteractive && userUnlocked
+}
 
 internal sealed interface SleepDecision {
     data object Awake : SleepDecision
@@ -102,7 +108,7 @@ private fun nextOccurrenceMillis(
  * 纯函数：评估「息屏状态下无流量休眠 + 可选生效时段」的下一步决策。
  *
  * 规则：
- * 1. 服务未运行、未开启无流量休眠、当前亮屏、启用了「充电时不休眠」且正在充电，
+ * 1. 服务未运行、未开启无流量休眠、当前亮屏且已解锁、启用了「充电时不休眠」且正在充电，
  *    或启用了「无线调试时不休眠」且检测到无线调试已开启 → [SleepDecision.Awake]；
  * 2. 若启用了生效时段且当前不在该时段内 → [SleepDecision.Awake]；
  * 3. 若无有效流量时长已达到阈值 → [SleepDecision.SleepNow]；否则返回剩余等待时间 [SleepDecision.SleepAfter]。
@@ -119,6 +125,7 @@ internal fun isKeepAwakeHeld(
 internal fun computeSleepDecision(
     serviceRunning: Boolean,
     screenInteractive: Boolean,
+    userUnlocked: Boolean = screenInteractive,
     keepAwakeWhileCharging: Boolean,
     isCharging: Boolean,
     keepAwakeOnWirelessDebugging: Boolean = true,
@@ -131,7 +138,8 @@ internal fun computeSleepDecision(
     sleepScheduleEndMinutes: Int,
     minuteOfDay: Int,
 ): SleepDecision {
-    if (!serviceRunning || idleSleepMinutes <= 0 || screenInteractive) return SleepDecision.Awake
+    val userEngaged = screenInteractive && userUnlocked
+    if (!serviceRunning || idleSleepMinutes <= 0 || userEngaged) return SleepDecision.Awake
     if (
         isKeepAwakeHeld(
             keepAwakeWhileCharging = keepAwakeWhileCharging,
@@ -163,6 +171,10 @@ internal fun computeSleepDecision(
 internal interface ScreenSleepController {
     val isStarted: Boolean
     val screenInteractive: Boolean
+    val userUnlocked: Boolean
+        get() = screenInteractive
+    val isUserEngaged: Boolean
+        get() = screenInteractive && userUnlocked
 
     fun start()
 
@@ -187,6 +199,7 @@ internal class ScreenSleepMonitor(
 ) : ScreenSleepController {
     private val appContext = context.applicationContext
     private val powerManager = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+    private val keyguardManager = appContext.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
 
     @Volatile
     private var registered = false
@@ -202,6 +215,10 @@ internal class ScreenSleepMonitor(
         private set
 
     @Volatile
+    override var userUnlocked: Boolean = true
+        private set
+
+    @Volatile
     var isCharging: Boolean = false
         private set
 
@@ -212,6 +229,7 @@ internal class ScreenSleepMonitor(
     override fun currentSnapshot() =
         ScreenSleepSnapshot(
             screenInteractive = screenInteractive,
+            userUnlocked = userUnlocked,
             isCharging = isCharging,
             isWirelessDebugging = isWirelessDebugging,
         )
@@ -236,11 +254,19 @@ internal class ScreenSleepMonitor(
                 when (intent?.action) {
                     Intent.ACTION_SCREEN_OFF -> {
                         screenInteractive = false
+                        userUnlocked = false
                         onStateChanged(currentSnapshot())
                     }
 
                     Intent.ACTION_SCREEN_ON -> {
                         screenInteractive = true
+                        userUnlocked = !queryKeyguardLocked()
+                        onStateChanged(currentSnapshot())
+                    }
+
+                    Intent.ACTION_USER_PRESENT -> {
+                        screenInteractive = true
+                        userUnlocked = true
                         onStateChanged(currentSnapshot())
                     }
 
@@ -271,6 +297,7 @@ internal class ScreenSleepMonitor(
             IntentFilter().apply {
                 addAction(Intent.ACTION_SCREEN_OFF)
                 addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_USER_PRESENT)
                 addAction(Intent.ACTION_POWER_CONNECTED)
                 addAction(Intent.ACTION_POWER_DISCONNECTED)
                 addAction(Intent.ACTION_TIME_CHANGED)
@@ -321,13 +348,17 @@ internal class ScreenSleepMonitor(
 
     /** 主动刷新当前状态快照。 */
     override fun refresh(): ScreenSleepSnapshot {
-        screenInteractive = queryScreenInteractive()
+        val interactive = queryScreenInteractive()
+        screenInteractive = interactive
+        userUnlocked = interactive && !queryKeyguardLocked()
         isCharging = queryCharging()
         isWirelessDebugging = queryWirelessDebugging()
         return currentSnapshot()
     }
 
     private fun queryScreenInteractive(): Boolean = runCatching { powerManager?.isInteractive ?: true }.getOrDefault(true)
+
+    private fun queryKeyguardLocked(): Boolean = runCatching { keyguardManager?.isKeyguardLocked ?: false }.getOrDefault(false)
 
     private fun queryCharging(): Boolean =
         runCatching {
