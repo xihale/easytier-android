@@ -1,0 +1,358 @@
+diff --git a/easytier-core/src/peers/conn/peer_conn_ping.rs b/easytier-core/src/peers/conn/peer_conn_ping.rs
+index c5707a1..9eb592f 100644
+--- a/easytier-core/src/peers/conn/peer_conn_ping.rs
++++ b/easytier-core/src/peers/conn/peer_conn_ping.rs
+@@ -8,13 +8,13 @@ use std::{
+ 
+ use rand::{Rng, thread_rng};
+ use tokio::{
+-    sync::{broadcast, mpsc::error::TrySendError},
++    sync::{Notify, broadcast, mpsc::error::TrySendError},
+     task::JoinSet,
+ };
+ 
+ use crate::{
+     config::PeerId,
+-    foundation::time::{Interval, interval, timeout},
++    foundation::time::{Instant as TimeInstant, sleep, timeout},
+     packet::{PacketType, ZCPacket},
+     peers::{conn::peer_conn_liveness::PeerConnLiveness, context::ArcPeerContext, error::Error},
+     tunnel::{
+@@ -32,16 +32,17 @@ enum PingResponse {
+ struct PingIntervalController {
+     throughput: Arc<Throughput>,
+     loss_counter: Arc<AtomicU32>,
+-
+-    interval: Interval,
++    wake_notify: Arc<Notify>,
+ 
+     logic_time: u64,
++    subsec_accum: Duration,
+     last_send_logic_time: u64,
+ 
+     backoff_idx: i32,
+     max_backoff_idx: i32,
+ 
+     last_throughput: Throughput,
++    suppress_tx_wake_once: bool,
+ }
+ 
+ impl std::fmt::Debug for PingIntervalController {
+@@ -59,14 +60,19 @@ impl std::fmt::Debug for PingIntervalController {
+ }
+ 
+ impl PingIntervalController {
+-    fn new(throughput: Arc<Throughput>, loss_counter: Arc<AtomicU32>) -> Self {
++    fn new(
++        throughput: Arc<Throughput>,
++        loss_counter: Arc<AtomicU32>,
++        wake_notify: Arc<Notify>,
++    ) -> Self {
+         let last_throughput = (*throughput).clone();
+ 
+         Self {
+             throughput,
+             loss_counter,
+-            interval: interval(Duration::from_secs(1)),
++            wake_notify,
+             logic_time: 0,
++            subsec_accum: Duration::ZERO,
+             last_send_logic_time: 0,
+ 
+             backoff_idx: 0,
+@@ -76,12 +82,84 @@ impl PingIntervalController {
+             max_backoff_idx: 5,
+ 
+             last_throughput,
++            suppress_tx_wake_once: false,
+         }
+     }
+ 
++    fn next_wait_duration(&self) -> Duration {
++        let target_secs = if self.loss_counter.load(Ordering::Relaxed) > 0 {
++            1
++        } else {
++            1u64 << self.backoff_idx
++        };
++        let elapsed_secs = self.logic_time.saturating_sub(self.last_send_logic_time);
++        let remaining_secs = target_secs.saturating_sub(elapsed_secs);
++        if remaining_secs == 0 {
++            Duration::ZERO
++        } else {
++            Duration::from_secs(remaining_secs).saturating_sub(self.subsec_accum)
++        }
++    }
++
++    fn advance_logic_time(&mut self, elapsed: Duration) {
++        let total = self.subsec_accum + elapsed;
++        self.logic_time += total.as_secs();
++        self.subsec_accum = Duration::from_nanos(total.subsec_nanos() as u64);
++    }
++
+     async fn tick(&mut self) {
+-        self.interval.tick().await;
+-        self.logic_time += 1;
++        let wait_duration = self.next_wait_duration();
++        if wait_duration.is_zero() {
++            return;
++        }
++
++        let start = TimeInstant::now();
++        let should_advance = {
++            let loss_notified = self.wake_notify.notified();
++            tokio::pin!(loss_notified);
++            loss_notified.as_mut().enable();
++
++            if self.loss_counter.load(Ordering::Relaxed) > 0 {
++                let cap = wait_duration.min(Duration::from_secs(1));
++                tokio::select! {
++                    _ = sleep(cap) => {}
++                    _ = &mut loss_notified => {}
++                }
++                true
++            } else if self.suppress_tx_wake_once {
++                self.suppress_tx_wake_once = false;
++                let cap = wait_duration.min(Duration::from_secs(1));
++                tokio::select! {
++                    _ = sleep(cap) => {}
++                    _ = &mut loss_notified => {}
++                }
++                true
++            } else {
++                let tx_notified = self.throughput.tx_notified();
++                tokio::pin!(tx_notified);
++                tx_notified.as_mut().enable();
++                self.throughput.arm_tx_wake();
++
++                if self.loss_counter.load(Ordering::Relaxed) > 0
++                    || (self.tx_increase() && !self.rx_increase())
++                {
++                    self.throughput.disarm_tx_wake();
++                    false
++                } else {
++                    tokio::select! {
++                        _ = sleep(wait_duration) => {}
++                        _ = &mut loss_notified => {}
++                        _ = &mut tx_notified => {}
++                    }
++                    self.throughput.disarm_tx_wake();
++                    true
++                }
++            }
++        };
++
++        if should_advance {
++            self.advance_logic_time(start.elapsed());
++        }
+     }
+ 
+     fn tx_increase(&self) -> bool {
+@@ -98,6 +176,8 @@ impl PingIntervalController {
+         } else if self.tx_increase() && !self.rx_increase() {
+             // if tx increase but rx not increase, we should do pingpong more frequently
+             self.backoff_idx = 0;
++        } else if self.tx_increase() && self.rx_increase() {
++            self.suppress_tx_wake_once = true;
+         }
+ 
+         self.last_throughput = (*self.throughput).clone();
+@@ -245,11 +325,17 @@ impl PeerConnPinger {
+         let loss_counter = Arc::new(AtomicU32::new(0));
+ 
+         let (trigger_sender, mut trigger_receiver) = tokio::sync::mpsc::channel(1);
++        let wake_notify = Arc::new(Notify::new());
+         let mut controller_tasks = JoinSet::new();
+         let throughput = self.throughput_stats.clone();
+         let controller_loss_counter = loss_counter.clone();
++        let controller_wake_notify = wake_notify.clone();
+         controller_tasks.spawn(async move {
+-            let mut controller = PingIntervalController::new(throughput, controller_loss_counter);
++            let mut controller = PingIntervalController::new(
++                throughput,
++                controller_loss_counter,
++                controller_wake_notify,
++            );
+             loop {
+                 controller.tick().await;
+                 if !controller.should_send_ping() {
+@@ -291,6 +377,7 @@ impl PeerConnPinger {
+             } else {
+                 loss_rate_stats_1.record_latency(1);
+                 loss_counter.fetch_add(1, Ordering::Relaxed);
++                wake_notify.notify_one();
+             }
+ 
+             let loss_rate_1: f64 = loss_rate_stats_1.get_latency_us();
+@@ -426,4 +513,104 @@ mod tests {
+             "matching business-packet echoes did not keep the connection alive"
+         );
+     }
++
++    #[tokio::test(flavor = "current_thread")]
++    async fn idle_backoff_sleeps_once_per_scheduled_ping_window() {
++        let domain = 42_001;
++        let _domain = crate::wasi::time::enter_domain(domain);
++        let throughput = Arc::new(Throughput::new());
++        let loss_counter = Arc::new(AtomicU32::new(0));
++        let wake_notify = Arc::new(Notify::new());
++
++        let mut controller =
++            PingIntervalController::new(throughput, loss_counter, wake_notify.clone());
++        controller.max_backoff_idx = 7;
++        controller.backoff_idx = 7;
++
++        let tick_task = tokio::spawn(async move {
++            controller.tick().await;
++            controller
++        });
++
++        tokio::task::yield_now().await;
++        assert!(!tick_task.is_finished());
++        let deadline_ms = crate::wasi::time::next_deadline_millis(domain)
++            .expect("idle backoff should schedule a single sleep timer");
++        assert!(
++            (127_000..=128_000).contains(&deadline_ms),
++            "expected single 128s idle sleep, got {deadline_ms}ms"
++        );
++
++        tick_task.abort();
++        let _ = tick_task.await;
++    }
++
++    #[tokio::test(flavor = "current_thread")]
++    async fn idle_backoff_wakes_immediately_on_loss_counter_increment() {
++        let domain = 42_002;
++        let _domain = crate::wasi::time::enter_domain(domain);
++        let throughput = Arc::new(Throughput::new());
++        let loss_counter = Arc::new(AtomicU32::new(0));
++        let wake_notify = Arc::new(Notify::new());
++
++        let mut controller =
++            PingIntervalController::new(throughput, loss_counter.clone(), wake_notify.clone());
++        controller.max_backoff_idx = 7;
++        controller.backoff_idx = 7;
++
++        let tick_task = tokio::spawn(async move {
++            controller.tick().await;
++            controller
++        });
++
++        tokio::task::yield_now().await;
++        assert!(!tick_task.is_finished());
++        let deadline_ms = crate::wasi::time::next_deadline_millis(domain)
++            .expect("idle backoff should schedule a 128s timer");
++        assert!((127_000..=128_000).contains(&deadline_ms));
++
++        loss_counter.fetch_add(1, Ordering::Relaxed);
++        wake_notify.notify_one();
++
++        let mut controller = timeout(Duration::from_millis(200), tick_task)
++            .await
++            .expect("tick did not wake immediately on loss_counter increment")
++            .expect("tick task panicked");
++        let _ = controller.should_send_ping();
++        assert_eq!(controller.backoff_idx, 0);
++    }
++
++    #[tokio::test(flavor = "current_thread")]
++    async fn idle_backoff_wakes_immediately_on_tx_only_traffic() {
++        let domain = 42_003;
++        let _domain = crate::wasi::time::enter_domain(domain);
++        let throughput = Arc::new(Throughput::new());
++        let loss_counter = Arc::new(AtomicU32::new(0));
++        let wake_notify = Arc::new(Notify::new());
++
++        let mut controller =
++            PingIntervalController::new(throughput.clone(), loss_counter, wake_notify);
++        controller.max_backoff_idx = 7;
++        controller.backoff_idx = 7;
++
++        let tick_task = tokio::spawn(async move {
++            controller.tick().await;
++            controller
++        });
++
++        tokio::task::yield_now().await;
++        assert!(!tick_task.is_finished());
++        let deadline_ms = crate::wasi::time::next_deadline_millis(domain)
++            .expect("idle backoff should schedule a 128s timer");
++        assert!((127_000..=128_000).contains(&deadline_ms));
++
++        throughput.record_tx_bytes(128);
++
++        let mut controller = timeout(Duration::from_millis(200), tick_task)
++            .await
++            .expect("tick did not wake immediately on TX-only traffic")
++            .expect("tick task panicked");
++        let _ = controller.should_send_ping();
++        assert_eq!(controller.backoff_idx, 0);
++    }
+ }
+diff --git a/easytier-core/src/tunnel/stats.rs b/easytier-core/src/tunnel/stats.rs
+index 4149acd..ffc4dc6 100644
+--- a/easytier-core/src/tunnel/stats.rs
++++ b/easytier-core/src/tunnel/stats.rs
+@@ -1,8 +1,13 @@
+ use std::{
+     cell::UnsafeCell,
+-    sync::atomic::{AtomicU32, Ordering::Relaxed},
++    sync::atomic::{
++        AtomicBool, AtomicU32,
++        Ordering::{AcqRel, Relaxed, Release},
++    },
+ };
+ 
++use tokio::sync::Notify;
++
+ pub struct WindowLatency {
+     latency_us_window: Vec<AtomicU32>,
+     latency_us_window_index: AtomicU32,
+@@ -67,6 +72,8 @@ pub struct Throughput {
+     rx_bytes: UnsafeCell<u64>,
+     tx_packets: UnsafeCell<u64>,
+     rx_packets: UnsafeCell<u64>,
++    tx_wake_armed: AtomicBool,
++    tx_wake_notify: Notify,
+ }
+ 
+ impl Clone for Throughput {
+@@ -76,6 +83,8 @@ impl Clone for Throughput {
+             rx_bytes: UnsafeCell::new(unsafe { *self.rx_bytes.get() }),
+             tx_packets: UnsafeCell::new(unsafe { *self.tx_packets.get() }),
+             rx_packets: UnsafeCell::new(unsafe { *self.rx_packets.get() }),
++            tx_wake_armed: AtomicBool::new(false),
++            tx_wake_notify: Notify::new(),
+         }
+     }
+ }
+@@ -90,6 +99,8 @@ impl Default for Throughput {
+             rx_bytes: UnsafeCell::new(0),
+             tx_packets: UnsafeCell::new(0),
+             rx_packets: UnsafeCell::new(0),
++            tx_wake_armed: AtomicBool::new(false),
++            tx_wake_notify: Notify::new(),
+         }
+     }
+ }
+@@ -120,6 +131,21 @@ impl Throughput {
+             *self.tx_bytes.get() += bytes;
+             *self.tx_packets.get() += 1;
+         }
++        if self.tx_wake_armed.load(Relaxed) && self.tx_wake_armed.swap(false, AcqRel) {
++            self.tx_wake_notify.notify_one();
++        }
++    }
++
++    pub(crate) fn arm_tx_wake(&self) {
++        self.tx_wake_armed.store(true, Release);
++    }
++
++    pub(crate) fn disarm_tx_wake(&self) {
++        self.tx_wake_armed.store(false, Relaxed);
++    }
++
++    pub(crate) fn tx_notified(&self) -> tokio::sync::futures::Notified<'_> {
++        self.tx_wake_notify.notified()
+     }
+ 
+     pub fn record_rx_bytes(&self, bytes: u64) {

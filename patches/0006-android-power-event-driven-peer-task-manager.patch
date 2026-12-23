@@ -1,0 +1,247 @@
+diff --git a/easytier-core/src/connectivity/direct/mod.rs b/easytier-core/src/connectivity/direct/mod.rs
+index e432563..4cebfe7 100644
+--- a/easytier-core/src/connectivity/direct/mod.rs
++++ b/easytier-core/src/connectivity/direct/mod.rs
+@@ -405,6 +405,10 @@ where
+     fn loop_interval_ms(&self) -> u64 {
+         DIRECT_TASK_LOOP_INTERVAL_MS
+     }
++
++    fn should_park_when_idle(&self) -> bool {
++        self.0.peer_manager.p2p_policy_flags().lazy_p2p
++    }
+ }
+ 
+ impl<H> DirectConnectorData<H>
+diff --git a/easytier-core/src/connectivity/hole_punch/tcp.rs b/easytier-core/src/connectivity/hole_punch/tcp.rs
+index 98e6ed9..e6d611a 100644
+--- a/easytier-core/src/connectivity/hole_punch/tcp.rs
++++ b/easytier-core/src/connectivity/hole_punch/tcp.rs
+@@ -836,6 +836,10 @@ where
+     fn loop_interval_ms(&self) -> u64 {
+         5000
+     }
++
++    fn should_park_when_idle(&self) -> bool {
++        self.0.peer_source.p2p_policy_flags().lazy_p2p
++    }
+ }
+ 
+ pub struct TcpHolePunchConnector<H, P>
+diff --git a/easytier-core/src/connectivity/hole_punch/udp/connector.rs b/easytier-core/src/connectivity/hole_punch/udp/connector.rs
+index e539da5..dba1738 100644
+--- a/easytier-core/src/connectivity/hole_punch/udp/connector.rs
++++ b/easytier-core/src/connectivity/hole_punch/udp/connector.rs
+@@ -457,6 +457,10 @@ where
+     fn loop_interval_ms(&self) -> u64 {
+         5000
+     }
++
++    fn should_park_when_idle(&self) -> bool {
++        self.0.peer_source.p2p_policy_flags().lazy_p2p
++    }
+ }
+ 
+ pub struct UdpHolePunchConnector<P, S, T, R>
+diff --git a/easytier-core/src/foundation/task.rs b/easytier-core/src/foundation/task.rs
+index a6d3ede..5eaa366 100644
+--- a/easytier-core/src/foundation/task.rs
++++ b/easytier-core/src/foundation/task.rs
+@@ -219,15 +219,15 @@ impl ExternalTaskSignal {
+     }
+ 
+     pub fn notify(&self) {
+-        self.version.fetch_add(1, Ordering::Relaxed);
++        self.version.fetch_add(1, Ordering::AcqRel);
+         self.notify.notify_waiters();
+     }
+ 
+     pub fn version(&self) -> u64 {
+-        self.version.load(Ordering::Relaxed)
++        self.version.load(Ordering::Acquire)
+     }
+ 
+-    pub fn notified(&self) -> impl std::future::Future<Output = ()> + '_ {
++    pub fn notified(&self) -> tokio::sync::futures::Notified<'_> {
+         self.notify.notified()
+     }
+ }
+@@ -248,6 +248,10 @@ pub trait PeerTaskLauncher: Send + Sync + Clone + 'static {
+     fn loop_interval_ms(&self) -> u64 {
+         5000
+     }
++
++    fn should_park_when_idle(&self) -> bool {
++        false
++    }
+ }
+ 
+ type PeerTaskMap<Launcher> = DashMap<
+@@ -359,7 +363,8 @@ where
+                 peer_task_map.shrink_to_fit();
+             }
+ 
+-            if !peers_to_connect.is_empty() {
++            let peers_empty = peers_to_connect.is_empty();
++            if !peers_empty {
+                 for item in peers_to_connect {
+                     if peer_task_map.contains_key(&item) {
+                         continue;
+@@ -379,22 +384,35 @@ where
+                 launcher.all_task_done().await;
+             }
+ 
++            let should_park =
++                peers_empty && peer_task_map.is_empty() && launcher.should_park_when_idle();
++
+             if let Some(external_signal) = external_signal.as_ref() {
+                 let notified = external_signal.notified();
+                 tokio::pin!(notified);
++                notified.as_mut().enable();
+                 let cur_version = external_signal.version();
+                 if external_signal_version != Some(cur_version) {
+                     external_signal_version = Some(cur_version);
+                     continue;
+                 }
+ 
+-                select! {
+-                    _ = crate::foundation::time::sleep(std::time::Duration::from_millis(
+-                        launcher.loop_interval_ms(),
+-                    )) => {},
+-                    _ = signal.notified() => {},
+-                    _ = &mut notified => {
+-                        external_signal_version = Some(external_signal.version());
++                if should_park {
++                    select! {
++                        _ = signal.notified() => {},
++                        _ = &mut notified => {
++                            external_signal_version = Some(external_signal.version());
++                        }
++                    }
++                } else {
++                    select! {
++                        _ = crate::foundation::time::sleep(std::time::Duration::from_millis(
++                            launcher.loop_interval_ms(),
++                        )) => {},
++                        _ = signal.notified() => {},
++                        _ = &mut notified => {
++                            external_signal_version = Some(external_signal.version());
++                        }
+                     }
+                 }
+             } else {
+@@ -616,4 +634,114 @@ mod tests {
+         manager.stop().await;
+         assert_eq!(active_tasks.load(Ordering::SeqCst), 0);
+     }
++
++    #[derive(Clone)]
++    struct LazyTestLauncher {
++        peers: Arc<Mutex<Vec<u8>>>,
++        collect_calls: Arc<AtomicUsize>,
++        active_tasks: Arc<AtomicUsize>,
++        lazy_p2p: bool,
++    }
++
++    #[async_trait]
++    impl PeerTaskLauncher for LazyTestLauncher {
++        type CollectPeerItem = u8;
++        type TaskRet = ();
++
++        async fn collect_peers_need_task(&self) -> Vec<u8> {
++            self.collect_calls.fetch_add(1, Ordering::SeqCst);
++            self.peers.lock().unwrap().clone()
++        }
++
++        async fn launch_task(&self, _item: u8) -> JoinHandle<Result<(), Error>> {
++            let active_tasks = self.active_tasks.clone();
++            tokio::spawn(async move {
++                active_tasks.fetch_add(1, Ordering::SeqCst);
++                let _guard = ActiveTaskGuard(active_tasks);
++                std::future::pending::<()>().await;
++                Ok(())
++            })
++        }
++
++        fn should_park_when_idle(&self) -> bool {
++            self.lazy_p2p
++        }
++    }
++
++    #[tokio::test(flavor = "current_thread")]
++    async fn peer_task_manager_parks_when_lazy_p2p_idle_and_wakes_on_external_signal() {
++        let domain = 41_101;
++        let _domain = crate::wasi::time::enter_domain(domain);
++        let peers = Arc::new(Mutex::new(Vec::new()));
++        let collect_calls = Arc::new(AtomicUsize::new(0));
++        let active_tasks = Arc::new(AtomicUsize::new(0));
++        let external_signal = Arc::new(ExternalTaskSignal::new());
++
++        let manager = PeerTaskManager::new_with_external_signal(
++            LazyTestLauncher {
++                peers: peers.clone(),
++                collect_calls: collect_calls.clone(),
++                active_tasks: active_tasks.clone(),
++                lazy_p2p: true,
++            },
++            Some(external_signal.clone()),
++        );
++
++        manager.start();
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        assert_eq!(collect_calls.load(Ordering::SeqCst), 1);
++        assert_eq!(active_tasks.load(Ordering::SeqCst), 0);
++        assert_eq!(
++            crate::wasi::time::next_deadline_millis(domain),
++            None,
++            "idle PeerTaskManager with lazy_p2p should not schedule a 5-second sleep timer"
++        );
++
++        peers.lock().unwrap().push(1);
++        external_signal.notify();
++
++        crate::foundation::time::timeout(Duration::from_secs(1), async {
++            while active_tasks.load(Ordering::SeqCst) == 0 {
++                tokio::task::yield_now().await;
++            }
++        })
++        .await
++        .expect("PeerTaskManager did not wake immediately on ExternalTaskSignal::notify");
++        assert!(collect_calls.load(Ordering::SeqCst) >= 2);
++
++        manager.stop().await;
++        assert_eq!(active_tasks.load(Ordering::SeqCst), 0);
++    }
++
++    #[tokio::test(flavor = "current_thread")]
++    async fn peer_task_manager_polls_when_lazy_p2p_disabled() {
++        let domain = 41_102;
++        let _domain = crate::wasi::time::enter_domain(domain);
++        let external_signal = Arc::new(ExternalTaskSignal::new());
++
++        let manager = PeerTaskManager::new_with_external_signal(
++            LazyTestLauncher {
++                peers: Arc::new(Mutex::new(Vec::new())),
++                collect_calls: Arc::new(AtomicUsize::new(0)),
++                active_tasks: Arc::new(AtomicUsize::new(0)),
++                lazy_p2p: false,
++            },
++            Some(external_signal),
++        );
++
++        manager.start();
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        let deadline_ms = crate::wasi::time::next_deadline_millis(domain)
++            .expect("PeerTaskManager should keep periodic polling when lazy_p2p is false");
++        assert!(
++            (4_000..=5_000).contains(&deadline_ms),
++            "expected 5-second loop timer when lazy_p2p is false, got {deadline_ms}ms"
++        );
++
++        manager.stop().await;
++    }
+ }
