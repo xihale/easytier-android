@@ -22,7 +22,9 @@ import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.Clipboard
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.NativeClipboard
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasProgressBarRangeInfo
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -44,6 +46,7 @@ import com.easytier.android.data.model.TunnelInfo
 import com.easytier.android.data.model.peerLatencyBadge
 import com.easytier.android.data.model.peerRoutePairs
 import com.easytier.android.ui.components.GroupedSection
+import com.easytier.android.ui.components.ServiceHeroCard
 import com.easytier.android.ui.theme.EasyTierTheme
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
@@ -197,7 +200,8 @@ class StatusScreenComposeTest {
         composeRule.onNodeWithText("peer-node-001").performClick()
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithText("所属网络").assertIsDisplayed()
+        val networkLabel = ApplicationProvider.getApplicationContext<Context>().getString(R.string.status_network)
+        composeRule.onNodeWithText(networkLabel).assertIsDisplayed()
         composeRule.onNodeWithText("mesh").assertIsDisplayed()
     }
 
@@ -379,6 +383,203 @@ class StatusScreenComposeTest {
         assertEquals(peerCount * ticks, baselineRecomps50Ticks)
         assertEquals(ticks, postFixRecomps50Ticks)
         assertEquals(0, postFixUnchangedRecomps50Ticks)
+    }
+
+    @Test
+    fun `starting state renders progress indicator and starting hint without empty hint`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val rxHistory = MutableStateFlow(emptyList<Long>())
+        val txHistory = MutableStateFlow(emptyList<Long>())
+
+        composeRule.setContent {
+            EasyTierTheme {
+                androidx.compose.foundation.layout.Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    StatusScreenContent(
+                        uiState = StatusUiState(isStarting = true),
+                        serviceRunning = true,
+                        isNetworkAvailable = true,
+                        rxRateHistory = rxHistory,
+                        txRateHistory = txHistory,
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNode(hasProgressBarRangeInfo(ProgressBarRangeInfo.Indeterminate)).assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.state_starting)).assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.status_starting_hint)).assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.status_empty_hint)).assertDoesNotExist()
+        composeRule.onNodeWithText(context.getString(R.string.status_action_retry)).assertDoesNotExist()
+        composeRule.onNodeWithText(context.getString(R.string.status_action_open_networks)).assertDoesNotExist()
+    }
+
+    @Test
+    fun `error state renders retry button and invokes onRetry callback`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val rxHistory = MutableStateFlow(emptyList<Long>())
+        val txHistory = MutableStateFlow(emptyList<Long>())
+        var retryClicks = 0
+
+        composeRule.setContent {
+            EasyTierTheme {
+                androidx.compose.foundation.layout.Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    StatusScreenContent(
+                        uiState = StatusUiState(errorMessage = "bind failed"),
+                        serviceRunning = false,
+                        isNetworkAvailable = true,
+                        rxRateHistory = rxHistory,
+                        txRateHistory = txHistory,
+                        onRetry = { retryClicks++ },
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNode(hasProgressBarRangeInfo(ProgressBarRangeInfo.Indeterminate)).assertDoesNotExist()
+        composeRule.onNodeWithText(context.getString(R.string.status_empty_error)).assertIsDisplayed()
+        composeRule.onNodeWithText("bind failed").assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.status_action_open_networks)).assertDoesNotExist()
+        composeRule.onNodeWithText(context.getString(R.string.status_action_retry))
+            .assertIsDisplayed()
+            .performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(1, retryClicks)
+    }
+
+    @Test
+    fun `offline empty state renders retry button and invokes onRetry callback`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val rxHistory = MutableStateFlow(emptyList<Long>())
+        val txHistory = MutableStateFlow(emptyList<Long>())
+        var retryClicks = 0
+
+        composeRule.setContent {
+            EasyTierTheme {
+                androidx.compose.foundation.layout.Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    StatusScreenContent(
+                        uiState = StatusUiState(),
+                        serviceRunning = true,
+                        isNetworkAvailable = false,
+                        rxRateHistory = rxHistory,
+                        txRateHistory = txHistory,
+                        onRetry = { retryClicks++ },
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNode(hasProgressBarRangeInfo(ProgressBarRangeInfo.Indeterminate)).assertDoesNotExist()
+        composeRule.onNodeWithText(context.getString(R.string.status_empty_offline)).assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.status_empty_offline_hint)).assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.status_action_retry))
+            .assertIsDisplayed()
+            .performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(1, retryClicks)
+    }
+
+    @Test
+    fun `stopped state renders Go to Networks button and invokes onOpenNetworks callback`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val rxHistory = MutableStateFlow(emptyList<Long>())
+        val txHistory = MutableStateFlow(emptyList<Long>())
+        var openNetworksClicks = 0
+
+        composeRule.setContent {
+            EasyTierTheme {
+                androidx.compose.foundation.layout.Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    StatusScreenContent(
+                        uiState = StatusUiState(),
+                        serviceRunning = false,
+                        isNetworkAvailable = true,
+                        rxRateHistory = rxHistory,
+                        txRateHistory = txHistory,
+                        onOpenNetworks = { openNetworksClicks++ },
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNode(hasProgressBarRangeInfo(ProgressBarRangeInfo.Indeterminate)).assertDoesNotExist()
+        composeRule.onNodeWithText(context.getString(R.string.status_empty_none)).assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.status_empty_hint)).assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.status_action_retry)).assertDoesNotExist()
+        composeRule.onNodeWithText(context.getString(R.string.status_action_open_networks))
+            .assertIsDisplayed()
+            .performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(1, openNetworksClicks)
+    }
+
+    @Test
+    fun `transition from starting to running replaces spinner with live peer list`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val rxHistory = MutableStateFlow(listOf(0L, 100L))
+        val txHistory = MutableStateFlow(listOf(0L, 50L))
+        var uiState by mutableStateOf(StatusUiState(isStarting = true))
+
+        composeRule.setContent {
+            EasyTierTheme {
+                androidx.compose.foundation.layout.Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    StatusScreenContent(
+                        uiState = uiState,
+                        serviceRunning = true,
+                        isNetworkAvailable = true,
+                        rxRateHistory = rxHistory,
+                        txRateHistory = txHistory,
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNode(hasProgressBarRangeInfo(ProgressBarRangeInfo.Indeterminate)).assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.status_starting_hint)).assertIsDisplayed()
+
+        uiState = projectStatusUiState(buildSyntheticMeshState(peerCount = 3))
+        composeRule.waitForIdle()
+
+        composeRule.onNode(hasProgressBarRangeInfo(ProgressBarRangeInfo.Indeterminate)).assertDoesNotExist()
+        composeRule.onNodeWithText(context.getString(R.string.status_starting_hint)).assertDoesNotExist()
+        composeRule.onNodeWithText("peer-node-000").assertIsDisplayed()
+    }
+
+    @Test
+    fun `ServiceHeroCard ignores clicks when stopped and opens status when running`() {
+        var serviceRunning by mutableStateOf(false)
+        var openStatusClicks = 0
+
+        composeRule.setContent {
+            EasyTierTheme {
+                ServiceHeroCard(
+                    running = serviceRunning,
+                    statusText = if (serviceRunning) "Service running" else "Service stopped",
+                    headline = null,
+                    stats = emptyList(),
+                    onToggle = {},
+                    onClick = if (serviceRunning) ({ openStatusClicks++ }) else null,
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Service stopped").performClick()
+        composeRule.waitForIdle()
+        assertEquals(0, openStatusClicks)
+
+        serviceRunning = true
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Service running").performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, openStatusClicks)
     }
 }
 

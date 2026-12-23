@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -114,7 +115,7 @@ fun SleepSettingsScreen(onBack: () -> Unit) {
                 .padding(horizontal = 16.dp),
         ) {
             Text(
-                text = "息屏且无流量达到设定时长后自动进入休眠，以降低后台耗电；有流量或唤醒屏幕时自动恢复。",
+                text = stringResource(R.string.sleep_description),
                 style = MaterialTheme.typography.bodySmall.copy(
                     lineHeight = 19.sp,
                     letterSpacing = 0.sp,
@@ -125,7 +126,7 @@ fun SleepSettingsScreen(onBack: () -> Unit) {
 
             Spacer(Modifier.height(16.dp))
 
-            SleepSectionLabel("休眠策略")
+            SleepSectionLabel(stringResource(R.string.sleep_section_policy))
             SleepGroupCard {
                 SleepValueRow(
                     title = stringResource(R.string.settings_idle_sleep),
@@ -210,7 +211,7 @@ fun SleepSettingsScreen(onBack: () -> Unit) {
             ) {
                 Column {
                     Spacer(Modifier.height(24.dp))
-                    SleepSectionLabel("豁免条件")
+                    SleepSectionLabel(stringResource(R.string.sleep_section_exemptions))
                     SleepGroupCard {
                         SleepSwitchRow(
                             title = stringResource(R.string.settings_keep_awake_charging),
@@ -321,7 +322,7 @@ private fun SleepValueRow(
 }
 
 @Composable
-private fun SleepSwitchRow(
+internal fun SleepSwitchRow(
     title: String,
     checked: Boolean,
     subtitle: String? = null,
@@ -331,10 +332,14 @@ private fun SleepSwitchRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(role = Role.Switch) {
-                haptics.toggle(!checked)
-                onCheckedChange(!checked)
-            }
+            .toggleable(
+                value = checked,
+                role = Role.Switch,
+                onValueChange = { next ->
+                    haptics.toggle(next)
+                    onCheckedChange(next)
+                },
+            )
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(16.dp),
