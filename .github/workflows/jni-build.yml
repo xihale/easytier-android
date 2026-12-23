@@ -18,11 +18,14 @@ concurrency:
   group: jni-build-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
 
@@ -170,11 +173,39 @@ jobs:
             echo '```'
           } > "$RUNNER_TEMP/jni/release-notes.md"
 
+      - name: Upload JNI release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: jni-release-artifacts
+          path: |
+            ${{ runner.temp }}/jni/libeasytier_android_jni-arm64-v8a.so
+            ${{ runner.temp }}/jni/libeasytier_android_jni-arm64-v8a.so.sha256
+            ${{ runner.temp }}/jni/release-notes.md
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download JNI release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: jni-release-artifacts
+          path: ${{ runner.temp }}/jni
+
+      - name: Verify SHA-256 checksum
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/jni"
+          sha256sum -c libeasytier_android_jni-arm64-v8a.so.sha256
+
       - name: Upload to jni-* Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.tag.outputs.tag }}
-          name: JNI ${{ steps.tag.outputs.tag }}
+          tag_name: ${{ needs.build.outputs.tag }}
+          name: JNI ${{ needs.build.outputs.tag }}
           body_path: ${{ runner.temp }}/jni/release-notes.md
           files: |
             ${{ runner.temp }}/jni/libeasytier_android_jni-arm64-v8a.so
