@@ -185,8 +185,11 @@ internal class NetworkConnectivityMonitor internal constructor(
 
     private var debounceJob: Job? = null
     private var multicastBurstJob: Job? = null
+    private var multicastBurstActive = false
+    private var multicastBurstGeneration = 0L
     private var multicastLock: MulticastLockHandle? = null
     internal val lockGuard = Any()
+    private val multicastIpcGuard = Any()
 
     init {
         scope.launch {
@@ -264,14 +267,18 @@ internal class NetworkConnectivityMonitor internal constructor(
             }
 
             override fun onLost(network: Network) {
-                activeNetworks.remove(network)
-                syncPhysicalNetworkFlag()
-                if (!hasActiveWifi()) {
-                    releaseMulticastLock()
-                }
-                scheduleNotify(triggerMulticastBurst = false)
+                onNetworkLost(network)
             }
         }
+
+    internal fun onNetworkLost(network: Any) {
+        activeNetworks.remove(network)
+        syncPhysicalNetworkFlag()
+        if (!hasActiveWifi()) {
+            cancelDiscoveryBurst()
+        }
+        scheduleNotify(triggerMulticastBurst = false)
+    }
 
     override fun putActiveNetworkForTest(
         key: Any,
@@ -324,6 +331,8 @@ internal class NetworkConnectivityMonitor internal constructor(
                     false
                 } else {
                     monitoring = false
+                    multicastBurstActive = false
+                    multicastBurstGeneration++
                     debounceJob?.cancel()
                     debounceJob = null
                     multicastBurstJob?.cancel()
@@ -338,7 +347,7 @@ internal class NetworkConnectivityMonitor internal constructor(
         if (!monitoring) {
             _hasPhysicalNetwork.value = hasPhysical
         }
-        releaseMulticastLock()
+        syncMulticastLockState()
     }
 
     /**
@@ -351,27 +360,52 @@ internal class NetworkConnectivityMonitor internal constructor(
             Log.d(TAG, "屏幕已关闭，跳过 Wi-Fi 组播发现脉冲窗口")
             return
         }
-        val lock =
+        val shouldSync =
             synchronized(lockGuard) {
-                if (!monitoring || !hasActiveWifi()) return
-                multicastBurstJob?.cancel()
-                multicastBurstJob =
-                    scope.launch {
-                        delay(DISCOVERY_BURST_MS)
-                        releaseMulticastLock()
-                    }
-                getOrCreateMulticastLockLocked()
-            } ?: return
-        acquireMulticastLock(lock)
+                if (!monitoring || !hasActiveWifi()) {
+                    false
+                } else {
+                    val generation = ++multicastBurstGeneration
+                    multicastBurstActive = true
+                    multicastBurstJob?.cancel()
+                    multicastBurstJob =
+                        scope.launch {
+                            delay(DISCOVERY_BURST_MS)
+                            expireDiscoveryBurst(generation)
+                        }
+                    true
+                }
+            }
+        if (shouldSync) {
+            syncMulticastLockState()
+        }
     }
 
     /** 息屏时立即结束尚未到期的 Wi-Fi 组播发现脉冲，尽快恢复 802.11 硬件省电过滤。 */
     override fun cancelDiscoveryBurst() {
         synchronized(lockGuard) {
+            multicastBurstActive = false
+            multicastBurstGeneration++
             multicastBurstJob?.cancel()
             multicastBurstJob = null
         }
-        releaseMulticastLock()
+        syncMulticastLockState()
+    }
+
+    internal fun expireDiscoveryBurst(generation: Long) {
+        val shouldSync =
+            synchronized(lockGuard) {
+                if (multicastBurstGeneration != generation) {
+                    false
+                } else {
+                    multicastBurstActive = false
+                    multicastBurstJob = null
+                    true
+                }
+            }
+        if (shouldSync) {
+            syncMulticastLockState()
+        }
     }
 
     private fun scheduleNotify(triggerMulticastBurst: Boolean) {
@@ -402,32 +436,44 @@ internal class NetworkConnectivityMonitor internal constructor(
 
     private fun isScreenInteractive(): Boolean = bridge.isScreenInteractive()
 
-    private fun getOrCreateMulticastLockLocked(): MulticastLockHandle? {
-        multicastLock?.let { return it }
-        return bridge.createMulticastLock()?.also { multicastLock = it }
+    private fun shouldHoldMulticastLock(): Boolean {
+        val burstEligible =
+            synchronized(lockGuard) {
+                monitoring && multicastBurstActive && hasActiveWifi()
+            }
+        return burstEligible && isScreenInteractive()
     }
 
-    private fun acquireMulticastLock(lock: MulticastLockHandle) {
-        if (!monitoring) return
-        runCatching {
-            if (!lock.isHeld) {
-                lock.acquire()
-                Log.d(TAG, "已开启 Wi-Fi 组播发现脉冲窗口 (${DISCOVERY_BURST_MS / 1000}s)")
+    private fun syncMulticastLockState() {
+        synchronized(multicastIpcGuard) {
+            if (shouldHoldMulticastLock()) {
+                val lock =
+                    multicastLock
+                        ?: bridge.createMulticastLock()?.also { multicastLock = it }
+                        ?: return
+                runCatching {
+                    if (!lock.isHeld) {
+                        lock.acquire()
+                        Log.d(TAG, "已开启 Wi-Fi 组播发现脉冲窗口 (${DISCOVERY_BURST_MS / 1000}s)")
+                    }
+                }.onFailure { Log.w(TAG, "获取 multicast lock 失败: ${it.message}") }
+                if (!shouldHoldMulticastLock()) {
+                    releaseMulticastLockLocked(lock)
+                }
+            } else {
+                val lock = multicastLock ?: return
+                releaseMulticastLockLocked(lock)
             }
-        }.onFailure { Log.w(TAG, "获取 multicast lock 失败: ${it.message}") }
-        if (!monitoring) {
-            releaseMulticastLock()
         }
     }
 
-    private fun releaseMulticastLock() {
-        val lock = synchronized(lockGuard) { multicastLock } ?: return
+    private fun releaseMulticastLockLocked(lock: MulticastLockHandle) {
         runCatching {
             if (lock.isHeld) {
                 lock.release()
                 Log.d(TAG, "Wi-Fi 组播发现窗口结束，已释放锁进入省电模式")
             }
-        }
+        }.onFailure { Log.w(TAG, "释放 multicast lock 失败: ${it.message}") }
     }
 
     companion object {
