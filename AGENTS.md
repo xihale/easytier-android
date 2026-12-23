@@ -5,6 +5,13 @@
 - Follow Conventional Commits: `<type>(<scope>): <subject>` (e.g. `feat(ui): ...`, `fix(vpn): ...`, `ci(release): ...`, `refactor(core): ...`, `docs: ...`).
 - Keep the subject imperative, lowercase, without a trailing period, and under 70 characters; keep body lines under 100 characters.
 
+## CI Verification
+
+- Run the same Gradle checks executed by `.github/workflows/ci.yml` locally before opening or updating a pull request:
+  - Unit tests: `./gradlew :app:testDebugUnitTest`
+  - Debug APK build: `./gradlew :app:assembleDebug`
+- Note: `.github/workflows/ci.yml` runs these commands automatically on `pull_request` and `push` events targeting `main` (after fetching the pinned prebuilt JNI libraries via `.github/actions/fetch-jni`).
+
 ## Release
 
 - Every release tag (`v*`) MUST be an annotated tag with a non-empty release message (`git tag -a vX.Y.Z -m "..."`), never a lightweight tag or an empty annotation.
