@@ -291,8 +291,8 @@ private val APP_SETTINGS_META = listOf(
     AppSettingMeta(
         AppSettingId.TomlIo,
         AppSettingSection.Connection,
-        R.string.editor_import_toml,
-        listOf("toml", "import", "export", "config", "导入", "导出", "配置", "备份"),
+        R.string.toml_io_title,
+        listOf("toml", "import", "export", "config", "backup", "restore", "导入", "导出", "配置", "备份", "恢复"),
     ),
     AppSettingMeta(
         AppSettingId.AutoStart,
@@ -452,6 +452,7 @@ fun SettingsScreen(
         stringResource(R.string.settings_socks5_off_subtitle)
     }
     val clashSubtitle = stringResource(R.string.settings_clash_help_subtitle)
+    val tomlIoSubtitle = stringResource(R.string.settings_toml_io_subtitle)
     val bootSubtitle = stringResource(R.string.settings_start_on_boot_subtitle)
     val sleepEntrySubtitle = when {
         s.idleSleepMinutes <= 0 ->
@@ -482,6 +483,7 @@ fun SettingsScreen(
         socksSubtitle,
         dnsSummary,
         clashSubtitle,
+        tomlIoSubtitle,
         bootSubtitle,
         sleepEntrySubtitle,
         themeLabel,
@@ -499,7 +501,7 @@ fun SettingsScreen(
                     AppSettingId.Socks5Port -> s.socks5Port.toString()
                     AppSettingId.DnsUpstream -> "$dnsSummary ${s.dnsServers.joinToString(" ")}"
                     AppSettingId.ClashHelp -> clashSubtitle
-                    AppSettingId.TomlIo -> "导入与导出 备份 恢复 toml"
+                    AppSettingId.TomlIo -> tomlIoSubtitle
                     AppSettingId.AutoStart -> bootSubtitle
                     AppSettingId.Sleep -> sleepEntrySubtitle
                     AppSettingId.Theme -> themeLabel
@@ -615,8 +617,8 @@ fun SettingsScreen(
                     trailing = { Chevron() },
                 )
                 AppSettingId.TomlIo -> SettingRow(
-                    title = "导入与导出",
-                    subtitle = "备份或恢复 TOML 配置",
+                    title = stringResource(R.string.toml_io_title),
+                    subtitle = tomlIoSubtitle,
                     icon = AppIcons.Upload,
                     onClick = onOpenTomlIo,
                     trailing = { Chevron() },

@@ -14,7 +14,10 @@
     <string name="common_delete">删除</string>
     <string name="common_add">添加</string>
     <string name="common_import">导入</string>
+    <string name="common_export">导出</string>
+    <string name="common_save">保存</string>
     <string name="common_copy">复制</string>
+    <string name="common_paste">粘贴</string>
     <string name="common_copied">已复制</string>
     <string name="common_turn_on">去开启</string>
     <string name="common_details">详情</string>
@@ -127,6 +130,10 @@
     <string name="status_latency">延迟</string>
     <string name="status_rx_tx">收 / 发</string>
     <string name="status_loss_rate">丢包率</string>
+    <string name="status_hops">跳数</string>
+    <string name="status_section_connection_details">连接详情</string>
+    <string name="status_section_node_info">节点信息</string>
+    <string name="status_network">所属网络</string>
     <string name="status_conn_id">连接 ID</string>
 
     <!-- 网络编辑页 -->
@@ -288,11 +295,15 @@
     <string name="settings_socks5_port">SOCKS5 端口</string>
     <string name="settings_clash_help">Clash 对接帮助</string>
     <string name="settings_clash_help_subtitle">路由覆写、防回环与后台保活指南</string>
+    <string name="settings_toml_io_subtitle">备份或恢复 TOML 配置</string>
     <string name="settings_battery_title">需要后台运行权限</string>
     <string name="settings_battery_body">关闭系统 VPN 后，SOCKS5 代理依赖应用在后台常驻。\n\n请允许「忽略电池优化」以免连接中断；部分系统（小米、OPPO、vivo 等）还需在应用信息中开启自启动。</string>
     <string name="settings_start_on_boot">开机自启</string>
     <string name="settings_start_on_boot_subtitle">设备重启后自动恢复运行</string>
     <string name="settings_sleep_entry">休眠设置</string>
+    <string name="settings_sleep_desc">息屏且无流量达到设定时长后自动进入休眠，以降低后台耗电；有流量或唤醒屏幕时自动恢复。</string>
+    <string name="settings_sleep_section_policy">休眠策略</string>
+    <string name="settings_sleep_section_exemptions">豁免条件</string>
     <string name="settings_sleep_summary_off">关闭</string>
     <string name="settings_sleep_summary_always">已开启</string>
     <string name="settings_sleep_summary_window">%1$s – %2$s</string>
@@ -389,6 +400,9 @@
     <string name="dns_title">DNS 上游</string>
     <string name="dns_empty">尚未添加，使用核心内置默认（纯 UDP）</string>
     <string name="dns_add">添加上游</string>
+    <string name="dns_add_server">添加服务器</string>
+    <string name="dns_reset_default">恢复默认</string>
+    <string name="dns_drag_reorder_cd">拖动调整顺序</string>
     <string name="dns_edit_title">编辑 DNS 上游</string>
     <string name="dns_dup_snack">已存在，无需重复添加</string>
     <string name="dns_invalid_snack">格式无效，支持 udp:// tcp:// tls://（DoT） https://（DoH）</string>
@@ -408,6 +422,13 @@
     <string name="number_err_nan">请输入数字</string>
     <string name="number_err_range">需在 %1$s - %2$s 之间</string>
     <string name="hero_service_cd">EasyTier 服务</string>
+    <string name="toml_io_title">导入与导出</string>
+    <string name="toml_clipboard_empty">剪贴板为空</string>
+    <string name="toml_export_meta">%1$d 行 · %2$s</string>
+    <string name="toml_export_empty">暂无可导出配置</string>
+    <string name="toml_select_file">选择文件</string>
+    <string name="toml_import_placeholder"># 在此粘贴 TOML 配置\n[network_identity]\nnetwork_name = \"office-mesh\"\nnetwork_secret = \"\"</string>
+    <string name="toml_detected_network">已识别网络：%1$s</string>
     <string name="toml_parse_failed">解析失败</string>
     <string name="toml_file_empty">所选文件为空或无法读取</string>
     <string name="toml_file_read_failed">读取文件失败：%1$s</string>

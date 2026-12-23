@@ -13,7 +13,10 @@
     <string name="common_delete">Delete</string>
     <string name="common_add">Add</string>
     <string name="common_import">Import</string>
+    <string name="common_export">Export</string>
+    <string name="common_save">Save</string>
     <string name="common_copy">Copy</string>
+    <string name="common_paste">Paste</string>
     <string name="common_copied">Copied</string>
     <string name="common_turn_on">Turn on</string>
     <string name="common_details">Details</string>
@@ -126,6 +129,10 @@
     <string name="status_latency">Latency</string>
     <string name="status_rx_tx">Rx / Tx</string>
     <string name="status_loss_rate">Packet loss</string>
+    <string name="status_hops">Hops</string>
+    <string name="status_section_connection_details">Connection details</string>
+    <string name="status_section_node_info">Node info</string>
+    <string name="status_network">Network</string>
     <string name="status_conn_id">Connection ID</string>
 
     <!-- Network editor -->
@@ -287,11 +294,15 @@
     <string name="settings_socks5_port">SOCKS5 port</string>
     <string name="settings_clash_help">Clash integration help</string>
     <string name="settings_clash_help_subtitle">Routing override, loop prevention &amp; keep-alive</string>
+    <string name="settings_toml_io_subtitle">Back up or restore TOML configs</string>
     <string name="settings_battery_title">Background permission needed</string>
     <string name="settings_battery_body">With the system VPN off, the SOCKS5 proxy depends on the app staying in the background.\n\nAllow "ignore battery optimizations" so the proxy is not cut off. Some ROMs (Xiaomi, OPPO, vivo, etc.) also need autostart enabled in App info.</string>
     <string name="settings_start_on_boot">Start on boot</string>
     <string name="settings_start_on_boot_subtitle">Resume automatically after device reboot</string>
     <string name="settings_sleep_entry">Sleep</string>
+    <string name="settings_sleep_desc">Automatically sleeps after the set duration with the screen off and no traffic to save battery; resumes automatically on traffic or screen wake.</string>
+    <string name="settings_sleep_section_policy">Sleep policy</string>
+    <string name="settings_sleep_section_exemptions">Exemptions</string>
     <string name="settings_sleep_summary_off">Off</string>
     <string name="settings_sleep_summary_always">On</string>
     <string name="settings_sleep_summary_window">%1$s – %2$s</string>
@@ -388,6 +399,9 @@
     <string name="dns_title">DNS upstream</string>
     <string name="dns_empty">No upstreams added. Using core built-in defaults (plain UDP).</string>
     <string name="dns_add">Add upstream</string>
+    <string name="dns_add_server">Add server</string>
+    <string name="dns_reset_default">Reset to default</string>
+    <string name="dns_drag_reorder_cd">Drag to reorder</string>
     <string name="dns_edit_title">Edit DNS upstream</string>
     <string name="dns_dup_snack">Already added</string>
     <string name="dns_invalid_snack">Invalid format. Supported: udp://, tcp://, tls:// (DoT), https:// (DoH)</string>
@@ -407,6 +421,13 @@
     <string name="number_err_nan">Enter a number</string>
     <string name="number_err_range">Must be between %1$s and %2$s</string>
     <string name="hero_service_cd">EasyTier service</string>
+    <string name="toml_io_title">Import &amp; export</string>
+    <string name="toml_clipboard_empty">Clipboard is empty</string>
+    <string name="toml_export_meta">%1$d lines · %2$s</string>
+    <string name="toml_export_empty">No config to export</string>
+    <string name="toml_select_file">Select file</string>
+    <string name="toml_import_placeholder"># Paste TOML config here\n[network_identity]\nnetwork_name = \"office-mesh\"\nnetwork_secret = \"\"</string>
+    <string name="toml_detected_network">Detected network: %1$s</string>
     <string name="toml_parse_failed">Failed to parse</string>
     <string name="toml_file_empty">Selected file is empty or unreadable</string>
     <string name="toml_file_read_failed">Failed to read file: %1$s</string>
