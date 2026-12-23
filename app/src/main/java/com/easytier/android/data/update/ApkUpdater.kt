@@ -472,7 +472,7 @@ class ApkUpdater internal constructor(
                 throw IOException("Empty APK file")
             }
             onProgress(downloaded, total)
-            return digest.digest().toHexStringLower()
+            return digest.digest().toHexString()
         } finally {
             activeConn.disconnect()
         }
