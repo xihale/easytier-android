@@ -114,14 +114,33 @@ internal class NetworkConnectivityMonitor internal constructor(
                         hasPhysicalNetwork = false,
                         hasValidatedInternet = false,
                     )
-                val isPhysical =
-                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-                        isPhysicalDefaultCapabilities(caps)
-                val hasValidated =
-                    isPhysical &&
-                        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                if (isPhysicalDefaultCapabilities(caps)) {
+                    val isPhysical = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    val hasValidated =
+                        isPhysical &&
+                            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                    return@runCatching ConnectivitySnapshot(
+                        hasPhysicalNetwork = isPhysical,
+                        hasValidatedInternet = hasValidated,
+                    )
+                }
+                // 默认网络被其他 VPN（如 FlClash）代理时，activeNetwork 指向 VPN TUN，
+                // 需回退检查 allNetworks 中是否存在底层物理 INTERNET 网络，避免误报无网络。
+                var hasPhysical = false
+                var hasValidated = false
+                @Suppress("DEPRECATION")
+                for (network in cm.allNetworks) {
+                    val netCaps = cm.getNetworkCapabilities(network) ?: continue
+                    if (!isPhysicalDefaultCapabilities(netCaps)) continue
+                    if (!netCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) continue
+                    hasPhysical = true
+                    if (netCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
+                        hasValidated = true
+                        break
+                    }
+                }
                 ConnectivitySnapshot(
-                    hasPhysicalNetwork = isPhysical,
+                    hasPhysicalNetwork = hasPhysical,
                     hasValidatedInternet = hasValidated,
                 )
             }.getOrElse {

@@ -477,6 +477,25 @@ class NetworkConnectivityMonitorTest {
     }
 
     @Test
+    fun `AndroidSystemBridge querySystemConnectivity detects underlying physical network when activeNetwork is another VPN`() {
+        val context = RuntimeEnvironment.getApplication()
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val shadowCm = Shadows.shadowOf(cm)
+        val bridge = NetworkConnectivityMonitor.AndroidSystemBridge(context)
+
+        val vpnNet = requireNotNull(cm.activeNetwork)
+        shadowCm.setNetworkCapabilities(vpnNet, vpnCaps(includeNotVpn = false, includeTransportVpn = true))
+
+        val physicalWifi = ShadowNetwork.newInstance(901)
+        shadowCm.addNetwork(physicalWifi, null)
+        shadowCm.setNetworkCapabilities(physicalWifi, physicalWifiCaps(validated = true))
+
+        val snap = bridge.querySystemConnectivity()
+        assertTrue(snap.hasPhysicalNetwork)
+        assertTrue(snap.hasValidatedInternet)
+    }
+
+    @Test
     fun `non-default and VPN-only callbacks do not trigger onPhysicalNetworkChanged or MulticastLock`() =
         runTest {
             val notifyCount = AtomicInteger(0)
