@@ -104,6 +104,7 @@
     <string name="status_no_listeners">No public listeners</string>
     <string name="status_cost_p2p_proto">P2P · %1$s</string>
     <string name="status_cost_p2p">P2P</string>
+    <string name="status_cost_relay">Relay (%1$d)</string>
     <string name="status_peer_connecting">Connecting</string>
     <string name="status_peer_latency">%1$d ms</string>
     <string name="status_a11y_view_peer">View peer details</string>
@@ -284,6 +285,7 @@
     <string name="settings_socks5_port">SOCKS5 port</string>
     <string name="settings_clash_help">Clash integration help</string>
     <string name="settings_clash_help_subtitle">Routing override, loop prevention &amp; keep-alive</string>
+    <string name="settings_toml_io_subtitle">Back up or restore TOML configs</string>
     <string name="settings_battery_title">Background permission needed</string>
     <string name="settings_battery_body">With the system VPN off, the SOCKS5 proxy depends on the app staying in the background.\n\nAllow "ignore battery optimizations" so the proxy is not cut off. Some ROMs (Xiaomi, OPPO, vivo, etc.) also need autostart enabled in App info.</string>
     <string name="settings_start_on_boot">Start on boot</string>
@@ -364,7 +366,6 @@
     <string name="settings_port_invalid">Port must be a number between %1$d and %2$d</string>
     <string name="settings_port_dialog_label">Port (1024 - 65535)</string>
     <string name="settings_auto_check_dialog_title">Auto-check updates</string>
-    <string name="settings_toml_io_subtitle">Back up or restore TOML configs</string>
     <string name="settings_keywords_vpn_mode">vpn tun proxy</string>
     <string name="settings_keywords_socks5">socks socks5 proxy</string>
     <string name="settings_keywords_socks5_port">socks socks5 port 1080</string>
@@ -435,6 +436,12 @@
     <string name="number_err_nan">Enter a number</string>
     <string name="number_err_range">Must be between %1$s and %2$s</string>
     <string name="hero_service_cd">EasyTier service</string>
+    <string name="toml_io_title">Import &amp; export</string>
+    <string name="toml_clipboard_empty">Clipboard is empty</string>
+    <string name="toml_export_meta">%1$d lines · %2$s</string>
+    <string name="toml_export_empty">No configurations to export</string>
+    <string name="toml_import_placeholder"># Paste TOML config here\n[network_identity]\nnetwork_name = \"office-mesh\"\nnetwork_secret = \"\"</string>
+    <string name="toml_detected_network">Detected network: %1$s</string>
     <string name="toml_parse_failed">Failed to parse</string>
     <string name="toml_file_empty">Selected file is empty or unreadable</string>
     <string name="toml_file_read_failed">Failed to read file: %1$s</string>
@@ -445,13 +452,7 @@
     <string name="toml_share">Share</string>
     <string name="toml_share_chooser">Share TOML config</string>
     <string name="toml_save_as">Save as file</string>
-    <string name="toml_io_title">Import &amp; export</string>
-    <string name="toml_clipboard_empty">Clipboard is empty</string>
-    <string name="toml_export_meta">%1$d lines · %2$s</string>
-    <string name="toml_export_empty">No configurations to export</string>
     <string name="toml_choose_file">Choose file</string>
-    <string name="toml_import_placeholder"># Paste TOML config here\n[network_identity]\nnetwork_name = \"office-mesh\"\nnetwork_secret = \"\"</string>
-    <string name="toml_detected_network">Detected network: %1$s</string>
 
     <!-- VPN foreground service notifications -->
     <string name="vpn_channel_name">EasyTier VPN</string>
