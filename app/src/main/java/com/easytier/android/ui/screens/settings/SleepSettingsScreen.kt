@@ -89,7 +89,7 @@ fun SleepSettingsScreen(onBack: () -> Unit) {
                 .padding(horizontal = 16.dp),
         ) {
             Text(
-                text = "息屏且无流量达到设定时长后自动进入休眠，以降低后台耗电；有流量或唤醒屏幕时自动恢复。",
+                text = stringResource(R.string.sleep_description),
                 style = MaterialTheme.typography.bodySmall.copy(
                     lineHeight = 19.sp,
                     letterSpacing = 0.sp,
@@ -100,7 +100,7 @@ fun SleepSettingsScreen(onBack: () -> Unit) {
 
             Spacer(Modifier.height(16.dp))
 
-            SettingsSectionLabel("休眠策略")
+            SettingsSectionLabel(stringResource(R.string.sleep_section_policy))
             GroupedSection(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest) {
                 SleepValueRow(
                     title = stringResource(R.string.settings_idle_sleep),
@@ -185,7 +185,7 @@ fun SleepSettingsScreen(onBack: () -> Unit) {
             ) {
                 Column {
                     Spacer(Modifier.height(24.dp))
-                    SettingsSectionLabel("豁免条件")
+                    SettingsSectionLabel(stringResource(R.string.sleep_section_exemptions))
                     GroupedSection(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest) {
                         SwitchRow(
                             title = stringResource(R.string.settings_keep_awake_charging),
