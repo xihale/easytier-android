@@ -10,6 +10,11 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.tomlj.Toml
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
+import java.time.OffsetDateTime
+import java.time.ZoneOffset
 
 /**
  * TOML 生成/导入的行为验证（纯 JVM，无 Android 依赖）。
@@ -642,5 +647,154 @@ class TomlRoundTripTest {
         assertEquals(1, rules.size())
         assertEquals("allow_icmp", rules.getTable(0).getString("name"))
         assertEquals(100L, rules.getTable(0).getLong("priority"))
+    }
+
+    @Test
+    fun `private mode and quic flags round-trip through generator and importer`() {
+        val original = NetworkConfig(
+            networkName = "quic-net",
+            enablePrivateMode = true,
+            enableQuicProxy = true,
+            disableQuicInput = true,
+        )
+        val toml = TomlGenerator.generate(original, includeInstanceId = false)
+        val parsedAst = Toml.parse(toml)
+        assertFalse("Generated TOML must parse cleanly: ${parsedAst.errors()}", parsedAst.hasErrors())
+        assertEquals(true, parsedAst.getBoolean("flags.private_mode"))
+        assertEquals(true, parsedAst.getBoolean("flags.enable_quic_proxy"))
+        assertEquals(true, parsedAst.getBoolean("flags.disable_quic_input"))
+
+        val imported = TomlImporter.parse(toml).getOrThrow()
+        assertEquals(true, imported.enablePrivateMode)
+        assertEquals(true, imported.enableQuicProxy)
+        assertEquals(true, imported.disableQuicInput)
+
+        val diff = TomlGenerator.diffFromDefaults(original)
+        assertEquals(false to true, diff["private_mode"])
+        assertEquals(false to true, diff["enable_quic_proxy"])
+        assertEquals(false to true, diff["disable_quic_input"])
+    }
+
+    @Test
+    fun `relay network whitelist emits only when enabled with non-empty entries and restores both fields`() {
+        val disabledWithEntries = NetworkConfig(
+            networkName = "n",
+            enableRelayNetworkWhitelist = false,
+            relayNetworkWhitelist = listOf("172.16.0.0/12", "net-a"),
+        )
+        assertFalse(TomlGenerator.generate(disabledWithEntries).contains("relay_network_whitelist"))
+        assertNull(TomlGenerator.diffFromDefaults(disabledWithEntries)["relay_network_whitelist"])
+
+        val nullToggleWithEntries = NetworkConfig(
+            networkName = "n",
+            enableRelayNetworkWhitelist = null,
+            relayNetworkWhitelist = listOf("172.16.0.0/12"),
+        )
+        assertFalse(TomlGenerator.generate(nullToggleWithEntries).contains("relay_network_whitelist"))
+
+        val enabledEmpty = NetworkConfig(
+            networkName = "n",
+            enableRelayNetworkWhitelist = true,
+            relayNetworkWhitelist = listOf("   ", ""),
+        )
+        assertFalse(TomlGenerator.generate(enabledEmpty).contains("relay_network_whitelist"))
+
+        val enabled = NetworkConfig(
+            networkName = "n",
+            enableRelayNetworkWhitelist = true,
+            relayNetworkWhitelist = listOf("172.16.0.0/12", "office-net"),
+        )
+        val toml = TomlGenerator.generate(enabled, includeInstanceId = false)
+        assertTrue(toml.contains("relay_network_whitelist = \"172.16.0.0/12,office-net\""))
+        assertEquals("*" to "172.16.0.0/12,office-net", TomlGenerator.diffFromDefaults(enabled)["relay_network_whitelist"])
+
+        val imported = TomlImporter.parse(toml).getOrThrow()
+        assertEquals(true, imported.enableRelayNetworkWhitelist)
+        assertEquals(listOf("172.16.0.0/12", "office-net"), imported.relayNetworkWhitelist)
+    }
+
+    @Test
+    fun `disable upnp android default is aligned across descriptor generator diff and round-trip`() {
+        assertEquals(true, TomlFlagDescriptors.DISABLE_UPNP.uiDefault)
+        assertEquals(false, TomlFlagDescriptors.DISABLE_UPNP.coreDefault)
+        assertEquals(true, TomlFlagDescriptors.DISABLE_UPNP.androidDefault)
+
+        val defaultConfig = NetworkConfig(networkName = "n", disableUpnp = null)
+        val defaultToml = TomlGenerator.generate(defaultConfig, includeInstanceId = false)
+        assertTrue(defaultToml.contains("disable_upnp = true"))
+        assertEquals(false to true, TomlGenerator.diffFromDefaults(defaultConfig)["disable_upnp"])
+        assertEquals(true, TomlImporter.parse(defaultToml).getOrThrow().disableUpnp)
+
+        val explicitFalse = NetworkConfig(networkName = "n", disableUpnp = false)
+        val falseToml = TomlGenerator.generate(explicitFalse, includeInstanceId = false)
+        assertTrue(falseToml.contains("disable_upnp = false"))
+        assertNull(TomlGenerator.diffFromDefaults(explicitFalse)["disable_upnp"])
+        assertEquals(false, TomlImporter.parse(falseToml).getOrThrow().disableUpnp)
+    }
+
+    @Test
+    fun `instance recv bps limit emits unquoted integer and imports both integer and legacy string`() {
+        val original = NetworkConfig(networkName = "n", instanceRecvBpsLimit = 10_485_760L)
+        val toml = TomlGenerator.generate(original, includeInstanceId = false)
+        assertTrue(toml.contains("instance_recv_bps_limit = 10485760"))
+        assertFalse(toml.contains("instance_recv_bps_limit = \"10485760\""))
+
+        val parsedAst = Toml.parse(toml)
+        assertFalse(parsedAst.hasErrors())
+        assertEquals(10_485_760L, parsedAst.getLong("flags.instance_recv_bps_limit"))
+
+        val roundTripped = TomlImporter.parse(toml).getOrThrow()
+        assertEquals(10_485_760L, roundTripped.instanceRecvBpsLimit)
+
+        val legacyToml = """
+            [network_identity]
+            network_name = "legacy"
+            [flags]
+            instance_recv_bps_limit = "2097152"
+        """.trimIndent()
+        val legacyParsed = TomlImporter.parse(legacyToml).getOrThrow()
+        assertEquals(2_097_152L, legacyParsed.instanceRecvBpsLimit)
+        assertTrue(TomlGenerator.generate(legacyParsed).contains("instance_recv_bps_limit = 2097152"))
+
+        val invalidLegacyToml = """
+            [network_identity]
+            network_name = "legacy"
+            [flags]
+            instance_recv_bps_limit = "not-a-number"
+        """.trimIndent()
+        assertNull(TomlImporter.parse(invalidLegacyToml).getOrThrow().instanceRecvBpsLimit)
+    }
+
+    @Test
+    fun `inverted flags preserve semantics across generate diff and import`() {
+        val config = NetworkConfig(
+            networkName = "n",
+            disableEncryption = true,
+            disableIpv6 = true,
+        )
+        val toml = TomlGenerator.generate(config, includeInstanceId = false)
+        assertTrue(toml.contains("enable_encryption = false"))
+        assertTrue(toml.contains("enable_ipv6 = false"))
+
+        val diff = TomlGenerator.diffFromDefaults(config)
+        assertEquals(true to false, diff["enable_encryption"])
+        assertEquals(true to false, diff["enable_ipv6"])
+
+        val imported = TomlImporter.parse(toml).getOrThrow()
+        assertEquals(true, imported.disableEncryption)
+        assertEquals(true, imported.disableIpv6)
+    }
+
+    @Test
+    fun `formatValue preserves java_time temporal literals unquoted`() {
+        val offsetDateTime = OffsetDateTime.of(2026, 5, 1, 12, 30, 0, 0, ZoneOffset.UTC)
+        val localDateTime = LocalDateTime.of(2026, 5, 1, 12, 30, 0)
+        val localDate = LocalDate.of(2026, 5, 1)
+        val localTime = LocalTime.of(12, 30, 0)
+
+        assertEquals("2026-05-01T12:30Z", TomlGenerator.formatValue(offsetDateTime))
+        assertEquals("2026-05-01T12:30", TomlGenerator.formatValue(localDateTime))
+        assertEquals("2026-05-01", TomlGenerator.formatValue(localDate))
+        assertEquals("12:30", TomlGenerator.formatValue(localTime))
     }
 }
