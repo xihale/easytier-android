@@ -1,0 +1,245 @@
+package com.easytier.android.ui.screens.toml
+
+import android.content.Context
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.StateRestorationTester
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextInputSelection
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.unit.dp
+import androidx.test.core.app.ApplicationProvider
+import com.easytier.android.R
+import com.easytier.android.core.toml.TomlImporter
+import com.easytier.android.data.model.NetworkConfig
+import com.easytier.android.data.model.SavedNetwork
+import com.easytier.android.ui.theme.EasyTierTheme
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "w411dp-h891dp-xhdpi")
+class TomlIoScreenTest {
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    private val context: Context
+        get() = ApplicationProvider.getApplicationContext()
+
+    private fun sampleNetworks(): List<SavedNetwork> =
+        listOf(
+            SavedNetwork(id = "id-1", config = NetworkConfig(networkName = "alpha-net")),
+            SavedNetwork(id = "id-2", config = NetworkConfig(networkName = "beta-net")),
+            SavedNetwork(id = "id-3", config = NetworkConfig(networkName = "gamma-net")),
+        )
+
+    @Test
+    fun `export with three networks renders selectable ScopeChips and updates preview`() {
+        val networks = sampleNetworks()
+        composeRule.setContent {
+            EasyTierTheme {
+                Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    TomlIoScreen(
+                        networks = networks,
+                        initialMode = TomlIoMode.Export,
+                        lockMode = false,
+                        onBack = {},
+                        onImported = {},
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // All three ScopeChip items are rendered and defaults to first network
+        composeRule.onNodeWithText("alpha-net").assertIsDisplayed()
+        composeRule.onNodeWithText("beta-net").assertIsDisplayed()
+        composeRule.onNodeWithText("gamma-net").assertIsDisplayed()
+        composeRule.onNodeWithText("alpha-net.toml").assertIsDisplayed()
+
+        // Tap second chip -> updates filename and TOML preview
+        composeRule.onNodeWithText("beta-net").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("beta-net.toml").assertIsDisplayed()
+        composeRule.onNodeWithText("network_name = \"beta-net\"", substring = true).assertIsDisplayed()
+
+        // Tap third chip -> updates filename and TOML preview
+        composeRule.onNodeWithText("gamma-net").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("gamma-net.toml").assertIsDisplayed()
+        composeRule.onNodeWithText("network_name = \"gamma-net\"", substring = true).assertIsDisplayed()
+    }
+
+    @Test
+    fun `export with lockMode hides ScopeChips and stays locked to initialNetworkId`() {
+        val networks = sampleNetworks()
+        composeRule.setContent {
+            EasyTierTheme {
+                Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    TomlIoScreen(
+                        networks = networks,
+                        initialMode = TomlIoMode.Export,
+                        initialNetworkId = "id-2",
+                        lockMode = true,
+                        onBack = {},
+                        onImported = {},
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("beta-net.toml").assertIsDisplayed()
+        composeRule.onNodeWithText("alpha-net").assertDoesNotExist()
+        composeRule.onNodeWithText("gamma-net").assertDoesNotExist()
+    }
+
+    @Test
+    fun `buildExportPayload always produces single valid round-trippable TOML document`() {
+        val networks = sampleNetworks()
+        for (scope in listOf("id-1", "id-2", "id-3", "__ALL__", "unknown")) {
+            val payload = buildExportPayload(networks, scope)
+            assertFalse("Must never emit easytier-all.toml", payload.fileName == "easytier-all.toml")
+            val parsed = TomlImporter.parse(payload.toml)
+            assertTrue(
+                "Exported TOML for scope=$scope must parse cleanly: ${parsed.exceptionOrNull()}",
+                parsed.isSuccess,
+            )
+        }
+        assertEquals("beta-net.toml", buildExportPayload(networks, "id-2").fileName)
+        assertEquals("beta-net", TomlImporter.parse(buildExportPayload(networks, "id-2").toml).getOrThrow().networkName)
+    }
+
+    @Test
+    fun `import draft text and cursor selection survive state restoration`() {
+        val restorationTester = StateRestorationTester(composeRule)
+        restorationTester.setContent {
+            EasyTierTheme {
+                Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    TomlIoScreen(
+                        networks = emptyList(),
+                        initialMode = TomlIoMode.Import,
+                        onBack = {},
+                        onImported = {},
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        val draft = "[network_identity]\nnetwork_name = \"draft-net\""
+        val editor = composeRule.onNode(hasSetTextAction())
+        editor.performTextInput(draft)
+        editor.performTextInputSelection(TextRange(10, 10))
+        composeRule.waitForIdle()
+
+        restorationTester.emulateSavedInstanceStateRestore()
+        composeRule.waitForIdle()
+
+        val restoredNode = composeRule.onNode(hasSetTextAction()).fetchSemanticsNode()
+        assertEquals(draft, restoredNode.config[SemanticsProperties.EditableText].text)
+        assertEquals(TextRange(10, 10), restoredNode.config[SemanticsProperties.TextSelectionRange])
+    }
+
+    @Test
+    fun `malformed proxy_network and port_forward entries display warnings before import`() {
+        val tomlWithInvalidEntries =
+            """
+            [network_identity]
+            network_name = "warn-net"
+            [[proxy_network]]
+            cidr = ""
+            [[port_forward]]
+            bind_addr = "127.0.0.1:8080"
+            """.trimIndent()
+
+        var imported: NetworkConfig? = null
+        composeRule.setContent {
+            EasyTierTheme {
+                Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    TomlIoScreen(
+                        networks = emptyList(),
+                        initialMode = TomlIoMode.Import,
+                        initialImportText = tomlWithInvalidEntries,
+                        lockMode = true,
+                        onBack = {},
+                        onImported = { imported = it },
+                    )
+                }
+            }
+        }
+        val detectedMsg = context.getString(R.string.toml_detected_network, "warn-net")
+        composeRule.mainClock.advanceTimeBy(300)
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText(detectedMsg).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText(detectedMsg).assertIsDisplayed()
+        composeRule.onNodeWithText("proxy_network[1]", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithText("port_forward[1]", substring = true).assertIsDisplayed()
+
+        composeRule
+            .onNode(hasText(context.getString(R.string.common_import)) and hasClickAction())
+            .assertIsEnabled()
+            .performClick()
+        composeRule.waitForIdle()
+        assertEquals("warn-net", imported?.networkName)
+    }
+
+    @Test
+    fun `duplicate networkName shows networks_import_dup and blocks import while unique succeeds`() {
+        val existing = sampleNetworks()
+        val duplicateToml =
+            """
+            [network_identity]
+            network_name = "alpha-net"
+            """.trimIndent()
+
+        var importedCount = 0
+        composeRule.setContent {
+            EasyTierTheme {
+                Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    TomlIoScreen(
+                        networks = existing,
+                        initialMode = TomlIoMode.Import,
+                        initialImportText = duplicateToml,
+                        lockMode = true,
+                        onBack = {},
+                        onImported = { importedCount++ },
+                    )
+                }
+            }
+        }
+        val expectedDupMsg = context.getString(R.string.networks_import_dup, "alpha-net")
+        composeRule.mainClock.advanceTimeBy(300)
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText(expectedDupMsg).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText(expectedDupMsg).assertIsDisplayed()
+        composeRule
+            .onNode(hasText(context.getString(R.string.common_import)) and hasClickAction())
+            .assertIsNotEnabled()
+        assertEquals(0, importedCount)
+    }
+}

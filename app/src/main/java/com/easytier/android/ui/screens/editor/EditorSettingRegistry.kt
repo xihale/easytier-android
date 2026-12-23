@@ -2,6 +2,7 @@ package com.easytier.android.ui.screens.editor
 
 import androidx.annotation.StringRes
 import com.easytier.android.R
+import com.easytier.android.core.toml.TomlFlagDescriptors
 import com.easytier.android.data.model.NetworkConfig
 
 /** 编辑页分区枚举，决定搜索结果卡片分组与所在 Tab 索引。 */
@@ -506,42 +507,16 @@ private fun currentValueSearchText(
         }
     }
 
-/** 统计「P2P 与打洞」折叠分组中偏离核心默认值的开关数。 */
-fun countModifiedP2pFlags(config: NetworkConfig): Int {
-    var count = 0
-    if (config.disableP2p == true) count++
-    if (config.p2pOnly == true) count++
-    if (config.lazyP2p == false) count++
-    if (config.needP2p == true) count++
-    if (config.disableUdpHolePunching == true) count++
-    if (config.disableTcpHolePunching == true) count++
-    if (config.disableSymHolePunching == true) count++
-    if (config.disableUpnp == true) count++
-    if (config.disableRelayData == true) count++
-    if (config.relayAllPeerRpc == true) count++
-    return count
-}
+/** 统计「P2P 与打洞」折叠分组中偏离 Android 生效默认值的开关数。 */
+fun countModifiedP2pFlags(config: NetworkConfig): Int = TomlFlagDescriptors.P2P_FLAGS.count { it.isModifiedFromAndroidDefault(config) }
 
-/** 统计「传输协议与代理」折叠分组中偏离核心默认值的开关数。 */
-fun countModifiedTransportFlags(config: NetworkConfig): Int {
-    var count = 0
-    if (config.enableKcpProxy == true) count++
-    if (config.disableKcpInput == true) count++
-    if (config.enableQuicProxy == true) count++
-    if (config.disableQuicInput == true) count++
-    if (config.useSmoltcp == true) count++
-    if (config.enableUdpBroadcastRelay == true) count++
-    return count
-}
+/** 统计「传输协议与代理」折叠分组中偏离 Android 生效默认值的开关数。 */
+fun countModifiedTransportFlags(config: NetworkConfig): Int =
+    TomlFlagDescriptors.TRANSPORT_FLAGS.count { it.isModifiedFromAndroidDefault(config) }
 
-/** 统计「安全与底层」折叠分组中偏离核心默认值的开关数（bindDevice 默认 true）。 */
-fun countModifiedSecurityFlags(config: NetworkConfig): Int {
-    var count = 0
-    if (config.disableEncryption == true) count++
-    if (config.bindDevice == false) count++
-    if (config.proxyForwardBySystem == true) count++
-    return count
-}
+/** 统计「安全与底层」折叠分组中偏离 Android 生效默认值的开关数（bindDevice 默认 true）。 */
+fun countModifiedSecurityFlags(config: NetworkConfig): Int =
+    TomlFlagDescriptors.SECURITY_FLAGS.count { it.isModifiedFromAndroidDefault(config) }
 
 /** 将 bit/s 数值格式化为可读速率预览（如 `100 Mbps (12.5 MB/s)`）。 */
 fun formatBitratePreview(bps: Long): String {

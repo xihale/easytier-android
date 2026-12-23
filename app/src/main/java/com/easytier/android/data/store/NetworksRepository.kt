@@ -81,6 +81,19 @@ class NetworksRepository(
         }
     }
 
+    suspend fun getAll(): List<SavedNetwork> =
+        context.networksDataStore.data
+            .first()
+            .asMap()
+            .values
+            .mapNotNull { v ->
+                (v as? String)?.let {
+                    runCatching { json.decodeFromString<SavedNetwork>(it) }
+                        .onFailure { e -> Log.w(TAG, "Skipping corrupt network entry", e) }
+                        .getOrNull()
+                }
+            }.sortedBy { it.createdAt }
+
     suspend fun get(id: String): SavedNetwork? =
         context.networksDataStore.data
             .first()[stringPreferencesKey(id)]
@@ -89,7 +102,12 @@ class NetworksRepository(
     companion object {
         private const val TAG = "NetworksRepository"
 
-        fun newNetwork(config: NetworkConfig = NetworkConfig()): SavedNetwork {
+        fun newNetwork(
+            config: NetworkConfig =
+                NetworkConfig(
+                    publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+                ),
+        ): SavedNetwork {
             val id =
                 config.instanceId ?: java.util.UUID
                     .randomUUID()

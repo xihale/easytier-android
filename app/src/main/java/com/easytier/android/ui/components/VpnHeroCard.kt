@@ -11,6 +11,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -28,6 +30,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -37,36 +40,38 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.easytier.android.R
+import com.easytier.android.core.vpn.ServiceLifecycleState
 import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.ui.theme.LocalStatusColors
 
 /**
  * 扁平服务状态面板（"Calm Instrument"）：取代旧深蓝渐变 Hero 横幅。
  * 纯净 surface 圆角面板（16dp），无渐变、无描边、无背景装饰线、无竖分割线。
- * - 顶行：8dp 状态圆点 + 简洁状态文案 + 标准 Switch。
+ * - 顶行：状态指示（启动中转圈 / 运行中绿点呼吸 / 离线黄点 / 停止灰点）+ 简洁状态文案 + 标准 Switch。
  * - 展开主行：24sp SemiBold 等宽 tabular-nums 虚拟 IPv4。
  * - 展开底行：3 列均匀排布的等宽轻量指标，靠留白呼吸。
  */
 @Composable
 fun ServiceHeroCard(
-    running: Boolean,
+    lifecycleState: ServiceLifecycleState,
     statusText: String,
     headline: String?,
     stats: List<String>,
     onToggle: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
-    offlineWarning: Boolean = false,
     onClick: (() -> Unit)? = null,
 ) {
     val haptics = rememberHaptics()
     val serviceLabel = stringResource(R.string.hero_service_cd)
     val statusColors = LocalStatusColors.current
     val shape = MaterialTheme.shapes.large
+    val isActive = lifecycleState != ServiceLifecycleState.Stopped
     val dotColor =
-        when {
-            running && offlineWarning -> statusColors.warning
-            running -> statusColors.success
-            else -> MaterialTheme.colorScheme.outline
+        when (lifecycleState) {
+            ServiceLifecycleState.Running -> statusColors.success
+            ServiceLifecycleState.Offline -> statusColors.warning
+            ServiceLifecycleState.Starting -> statusColors.warning
+            ServiceLifecycleState.Stopped -> MaterialTheme.colorScheme.outline
         }
 
     Surface(
@@ -96,11 +101,28 @@ fun ServiceHeroCard(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.weight(1f),
                 ) {
-                    StatusDot(
-                        color = dotColor,
-                        size = 8.dp,
-                        pulse = running && !offlineWarning,
-                    )
+                    Box(
+                        modifier = Modifier.size(12.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (lifecycleState == ServiceLifecycleState.Starting) {
+                            CircularProgressIndicator(
+                                modifier =
+                                    Modifier
+                                        .size(12.dp)
+                                        .testTag("hero_connecting_indicator"),
+                                strokeWidth = 1.8.dp,
+                                color = statusColors.warning,
+                            )
+                        } else {
+                            StatusDot(
+                                color = dotColor,
+                                size = 8.dp,
+                                pulse = lifecycleState == ServiceLifecycleState.Running,
+                                modifier = Modifier.testTag("hero_status_dot_${lifecycleState.name.lowercase()}"),
+                            )
+                        }
+                    }
                     AnimatedContent(
                         targetState = statusText,
                         transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
@@ -111,7 +133,7 @@ fun ServiceHeroCard(
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.Medium,
                             color =
-                                if (running) {
+                                if (isActive) {
                                     MaterialTheme.colorScheme.onSurface
                                 } else {
                                     MaterialTheme.colorScheme.onSurfaceVariant
@@ -122,7 +144,7 @@ fun ServiceHeroCard(
                     }
                 }
                 Switch(
-                    checked = running,
+                    checked = isActive,
                     onCheckedChange = {
                         haptics.toggle(it)
                         onToggle(it)

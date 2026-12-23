@@ -801,6 +801,179 @@ class VpnControllerBatchAndSleepTest {
         }
 
     @Test
+    fun `startNetwork reloads only modified network when exitNodes changes and leaves other running networks untouched`() =
+        runBlocking {
+            val bridge = CountingNativeBridge()
+            val elapsedMs = AtomicLong(1_000L)
+            val engine =
+                EasyTierEngine(
+                    appContext = null,
+                    nativeBridge = bridge,
+                    ioDispatcher = Dispatchers.IO,
+                    clockMs = { elapsedMs.get() },
+                )
+            val settingsSource = FakeSettingsSource(AppSettings(enableVpn = false, idleSleepMinutes = 0))
+            val netA = network("net-a")
+            val netB = network("net-b")
+            val networksSource = FakeNetworksSource(listOf(netA, netB))
+            val platform = FakePlatformBridge(elapsedMs)
+            val connectivity = FakeConnectivityMonitor()
+            val sleep = FakeScreenSleepMonitor(initialInteractive = true)
+            val controller =
+                VpnController(
+                    engine = engine,
+                    settingsSource = settingsSource,
+                    networksSource = networksSource,
+                    platform = platform,
+                    connectivityMonitorFactory = { _, _ -> connectivity },
+                    screenSleepMonitorFactory = { _ -> sleep },
+                    dispatcher = Dispatchers.IO,
+                    globalNetReloadDebounceMs = 20L,
+                )
+            try {
+                delay(50L)
+                assertTrue(controller.startServiceWithNetworksAndAwait(listOf(netA, netB)).isSuccess)
+                awaitCondition {
+                    controller.runningConfigsSnapshot().keys == setOf("net-a", "net-b")
+                }
+
+                bridge.startedTomls.clear()
+                bridge.runCalls.set(0)
+
+                // 1. Pick exit node for net-a -> only net-a reloads with exit_nodes in TOML
+                val netAWithExit = netA.copy(config = netA.config.copy(exitNodes = listOf("10.144.144.5")))
+                controller.startNetwork(netAWithExit)
+                awaitCondition {
+                    controller.runningConfigsSnapshot()["net-a"]?.exitNodes == listOf("10.144.144.5")
+                }
+
+                assertEquals(1, bridge.runCalls.get())
+                assertEquals(1, bridge.startedTomls.size)
+                val setToml = bridge.startedTomls.single()
+                assertTrue(setToml.contains("instance_name = \"net-a\""))
+                assertTrue(setToml.contains("exit_nodes = [\"10.144.144.5\"]"))
+                assertFalse(setToml.contains("instance_name = \"net-b\""))
+                assertEquals(null, controller.runningConfigsSnapshot()["net-b"]?.exitNodes)
+
+                // Verify TunRoutePlanner includes 0.0.0.0/0 for net-a with active exit node
+                val runningInfo =
+                    com.easytier.android.data.model.NetworkInstanceRunningInfo(
+                        myNodeInfo =
+                            com.easytier.android.data.model.MyNodeInfo(
+                                virtualIpv4 =
+                                    com.easytier.android.data.model.Ipv4Inet(
+                                        address =
+                                            com.easytier.android.data.model
+                                                .Ipv4Addr(0x0A909002L),
+                                        networkLength = 24,
+                                    ),
+                            ),
+                        routes =
+                            listOf(
+                                com.easytier.android.data.model.Route(
+                                    peerId = 2L,
+                                    ipv4Addr =
+                                        com.easytier.android.data.model.Ipv4Inet(
+                                            address =
+                                                com.easytier.android.data.model
+                                                    .Ipv4Addr(0x0A909005L),
+                                            networkLength = 24,
+                                        ),
+                                    proxyCidrs = listOf("0.0.0.0/0"),
+                                ),
+                            ),
+                        running = true,
+                    )
+                val specWithExit = TunRoutePlanner.plan("net-a", controller.runningConfigsSnapshot()["net-a"]!!, runningInfo)!!
+                assertTrue("0.0.0.0/0" in specWithExit.routes)
+
+                // 2. Clear exit node (None) for net-a -> only net-a reloads without exit_nodes, default route drops
+                bridge.startedTomls.clear()
+                bridge.runCalls.set(0)
+                val netACleared = netAWithExit.copy(config = netAWithExit.config.copy(exitNodes = null))
+                controller.startNetwork(netACleared)
+                awaitCondition {
+                    controller.runningConfigsSnapshot()["net-a"]?.exitNodes == null
+                }
+
+                assertEquals(1, bridge.runCalls.get())
+                val clearToml = bridge.startedTomls.single()
+                assertTrue(clearToml.contains("instance_name = \"net-a\""))
+                assertFalse(clearToml.contains("exit_nodes ="))
+                assertTrue("net-b" in controller.runningConfigsSnapshot())
+
+                val specCleared = TunRoutePlanner.plan("net-a", controller.runningConfigsSnapshot()["net-a"]!!, runningInfo)!!
+                assertFalse("0.0.0.0/0" in specCleared.routes)
+            } finally {
+                controller.shutdown()
+                engine.shutdown()
+            }
+        }
+
+    @Test
+    fun `atomic VPN disable with SOCKS5 enable tears down TUN and reloads running instance with SOCKS5`() =
+        runBlocking {
+            val bridge = CountingNativeBridge()
+            val elapsedMs = AtomicLong(1_000L)
+            val engine =
+                EasyTierEngine(
+                    appContext = null,
+                    nativeBridge = bridge,
+                    ioDispatcher = Dispatchers.IO,
+                    clockMs = { elapsedMs.get() },
+                )
+            val settingsSource =
+                FakeSettingsSource(
+                    AppSettings(
+                        enableVpn = true,
+                        enableSocks5 = false,
+                        socks5Port = 1080,
+                        idleSleepMinutes = 0,
+                    ),
+                )
+            val platform = FakePlatformBridge(elapsedMs)
+            val connectivity = FakeConnectivityMonitor()
+            val sleepMonitor = FakeScreenSleepMonitor(initialInteractive = true)
+            val controller =
+                VpnController(
+                    engine = engine,
+                    settingsSource = settingsSource,
+                    networksSource = FakeNetworksSource(),
+                    platform = platform,
+                    connectivityMonitorFactory = { _, _ -> connectivity },
+                    screenSleepMonitorFactory = { _ -> sleepMonitor },
+                    dispatcher = Dispatchers.IO,
+                    globalNetReloadDebounceMs = 10L,
+                )
+            try {
+                delay(50L)
+                val net = network("mesh-main")
+                assertTrue(controller.startServiceWithNetworksAndAwait(listOf(net)).isSuccess)
+                assertEquals(false, controller.runningConfigsSnapshot()["mesh-main"]?.enableSocks5)
+
+                // Simulate atomic SettingsRepository.disableVpnWithSocks5() emission
+                settingsSource.state.value =
+                    settingsSource.state.value.copy(
+                        enableVpn = false,
+                        enableSocks5 = true,
+                    )
+
+                awaitCondition {
+                    platform.vpnStopTunCalls.get() >= 1 &&
+                        controller.runningConfigsSnapshot()["mesh-main"]?.enableSocks5 == true &&
+                        controller.runningConfigsSnapshot()["mesh-main"]?.socks5Port == 1080
+                }
+
+                assertTrue(platform.vpnStopTunCalls.get() >= 1)
+                assertEquals(true, controller.runningConfigsSnapshot()["mesh-main"]?.enableSocks5)
+                assertEquals(1080, controller.runningConfigsSnapshot()["mesh-main"]?.socks5Port)
+            } finally {
+                controller.shutdown()
+                engine.shutdown()
+            }
+        }
+
+    @Test
     fun `restarting service resets sleepScheduleDeadlineMs and sleepScheduleKey before re-evaluation`() =
         runBlocking {
             val runEntered = CompletableDeferred<Unit>()

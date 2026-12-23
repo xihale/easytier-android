@@ -1,0 +1,112 @@
+package com.easytier.android.core.diagnostics
+
+import android.content.ClipData
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import androidx.core.content.FileProvider
+import com.easytier.android.BuildConfig
+import java.io.File
+import java.nio.charset.StandardCharsets
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * 诊断日志导出器：将脱敏后的 UTF-8 文本日志写入应用私有 `cacheDir/diagnostics/` 目录，
+ * 清理超过 24 小时的历史临时导出文件，并通过 [FileProvider] 与 `Intent.ACTION_SEND` 调起系统分享。
+ *
+ * 无需申请任何外部存储权限（`READ_EXTERNAL_STORAGE` / `WRITE_EXTERNAL_STORAGE`）。
+ */
+object DiagnosticLogExporter {
+    const val DIAGNOSTICS_DIR_NAME = "diagnostics"
+    const val MAX_EXPORT_FILE_AGE_MS = 24L * 60L * 60L * 1000L
+
+    /**
+     * 清理 `diagnostics/` 目录中超过 24 小时的临时导出文件，并写出新的 UTF-8 `.txt` 日志文件。
+     */
+    fun exportToCacheFile(
+        cacheDir: File,
+        entries: List<DiagnosticLogEntry>,
+        knownSecrets: Collection<String> = emptyList(),
+        nowMs: Long = System.currentTimeMillis(),
+        appVersion: String = BuildConfig.VERSION_NAME,
+        androidSdk: Int = Build.VERSION.SDK_INT,
+    ): File {
+        val dir = File(cacheDir, DIAGNOSTICS_DIR_NAME)
+        if (!dir.exists()) {
+            dir.mkdirs()
+        }
+        cleanupExpiredFiles(dir, nowMs)
+
+        val fileTimestamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date(nowMs))
+        val targetFile = File(dir, "easytier-logs-$fileTimestamp.txt")
+        val content =
+            buildExportContent(
+                entries = entries,
+                knownSecrets = knownSecrets,
+                nowMs = nowMs,
+                appVersion = appVersion,
+                androidSdk = androidSdk,
+            )
+        targetFile.writeText(content, StandardCharsets.UTF_8)
+        return targetFile
+    }
+
+    /** 删除 [dir] 中最后修改时间早于 `nowMs - MAX_EXPORT_FILE_AGE_MS` 的文件。 */
+    internal fun cleanupExpiredFiles(
+        dir: File,
+        nowMs: Long = System.currentTimeMillis(),
+    ) {
+        val files = dir.listFiles() ?: return
+        val cutoffMs = nowMs - MAX_EXPORT_FILE_AGE_MS
+        for (file in files) {
+            if (file.isFile && file.lastModified() < cutoffMs) {
+                runCatching { file.delete() }
+            }
+        }
+    }
+
+    internal fun buildExportContent(
+        entries: List<DiagnosticLogEntry>,
+        knownSecrets: Collection<String> = emptyList(),
+        nowMs: Long = System.currentTimeMillis(),
+        appVersion: String = BuildConfig.VERSION_NAME,
+        androidSdk: Int = Build.VERSION.SDK_INT,
+    ): String {
+        val exportedAt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss z", Locale.US).format(Date(nowMs))
+        val body = DiagnosticLogStore.formatEntries(entries, additionalSecrets = knownSecrets)
+        return buildString(body.length + 192) {
+            appendLine("# EasyTier Android Diagnostic Logs")
+            appendLine("# App Version: $appVersion")
+            appendLine("# Android SDK: $androidSdk")
+            appendLine("# Exported At: $exportedAt")
+            appendLine("# Entries: ${entries.size}")
+            appendLine()
+            if (body.isNotEmpty()) {
+                appendLine(body)
+            }
+        }
+    }
+
+    /** 为导出的日志文件构造 `Intent.ACTION_SEND`（带 `FileProvider` URI 与临时读权限）。 */
+    fun createShareIntent(
+        context: Context,
+        file: File,
+        subject: String,
+    ): Intent {
+        val uri =
+            FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                file,
+            )
+        return Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, subject)
+            clipData = ClipData.newRawUri(file.name, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    }
+}

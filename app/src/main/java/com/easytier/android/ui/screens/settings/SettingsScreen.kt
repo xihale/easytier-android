@@ -1,10 +1,14 @@
 package com.easytier.android.ui.screens.settings
 
+import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.net.VpnService
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -31,7 +35,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -43,7 +46,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
@@ -64,10 +66,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -82,6 +84,7 @@ import com.easytier.android.core.vpn.BootCompletedReceiver
 import com.easytier.android.core.vpn.formatMinutesOfDay
 import com.easytier.android.data.store.AppSettings
 import com.easytier.android.data.store.SettingsRepository
+import com.easytier.android.data.store.SplitTunnelMode
 import com.easytier.android.data.update.ApkDownloadState
 import com.easytier.android.data.update.ApkUpdateError
 import com.easytier.android.data.update.ApkUpdater
@@ -95,6 +98,7 @@ import com.easytier.android.ui.components.GroupedSection
 import com.easytier.android.ui.components.InlineSearchBar
 import com.easytier.android.ui.components.OssLicensesDialog
 import com.easytier.android.ui.components.PillBadge
+import com.easytier.android.ui.components.RadioChoiceDialog
 import com.easytier.android.ui.components.SectionHeader
 import com.easytier.android.ui.components.SettingRow
 import com.easytier.android.ui.components.SwitchRow
@@ -189,6 +193,18 @@ class SettingsViewModel internal constructor(
     fun setDnsServers(servers: List<String>) = launchIO { repo.setDnsServers(servers) }
 
     fun setVpnEnabled(enabled: Boolean) = launchIO { repo.setVpnEnabled(enabled) }
+
+    fun disableVpnWithSocks5() = launchIO { repo.disableVpnWithSocks5() }
+
+    fun setSplitTunnelMode(mode: SplitTunnelMode) = launchIO { repo.setSplitTunnelMode(mode) }
+
+    fun setSplitTunnelApps(packages: Set<String>) = launchIO { repo.setSplitTunnelApps(packages) }
+
+    fun toggleSplitTunnelApp(packageName: String) {
+        val current = settings.value.splitTunnelApps
+        val next = if (packageName in current) current - packageName else current + packageName
+        setSplitTunnelApps(next)
+    }
 
     fun setUpdateInterval(mode: String) = launchIO { repo.setUpdateInterval(mode) }
 
@@ -288,16 +304,17 @@ private val UPDATE_INTERVAL_OPTIONS =
         "weekly" to R.string.update_freq_weekly,
     )
 
-private enum class AppSettingSection(
-    val titleRes: Int,
+internal enum class AppSettingSection(
+    @StringRes val titleRes: Int,
 ) {
     Connection(R.string.settings_section_connection),
     General(R.string.settings_section_general),
     About(R.string.settings_section_about),
 }
 
-private enum class AppSettingId {
+internal enum class AppSettingId {
     VpnMode,
+    SplitTunnel,
     Socks5Toggle,
     Socks5Port,
     DnsUpstream,
@@ -306,128 +323,149 @@ private enum class AppSettingId {
     AutoStart,
     Sleep,
     Theme,
+    DiagnosticLogs,
     CheckUpdate,
     AutoCheckInterval,
     ProjectHome,
     Licenses,
 }
 
-private data class AppSettingMeta(
+internal data class AppSettingMeta(
     val id: AppSettingId,
     val section: AppSettingSection,
-    val titleRes: Int,
-    val keywords: List<String>,
+    @StringRes val titleRes: Int,
+    @StringRes val keywordsRes: Int,
 )
 
-private val APP_SETTINGS_META =
+internal val APP_SETTINGS_META =
     listOf(
         AppSettingMeta(
             AppSettingId.VpnMode,
             AppSettingSection.Connection,
             R.string.settings_vpn_mode,
-            listOf("vpn", "tun", "proxy", "代理"),
+            R.string.settings_keywords_vpn_mode,
+        ),
+        AppSettingMeta(
+            AppSettingId.SplitTunnel,
+            AppSettingSection.Connection,
+            R.string.settings_split_tunnel,
+            R.string.settings_keywords_split_tunnel,
         ),
         AppSettingMeta(
             AppSettingId.Socks5Toggle,
             AppSettingSection.Connection,
             R.string.settings_socks5,
-            listOf("socks", "socks5", "proxy", "代理"),
+            R.string.settings_keywords_socks5,
         ),
         AppSettingMeta(
             AppSettingId.Socks5Port,
             AppSettingSection.Connection,
             R.string.settings_socks5_port,
-            listOf("socks", "socks5", "port", "端口", "1080"),
+            R.string.settings_keywords_socks5_port,
         ),
         AppSettingMeta(
             AppSettingId.DnsUpstream,
             AppSettingSection.Connection,
             R.string.settings_dns_upstream,
-            listOf("dns", "dot", "doh", "magic", "上游", "域名"),
+            R.string.settings_keywords_dns_upstream,
         ),
         AppSettingMeta(
             AppSettingId.ClashHelp,
             AppSettingSection.Connection,
             R.string.settings_clash_help,
-            listOf("clash", "mihomo", "覆写", "override", "分流", "回环"),
+            R.string.settings_keywords_clash_help,
         ),
         AppSettingMeta(
             AppSettingId.TomlIo,
             AppSettingSection.Connection,
-            R.string.editor_import_toml,
-            listOf("toml", "import", "export", "config", "导入", "导出", "配置", "备份"),
+            R.string.toml_io_title,
+            R.string.settings_keywords_toml_io,
         ),
         AppSettingMeta(
             AppSettingId.AutoStart,
             AppSettingSection.General,
             R.string.settings_start_on_boot,
-            listOf("boot", "autostart", "开机", "自启"),
+            R.string.settings_keywords_auto_start,
         ),
         AppSettingMeta(
             AppSettingId.Sleep,
             AppSettingSection.General,
             R.string.settings_sleep_entry,
-            listOf(
-                "sleep",
-                "idle",
-                "screen",
-                "schedule",
-                "night",
-                "bedtime",
-                "battery",
-                "power",
-                "adb",
-                "debug",
-                "wireless",
-                "休眠",
-                "省电",
-                "息屏",
-                "空闲",
-                "定时",
-                "睡觉",
-                "夜间",
-                "无线调试",
-                "调试",
-            ),
+            R.string.settings_keywords_sleep,
         ),
         AppSettingMeta(
             AppSettingId.Theme,
             AppSettingSection.General,
             R.string.settings_theme,
-            listOf("theme", "dark", "light", "system", "主题", "深色", "浅色"),
+            R.string.settings_keywords_theme,
+        ),
+        AppSettingMeta(
+            AppSettingId.DiagnosticLogs,
+            AppSettingSection.General,
+            R.string.settings_diagnostic_logs,
+            R.string.settings_keywords_diagnostic_logs,
         ),
         AppSettingMeta(
             AppSettingId.CheckUpdate,
             AppSettingSection.About,
             R.string.settings_check_update,
-            listOf("update", "version", "release", "更新", "版本"),
+            R.string.settings_keywords_check_update,
         ),
         AppSettingMeta(
             AppSettingId.AutoCheckInterval,
             AppSettingSection.About,
             R.string.settings_auto_check,
-            listOf("update", "interval", "auto", "自动", "检查"),
+            R.string.settings_keywords_auto_check,
         ),
         AppSettingMeta(
             AppSettingId.ProjectHome,
             AppSettingSection.About,
             R.string.settings_project_home,
-            listOf("github", "repo", "homepage", "开源", "主页"),
+            R.string.settings_keywords_project_home,
         ),
         AppSettingMeta(
             AppSettingId.Licenses,
             AppSettingSection.About,
             R.string.settings_licenses,
-            listOf("license", "lgpl", "mit", "oss", "许可"),
+            R.string.settings_keywords_licenses,
         ),
     )
 
+internal fun buildAppSettingHaystacks(context: Context): Map<AppSettingId, String> =
+    APP_SETTINGS_META.associate { meta ->
+        meta.id to "${context.getString(meta.titleRes)} ${context.getString(meta.keywordsRes)}".lowercase()
+    }
+
+internal fun filterAppSettings(
+    query: String,
+    enableSocks5: Boolean,
+    staticHaystacks: Map<AppSettingId, String>,
+    dynamicExtras: Map<AppSettingId, String> = emptyMap(),
+): List<AppSettingMeta> {
+    val tokens =
+        query
+            .trim()
+            .lowercase()
+            .split(WHITESPACE_REGEX)
+            .filter { it.isNotEmpty() }
+    if (tokens.isEmpty()) return APP_SETTINGS_META
+    return APP_SETTINGS_META.filter { meta ->
+        if (meta.id == AppSettingId.Socks5Port && !enableSocks5) return@filter false
+        val extra = dynamicExtras[meta.id].orEmpty()
+        val base = staticHaystacks[meta.id].orEmpty()
+        val haystack = if (extra.isEmpty()) base else "$base ${extra.lowercase()}"
+        tokens.all { it in haystack }
+    }
+}
+
 @Composable
 fun SettingsScreen(
+    onOpenSplitTunnel: () -> Unit = {},
     onOpenDns: () -> Unit = {},
     onOpenClashHelp: () -> Unit = {},
     onOpenSleep: () -> Unit = {},
     onOpenTomlIo: () -> Unit = {},
+    onOpenLogs: () -> Unit = {},
 ) {
     val vm: SettingsViewModel = viewModel()
     val settings by vm.settings.collectAsStateWithLifecycle()
@@ -509,13 +547,67 @@ fun SettingsScreen(
     }
 
     var showBatteryDialog by remember { mutableStateOf(false) }
+
+    fun showBatteryNotWhitelistedSnackbar() {
+        scope.launch {
+            handleBatterySettingsReturn(
+                isIgnoringBatteryOptimizations = false,
+                onDisableVpnWithSocks5 = { vm.disableVpnWithSocks5() },
+                showNotWhitelistedSnackbar = {
+                    snackbar.currentSnackbarData?.dismiss()
+                    snackbar.showSnackbar(
+                        message = context.getString(R.string.settings_battery_not_whitelisted_snackbar),
+                        actionLabel = context.getString(R.string.settings_battery_continue_anyway),
+                        duration = SnackbarDuration.Long,
+                    )
+                },
+            )
+        }
+    }
+
     val batteryLauncher =
         rememberLauncherForActivityResult(
             ActivityResultContracts.StartActivityForResult(),
         ) {
-            if (BackgroundPermission.isIgnoringBatteryOptimizations(context)) {
-                vm.setVpnEnabled(false)
+            val whitelisted = BackgroundPermission.isIgnoringBatteryOptimizations(context)
+            scope.launch {
+                handleBatterySettingsReturn(
+                    isIgnoringBatteryOptimizations = whitelisted,
+                    onDisableVpnWithSocks5 = { vm.disableVpnWithSocks5() },
+                    showNotWhitelistedSnackbar = {
+                        snackbar.currentSnackbarData?.dismiss()
+                        snackbar.showSnackbar(
+                            message = context.getString(R.string.settings_battery_not_whitelisted_snackbar),
+                            actionLabel = context.getString(R.string.settings_battery_continue_anyway),
+                            duration = SnackbarDuration.Long,
+                        )
+                    },
+                )
             }
+        }
+
+    var pendingVpnEnable by rememberSaveable { mutableStateOf(false) }
+
+    fun showVpnPermissionDeniedSnackbar() {
+        scope.launch {
+            snackbar.currentSnackbarData?.dismiss()
+            snackbar.showSnackbar(
+                context.getString(R.string.settings_vpn_permission_denied_snackbar),
+            )
+        }
+    }
+
+    val vpnPermLauncher =
+        rememberLauncherForActivityResult(
+            ActivityResultContracts.StartActivityForResult(),
+        ) { result ->
+            pendingVpnEnable =
+                handleVpnPermissionResult(
+                    pendingVpnEnable = pendingVpnEnable,
+                    resultCode = result.resultCode,
+                    onEnableVpn = { vm.setVpnEnabled(true) },
+                    onPermissionDenied = ::showVpnPermissionDeniedSnackbar,
+                )
         }
 
     BackHandler(enabled = searchActive) {
@@ -540,10 +632,31 @@ fun SettingsScreen(
             ?.let { stringResource(it.second) }
             ?: stringResource(R.string.update_freq_off)
 
-    val vpnSubtitle =
-        stringResource(
-            if (s.enableVpn) R.string.settings_vpn_mode_on_subtitle else R.string.settings_vpn_mode_off_subtitle,
-        )
+    val vpnSubtitle = vpnModeSubtitle(s)
+    val splitTunnelSubtitle =
+        when (s.splitTunnelMode) {
+            SplitTunnelMode.Off -> {
+                stringResource(R.string.settings_split_tunnel_summary_off)
+            }
+
+            SplitTunnelMode.Exclude -> {
+                stringResource(
+                    R.string.settings_split_tunnel_summary_exclude,
+                    s.splitTunnelApps.size,
+                )
+            }
+
+            SplitTunnelMode.Include -> {
+                if (s.splitTunnelApps.isEmpty()) {
+                    stringResource(R.string.settings_split_tunnel_summary_include_empty)
+                } else {
+                    stringResource(
+                        R.string.settings_split_tunnel_summary_include,
+                        s.splitTunnelApps.size,
+                    )
+                }
+            }
+        }
     val socksSubtitle =
         if (s.enableSocks5) {
             stringResource(R.string.settings_socks5_on_subtitle, s.socks5Port)
@@ -551,7 +664,9 @@ fun SettingsScreen(
             stringResource(R.string.settings_socks5_off_subtitle)
         }
     val clashSubtitle = stringResource(R.string.settings_clash_help_subtitle)
+    val tomlIoSubtitle = stringResource(R.string.settings_toml_io_subtitle)
     val bootSubtitle = stringResource(R.string.settings_start_on_boot_subtitle)
+    val logsSubtitle = stringResource(R.string.settings_diagnostic_logs_subtitle)
     val sleepEntrySubtitle =
         when {
             s.idleSleepMinutes <= 0 -> {
@@ -571,11 +686,10 @@ fun SettingsScreen(
             }
         }
 
+    val configuration = LocalConfiguration.current
     val staticHaystacks =
-        remember(context) {
-            APP_SETTINGS_META.associate { meta ->
-                meta.id to "${context.getString(meta.titleRes)} ${meta.keywords.joinToString(" ")}".lowercase()
-            }
+        remember(context, configuration) {
+            buildAppSettingHaystacks(context)
         }
     val isSearching = searchActive && searchQuery.isNotBlank()
     val filteredMetas =
@@ -587,43 +701,40 @@ fun SettingsScreen(
             s.socks5Port,
             s.dnsServers,
             vpnSubtitle,
+            splitTunnelSubtitle,
             socksSubtitle,
             dnsSummary,
             clashSubtitle,
+            tomlIoSubtitle,
             bootSubtitle,
             sleepEntrySubtitle,
             themeLabel,
+            logsSubtitle,
             updateIntervalLabel,
         ) {
             if (!isSearching) {
                 APP_SETTINGS_META
             } else {
-                val tokens =
-                    searchQuery
-                        .trim()
-                        .lowercase()
-                        .split(WHITESPACE_REGEX)
-                        .filter { it.isNotEmpty() }
-                APP_SETTINGS_META.filter { meta ->
-                    if (meta.id == AppSettingId.Socks5Port && !s.enableSocks5) return@filter false
-                    val extra =
-                        when (meta.id) {
-                            AppSettingId.VpnMode -> vpnSubtitle
-                            AppSettingId.Socks5Toggle -> socksSubtitle
-                            AppSettingId.Socks5Port -> s.socks5Port.toString()
-                            AppSettingId.DnsUpstream -> "$dnsSummary ${s.dnsServers.joinToString(" ")}"
-                            AppSettingId.ClashHelp -> clashSubtitle
-                            AppSettingId.TomlIo -> "导入与导出 备份 恢复 toml"
-                            AppSettingId.AutoStart -> bootSubtitle
-                            AppSettingId.Sleep -> sleepEntrySubtitle
-                            AppSettingId.Theme -> themeLabel
-                            AppSettingId.AutoCheckInterval -> updateIntervalLabel
-                            else -> ""
-                        }
-                    val base = staticHaystacks[meta.id].orEmpty()
-                    val haystack = if (extra.isEmpty()) base else "$base ${extra.lowercase()}"
-                    tokens.all { it in haystack }
-                }
+                filterAppSettings(
+                    query = searchQuery,
+                    enableSocks5 = s.enableSocks5,
+                    staticHaystacks = staticHaystacks,
+                    dynamicExtras =
+                        mapOf(
+                            AppSettingId.VpnMode to vpnSubtitle,
+                            AppSettingId.SplitTunnel to splitTunnelSubtitle,
+                            AppSettingId.Socks5Toggle to socksSubtitle,
+                            AppSettingId.Socks5Port to s.socks5Port.toString(),
+                            AppSettingId.DnsUpstream to "$dnsSummary ${s.dnsServers.joinToString(" ")}",
+                            AppSettingId.ClashHelp to clashSubtitle,
+                            AppSettingId.TomlIo to tomlIoSubtitle,
+                            AppSettingId.AutoStart to bootSubtitle,
+                            AppSettingId.Sleep to sleepEntrySubtitle,
+                            AppSettingId.Theme to themeLabel,
+                            AppSettingId.DiagnosticLogs to logsSubtitle,
+                            AppSettingId.AutoCheckInterval to updateIntervalLabel,
+                        ),
+                )
             }
         }
 
@@ -685,12 +796,34 @@ fun SettingsScreen(
                         icon = AppIcons.Shield,
                         checked = s.enableVpn,
                         onCheckedChange = { want ->
-                            if (want || BackgroundPermission.isIgnoringBatteryOptimizations(context)) {
-                                vm.setVpnEnabled(want)
-                            } else {
-                                showBatteryDialog = true
-                            }
+                            handleVpnModeToggle(
+                                want = want,
+                                isIgnoringBatteryOptimizations = BackgroundPermission.isIgnoringBatteryOptimizations(context),
+                                prepareVpn = { VpnService.prepare(context) },
+                                onEnableVpn = { vm.setVpnEnabled(true) },
+                                onRequestVpnPermission = { prepareIntent ->
+                                    pendingVpnEnable = true
+                                    runCatching {
+                                        vpnPermLauncher.launch(prepareIntent)
+                                    }.onFailure {
+                                        pendingVpnEnable = false
+                                        showVpnPermissionDeniedSnackbar()
+                                    }
+                                },
+                                onDisableVpnWithSocks5 = { vm.disableVpnWithSocks5() },
+                                onShowBatteryDialog = { showBatteryDialog = true },
+                            )
                         },
+                    )
+                }
+
+                AppSettingId.SplitTunnel -> {
+                    SettingRow(
+                        title = stringResource(R.string.settings_split_tunnel),
+                        subtitle = splitTunnelSubtitle,
+                        icon = AppIcons.Tune,
+                        onClick = onOpenSplitTunnel,
+                        trailing = { Chevron() },
                     )
                 }
 
@@ -746,8 +879,8 @@ fun SettingsScreen(
 
                 AppSettingId.TomlIo -> {
                     SettingRow(
-                        title = "导入与导出",
-                        subtitle = "备份或恢复 TOML 配置",
+                        title = stringResource(R.string.toml_io_title),
+                        subtitle = tomlIoSubtitle,
                         icon = AppIcons.Upload,
                         onClick = onOpenTomlIo,
                         trailing = { Chevron() },
@@ -780,6 +913,16 @@ fun SettingsScreen(
                         value = themeLabel,
                         icon = AppIcons.DarkMode,
                         onClick = { showThemeDialog = true },
+                    )
+                }
+
+                AppSettingId.DiagnosticLogs -> {
+                    SettingRow(
+                        title = stringResource(R.string.settings_diagnostic_logs),
+                        subtitle = logsSubtitle,
+                        icon = AppIcons.Terminal,
+                        onClick = onOpenLogs,
+                        trailing = { Chevron() },
                     )
                 }
 
@@ -887,6 +1030,7 @@ fun SettingsScreen(
                     )
                     GroupedSection {
                         RenderSettingRow(AppSettingId.VpnMode)
+                        RenderSettingRow(AppSettingId.SplitTunnel)
                         RenderSettingRow(AppSettingId.Socks5Toggle)
                         AnimatedVisibility(
                             visible = s.enableSocks5,
@@ -908,6 +1052,7 @@ fun SettingsScreen(
                         RenderSettingRow(AppSettingId.AutoStart)
                         RenderSettingRow(AppSettingId.Sleep)
                         RenderSettingRow(AppSettingId.Theme)
+                        RenderSettingRow(AppSettingId.DiagnosticLogs)
                     }
 
                     SectionHeader(
@@ -957,7 +1102,7 @@ fun SettingsScreen(
     }
 
     if (showThemeDialog) {
-        ChoiceDialog(
+        RadioChoiceDialog(
             title = stringResource(R.string.settings_theme),
             options = THEME_OPTIONS,
             selected = s.themeMode,
@@ -972,27 +1117,23 @@ fun SettingsScreen(
         OssLicensesDialog(onDismiss = { showLicenseDialog = false })
     }
     if (showBatteryDialog) {
-        AlertDialog(
-            onDismissRequest = { showBatteryDialog = false },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-            tonalElevation = 0.dp,
-            shape = MaterialTheme.shapes.large,
-            title = { Text(stringResource(R.string.settings_battery_title)) },
-            text = { Text(stringResource(R.string.settings_battery_body)) },
-            confirmButton = {
-                TextButton(onClick = {
-                    showBatteryDialog = false
-                    val intent =
-                        BackgroundPermission.requestIgnoreIntent(context)
-                            ?: BackgroundPermission.appDetailsIntent(context)
+        BatteryOptimizationDialog(
+            onTurnOn = {
+                showBatteryDialog = false
+                val intent =
+                    BackgroundPermission.requestIgnoreIntent(context)
+                        ?: BackgroundPermission.appDetailsIntent(context)
+                runCatching {
                     batteryLauncher.launch(intent)
-                }) { Text(stringResource(R.string.common_turn_on)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showBatteryDialog = false }) {
-                    Text(stringResource(R.string.common_cancel))
+                }.onFailure {
+                    showBatteryNotWhitelistedSnackbar()
                 }
             },
+            onContinueAnyway = {
+                showBatteryDialog = false
+                vm.disableVpnWithSocks5()
+            },
+            onDismiss = { showBatteryDialog = false },
         )
     }
     if (showSocks5Dialog) {
@@ -1043,7 +1184,7 @@ fun SettingsScreen(
         }
     }
     if (showUpdateIntervalDialog) {
-        ChoiceDialog(
+        RadioChoiceDialog(
             title = stringResource(R.string.settings_auto_check_dialog_title),
             options = UPDATE_INTERVAL_OPTIONS,
             selected = s.updateCheckInterval,
@@ -1122,6 +1263,93 @@ fun SettingsScreen(
             },
         )
     }
+}
+
+@Composable
+internal fun vpnModeSubtitle(settings: AppSettings): String =
+    when {
+        settings.enableVpn -> stringResource(R.string.settings_vpn_mode_on_subtitle)
+        settings.enableSocks5 -> stringResource(R.string.settings_vpn_mode_off_subtitle, settings.socks5Port)
+        else -> stringResource(R.string.settings_vpn_mode_off_no_socks5_subtitle)
+    }
+
+internal fun handleVpnModeToggle(
+    want: Boolean,
+    isIgnoringBatteryOptimizations: Boolean,
+    prepareVpn: () -> Intent?,
+    onEnableVpn: () -> Unit,
+    onRequestVpnPermission: (Intent) -> Unit,
+    onDisableVpnWithSocks5: () -> Unit,
+    onShowBatteryDialog: () -> Unit,
+) {
+    if (want) {
+        val prepareIntent = prepareVpn()
+        if (prepareIntent == null) {
+            onEnableVpn()
+        } else {
+            onRequestVpnPermission(prepareIntent)
+        }
+    } else if (isIgnoringBatteryOptimizations) {
+        onDisableVpnWithSocks5()
+    } else {
+        onShowBatteryDialog()
+    }
+}
+
+internal fun handleVpnPermissionResult(
+    pendingVpnEnable: Boolean,
+    resultCode: Int,
+    onEnableVpn: () -> Unit,
+    onPermissionDenied: () -> Unit,
+): Boolean {
+    if (!pendingVpnEnable) return false
+    if (resultCode == Activity.RESULT_OK) {
+        onEnableVpn()
+    } else {
+        onPermissionDenied()
+    }
+    return false
+}
+
+internal suspend fun handleBatterySettingsReturn(
+    isIgnoringBatteryOptimizations: Boolean,
+    onDisableVpnWithSocks5: () -> Unit,
+    showNotWhitelistedSnackbar: suspend () -> SnackbarResult,
+) {
+    if (isIgnoringBatteryOptimizations) {
+        onDisableVpnWithSocks5()
+    } else if (showNotWhitelistedSnackbar() == SnackbarResult.ActionPerformed) {
+        onDisableVpnWithSocks5()
+    }
+}
+
+@Composable
+internal fun BatteryOptimizationDialog(
+    onTurnOn: () -> Unit,
+    onContinueAnyway: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+        tonalElevation = 0.dp,
+        shape = MaterialTheme.shapes.large,
+        title = { Text(stringResource(R.string.settings_battery_title)) },
+        text = { Text(stringResource(R.string.settings_battery_body)) },
+        confirmButton = {
+            TextButton(onClick = onTurnOn) {
+                Text(stringResource(R.string.common_turn_on))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.common_cancel))
+            }
+            TextButton(onClick = onContinueAnyway) {
+                Text(stringResource(R.string.settings_battery_continue_anyway))
+            }
+        },
+    )
 }
 
 @Composable
@@ -1409,43 +1637,5 @@ private fun Chevron() {
         Icons.AutoMirrored.Filled.KeyboardArrowRight,
         contentDescription = null,
         tint = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
-}
-
-@Composable
-private fun ChoiceDialog(
-    title: String,
-    options: List<Pair<String, Int>>,
-    selected: String,
-    onSelect: (String) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-        tonalElevation = 0.dp,
-        shape = MaterialTheme.shapes.large,
-        title = { Text(title) },
-        text = {
-            Column {
-                options.forEach { (key, labelRes) ->
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .selectable(
-                                selected = key == selected,
-                                role = Role.RadioButton,
-                                onClick = { onSelect(key) },
-                            ).padding(vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        RadioButton(selected = key == selected, onClick = null)
-                        Text(stringResource(labelRes))
-                    }
-                }
-            }
-        },
-        confirmButton = {},
     )
 }

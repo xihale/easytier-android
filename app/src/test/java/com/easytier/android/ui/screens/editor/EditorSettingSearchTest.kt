@@ -108,7 +108,7 @@ class EditorSettingSearchTest {
                 disableUdpHolePunching = false,
                 disableTcpHolePunching = false,
                 disableSymHolePunching = false,
-                disableUpnp = false,
+                disableUpnp = true,
                 disableRelayData = false,
                 relayAllPeerRpc = false,
             )
@@ -123,7 +123,7 @@ class EditorSettingSearchTest {
                 NetworkConfig(disableUdpHolePunching = true),
                 NetworkConfig(disableTcpHolePunching = true),
                 NetworkConfig(disableSymHolePunching = true),
-                NetworkConfig(disableUpnp = true),
+                NetworkConfig(disableUpnp = false),
                 NetworkConfig(disableRelayData = true),
                 NetworkConfig(relayAllPeerRpc = true),
             )
@@ -140,7 +140,7 @@ class EditorSettingSearchTest {
                 disableUdpHolePunching = true,
                 disableTcpHolePunching = true,
                 disableSymHolePunching = true,
-                disableUpnp = true,
+                disableUpnp = false,
                 disableRelayData = true,
                 relayAllPeerRpc = true,
             )

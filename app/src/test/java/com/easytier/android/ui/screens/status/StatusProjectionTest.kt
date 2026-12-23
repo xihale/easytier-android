@@ -5,13 +5,16 @@ import com.easytier.android.data.model.Ipv4Addr
 import com.easytier.android.data.model.Ipv4Inet
 import com.easytier.android.data.model.LatencyTier
 import com.easytier.android.data.model.MyNodeInfo
+import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.NetworkInstanceRunningInfo
 import com.easytier.android.data.model.PeerConnInfo
 import com.easytier.android.data.model.PeerConnStats
 import com.easytier.android.data.model.PeerFeatureFlag
 import com.easytier.android.data.model.PeerInfo
 import com.easytier.android.data.model.PeerLatencyBadge
+import com.easytier.android.data.model.PeerRoutePair
 import com.easytier.android.data.model.Route
+import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.data.model.TunnelInfo
 import com.easytier.android.data.model.peerRoutePairs
 import kotlinx.coroutines.Dispatchers
@@ -40,6 +43,7 @@ class StatusProjectionTest {
         nextHopPeerId: Long = peerId,
         pathLatency: Long = 20L,
         isPublicServer: Boolean = false,
+        proxyCidrs: List<String> = emptyList(),
     ): Route =
         Route(
             peerId = peerId,
@@ -48,6 +52,7 @@ class StatusProjectionTest {
             cost = cost,
             pathLatency = pathLatency,
             hostname = hostname,
+            proxyCidrs = proxyCidrs,
             featureFlag = if (isPublicServer) PeerFeatureFlag(isPublicServer = true) else null,
         )
 
@@ -268,4 +273,324 @@ class StatusProjectionTest {
                 projectionThread.get(),
             )
         }
+
+    @Test
+    fun `projectStatusUiState ranks exit-capable peers first, excludes invalid IPv4, and matches active exit node`() {
+        val info =
+            NetworkInstanceRunningInfo(
+                routes =
+                    listOf(
+                        makeRoute(peerId = 1L, ipAddr = 0x0A909002L, hostname = "regular-peer"),
+                        makeRoute(peerId = 2L, ipAddr = null, hostname = "no-ip-peer", proxyCidrs = listOf("0.0.0.0/0")),
+                        makeRoute(peerId = 3L, ipAddr = 0L, hostname = "zero-ip-peer", proxyCidrs = listOf("0.0.0.0/0")),
+                        makeRoute(
+                            peerId = 4L,
+                            ipAddr = 0x0A909005L,
+                            hostname = "exit-gw",
+                            proxyCidrs = listOf("0.0.0.0/0"),
+                        ),
+                        makeRoute(
+                            peerId = 5L,
+                            ipAddr = 0x0A909006L,
+                            hostname = "split-gw",
+                            proxyCidrs = listOf("192.168.1.0/24->0.0.0.0/1"),
+                        ),
+                    ),
+                peers = listOf(makePeer(peerId = 4L, latencyUs = 18_000L)),
+                running = true,
+            )
+        // Match by hostname case-insensitively (mirrors TunRoutePlanner.matchesExitNode)
+        val saved =
+            SavedNetwork(
+                id = "net-1",
+                config =
+                    NetworkConfig(
+                        networkName = "mesh",
+                        exitNodes = listOf("EXIT-GW"),
+                    ),
+            )
+
+        val projected =
+            projectStatusUiState(
+                states = mapOf("mesh" to InstanceState.Running(info)),
+                savedNetworks = listOf(saved),
+            )
+
+        assertEquals(1, projected.exitNodes.size)
+        val group = projected.exitNodes.single()
+        assertEquals("mesh", group.network)
+        assertEquals("net-1", group.savedNetworkId)
+        assertEquals("exit-gw", group.activePeerHostname)
+        assertEquals("10.144.144.5", group.activePeerIp)
+        assertFalse(group.manualRoutesActive)
+
+        // Exit-capable peers (exit-gw, split-gw) ranked before regular-peer; null/0.0.0.0 excluded.
+        assertEquals(listOf("exit-gw", "split-gw", "regular-peer"), group.candidates.map { it.hostname })
+        assertTrue(group.candidates[0].isExitCapable)
+        assertTrue(group.candidates[0].isSelected)
+        assertTrue(group.candidates[1].isExitCapable)
+        assertFalse(group.candidates[1].isSelected)
+        assertFalse(group.candidates[2].isExitCapable)
+        assertFalse(group.candidates[2].isSelected)
+    }
+
+    @Test
+    fun `projectStatusUiState flags manualRoutesActive only when enableManualRoutes and routes are non-empty`() {
+        val info =
+            NetworkInstanceRunningInfo(
+                routes = listOf(makeRoute(peerId = 1L, ipAddr = 0x0A909005L, hostname = "gw", proxyCidrs = listOf("0.0.0.0/0"))),
+                running = true,
+            )
+        val manualActive =
+            SavedNetwork(
+                id = "a",
+                config =
+                    NetworkConfig(
+                        networkName = "net-a",
+                        enableManualRoutes = true,
+                        routes = listOf("10.0.0.0/8"),
+                        exitNodes = listOf("10.144.144.5"),
+                    ),
+            )
+        val manualEmpty =
+            SavedNetwork(
+                id = "b",
+                config =
+                    NetworkConfig(
+                        networkName = "net-b",
+                        enableManualRoutes = true,
+                        routes = emptyList(),
+                        exitNodes = listOf("10.144.144.5/24"),
+                    ),
+            )
+
+        val projected =
+            projectStatusUiState(
+                states =
+                    mapOf(
+                        "net-b" to InstanceState.Running(info),
+                        "net-a" to InstanceState.Running(info),
+                    ),
+                savedNetworks = listOf(manualActive, manualEmpty),
+            )
+
+        assertEquals(listOf("net-a", "net-b"), projected.exitNodes.map { it.network })
+        assertTrue(projected.exitNodes[0].manualRoutesActive)
+        assertEquals("10.144.144.5", projected.exitNodes[0].activePeerIp)
+        assertFalse(projected.exitNodes[1].manualRoutesActive)
+        // CIDR entry in config.exitNodes still matches live peer via TunRoutePlanner.matchesExitNode
+        assertEquals("10.144.144.5", projected.exitNodes[1].activePeerIp)
+    }
+
+    @Test
+    fun `applyExitNodeSelection persists valid IPv4, clears on null, and guards invalid or manual-route configs`() =
+        runBlocking {
+            var stored =
+                SavedNetwork(
+                    id = "id-1",
+                    config = NetworkConfig(networkName = "mesh"),
+                )
+            val reloaded = mutableListOf<SavedNetwork>()
+
+            // 1. Select valid IPv4 -> persists listOf(ip) and reloads single network.
+            assertTrue(
+                applyExitNodeSelection(
+                    networkName = "mesh",
+                    peerIp = "10.144.144.5",
+                    loadSavedNetworks = { listOf(stored) },
+                    saveNetwork = { stored = it },
+                    reloadNetwork = { reloaded.add(it) },
+                ),
+            )
+            assertEquals(listOf("10.144.144.5"), stored.config.exitNodes)
+            assertEquals(1, reloaded.size)
+
+            // 2. Selecting same IPv4 again is a no-op.
+            assertFalse(
+                applyExitNodeSelection(
+                    networkName = "mesh",
+                    peerIp = "10.144.144.5",
+                    loadSavedNetworks = { listOf(stored) },
+                    saveNetwork = { stored = it },
+                    reloadNetwork = { reloaded.add(it) },
+                ),
+            )
+            assertEquals(1, reloaded.size)
+
+            // 3. Invalid IPv4 is rejected without touching repository or controller.
+            assertFalse(
+                applyExitNodeSelection(
+                    networkName = "mesh",
+                    peerIp = "not-an-ip",
+                    loadSavedNetworks = { listOf(stored) },
+                    saveNetwork = { stored = it },
+                    reloadNetwork = { reloaded.add(it) },
+                ),
+            )
+            assertEquals(listOf("10.144.144.5"), stored.config.exitNodes)
+            assertEquals(1, reloaded.size)
+
+            // 4. Selecting null (None) clears exitNodes and reloads.
+            assertTrue(
+                applyExitNodeSelection(
+                    networkName = "mesh",
+                    peerIp = null,
+                    loadSavedNetworks = { listOf(stored) },
+                    saveNetwork = { stored = it },
+                    reloadNetwork = { reloaded.add(it) },
+                ),
+            )
+            assertNull(stored.config.exitNodes)
+            assertEquals(2, reloaded.size)
+
+            // 5. Manual routes override blocks automatic switching.
+            stored =
+                stored.copy(
+                    config = stored.config.copy(enableManualRoutes = true, routes = listOf("192.168.1.0/24")),
+                )
+            assertFalse(
+                applyExitNodeSelection(
+                    networkName = "mesh",
+                    peerIp = "10.144.144.5",
+                    loadSavedNetworks = { listOf(stored) },
+                    saveNetwork = { stored = it },
+                    reloadNetwork = { reloaded.add(it) },
+                ),
+            )
+            assertNull(stored.config.exitNodes)
+            assertEquals(2, reloaded.size)
+        }
+
+    @Test
+    fun `filterPeers matches hostname ip network and protoLabel case-insensitively and filters by connection type`() {
+        val officeInfo =
+            NetworkInstanceRunningInfo(
+                routes =
+                    listOf(
+                        makeRoute(peerId = 1L, ipAddr = 0x0A000002L, hostname = "MacBook-Pro", cost = 1L, nextHopPeerId = 1L),
+                        makeRoute(peerId = 2L, ipAddr = 0x0A000003L, hostname = "nas-box", cost = 2L, nextHopPeerId = 1L),
+                        makeRoute(
+                            peerId = 3L,
+                            ipAddr = 0x0A000064L,
+                            hostname = "Public-Relay",
+                            cost = 1L,
+                            nextHopPeerId = 3L,
+                            isPublicServer = true,
+                        ),
+                    ),
+                peers =
+                    listOf(
+                        makePeer(peerId = 1L, proto = "udp"),
+                        makePeer(peerId = 3L, proto = "tcp"),
+                    ),
+                running = true,
+            )
+        val homeInfo =
+            NetworkInstanceRunningInfo(
+                routes =
+                    listOf(
+                        makeRoute(peerId = 4L, ipAddr = 0x0A010008L, hostname = "raspberrypi", cost = 1L, nextHopPeerId = 4L),
+                    ),
+                peers = listOf(makePeer(peerId = 4L, proto = "wg")),
+                running = true,
+            )
+        val uiState =
+            projectStatusUiState(
+                mapOf(
+                    "office" to InstanceState.Running(officeInfo),
+                    "home" to InstanceState.Running(homeInfo),
+                ),
+            )
+        assertTrue(uiState.hasMultiplePeerTypes)
+        assertEquals(4, uiState.peers.size)
+
+        // Search by hostname (case-insensitive)
+        assertEquals(listOf("MacBook-Pro"), filterPeers(uiState.peers, "macbook", PeerFilterType.ALL).map { it.hostname })
+        // Search by virtual IP fragment
+        assertEquals(listOf("nas-box"), filterPeers(uiState.peers, "10.0.0.3", PeerFilterType.ALL).map { it.hostname })
+        // Search by network name
+        assertEquals(listOf("raspberrypi"), filterPeers(uiState.peers, "HOME", PeerFilterType.ALL).map { it.hostname })
+        // Search by protocol label
+        assertEquals(listOf("raspberrypi"), filterPeers(uiState.peers, "WG", PeerFilterType.ALL).map { it.hostname })
+
+        // Single-select filter chips
+        assertEquals(
+            setOf("MacBook-Pro", "Public-Relay", "raspberrypi"),
+            filterPeers(uiState.peers, "", PeerFilterType.P2P).map { it.hostname }.toSet(),
+        )
+        assertEquals(
+            listOf("nas-box"),
+            filterPeers(uiState.peers, "", PeerFilterType.RELAY).map { it.hostname },
+        )
+        assertEquals(
+            listOf("Public-Relay"),
+            filterPeers(uiState.peers, "", PeerFilterType.PUBLIC_SERVER).map { it.hostname },
+        )
+
+        // Combined query + filter
+        assertTrue(filterPeers(uiState.peers, "nas", PeerFilterType.P2P).isEmpty())
+        assertEquals(listOf("nas-box"), filterPeers(uiState.peers, "nas", PeerFilterType.RELAY).map { it.hostname })
+
+        // Single peer type returns hasMultiplePeerTypes = false
+        val singleType = projectStatusUiState(mapOf("home" to InstanceState.Running(homeInfo)))
+        assertFalse(singleType.hasMultiplePeerTypes)
+    }
+
+    @Test
+    fun `extractPeerDiagnosticSample uses direct conn latency when present and falls back to route pathLatency when defaultConn is null`() {
+        val directRoute = makeRoute(peerId = 1L, cost = 1L, nextHopPeerId = 1L, pathLatency = 42L)
+        val directPeer =
+            PeerInfo(
+                peerId = 1L,
+                conns =
+                    listOf(
+                        PeerConnInfo(
+                            connId = "c1",
+                            stats = PeerConnStats(latencyUs = "18000"),
+                            lossRate = 0.025f,
+                        ),
+                    ),
+            )
+        val directSample = extractPeerDiagnosticSample(PeerRoutePair(directRoute, directPeer))
+        assertEquals(18L, directSample.latencyMs)
+        assertEquals(2.5f, directSample.lossPercent!!, 0.01f)
+        assertFalse(directSample.usesPathLatencyFallback)
+        assertFalse(directSample.isRelayed)
+
+        // Relayed peer with defaultConn == null falls back to Route.pathLatency
+        val relayRoute = makeRoute(peerId = 2L, cost = 2L, nextHopPeerId = 1L, pathLatency = 65L)
+        val relaySample = extractPeerDiagnosticSample(PeerRoutePair(relayRoute, peer = null))
+        assertEquals(65L, relaySample.latencyMs)
+        assertNull(relaySample.lossPercent)
+        assertTrue(relaySample.usesPathLatencyFallback)
+        assertTrue(relaySample.isRelayed)
+    }
+
+    @Test
+    fun `appendDiagnosticSample keeps rolling 30-sample window and computes min avg max jitter`() {
+        var state = PeerDiagnosticUiState(targetKey = "mesh" to 1L, isRunning = true, remainingSeconds = 60)
+        // Push 35 samples: 10, 20, 30, ...
+        for (i in 1..35) {
+            state =
+                appendDiagnosticSample(
+                    current = state,
+                    sample =
+                        PeerLatencySample(
+                            latencyMs = (i * 10).toLong(),
+                            lossPercent = 1.5f,
+                            usesPathLatencyFallback = false,
+                            isRelayed = false,
+                        ),
+                    remainingSeconds = 60 - i,
+                )
+        }
+        assertEquals(DIAGNOSTIC_WINDOW_SIZE, state.latencySamples.size)
+        // Window should contain 60..350 (steps 6..35)
+        assertEquals(60L, state.minLatencyMs)
+        assertEquals(350L, state.maxLatencyMs)
+        assertEquals(205L, state.avgLatencyMs)
+        assertEquals(10L, state.jitterMs)
+        assertEquals(350L, state.latestLatencyMs)
+        assertEquals(1.5f, state.currentLossPercent!!, 0.01f)
+    }
 }

@@ -17,38 +17,6 @@ import java.util.UUID
  * - 高级开关仅在与核心默认值不同时写入 [flags]
  */
 object TomlGenerator {
-    /** 核心默认 flags（easytier-core/src/config/toml.rs gen_default_flags）。 */
-    private val DEFAULT_FLAGS: Map<String, Any> =
-        mapOf(
-            "default_protocol" to "tcp",
-            "enable_encryption" to true,
-            "enable_ipv6" to true,
-            "mtu" to 1380,
-            "latency_first" to false,
-            "enable_exit_node" to false,
-            "proxy_forward_by_system" to false,
-            "no_tun" to false,
-            "use_smoltcp" to false,
-            "relay_network_whitelist" to "*",
-            "disable_p2p" to false,
-            "p2p_only" to false,
-            "lazy_p2p" to false,
-            "relay_all_peer_rpc" to false,
-            "disable_tcp_hole_punching" to false,
-            "disable_udp_hole_punching" to false,
-            "multi_thread" to true,
-            "bind_device" to true,
-            "enable_kcp_proxy" to false,
-            "disable_kcp_input" to false,
-            "enable_quic_proxy" to false,
-            "disable_quic_input" to false,
-            "disable_sym_hole_punching" to false,
-            "disable_upnp" to false,
-            "disable_relay_data" to false,
-            "enable_udp_broadcast_relay" to false,
-            "need_p2p" to false,
-        )
-
     /**
      * 生成 EasyTier TOML。
      *
@@ -163,41 +131,10 @@ object TomlGenerator {
             sb.appendLine("wireguard_listen = ${quote("0.0.0.0:${config.vpnPortalListenPort}")}")
         }
 
-        // flags（仅写非默认值）
+        // flags（由共享描述符表统一驱动，特殊 Magic DNS 键单独处理）
         val flags = LinkedHashMap<String, Any>()
-        config.latencyFirst?.let { flags["latency_first"] = it }
-        config.useSmoltcp?.let { flags["use_smoltcp"] = it }
-        config.enableKcpProxy?.let { flags["enable_kcp_proxy"] = it }
-        config.disableKcpInput?.let { flags["disable_kcp_input"] = it }
-        config.disableP2p?.let { flags["disable_p2p"] = it }
-        config.bindDevice?.let { flags["bind_device"] = it }
-        config.noTun?.let { flags["no_tun"] = it }
-        config.enableExitNode?.let { flags["enable_exit_node"] = it }
-        config.relayAllPeerRpc?.let { flags["relay_all_peer_rpc"] = it }
-        config.multiThread?.let { flags["multi_thread"] = it }
-        config.proxyForwardBySystem?.let { flags["proxy_forward_by_system"] = it }
-        config.disableEncryption?.let { flags["enable_encryption"] = !it }
-        config.disableUdpHolePunching?.let { flags["disable_udp_hole_punching"] = it }
-        config.disableTcpHolePunching?.let { flags["disable_tcp_hole_punching"] = it }
-        config.disableSymHolePunching?.let { flags["disable_sym_hole_punching"] = it }
-        config.mtu?.let { flags["mtu"] = it }
-        config.p2pOnly?.let { flags["p2p_only"] = it }
-        // Android 端默认开启 lazy_p2p（核心默认为 false）：仅在有业务流量时才触发 P2P 打洞，
-        // 避免多节点或内网不可达节点在蜂窝网络下持续高频探测耗电；显式设为 false 时仍尊重用户配置。
-        flags["lazy_p2p"] = config.lazyP2p ?: true
-        config.needP2p?.let { flags["need_p2p"] = it }
-        // Android 端默认关闭 UPnP（核心默认为 false）：蜂窝与常见 Wi-Fi 环境下 SSDP 组播探测基本无效，
-        // 还会周期性唤醒无线芯片并增加内核态 UDP 开销；显式设为 false 时仍尊重用户配置。
-        flags["disable_upnp"] = config.disableUpnp ?: true
-        config.disableRelayData?.let { flags["disable_relay_data"] = it }
-        config.enableUdpBroadcastRelay?.let { flags["enable_udp_broadcast_relay"] = it }
-        config.disableIpv6?.let { flags["enable_ipv6"] = !it }
-        config.dataCompressAlgo?.let { flags["data_compress_algo"] = it }
-        config.encryptionAlgorithm?.let { flags["encryption_algorithm"] = it }
-        config.devName?.takeIf { it.isNotBlank() }?.let { flags["dev_name"] = it }
-        config.instanceRecvBpsLimit?.let { flags["instance_recv_bps_limit"] = it.toString() }
-        config.relayNetworkWhitelist?.takeIf { it.isNotEmpty() }?.let {
-            flags["relay_network_whitelist"] = it.joinToString(",")
+        for (descriptor in TomlFlagDescriptors.ALL) {
+            descriptor.writeToToml(config, flags)
         }
         if (config.enableMagicDns) {
             // 核心侧键名是 accept_dns（enable_magic_dns 会被核心忽略）；
@@ -205,8 +142,6 @@ object TomlGenerator {
             flags["accept_dns"] = true
             flags["tld_dns_zone"] = effectiveDnsZone(config)
         }
-        // 上游 DNS（DoT/DoH 等）与开关独立写入：magic dns 关闭时核心不启动 DNS 服务，该 flag 自然闲置
-        config.dnsForwardServers?.takeIf { it.isNotEmpty() }?.let { flags["dns_forward_servers"] = it }
 
         if (flags.isNotEmpty()) {
             sb.appendLine()
@@ -257,35 +192,9 @@ object TomlGenerator {
     /** 仅输出与默认值不同的 flags（用于差异展示）。 */
     fun diffFromDefaults(config: NetworkConfig): Map<String, Pair<Any, Any>> =
         buildMap {
-            config.latencyFirst?.let { put("latency_first", DEFAULT_FLAGS["latency_first"]!! to it) }
-            config.useSmoltcp?.let { put("use_smoltcp", DEFAULT_FLAGS["use_smoltcp"]!! to it) }
-            config.enableKcpProxy?.let { put("enable_kcp_proxy", DEFAULT_FLAGS["enable_kcp_proxy"]!! to it) }
-            config.disableKcpInput?.let { put("disable_kcp_input", DEFAULT_FLAGS["disable_kcp_input"]!! to it) }
-            config.disableP2p?.let { put("disable_p2p", DEFAULT_FLAGS["disable_p2p"]!! to it) }
-            config.bindDevice?.let { put("bind_device", DEFAULT_FLAGS["bind_device"]!! to it) }
-            config.noTun?.let { put("no_tun", DEFAULT_FLAGS["no_tun"]!! to it) }
-            config.enableExitNode?.let { put("enable_exit_node", DEFAULT_FLAGS["enable_exit_node"]!! to it) }
-            config.relayAllPeerRpc?.let { put("relay_all_peer_rpc", DEFAULT_FLAGS["relay_all_peer_rpc"]!! to it) }
-            config.multiThread?.let { put("multi_thread", DEFAULT_FLAGS["multi_thread"]!! to it) }
-            config.proxyForwardBySystem?.let { put("proxy_forward_by_system", DEFAULT_FLAGS["proxy_forward_by_system"]!! to it) }
-            config.disableEncryption?.let { put("enable_encryption", true to !it) }
-            config.disableUdpHolePunching?.let { put("disable_udp_hole_punching", DEFAULT_FLAGS["disable_udp_hole_punching"]!! to it) }
-            config.disableTcpHolePunching?.let { put("disable_tcp_hole_punching", DEFAULT_FLAGS["disable_tcp_hole_punching"]!! to it) }
-            config.disableSymHolePunching?.let { put("disable_sym_hole_punching", DEFAULT_FLAGS["disable_sym_hole_punching"]!! to it) }
-            config.mtu?.let { put("mtu", DEFAULT_FLAGS["mtu"]!! to it) }
-            config.p2pOnly?.let { put("p2p_only", DEFAULT_FLAGS["p2p_only"]!! to it) }
-            val effectiveLazyP2p = config.lazyP2p ?: true
-            if (effectiveLazyP2p != DEFAULT_FLAGS["lazy_p2p"]) {
-                put("lazy_p2p", DEFAULT_FLAGS["lazy_p2p"]!! to effectiveLazyP2p)
+            for (descriptor in TomlFlagDescriptors.ALL) {
+                descriptor.writeDiff(config, this)
             }
-            config.needP2p?.let { put("need_p2p", DEFAULT_FLAGS["need_p2p"]!! to it) }
-            val effectiveDisableUpnp = config.disableUpnp ?: true
-            if (effectiveDisableUpnp != DEFAULT_FLAGS["disable_upnp"]) {
-                put("disable_upnp", DEFAULT_FLAGS["disable_upnp"]!! to effectiveDisableUpnp)
-            }
-            config.disableRelayData?.let { put("disable_relay_data", DEFAULT_FLAGS["disable_relay_data"]!! to it) }
-            config.enableUdpBroadcastRelay?.let { put("enable_udp_broadcast_relay", DEFAULT_FLAGS["enable_udp_broadcast_relay"]!! to it) }
-            config.disableIpv6?.let { put("enable_ipv6", true to !it) }
             config.enableSocks5?.let { put("enable_socks5", false to it) }
         }
 

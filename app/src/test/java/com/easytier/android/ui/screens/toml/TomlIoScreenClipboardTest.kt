@@ -90,7 +90,7 @@ class TomlIoScreenClipboardTest {
         }
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithText("复制").performClick()
+        composeRule.onNodeWithText(context.getString(R.string.common_copy)).performClick()
         composeRule.waitForIdle()
 
         assertEquals(1, fakeClipboard.setCalls)
@@ -117,6 +117,7 @@ class TomlIoScreenClipboardTest {
             network_secret = "s3cr3t"
             """.trimIndent()
         val fakeClipboard = FakeClipboard(ClipEntry(ClipData.newPlainText("toml", tomlText)))
+        val context = ApplicationProvider.getApplicationContext<Context>()
 
         composeRule.setContent {
             EasyTierTheme {
@@ -134,7 +135,7 @@ class TomlIoScreenClipboardTest {
         }
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithText("粘贴").performClick()
+        composeRule.onNodeWithText(context.getString(R.string.common_paste)).performClick()
         composeRule.waitForIdle()
 
         composeRule.onNodeWithText(tomlText).assertIsDisplayed()
@@ -143,6 +144,9 @@ class TomlIoScreenClipboardTest {
     @Test
     fun `import paste shows empty toast when clipboard entry is null or non-text`() {
         val fakeClipboard = FakeClipboard(initialEntry = null)
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val pasteLabel = context.getString(R.string.common_paste)
+        val emptyToast = context.getString(R.string.toml_clipboard_empty)
 
         composeRule.setContent {
             EasyTierTheme {
@@ -161,9 +165,9 @@ class TomlIoScreenClipboardTest {
         composeRule.waitForIdle()
 
         // 1. Null ClipEntry
-        composeRule.onNodeWithText("粘贴").performClick()
+        composeRule.onNodeWithText(pasteLabel).performClick()
         composeRule.waitForIdle()
-        assertEquals("剪贴板为空", ShadowToast.getTextOfLatestToast())
+        assertEquals(emptyToast, ShadowToast.getTextOfLatestToast())
 
         // 2. Non-text ClipData item (text == null)
         ShadowToast.reset()
@@ -171,8 +175,8 @@ class TomlIoScreenClipboardTest {
             ClipEntry(
                 ClipData.newIntent("intent", Intent(Intent.ACTION_VIEW)),
             )
-        composeRule.onNodeWithText("粘贴").performClick()
+        composeRule.onNodeWithText(pasteLabel).performClick()
         composeRule.waitForIdle()
-        assertEquals("剪贴板为空", ShadowToast.getTextOfLatestToast())
+        assertEquals(emptyToast, ShadowToast.getTextOfLatestToast())
     }
 }

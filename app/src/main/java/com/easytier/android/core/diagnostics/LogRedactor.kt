@@ -1,0 +1,118 @@
+package com.easytier.android.core.diagnostics
+
+/**
+ * 诊断日志脱敏与截断工具。
+ *
+ * 负责在写入内存环形缓冲或导出文本文件前：
+ * 1. 遮蔽已知的 [com.easytier.android.data.model.NetworkConfig.networkSecret] 明文值；
+ * 2. 遮蔽 TOML / JSON / KV / CLI / URL 中的常见凭据与密钥模式；
+ * 3. 将单条日志消息截断至 [MAX_LINE_LENGTH]（1024）字符以内，避免异常长文本占用内存。
+ */
+object LogRedactor {
+    const val REDACTED = "[REDACTED]"
+    const val MAX_LINE_LENGTH = 1024
+
+    private const val SECRET_KEY_PATTERN =
+        "network[_-]?secret|password|passwd|secret|token|" +
+            "api[_-]?key|private[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret"
+
+    // TOML / KV / JSON 键值对中的敏感字段（含引号包裹值与无引号值）
+    private val QUOTED_SECRET_REGEX =
+        Regex(
+            pattern = """(?i)(["']?(?:$SECRET_KEY_PATTERN)["']?\s*[:=]\s*)(["'])(?:\\.|(?!\2).)*\2""",
+        )
+
+    private val UNQUOTED_SECRET_REGEX =
+        Regex(
+            pattern = """(?i)((?:$SECRET_KEY_PATTERN)\s*[:=]\s*)([^\s,;}\]'"`]+)""",
+        )
+
+    // CLI 参数形式：--network-secret <value> / --secret <value>
+    private val CLI_SECRET_REGEX =
+        Regex(
+            pattern = """(?i)(--(?:network[_-]?secret|password|passwd|secret|token|api[_-]?key|private[_-]?key)\s+)([^\s]+)""",
+        )
+
+    // Authorization: Bearer <token>
+    private val BEARER_REGEX =
+        Regex(
+            pattern = """(?i)(bearer\s+)([A-Za-z0-9._~+/=-]+)""",
+        )
+
+    // URL 内嵌凭据：scheme://user:pass@host
+    private val URL_CREDENTIALS_REGEX =
+        Regex(
+            pattern = """([A-Za-z][A-Za-z0-9+.-]*://)([^/\s:@]+:[^/\s@]+)(@)""",
+        )
+
+    /**
+     * 对日志文本执行密钥脱敏并按需截断。
+     *
+     * @param input 原始日志文本
+     * @param knownSecrets 已知的明文密钥集合（如已保存网络的 `networkSecret`）
+     * @param maxLength 最大允许长度；传 <= 0 表示不截断（用于多行导出文本整体二次脱敏）
+     */
+    fun redact(
+        input: String,
+        knownSecrets: Collection<String> = emptyList(),
+        maxLength: Int = MAX_LINE_LENGTH,
+    ): String {
+        if (input.isEmpty()) return input
+
+        var result = input
+
+        // 先按长度降序替换已知明文密钥，避免短子串提前截断长密钥匹配
+        if (knownSecrets.isNotEmpty()) {
+            val orderedSecrets =
+                knownSecrets
+                    .asSequence()
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                    .sortedByDescending { it.length }
+                    .toList()
+            for (secret in orderedSecrets) {
+                if (result.contains(secret)) {
+                    result = result.replace(secret, REDACTED)
+                }
+            }
+        }
+
+        result =
+            QUOTED_SECRET_REGEX.replace(result) { match ->
+                "${match.groupValues[1]}${match.groupValues[2]}$REDACTED${match.groupValues[2]}"
+            }
+        result =
+            UNQUOTED_SECRET_REGEX.replace(result) { match ->
+                val rawValue = match.groupValues[2]
+                if (rawValue == REDACTED) match.value else "${match.groupValues[1]}$REDACTED"
+            }
+        result =
+            CLI_SECRET_REGEX.replace(result) { match ->
+                val rawValue = match.groupValues[2]
+                if (rawValue == REDACTED) match.value else "${match.groupValues[1]}$REDACTED"
+            }
+        result =
+            BEARER_REGEX.replace(result) { match ->
+                "${match.groupValues[1]}$REDACTED"
+            }
+        result =
+            URL_CREDENTIALS_REGEX.replace(result) { match ->
+                "${match.groupValues[1]}$REDACTED${match.groupValues[3]}"
+            }
+
+        return if (maxLength > 0) truncate(result, maxLength) else result
+    }
+
+    /** 将单条日志消息截断至 [maxLength] 字符以内（含省略号）。 */
+    fun truncate(
+        input: String,
+        maxLength: Int = MAX_LINE_LENGTH,
+    ): String {
+        if (maxLength <= 0 || input.length <= maxLength) return input
+        return if (maxLength == 1) {
+            "…"
+        } else {
+            input.substring(0, maxLength - 1) + "…"
+        }
+    }
+}

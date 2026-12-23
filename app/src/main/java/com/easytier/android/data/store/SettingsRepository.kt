@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.easytier.android.data.update.ReleaseInfo
 import com.easytier.android.util.DnsServers
@@ -25,12 +26,29 @@ import java.io.IOException
 
 private val Context.settingsDataStore by preferencesDataStore(name = "settings")
 
+/** 分应用代理（Split Tunneling）模式。 */
+enum class SplitTunnelMode(
+    val wireValue: String,
+) {
+    Off("off"),
+    Exclude("exclude"),
+    Include("include"),
+    ;
+
+    companion object {
+        fun fromWireValue(raw: String?): SplitTunnelMode = entries.firstOrNull { it.wireValue == raw } ?: Off
+    }
+}
+
 /** 应用设置。 */
 data class AppSettings(
     val themeMode: String = "system", // system | light | dark
     val enableVpn: Boolean = true,
+    val splitTunnelMode: SplitTunnelMode = SplitTunnelMode.Off,
+    val splitTunnelApps: Set<String> = emptySet(),
     val autoStartOnBoot: Boolean = false,
     val serviceDesiredRunning: Boolean = false,
+    val notificationPermissionPrompted: Boolean = false,
     // 空闲休眠：0 = 关闭；>0 表示无有效流量超过 N 分钟后自动暂停核心（默认 10 分钟，可限定生效时段）
     val idleSleepMinutes: Int = 10,
     val sleepScheduleEnabled: Boolean = false,
@@ -78,8 +96,11 @@ class SettingsRepository(
     private object Keys {
         val THEME = stringPreferencesKey("theme_mode")
         val ENABLE_VPN = booleanPreferencesKey("enable_vpn")
+        val SPLIT_TUNNEL_MODE = stringPreferencesKey("split_tunnel_mode")
+        val SPLIT_TUNNEL_APPS = stringSetPreferencesKey("split_tunnel_apps")
         val AUTO_START = booleanPreferencesKey("auto_start_on_boot")
         val SERVICE_DESIRED_RUNNING = booleanPreferencesKey("service_desired_running")
+        val NOTIFICATION_PERMISSION_PROMPTED = booleanPreferencesKey("notification_permission_prompted")
         val IDLE_SLEEP_MIN = intPreferencesKey("idle_sleep_minutes")
         val SLEEP_SCHEDULE_ENABLED = booleanPreferencesKey("sleep_schedule_enabled")
         val SLEEP_SCHEDULE_START_MIN = intPreferencesKey("sleep_schedule_start_minutes")
@@ -111,8 +132,15 @@ class SettingsRepository(
                 AppSettings(
                     themeMode = p[Keys.THEME] ?: "system",
                     enableVpn = p[Keys.ENABLE_VPN] ?: true,
+                    splitTunnelMode = SplitTunnelMode.fromWireValue(p[Keys.SPLIT_TUNNEL_MODE]),
+                    splitTunnelApps =
+                        p[Keys.SPLIT_TUNNEL_APPS]
+                            .orEmpty()
+                            .mapNotNull { it.trim().takeIf(String::isNotEmpty) }
+                            .toSet(),
                     autoStartOnBoot = p[Keys.AUTO_START] ?: false,
                     serviceDesiredRunning = p[Keys.SERVICE_DESIRED_RUNNING] ?: false,
+                    notificationPermissionPrompted = p[Keys.NOTIFICATION_PERMISSION_PROMPTED] ?: false,
                     idleSleepMinutes = (p[Keys.IDLE_SLEEP_MIN] ?: 10).coerceIn(0..240),
                     sleepScheduleEnabled = p[Keys.SLEEP_SCHEDULE_ENABLED] ?: false,
                     sleepScheduleStartMinutes = (p[Keys.SLEEP_SCHEDULE_START_MIN] ?: (23 * 60)).coerceIn(0 until 1440),
@@ -159,6 +187,37 @@ class SettingsRepository(
 
     suspend fun setVpnEnabled(enabled: Boolean) = context.settingsDataStore.edit { it[Keys.ENABLE_VPN] = enabled }
 
+    /**
+     * 关闭系统 VPN 模式并同步开启 SOCKS5 代理（单次 DataStore 原子写入），
+     * 避免切换到仅引擎模式后既无 TUN 又无 SOCKS5 导致虚拟网流量无本地入口。
+     */
+    suspend fun disableVpnWithSocks5() =
+        context.settingsDataStore.edit {
+            it[Keys.ENABLE_VPN] = false
+            it[Keys.SOCKS5_ENABLED] = true
+        }
+
+    suspend fun setSplitTunnelMode(mode: SplitTunnelMode) = context.settingsDataStore.edit { it[Keys.SPLIT_TUNNEL_MODE] = mode.wireValue }
+
+    suspend fun setSplitTunnelApps(packages: Set<String>) =
+        context.settingsDataStore.edit {
+            it[Keys.SPLIT_TUNNEL_APPS] =
+                packages
+                    .mapNotNull { pkg -> pkg.trim().takeIf(String::isNotEmpty) }
+                    .toSet()
+        }
+
+    suspend fun setSplitTunnel(
+        mode: SplitTunnelMode,
+        packages: Set<String>,
+    ) = context.settingsDataStore.edit {
+        it[Keys.SPLIT_TUNNEL_MODE] = mode.wireValue
+        it[Keys.SPLIT_TUNNEL_APPS] =
+            packages
+                .mapNotNull { pkg -> pkg.trim().takeIf(String::isNotEmpty) }
+                .toSet()
+    }
+
     suspend fun setThemeMode(mode: String) {
         bootPrefs.edit().putString("theme_mode", mode).apply()
         context.settingsDataStore.edit { it[Keys.THEME] = mode }
@@ -168,6 +227,10 @@ class SettingsRepository(
 
     override suspend fun setServiceDesiredRunning(running: Boolean) {
         context.settingsDataStore.edit { it[Keys.SERVICE_DESIRED_RUNNING] = running }
+    }
+
+    suspend fun setNotificationPermissionPrompted(prompted: Boolean) {
+        context.settingsDataStore.edit { it[Keys.NOTIFICATION_PERMISSION_PROMPTED] = prompted }
     }
 
     suspend fun setIdleSleepMinutes(minutes: Int) = context.settingsDataStore.edit { it[Keys.IDLE_SLEEP_MIN] = minutes.coerceIn(0..240) }

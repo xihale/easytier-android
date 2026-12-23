@@ -54,6 +54,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.easytier.android.R
+import com.easytier.android.core.toml.TomlFlagDescriptors
 import com.easytier.android.core.toml.TomlGenerator
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.NetworkingMethod
@@ -69,7 +70,6 @@ import com.easytier.android.ui.components.StringListEditor
 import com.easytier.android.ui.components.SwitchRow
 import com.easytier.android.ui.icons.AppIcons
 
-private const val OFFICIAL_PUBLIC_SERVER = "tcp://public.easytier.cn:11010"
 private val PEER_PROTOCOL_PREFIXES = listOf("tcp://", "udp://", "wg://", "ws://", "wss://")
 private val LISTENER_PROTOCOL_PREFIXES = listOf("tcp://", "udp://", "wg://", "ws://", "wss://")
 
@@ -84,6 +84,7 @@ private val CardInnerModifier =
 internal fun BasicTab(
     config: NetworkConfig,
     update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+    publicServerError: String? = null,
 ) {
     SectionHeader(
         stringResource(R.string.editor_section_basic),
@@ -130,7 +131,11 @@ internal fun BasicTab(
             ) { method ->
                 when (method) {
                     NetworkingMethod.PublicServer -> {
-                        PublicServerField(config.publicServerUrl, update)
+                        PublicServerField(
+                            publicServerUrl = config.publicServerUrl,
+                            update = update,
+                            error = publicServerError,
+                        )
                     }
 
                     NetworkingMethod.Manual -> {
@@ -333,6 +338,7 @@ internal fun EditorSearchResults(
     query: String,
     config: NetworkConfig,
     update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+    publicServerError: String? = null,
 ) {
     val context = LocalContext.current
     val staticHaystacks =
@@ -403,7 +409,7 @@ internal fun EditorSearchResults(
                 GroupedSection {
                     Column(Modifier.padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         metas.forEach { meta ->
-                            RenderSearchSettingItem(meta.id, config, update)
+                            RenderSearchSettingItem(meta.id, config, update, publicServerError)
                         }
                     }
                 }
@@ -418,6 +424,7 @@ private fun RenderSearchSettingItem(
     id: EditorSettingId,
     config: NetworkConfig,
     update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+    publicServerError: String? = null,
 ) {
     when (id) {
         EditorSettingId.NetworkName -> {
@@ -448,7 +455,11 @@ private fun RenderSearchSettingItem(
         }
 
         EditorSettingId.PublicServerUrl -> {
-            PublicServerField(config.publicServerUrl, update)
+            PublicServerField(
+                publicServerUrl = config.publicServerUrl,
+                update = update,
+                error = publicServerError,
+            )
         }
 
         EditorSettingId.PeerUrls -> {
@@ -773,16 +784,19 @@ private fun NetworkingMethodControl(
 }
 
 @Composable
-private fun PublicServerField(
+internal fun PublicServerField(
     publicServerUrl: String?,
     update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+    error: String? = null,
 ) {
     Column(CardInnerModifier) {
         OutlinedTextField(
             value = publicServerUrl ?: "",
             onValueChange = { v -> update { it.copy(publicServerUrl = v) } },
             label = { Text(stringResource(R.string.editor_public_server_url)) },
-            placeholder = { Text(OFFICIAL_PUBLIC_SERVER) },
+            placeholder = { Text(NetworkConfig.OFFICIAL_PUBLIC_SERVER) },
+            isError = error != null,
+            supportingText = error?.let { { Text(it) } },
             textStyle =
                 MaterialTheme.typography.bodyLarge.copy(
                     fontFamily = FontFamily.Monospace,
@@ -791,9 +805,9 @@ private fun PublicServerField(
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
-        if (publicServerUrl?.trim() != OFFICIAL_PUBLIC_SERVER) {
+        if (publicServerUrl?.trim() != NetworkConfig.OFFICIAL_PUBLIC_SERVER) {
             TextButton(
-                onClick = { update { it.copy(publicServerUrl = OFFICIAL_PUBLIC_SERVER) } },
+                onClick = { update { it.copy(publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER) } },
                 modifier = Modifier.padding(top = 2.dp),
             ) {
                 Text(stringResource(R.string.editor_use_official_server))
@@ -1019,7 +1033,7 @@ private fun LazyP2pSwitch(
 ) = SwitchRow(
     title = stringResource(R.string.flag_lazy_p2p),
     subtitle = stringResource(R.string.flag_lazy_p2p_subtitle),
-    checked = lazyP2p ?: true,
+    checked = lazyP2p ?: TomlFlagDescriptors.LAZY_P2P.uiDefault,
 ) { v -> update { it.copy(lazyP2p = v) } }
 
 @Composable
@@ -1069,7 +1083,7 @@ private fun DisableUpnpSwitch(
 ) = SwitchRow(
     title = stringResource(R.string.flag_disable_upnp),
     subtitle = stringResource(R.string.flag_disable_upnp_subtitle),
-    checked = disableUpnp ?: false,
+    checked = disableUpnp ?: TomlFlagDescriptors.DISABLE_UPNP.uiDefault,
 ) { v -> update { it.copy(disableUpnp = v) } }
 
 @Composable

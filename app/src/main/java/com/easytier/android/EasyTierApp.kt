@@ -5,6 +5,7 @@ import android.app.Application
 import android.content.res.Configuration
 import android.os.Bundle
 import android.util.Log
+import com.easytier.android.core.diagnostics.DiagnosticLogStore
 import com.easytier.android.core.engine.EasyTierEngine
 import com.easytier.android.core.vpn.VpnController
 import com.easytier.android.data.store.NetworksRepository
@@ -27,12 +28,28 @@ class AppContainer(
     private val containerScope: CoroutineScope =
         (app as? EasyTierApp)?.applicationScope
             ?: CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    val diagnosticLogStore = DiagnosticLogStore()
     val settingsRepository = SettingsRepository(appContext, containerScope)
     val networksRepository = NetworksRepository(appContext, containerScope)
-    val engine = EasyTierEngine(appContext)
-    val vpnController = VpnController(appContext, engine, settingsRepository, networksRepository)
+    val engine = EasyTierEngine(appContext, diagnosticLogStore)
+    val vpnController =
+        VpnController(
+            context = appContext,
+            engine = engine,
+            settingsRepository = settingsRepository,
+            networksRepository = networksRepository,
+            diagnosticLogStore = diagnosticLogStore,
+        )
     val updateChecker = UpdateChecker(settingsRepository)
     val apkUpdater = ApkUpdater(appContext, containerScope)
+
+    init {
+        containerScope.launch {
+            networksRepository.networks.collect { networks ->
+                diagnosticLogStore.updateKnownSecrets(networks.map { it.config.networkSecret })
+            }
+        }
+    }
 }
 
 class EasyTierApp : Application() {

@@ -11,7 +11,6 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -20,22 +19,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,7 +32,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -54,7 +40,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.easytier.android.R
 import com.easytier.android.core.vpn.formatMinutesOfDay
-import com.easytier.android.ui.components.rememberHaptics
+import com.easytier.android.ui.components.BackTopBar
+import com.easytier.android.ui.components.GroupedSection
+import com.easytier.android.ui.components.RadioChoiceDialog
+import com.easytier.android.ui.components.SettingsSectionLabel
+import com.easytier.android.ui.components.SwitchRow
 
 private val IDLE_SLEEP_OPTIONS =
     listOf(
@@ -87,26 +77,10 @@ fun SleepSettingsScreen(onBack: () -> Unit) {
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 4.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(onClick = onBack) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = stringResource(R.string.common_back),
-                        tint = MaterialTheme.colorScheme.onSurface,
-                    )
-                }
-                Text(
-                    stringResource(R.string.settings_sleep_entry),
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f),
-                )
-            }
+            BackTopBar(
+                title = stringResource(R.string.settings_sleep_entry),
+                onBack = onBack,
+            )
         },
     ) { padding ->
         Column(
@@ -117,7 +91,7 @@ fun SleepSettingsScreen(onBack: () -> Unit) {
                 .padding(horizontal = 16.dp),
         ) {
             Text(
-                text = "息屏且无流量达到设定时长后自动进入休眠，以降低后台耗电；有流量或唤醒屏幕时自动恢复。",
+                text = stringResource(R.string.sleep_description),
                 style =
                     MaterialTheme.typography.bodySmall.copy(
                         lineHeight = 19.sp,
@@ -129,8 +103,8 @@ fun SleepSettingsScreen(onBack: () -> Unit) {
 
             Spacer(Modifier.height(16.dp))
 
-            SleepSectionLabel("休眠策略")
-            SleepGroupCard {
+            SettingsSectionLabel(stringResource(R.string.sleep_section_policy))
+            GroupedSection(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest) {
                 SleepValueRow(
                     title = stringResource(R.string.settings_idle_sleep),
                     value = idleSleepLabel,
@@ -143,7 +117,7 @@ fun SleepSettingsScreen(onBack: () -> Unit) {
                     exit = shrinkVertically(tween(160, easing = FastOutSlowInEasing)) + fadeOut(tween(100)),
                 ) {
                     Column {
-                        SleepSwitchRow(
+                        SwitchRow(
                             title = stringResource(R.string.settings_sleep_schedule),
                             subtitle =
                                 if (s.sleepScheduleEnabled) {
@@ -215,14 +189,14 @@ fun SleepSettingsScreen(onBack: () -> Unit) {
             ) {
                 Column {
                     Spacer(Modifier.height(24.dp))
-                    SleepSectionLabel("豁免条件")
-                    SleepGroupCard {
-                        SleepSwitchRow(
+                    SettingsSectionLabel(stringResource(R.string.sleep_section_exemptions))
+                    GroupedSection(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest) {
+                        SwitchRow(
                             title = stringResource(R.string.settings_keep_awake_charging),
                             checked = s.keepAwakeWhileCharging,
                             onCheckedChange = { vm.setKeepAwakeWhileCharging(it) },
                         )
-                        SleepSwitchRow(
+                        SwitchRow(
                             title = stringResource(R.string.settings_keep_awake_wireless_debug),
                             subtitle = stringResource(R.string.settings_keep_awake_wireless_debug_subtitle),
                             checked = s.keepAwakeOnWirelessDebugging,
@@ -237,7 +211,7 @@ fun SleepSettingsScreen(onBack: () -> Unit) {
     }
 
     if (showIdleSleepDialog) {
-        SleepChoiceDialog(
+        RadioChoiceDialog(
             title = stringResource(R.string.settings_idle_sleep),
             options = IDLE_SLEEP_OPTIONS,
             selected = s.idleSleepMinutes.toString(),
@@ -246,38 +220,7 @@ fun SleepSettingsScreen(onBack: () -> Unit) {
                 showIdleSleepDialog = false
             },
             onDismiss = { showIdleSleepDialog = false },
-        )
-    }
-}
-
-@Composable
-private fun SleepSectionLabel(title: String) {
-    Text(
-        text = title,
-        style =
-            MaterialTheme.typography.labelLarge.copy(
-                fontSize = 13.sp,
-                lineHeight = 18.sp,
-                fontWeight = FontWeight.Medium,
-                letterSpacing = 0.2.sp,
-            ),
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(start = 4.dp, bottom = 8.dp),
-    )
-}
-
-@Composable
-private fun SleepGroupCard(content: @Composable ColumnScope.() -> Unit) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLowest,
-        tonalElevation = 0.dp,
-        shadowElevation = 0.dp,
-    ) {
-        Column(
-            modifier = Modifier.padding(vertical = 4.dp),
-            content = content,
+            showCancelButton = true,
         )
     }
 }
@@ -328,111 +271,4 @@ private fun SleepValueRow(
                 },
         )
     }
-}
-
-@Composable
-internal fun SleepSwitchRow(
-    title: String,
-    checked: Boolean,
-    subtitle: String? = null,
-    onCheckedChange: (Boolean) -> Unit,
-) {
-    val haptics = rememberHaptics()
-    Row(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .toggleable(
-                    value = checked,
-                    role = Role.Switch,
-                    onValueChange = { next ->
-                        haptics.toggle(next)
-                        onCheckedChange(next)
-                    },
-                ).padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                text = title,
-                style =
-                    MaterialTheme.typography.bodyLarge.copy(
-                        fontSize = 16.sp,
-                        lineHeight = 22.sp,
-                        fontWeight = FontWeight.Medium,
-                        letterSpacing = 0.sp,
-                    ),
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            if (subtitle != null) {
-                Text(
-                    text = subtitle,
-                    style =
-                        MaterialTheme.typography.bodySmall.copy(
-                            fontSize = 13.sp,
-                            lineHeight = 18.sp,
-                            letterSpacing = 0.sp,
-                        ),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-        Switch(checked = checked, onCheckedChange = null)
-    }
-}
-
-@Composable
-private fun SleepChoiceDialog(
-    title: String,
-    options: List<Pair<String, Int>>,
-    selected: String,
-    onSelect: (String) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(16.dp),
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-        tonalElevation = 0.dp,
-        title = {
-            Text(
-                text = title,
-                style =
-                    MaterialTheme.typography.titleMedium.copy(
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = 0.sp,
-                    ),
-            )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                options.forEach { (value, labelRes) ->
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .selectable(
-                                selected = value == selected,
-                                onClick = { onSelect(value) },
-                                role = Role.RadioButton,
-                            ).padding(vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        RadioButton(selected = value == selected, onClick = null)
-                        Text(
-                            text = stringResource(labelRes),
-                            style = MaterialTheme.typography.bodyLarge.copy(letterSpacing = 0.sp),
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.padding(start = 12.dp),
-                        )
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.common_cancel))
-            }
-        },
-    )
 }
