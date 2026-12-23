@@ -200,7 +200,8 @@ class StatusScreenComposeTest {
         composeRule.onNodeWithText("peer-node-001").performClick()
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithText("所属网络").assertIsDisplayed()
+        val networkLabel = ApplicationProvider.getApplicationContext<Context>().getString(R.string.status_network)
+        composeRule.onNodeWithText(networkLabel).assertIsDisplayed()
         composeRule.onNodeWithText("mesh").assertIsDisplayed()
     }
 
