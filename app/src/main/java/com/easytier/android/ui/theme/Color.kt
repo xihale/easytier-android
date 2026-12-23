@@ -3,16 +3,16 @@ package com.easytier.android.ui.theme
 import androidx.compose.ui.graphics.Color
 
 // ---- 浅色（"Calm Instrument"：Things 3 纸面留白 + 单一蓝色强调）----
-val Primary = Color(0xFF2E7CF6)
+val Primary = Color(0xFF1F68DB)
 val OnPrimary = Color(0xFFFFFFFF)
 val PrimaryContainer = Color(0xFFE5EEFE)
 val OnPrimaryContainer = Color(0xFF0F4096)
-val Secondary = Color(0xFF2E7CF6)
+val Secondary = Color(0xFF1F68DB)
 val OnSecondary = Color(0xFFFFFFFF)
 val SecondaryContainer = Color(0xFFE8EEF8)
 val OnSecondaryContainer = Color(0xFF173A7A)
 // 青绿：上行/tx 专用语义
-val Tertiary = Color(0xFF0D9488)
+val Tertiary = Color(0xFF0F766E)
 val OnTertiary = Color(0xFFFFFFFF)
 val TertiaryContainer = Color(0xFFCCFBF1)
 val OnTertiaryContainer = Color(0xFF064E3B)
@@ -91,10 +91,10 @@ val BackgroundDark = Color(0xFF0C0D10)
 val OnBackgroundDark = Color(0xFFF3F4F6)
 
 // ---- 语义扩展色（严格三态：Online/P2P/Good、Connecting/Relay/Fair）----
-val StatusSuccess = Color(0xFF16A34A)
+val StatusSuccess = Color(0xFF15803D)
 val StatusSuccessContainer = Color(0xFFDCFCE7)
 val OnStatusSuccessContainer = Color(0xFF14532D)
-val StatusWarning = Color(0xFFD97706)
+val StatusWarning = Color(0xFFB45309)
 val StatusWarningContainer = Color(0xFFFEF3C7)
 val OnStatusWarningContainer = Color(0xFF78350F)
 

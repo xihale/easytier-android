@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -546,7 +547,7 @@ private fun SegmentedPill(
     )
     Box(
         modifier = modifier
-            .height(36.dp)
+            .defaultMinSize(minHeight = 48.dp)
             .clip(RoundedCornerShape(9.dp))
             .background(bgColor)
             .clickable(onClick = onClick),
@@ -779,7 +780,7 @@ private fun ScopeChip(
     }
     Box(
         modifier = Modifier
-            .height(34.dp)
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
             .clip(CircleShape)
             .background(bgColor)
             .clickable(onClick = onClick)
@@ -992,7 +993,7 @@ private fun QuickActionButton(
 ) {
     Surface(
         modifier = modifier
-            .height(44.dp)
+            .height(48.dp)
             .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(14.dp),

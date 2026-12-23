@@ -1264,7 +1264,7 @@ private fun PeerDetailDialog(
                     }
                     IconButton(
                         onClick = onDismiss,
-                        modifier = Modifier.size(36.dp),
+                        modifier = Modifier.size(48.dp),
                     ) {
                         Icon(
                             AppIcons.Close,
