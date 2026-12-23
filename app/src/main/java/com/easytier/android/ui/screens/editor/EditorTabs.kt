@@ -40,6 +40,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -55,6 +56,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.easytier.android.R
 import com.easytier.android.core.toml.TomlGenerator
+import com.easytier.android.core.validation.ConfigValidator
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.NetworkingMethod
 import com.easytier.android.data.model.PortForwardEntry
@@ -77,17 +79,31 @@ private val CardInnerModifier = Modifier
     .fillMaxWidth()
     .padding(horizontal = 16.dp)
 
+/** 集中式表单校验状态与回调，透传至各 Tab 与搜索结果视图。 */
+internal data class EditorValidationCallbacks(
+    val fieldErrors: Map<String, String> = emptyMap(),
+    val rawFieldTexts: Map<String, String> = emptyMap(),
+    val pfRevision: Int = 0,
+    val onFieldErrorChange: (fieldKey: String, error: String?) -> Unit = { _, _ -> },
+    val onRawFieldTextChange: (fieldKey: String, rawText: String?) -> Unit = { _, _ -> },
+    val onDeletePortForward: ((Int) -> Unit)? = null,
+)
+
 // ---------- Basic 标签 ----------
 
 @Composable
-internal fun BasicTab(config: NetworkConfig, update: ((NetworkConfig) -> NetworkConfig) -> Unit) {
+internal fun BasicTab(
+    config: NetworkConfig,
+    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+    validation: EditorValidationCallbacks = EditorValidationCallbacks(),
+) {
     SectionHeader(
         stringResource(R.string.editor_section_basic),
         modifier = Modifier.padding(horizontal = 4.dp),
     )
     GroupedSection {
         Column(Modifier.padding(vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            NetworkNameField(config.networkName, update)
+            NetworkNameField(config.networkName, update, validation)
             NetworkSecretField(config.networkSecret, update)
         }
     }
@@ -105,6 +121,7 @@ internal fun BasicTab(config: NetworkConfig, update: ((NetworkConfig) -> Network
                 networkLength = config.networkLength,
                 update = update,
                 showDividerWhenExpanded = false,
+                validation = validation,
             )
         }
     }
@@ -125,8 +142,8 @@ internal fun BasicTab(config: NetworkConfig, update: ((NetworkConfig) -> Network
                 label = "networkingMethodInput",
             ) { method ->
                 when (method) {
-                    NetworkingMethod.PublicServer -> PublicServerField(config.publicServerUrl, update)
-                    NetworkingMethod.Manual -> PeerUrlsField(config.peerUrls, update)
+                    NetworkingMethod.PublicServer -> PublicServerField(config.publicServerUrl, update, validation)
+                    NetworkingMethod.Manual -> PeerUrlsField(config.peerUrls, update, validation)
                     NetworkingMethod.Standalone -> Text(
                         stringResource(R.string.editor_standalone_desc),
                         modifier = CardInnerModifier,
@@ -152,7 +169,11 @@ internal fun BasicTab(config: NetworkConfig, update: ((NetworkConfig) -> Network
 // ---------- Advanced 标签 ----------
 
 @Composable
-internal fun AdvancedTab(config: NetworkConfig, update: ((NetworkConfig) -> NetworkConfig) -> Unit) {
+internal fun AdvancedTab(
+    config: NetworkConfig,
+    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+    validation: EditorValidationCallbacks = EditorValidationCallbacks(),
+) {
     var expandP2p by rememberSaveable { mutableStateOf(false) }
     var expandTransport by rememberSaveable { mutableStateOf(false) }
     var expandSecurity by rememberSaveable { mutableStateOf(false) }
@@ -168,14 +189,14 @@ internal fun AdvancedTab(config: NetworkConfig, update: ((NetworkConfig) -> Netw
         Column(Modifier.padding(vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             HostnameField(config.hostname, update)
             DevNameField(config.devName, update)
-            MtuField(config.mtu, update)
+            MtuField(config.mtu, update, validation)
         }
     }
 
     Spacer(Modifier.height(12.dp))
     GroupedSection {
         Column(Modifier.padding(vertical = 10.dp)) {
-            ListenerUrlsField(config.listenerUrls, update)
+            ListenerUrlsField(config.listenerUrls, update, validation)
         }
     }
 
@@ -261,29 +282,29 @@ internal fun AdvancedTab(config: NetworkConfig, update: ((NetworkConfig) -> Netw
     )
     GroupedSection {
         Column(Modifier.padding(vertical = 4.dp)) {
-            ManualRoutesControl(config.enableManualRoutes, config.routes, update)
-            RelayWhitelistControl(config.enableRelayNetworkWhitelist, config.relayNetworkWhitelist, update)
+            ManualRoutesControl(config.enableManualRoutes, config.routes, update, validation)
+            RelayWhitelistControl(config.enableRelayNetworkWhitelist, config.relayNetworkWhitelist, update, validation)
         }
     }
 
     Spacer(Modifier.height(12.dp))
     GroupedSection {
         Column(Modifier.padding(vertical = 10.dp)) {
-            ProxyCidrsField(config.proxyCidrs, update)
+            ProxyCidrsField(config.proxyCidrs, update, validation)
         }
     }
 
     Spacer(Modifier.height(12.dp))
     GroupedSection {
         Column(Modifier.padding(vertical = 10.dp)) {
-            ExitNodesField(config.exitNodes, update)
+            ExitNodesField(config.exitNodes, update, validation)
         }
     }
 
     Spacer(Modifier.height(12.dp))
     GroupedSection {
         Column(Modifier.padding(vertical = 14.dp)) {
-            RecvBpsLimitField(config.instanceRecvBpsLimit, update)
+            RecvBpsLimitField(config.instanceRecvBpsLimit, update, validation)
         }
     }
 }
@@ -291,7 +312,11 @@ internal fun AdvancedTab(config: NetworkConfig, update: ((NetworkConfig) -> Netw
 // ---------- Port Forward 标签 ----------
 
 @Composable
-internal fun PortForwardTab(config: NetworkConfig, update: ((NetworkConfig) -> NetworkConfig) -> Unit) {
+internal fun PortForwardTab(
+    config: NetworkConfig,
+    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+    validation: EditorValidationCallbacks = EditorValidationCallbacks(),
+) {
     SectionHeader(
         stringResource(R.string.editor_section_pf),
         modifier = Modifier.padding(horizontal = 4.dp),
@@ -304,7 +329,7 @@ internal fun PortForwardTab(config: NetworkConfig, update: ((NetworkConfig) -> N
     )
     Spacer(Modifier.height(12.dp))
 
-    PortForwardsControl(config.portForwards, update)
+    PortForwardsControl(config.portForwards, update, validation)
 }
 
 // ---------- 跨 Tab 即时搜索结果 ----------
@@ -314,6 +339,7 @@ internal fun EditorSearchResults(
     query: String,
     config: NetworkConfig,
     update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+    validation: EditorValidationCallbacks = EditorValidationCallbacks(),
 ) {
     val context = LocalContext.current
     val staticHaystacks = remember(context) {
@@ -374,12 +400,12 @@ internal fun EditorSearchResults(
                 },
             )
             if (category == EditorCategory.PortForward) {
-                PortForwardsControl(config.portForwards, update)
+                PortForwardsControl(config.portForwards, update, validation)
             } else {
                 GroupedSection {
                     Column(Modifier.padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         metas.forEach { meta ->
-                            RenderSearchSettingItem(meta.id, config, update)
+                            RenderSearchSettingItem(meta.id, config, update, validation)
                         }
                     }
                 }
@@ -394,9 +420,10 @@ private fun RenderSearchSettingItem(
     id: EditorSettingId,
     config: NetworkConfig,
     update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+    validation: EditorValidationCallbacks,
 ) {
     when (id) {
-        EditorSettingId.NetworkName -> NetworkNameField(config.networkName, update)
+        EditorSettingId.NetworkName -> NetworkNameField(config.networkName, update, validation)
         EditorSettingId.NetworkSecret -> NetworkSecretField(config.networkSecret, update)
         EditorSettingId.Dhcp -> DhcpControl(
             dhcp = config.dhcp,
@@ -405,16 +432,17 @@ private fun RenderSearchSettingItem(
             networkLength = config.networkLength,
             update = update,
             showDividerWhenExpanded = false,
+            validation = validation,
         )
-        EditorSettingId.VirtualIpv4 -> VirtualIpv4Fields(config.virtualIpv4, config.networkLength, update)
+        EditorSettingId.VirtualIpv4 -> VirtualIpv4Fields(config.virtualIpv4, config.networkLength, update, validation)
         EditorSettingId.NetworkingMethod -> NetworkingMethodControl(config.networkingMethod, update)
-        EditorSettingId.PublicServerUrl -> PublicServerField(config.publicServerUrl, update)
-        EditorSettingId.PeerUrls -> PeerUrlsField(config.peerUrls, update)
+        EditorSettingId.PublicServerUrl -> PublicServerField(config.publicServerUrl, update, validation)
+        EditorSettingId.PeerUrls -> PeerUrlsField(config.peerUrls, update, validation)
         EditorSettingId.EnableExitNode -> ExitNodeSwitch(config.enableExitNode, update)
         EditorSettingId.Hostname -> HostnameField(config.hostname, update)
         EditorSettingId.DevName -> DevNameField(config.devName, update)
-        EditorSettingId.Mtu -> MtuField(config.mtu, update)
-        EditorSettingId.ListenerUrls -> ListenerUrlsField(config.listenerUrls, update)
+        EditorSettingId.Mtu -> MtuField(config.mtu, update, validation)
+        EditorSettingId.ListenerUrls -> ListenerUrlsField(config.listenerUrls, update, validation)
         EditorSettingId.MagicDns -> {
             val effectiveDnsZone = remember(config.tldDnsZone, config.networkName) {
                 TomlGenerator.effectiveDnsZone(config)
@@ -457,27 +485,35 @@ private fun RenderSearchSettingItem(
         EditorSettingId.DisableEncryption -> DisableEncryptionSwitch(config.disableEncryption, update)
         EditorSettingId.BindDevice -> BindDeviceSwitch(config.bindDevice, update)
         EditorSettingId.ProxyForwardBySystem -> ProxyForwardBySystemSwitch(config.proxyForwardBySystem, update)
-        EditorSettingId.ProxyCidrs -> ProxyCidrsField(config.proxyCidrs, update)
-        EditorSettingId.ManualRoutes -> ManualRoutesControl(config.enableManualRoutes, config.routes, update)
+        EditorSettingId.ProxyCidrs -> ProxyCidrsField(config.proxyCidrs, update, validation)
+        EditorSettingId.ManualRoutes -> ManualRoutesControl(config.enableManualRoutes, config.routes, update, validation)
         EditorSettingId.RelayWhitelist -> RelayWhitelistControl(
             config.enableRelayNetworkWhitelist,
             config.relayNetworkWhitelist,
             update,
+            validation,
         )
-        EditorSettingId.ExitNodes -> ExitNodesField(config.exitNodes, update)
-        EditorSettingId.RecvBpsLimit -> RecvBpsLimitField(config.instanceRecvBpsLimit, update)
-        EditorSettingId.PortForwards -> PortForwardsControl(config.portForwards, update)
+        EditorSettingId.ExitNodes -> ExitNodesField(config.exitNodes, update, validation)
+        EditorSettingId.RecvBpsLimit -> RecvBpsLimitField(config.instanceRecvBpsLimit, update, validation)
+        EditorSettingId.PortForwards -> PortForwardsControl(config.portForwards, update, validation)
     }
 }
 
 // ---------- 可复用原子控件 ----------
 
 @Composable
-private fun NetworkNameField(networkName: String, update: ((NetworkConfig) -> NetworkConfig) -> Unit) {
+private fun NetworkNameField(
+    networkName: String,
+    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+    validation: EditorValidationCallbacks,
+) {
+    val error = validation.fieldErrors[ConfigValidator.NETWORK_NAME]
     OutlinedTextField(
         value = networkName,
         onValueChange = { v -> update { it.copy(networkName = v) } },
         label = { Text(stringResource(R.string.editor_name)) },
+        isError = error != null,
+        supportingText = error?.let { msg -> { Text(msg) } },
         singleLine = true,
         modifier = CardInnerModifier,
     )
@@ -516,6 +552,7 @@ private fun DhcpControl(
     networkLength: Int,
     update: ((NetworkConfig) -> NetworkConfig) -> Unit,
     showDividerWhenExpanded: Boolean,
+    validation: EditorValidationCallbacks,
 ) {
     SwitchRow(
         title = stringResource(R.string.editor_dhcp),
@@ -553,7 +590,7 @@ private fun DhcpControl(
                 Spacer(Modifier.height(8.dp))
             }
             Spacer(Modifier.height(4.dp))
-            VirtualIpv4Fields(virtualIpv4, networkLength, update)
+            VirtualIpv4Fields(virtualIpv4, networkLength, update, validation)
             Spacer(Modifier.height(12.dp))
         }
     }
@@ -564,8 +601,10 @@ private fun VirtualIpv4Fields(
     virtualIpv4: String?,
     networkLength: Int,
     update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+    validation: EditorValidationCallbacks,
 ) {
     val prefixLenLabel = stringResource(R.string.editor_prefix_len)
+    val ipError = validation.fieldErrors[ConfigValidator.VIRTUAL_IPV4]
     Row(
         CardInnerModifier,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -575,6 +614,8 @@ private fun VirtualIpv4Fields(
             onValueChange = { v -> update { it.copy(virtualIpv4 = v) } },
             label = { Text(stringResource(R.string.editor_virtual_ipv4)) },
             placeholder = { Text("10.126.126.1") },
+            isError = ipError != null,
+            supportingText = ipError?.let { msg -> { Text(msg) } },
             textStyle = MaterialTheme.typography.bodyLarge.copy(
                 fontFamily = FontFamily.Monospace,
                 fontFeatureSettings = "tnum",
@@ -586,8 +627,13 @@ private fun VirtualIpv4Fields(
             value = networkLength,
             onValueChange = { v -> update { it.copy(networkLength = v ?: 24) } },
             label = prefixLenLabel,
-            range = 0..32,
+            range = ConfigValidator.PREFIX_LEN_MIN..ConfigValidator.PREFIX_LEN_MAX,
             allowEmpty = false,
+            fieldKey = ConfigValidator.NETWORK_LENGTH,
+            externalError = validation.fieldErrors[ConfigValidator.NETWORK_LENGTH],
+            rawText = validation.rawFieldTexts[ConfigValidator.NETWORK_LENGTH],
+            onRawTextChange = { raw -> validation.onRawFieldTextChange(ConfigValidator.NETWORK_LENGTH, raw) },
+            onErrorChange = { err -> validation.onFieldErrorChange(ConfigValidator.NETWORK_LENGTH, err) },
             modifier = Modifier.weight(1f),
         )
     }
@@ -612,13 +658,20 @@ private fun NetworkingMethodControl(
 }
 
 @Composable
-private fun PublicServerField(publicServerUrl: String?, update: ((NetworkConfig) -> NetworkConfig) -> Unit) {
+private fun PublicServerField(
+    publicServerUrl: String?,
+    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+    validation: EditorValidationCallbacks,
+) {
+    val error = validation.fieldErrors[ConfigValidator.PUBLIC_SERVER_URL]
     Column(CardInnerModifier) {
         OutlinedTextField(
             value = publicServerUrl ?: "",
             onValueChange = { v -> update { it.copy(publicServerUrl = v) } },
             label = { Text(stringResource(R.string.editor_public_server_url)) },
             placeholder = { Text(OFFICIAL_PUBLIC_SERVER) },
+            isError = error != null,
+            supportingText = error?.let { msg -> { Text(msg) } },
             textStyle = MaterialTheme.typography.bodyLarge.copy(
                 fontFamily = FontFamily.Monospace,
                 fontFeatureSettings = "tnum",
@@ -638,18 +691,35 @@ private fun PublicServerField(publicServerUrl: String?, update: ((NetworkConfig)
 }
 
 @Composable
-private fun PeerUrlsField(peerUrls: List<String>, update: ((NetworkConfig) -> NetworkConfig) -> Unit) {
-    StringListEditor(
-        label = stringResource(R.string.editor_initial_peers),
-        items = peerUrls,
-        onChange = { list -> update { it.copy(peerUrls = list) } },
-        placeholder = "tcp://203.0.113.10:11010",
-        emptyHint = stringResource(R.string.editor_peers_empty),
-        addButtonText = stringResource(R.string.editor_peers_add),
-        quickPrefixes = PEER_PROTOCOL_PREFIXES,
-        embedded = true,
-        modifier = CardInnerModifier,
-    )
+private fun PeerUrlsField(
+    peerUrls: List<String>,
+    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+    validation: EditorValidationCallbacks,
+) {
+    val invalidPeerMsg = stringResource(R.string.editor_err_peer_url_invalid)
+    val listError = validation.fieldErrors[ConfigValidator.PEER_URLS]
+    Column(CardInnerModifier) {
+        StringListEditor(
+            label = stringResource(R.string.editor_initial_peers),
+            items = peerUrls,
+            onChange = { list -> update { it.copy(peerUrls = list) } },
+            placeholder = "tcp://203.0.113.10:11010",
+            emptyHint = stringResource(R.string.editor_peers_empty),
+            addButtonText = stringResource(R.string.editor_peers_add),
+            quickPrefixes = PEER_PROTOCOL_PREFIXES,
+            validator = { raw -> if (ConfigValidator.isValidUri(raw)) null else invalidPeerMsg },
+            embedded = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        if (listError != null) {
+            Text(
+                text = listError,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        }
+    }
 }
 
 @Composable
@@ -685,31 +755,57 @@ private fun DevNameField(devName: String?, update: ((NetworkConfig) -> NetworkCo
 }
 
 @Composable
-private fun MtuField(mtu: Int?, update: ((NetworkConfig) -> NetworkConfig) -> Unit) {
+private fun MtuField(
+    mtu: Int?,
+    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+    validation: EditorValidationCallbacks,
+) {
     IntField(
         value = mtu,
         onValueChange = { v -> update { it.copy(mtu = v) } },
         label = stringResource(R.string.editor_mtu),
-        range = 400..1380,
+        range = ConfigValidator.MTU_MIN..ConfigValidator.MTU_MAX,
         supporting = stringResource(R.string.editor_mtu_support),
         allowEmpty = true,
+        fieldKey = ConfigValidator.MTU,
+        externalError = validation.fieldErrors[ConfigValidator.MTU],
+        rawText = validation.rawFieldTexts[ConfigValidator.MTU],
+        onRawTextChange = { raw -> validation.onRawFieldTextChange(ConfigValidator.MTU, raw) },
+        onErrorChange = { err -> validation.onFieldErrorChange(ConfigValidator.MTU, err) },
         modifier = CardInnerModifier,
     )
 }
 
 @Composable
-private fun ListenerUrlsField(listenerUrls: List<String>, update: ((NetworkConfig) -> NetworkConfig) -> Unit) {
-    StringListEditor(
-        label = stringResource(R.string.editor_listeners),
-        items = listenerUrls,
-        onChange = { list -> update { it.copy(listenerUrls = list) } },
-        placeholder = "tcp://0.0.0.0:11010",
-        emptyHint = stringResource(R.string.editor_listeners_empty),
-        addButtonText = stringResource(R.string.editor_listeners_add),
-        quickPrefixes = LISTENER_PROTOCOL_PREFIXES,
-        embedded = true,
-        modifier = CardInnerModifier,
-    )
+private fun ListenerUrlsField(
+    listenerUrls: List<String>,
+    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+    validation: EditorValidationCallbacks,
+) {
+    val invalidListenerMsg = stringResource(R.string.editor_err_listener_url_invalid)
+    val listError = validation.fieldErrors[ConfigValidator.LISTENER_URLS]
+    Column(CardInnerModifier) {
+        StringListEditor(
+            label = stringResource(R.string.editor_listeners),
+            items = listenerUrls,
+            onChange = { list -> update { it.copy(listenerUrls = list) } },
+            placeholder = "tcp://0.0.0.0:11010",
+            emptyHint = stringResource(R.string.editor_listeners_empty),
+            addButtonText = stringResource(R.string.editor_listeners_add),
+            quickPrefixes = LISTENER_PROTOCOL_PREFIXES,
+            validator = { raw -> if (ConfigValidator.isValidUri(raw)) null else invalidListenerMsg },
+            embedded = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        if (listError != null) {
+            Text(
+                text = listError,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        }
+    }
 }
 
 @Composable
@@ -962,17 +1058,34 @@ private fun ProxyForwardBySystemSwitch(
 ) { v -> update { it.copy(proxyForwardBySystem = v) } }
 
 @Composable
-private fun ProxyCidrsField(proxyCidrs: List<String>, update: ((NetworkConfig) -> NetworkConfig) -> Unit) {
-    StringListEditor(
-        label = stringResource(R.string.editor_proxy_cidrs),
-        items = proxyCidrs,
-        onChange = { list -> update { it.copy(proxyCidrs = list) } },
-        placeholder = "10.0.0.0/24",
-        emptyHint = stringResource(R.string.editor_proxy_cidrs_empty),
-        addButtonText = stringResource(R.string.editor_proxy_cidrs_add),
-        embedded = true,
-        modifier = CardInnerModifier,
-    )
+private fun ProxyCidrsField(
+    proxyCidrs: List<String>,
+    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+    validation: EditorValidationCallbacks,
+) {
+    val invalidProxyCidrMsg = stringResource(R.string.editor_err_proxy_cidr_invalid)
+    val listError = validation.fieldErrors[ConfigValidator.PROXY_CIDRS]
+    Column(CardInnerModifier) {
+        StringListEditor(
+            label = stringResource(R.string.editor_proxy_cidrs),
+            items = proxyCidrs,
+            onChange = { list -> update { it.copy(proxyCidrs = list) } },
+            placeholder = "10.0.0.0/24",
+            emptyHint = stringResource(R.string.editor_proxy_cidrs_empty),
+            addButtonText = stringResource(R.string.editor_proxy_cidrs_add),
+            validator = { raw -> if (ConfigValidator.isValidProxyCidr(raw)) null else invalidProxyCidrMsg },
+            embedded = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        if (listError != null) {
+            Text(
+                text = listError,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        }
+    }
 }
 
 @Composable
@@ -980,7 +1093,10 @@ private fun ManualRoutesControl(
     enableManualRoutes: Boolean?,
     routes: List<String>?,
     update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+    validation: EditorValidationCallbacks,
 ) {
+    val invalidCidrMsg = stringResource(R.string.editor_err_cidr_invalid)
+    val listError = validation.fieldErrors[ConfigValidator.ROUTES]
     Column {
         SwitchRow(
             title = stringResource(R.string.flag_manual_routes),
@@ -992,16 +1108,27 @@ private fun ManualRoutesControl(
             enter = expandVertically(tween(220, easing = FastOutSlowInEasing)) + fadeIn(tween(180)),
             exit = shrinkVertically(tween(180, easing = FastOutSlowInEasing)) + fadeOut(tween(120)),
         ) {
-            StringListEditor(
-                label = stringResource(R.string.editor_route_table),
-                items = routes ?: emptyList(),
-                onChange = { list -> update { it.copy(routes = list) } },
-                placeholder = "10.147.0.0/16",
-                emptyHint = stringResource(R.string.editor_routes_empty),
-                addButtonText = stringResource(R.string.editor_routes_add),
-                embedded = true,
-                modifier = CardInnerModifier.padding(top = 4.dp, bottom = 8.dp),
-            )
+            Column(CardInnerModifier.padding(top = 4.dp, bottom = 8.dp)) {
+                StringListEditor(
+                    label = stringResource(R.string.editor_route_table),
+                    items = routes ?: emptyList(),
+                    onChange = { list -> update { it.copy(routes = list) } },
+                    placeholder = "10.147.0.0/16",
+                    emptyHint = stringResource(R.string.editor_routes_empty),
+                    addButtonText = stringResource(R.string.editor_routes_add),
+                    validator = { raw -> if (ConfigValidator.isValidCidr(raw)) null else invalidCidrMsg },
+                    embedded = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (listError != null) {
+                    Text(
+                        text = listError,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
+            }
         }
     }
 }
@@ -1011,7 +1138,10 @@ private fun RelayWhitelistControl(
     enableRelayNetworkWhitelist: Boolean?,
     relayNetworkWhitelist: List<String>?,
     update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+    validation: EditorValidationCallbacks,
 ) {
+    val invalidWhitelistMsg = stringResource(R.string.editor_err_whitelist_invalid)
+    val listError = validation.fieldErrors[ConfigValidator.RELAY_WHITELIST]
     Column {
         SwitchRow(
             title = stringResource(R.string.flag_relay_whitelist),
@@ -1023,36 +1153,68 @@ private fun RelayWhitelistControl(
             enter = expandVertically(tween(220, easing = FastOutSlowInEasing)) + fadeIn(tween(180)),
             exit = shrinkVertically(tween(180, easing = FastOutSlowInEasing)) + fadeOut(tween(120)),
         ) {
-            StringListEditor(
-                label = stringResource(R.string.editor_whitelist_cidrs),
-                items = relayNetworkWhitelist ?: emptyList(),
-                onChange = { list -> update { it.copy(relayNetworkWhitelist = list) } },
-                placeholder = "172.16.0.0/12",
-                emptyHint = stringResource(R.string.editor_whitelist_empty),
-                addButtonText = stringResource(R.string.editor_whitelist_add),
-                embedded = true,
-                modifier = CardInnerModifier.padding(top = 4.dp, bottom = 8.dp),
+            Column(CardInnerModifier.padding(top = 4.dp, bottom = 8.dp)) {
+                StringListEditor(
+                    label = stringResource(R.string.editor_whitelist_cidrs),
+                    items = relayNetworkWhitelist ?: emptyList(),
+                    onChange = { list -> update { it.copy(relayNetworkWhitelist = list) } },
+                    placeholder = "172.16.0.0/12",
+                    emptyHint = stringResource(R.string.editor_whitelist_empty),
+                    addButtonText = stringResource(R.string.editor_whitelist_add),
+                    validator = { raw -> if (ConfigValidator.isValidRelayWhitelistEntry(raw)) null else invalidWhitelistMsg },
+                    embedded = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (listError != null) {
+                    Text(
+                        text = listError,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExitNodesField(
+    exitNodes: List<String>?,
+    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+    validation: EditorValidationCallbacks,
+) {
+    val invalidIpMsg = stringResource(R.string.editor_err_ip_invalid)
+    val listError = validation.fieldErrors[ConfigValidator.EXIT_NODES]
+    Column(CardInnerModifier) {
+        StringListEditor(
+            label = stringResource(R.string.editor_exit_nodes),
+            items = exitNodes ?: emptyList(),
+            onChange = { list -> update { it.copy(exitNodes = list) } },
+            placeholder = "10.126.126.1",
+            emptyHint = stringResource(R.string.editor_exit_nodes_empty),
+            addButtonText = stringResource(R.string.editor_exit_nodes_add),
+            validator = { raw -> if (ConfigValidator.isValidIp(raw)) null else invalidIpMsg },
+            embedded = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        if (listError != null) {
+            Text(
+                text = listError,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(top = 4.dp),
             )
         }
     }
 }
 
 @Composable
-private fun ExitNodesField(exitNodes: List<String>?, update: ((NetworkConfig) -> NetworkConfig) -> Unit) {
-    StringListEditor(
-        label = stringResource(R.string.editor_exit_nodes),
-        items = exitNodes ?: emptyList(),
-        onChange = { list -> update { it.copy(exitNodes = list) } },
-        placeholder = "10.126.126.1",
-        emptyHint = stringResource(R.string.editor_exit_nodes_empty),
-        addButtonText = stringResource(R.string.editor_exit_nodes_add),
-        embedded = true,
-        modifier = CardInnerModifier,
-    )
-}
-
-@Composable
-private fun RecvBpsLimitField(instanceRecvBpsLimit: Long?, update: ((NetworkConfig) -> NetworkConfig) -> Unit) {
+private fun RecvBpsLimitField(
+    instanceRecvBpsLimit: Long?,
+    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+    validation: EditorValidationCallbacks,
+) {
     val supporting = instanceRecvBpsLimit?.takeIf { it > 0L }?.let { bps ->
         stringResource(R.string.editor_bps_support_preview, formatBitratePreview(bps))
     } ?: stringResource(R.string.editor_bps_support_empty)
@@ -1060,8 +1222,14 @@ private fun RecvBpsLimitField(instanceRecvBpsLimit: Long?, update: ((NetworkConf
         value = instanceRecvBpsLimit,
         onValueChange = { v -> update { it.copy(instanceRecvBpsLimit = v) } },
         label = stringResource(R.string.editor_recv_bps_limit),
+        range = 0L..Long.MAX_VALUE,
         supporting = supporting,
         allowEmpty = true,
+        fieldKey = ConfigValidator.RECV_BPS_LIMIT,
+        externalError = validation.fieldErrors[ConfigValidator.RECV_BPS_LIMIT],
+        rawText = validation.rawFieldTexts[ConfigValidator.RECV_BPS_LIMIT],
+        onRawTextChange = { raw -> validation.onRawFieldTextChange(ConfigValidator.RECV_BPS_LIMIT, raw) },
+        onErrorChange = { err -> validation.onFieldErrorChange(ConfigValidator.RECV_BPS_LIMIT, err) },
         modifier = CardInnerModifier,
     )
 }
@@ -1070,6 +1238,7 @@ private fun RecvBpsLimitField(instanceRecvBpsLimit: Long?, update: ((NetworkConf
 private fun PortForwardsControl(
     portForwards: List<PortForwardEntry>,
     update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+    validation: EditorValidationCallbacks,
 ) {
     Column(Modifier.animateContentSize(animationSpec = tween(durationMillis = 200))) {
         if (portForwards.isEmpty()) {
@@ -1100,19 +1269,28 @@ private fun PortForwardsControl(
         }
 
         portForwards.forEachIndexed { index, pf ->
-            PortForwardEditor(
-                pf = pf,
-                onChange = { newPf ->
-                    update { c ->
-                        c.copy(portForwards = c.portForwards.toMutableList().apply { set(index, newPf) })
-                    }
-                },
-                onDelete = {
-                    update { c ->
-                        c.copy(portForwards = c.portForwards.toMutableList().apply { removeAt(index) })
-                    }
-                },
-            )
+            key(validation.pfRevision, index) {
+                PortForwardEditor(
+                    index = index,
+                    pf = pf,
+                    validation = validation,
+                    onChange = { newPf ->
+                        update { c ->
+                            c.copy(portForwards = c.portForwards.toMutableList().apply { set(index, newPf) })
+                        }
+                    },
+                    onDelete = {
+                        val handler = validation.onDeletePortForward
+                        if (handler != null) {
+                            handler(index)
+                        } else {
+                            update { c ->
+                                c.copy(portForwards = c.portForwards.toMutableList().apply { removeAt(index) })
+                            }
+                        }
+                    },
+                )
+            }
             Spacer(Modifier.height(12.dp))
         }
 
@@ -1130,13 +1308,23 @@ private fun PortForwardsControl(
 
 @Composable
 private fun PortForwardEditor(
+    index: Int,
     pf: PortForwardEntry,
+    validation: EditorValidationCallbacks,
     onChange: (PortForwardEntry) -> Unit,
     onDelete: () -> Unit,
 ) {
     val deleteLabel = stringResource(R.string.common_delete)
     val bindPortLabel = stringResource(R.string.editor_pf_bind_port)
     val dstPortLabel = stringResource(R.string.editor_pf_dst_port)
+    val dstIpHint = stringResource(R.string.editor_pf_dst_ip_hint)
+    val portHint = stringResource(R.string.editor_pf_port_hint)
+    val bindIpKey = ConfigValidator.pfBindIp(index)
+    val bindPortKey = ConfigValidator.pfBindPort(index)
+    val dstIpKey = ConfigValidator.pfDstIp(index)
+    val dstPortKey = ConfigValidator.pfDstPort(index)
+    val bindIpError = validation.fieldErrors[bindIpKey]
+    val dstIpError = validation.fieldErrors[dstIpKey]
     val dstPreview = "${pf.dstIp.ifBlank { "?" }}:${pf.dstPort}"
     GroupedSection {
         Column(Modifier.padding(16.dp)) {
@@ -1164,6 +1352,9 @@ private fun PortForwardEditor(
                     value = pf.bindIp,
                     onValueChange = { v -> onChange(pf.copy(bindIp = v)) },
                     label = { Text(stringResource(R.string.editor_pf_bind_ip)) },
+                    placeholder = { Text("0.0.0.0") },
+                    isError = bindIpError != null,
+                    supportingText = bindIpError?.let { msg -> { Text(msg) } },
                     textStyle = MaterialTheme.typography.bodyLarge.copy(
                         fontFamily = FontFamily.Monospace,
                         fontFeatureSettings = "tnum",
@@ -1175,8 +1366,14 @@ private fun PortForwardEditor(
                     value = pf.bindPort,
                     onValueChange = { v -> onChange(pf.copy(bindPort = v ?: 0)) },
                     label = bindPortLabel,
-                    range = 1..65535,
+                    range = ConfigValidator.PORT_MIN..ConfigValidator.PORT_MAX,
+                    supporting = portHint,
                     allowEmpty = false,
+                    fieldKey = bindPortKey,
+                    externalError = validation.fieldErrors[bindPortKey],
+                    rawText = validation.rawFieldTexts[bindPortKey],
+                    onRawTextChange = { raw -> validation.onRawFieldTextChange(bindPortKey, raw) },
+                    onErrorChange = { err -> validation.onFieldErrorChange(bindPortKey, err) },
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -1186,6 +1383,18 @@ private fun PortForwardEditor(
                     value = pf.dstIp,
                     onValueChange = { v -> onChange(pf.copy(dstIp = v)) },
                     label = { Text(stringResource(R.string.editor_pf_dst_ip)) },
+                    placeholder = { Text("10.126.126.2") },
+                    isError = dstIpError != null,
+                    supportingText = {
+                        val msg = dstIpError ?: if (pf.dstIp.isBlank()) dstIpHint else null
+                        if (msg != null) {
+                            Text(
+                                msg,
+                                color = if (dstIpError != null) MaterialTheme.colorScheme.error
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    },
                     textStyle = MaterialTheme.typography.bodyLarge.copy(
                         fontFamily = FontFamily.Monospace,
                         fontFeatureSettings = "tnum",
@@ -1197,8 +1406,14 @@ private fun PortForwardEditor(
                     value = pf.dstPort,
                     onValueChange = { v -> onChange(pf.copy(dstPort = v ?: 0)) },
                     label = dstPortLabel,
-                    range = 1..65535,
+                    range = ConfigValidator.PORT_MIN..ConfigValidator.PORT_MAX,
+                    supporting = portHint,
                     allowEmpty = false,
+                    fieldKey = dstPortKey,
+                    externalError = validation.fieldErrors[dstPortKey],
+                    rawText = validation.rawFieldTexts[dstPortKey],
+                    onRawTextChange = { raw -> validation.onRawFieldTextChange(dstPortKey, raw) },
+                    onErrorChange = { err -> validation.onFieldErrorChange(dstPortKey, err) },
                     modifier = Modifier.weight(1f),
                 )
             }

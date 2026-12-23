@@ -64,6 +64,8 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.easytier.android.AppContainer
 import com.easytier.android.R
+import com.easytier.android.core.validation.ConfigValidator
+import com.easytier.android.core.validation.ValidationError
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.ui.components.AppSnackbarHost
@@ -75,17 +77,114 @@ import com.easytier.android.ui.components.rememberHaptics
 import com.easytier.android.ui.components.rememberWithVpnPermission
 import com.easytier.android.ui.icons.AppIcons
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
-/** 编辑页 ViewModel。 */
-class EditorViewModel(val container: AppContainer) : ViewModel() {
+/** EditorViewModel 的持久化与 VPN 依赖边界，方便纯 JVM 单元测试注入替身。 */
+internal interface EditorGateway {
+    val serviceRunning: StateFlow<Boolean>
+    suspend fun getNetwork(id: String): SavedNetwork?
+    suspend fun allNetworks(): List<SavedNetwork>
+    suspend fun saveNetwork(network: SavedNetwork)
+    suspend fun onEnabledChanged(network: SavedNetwork, enabled: Boolean)
+    suspend fun startService(enabledNetworks: List<SavedNetwork>): Result<Unit>
+}
 
-    /** 非 Composable 作用域取本地化文案用。 */
-    private val appContext = container.appContext
+private class AppContainerEditorGateway(private val container: AppContainer) : EditorGateway {
+    override val serviceRunning: StateFlow<Boolean> = container.vpnController.serviceRunning
+    override suspend fun getNetwork(id: String): SavedNetwork? = container.networksRepository.get(id)
+    override suspend fun allNetworks(): List<SavedNetwork> = container.networksRepository.networks.first()
+    override suspend fun saveNetwork(network: SavedNetwork) = container.networksRepository.save(network)
+    override suspend fun onEnabledChanged(network: SavedNetwork, enabled: Boolean) =
+        container.vpnController.onEnabledChanged(network, enabled)
+    override suspend fun startService(enabledNetworks: List<SavedNetwork>): Result<Unit> =
+        container.vpnController.startService(enabledNetworks)
+}
+
+/** 校验错误与字段名本地化格式化接口（生产用 Android Context，单测可注入纯 Kotlin 实现）。 */
+internal interface EditorErrorFormatter {
+    fun formatError(error: ValidationError): String
+    fun formatFieldLabel(fieldKey: String): String
+    fun formatFieldSummary(fieldKey: String, errorMessage: String): String
+    fun startFailedFallback(): String
+}
+
+private class AndroidEditorErrorFormatter(
+    private val context: android.content.Context,
+) : EditorErrorFormatter {
+    override fun formatError(error: ValidationError): String = when (error) {
+        ValidationError.EmptyNetworkName -> context.getString(R.string.editor_err_empty_name)
+        is ValidationError.DuplicateNetworkName -> context.getString(R.string.editor_err_dup_name, error.name)
+        ValidationError.EmptyVirtualIpv4 -> context.getString(R.string.editor_err_virtual_ipv4_empty)
+        ValidationError.InvalidIpv4 -> context.getString(R.string.editor_err_virtual_ipv4_invalid)
+        is ValidationError.NumberOutOfRange -> context.getString(
+            R.string.number_err_range,
+            error.min.toString(),
+            error.max.toString(),
+        )
+        ValidationError.InvalidPublicServerUrl -> context.getString(R.string.editor_err_peer_url_invalid)
+        ValidationError.InvalidPeerUrl -> context.getString(R.string.editor_err_peer_url_invalid)
+        ValidationError.InvalidListenerUrl -> context.getString(R.string.editor_err_listener_url_invalid)
+        ValidationError.InvalidProxyCidr -> context.getString(R.string.editor_err_proxy_cidr_invalid)
+        ValidationError.InvalidCidr -> context.getString(R.string.editor_err_cidr_invalid)
+        ValidationError.InvalidWhitelistEntry -> context.getString(R.string.editor_err_whitelist_invalid)
+        ValidationError.InvalidIpAddress -> context.getString(R.string.editor_err_ip_invalid)
+        ValidationError.EmptyBindIp -> context.getString(R.string.editor_err_pf_bind_ip_empty)
+        ValidationError.InvalidBindIp -> context.getString(R.string.editor_err_pf_ip_invalid)
+        ValidationError.EmptyDstIp -> context.getString(R.string.editor_err_pf_dst_ip_empty)
+        ValidationError.InvalidDstIp -> context.getString(R.string.editor_err_pf_ip_invalid)
+        ValidationError.InvalidPort -> context.getString(R.string.editor_err_pf_port_range)
+    }
+
+    override fun formatFieldLabel(fieldKey: String): String {
+        val pf = ConfigValidator.parsePortForwardKey(fieldKey)
+        if (pf != null) {
+            val subLabel = when (pf.second) {
+                "bind_ip" -> context.getString(R.string.editor_pf_bind_ip)
+                "bind_port" -> context.getString(R.string.editor_pf_bind_port)
+                "dst_ip" -> context.getString(R.string.editor_pf_dst_ip)
+                "dst_port" -> context.getString(R.string.editor_pf_dst_port)
+                else -> pf.second
+            }
+            return context.getString(R.string.editor_pf_row_label, pf.first + 1, subLabel)
+        }
+        return when (fieldKey) {
+            ConfigValidator.NETWORK_NAME -> context.getString(R.string.editor_name)
+            ConfigValidator.VIRTUAL_IPV4 -> context.getString(R.string.editor_virtual_ipv4)
+            ConfigValidator.NETWORK_LENGTH -> context.getString(R.string.editor_prefix_len)
+            ConfigValidator.PUBLIC_SERVER_URL -> context.getString(R.string.editor_public_server_url)
+            ConfigValidator.PEER_URLS -> context.getString(R.string.editor_initial_peers)
+            ConfigValidator.MTU -> context.getString(R.string.editor_mtu)
+            ConfigValidator.LISTENER_URLS -> context.getString(R.string.editor_listeners)
+            ConfigValidator.PROXY_CIDRS -> context.getString(R.string.editor_proxy_cidrs)
+            ConfigValidator.ROUTES -> context.getString(R.string.editor_route_table)
+            ConfigValidator.RELAY_WHITELIST -> context.getString(R.string.editor_whitelist_cidrs)
+            ConfigValidator.EXIT_NODES -> context.getString(R.string.editor_exit_nodes)
+            ConfigValidator.RECV_BPS_LIMIT -> context.getString(R.string.editor_recv_bps_limit)
+            else -> fieldKey
+        }
+    }
+
+    override fun formatFieldSummary(fieldKey: String, errorMessage: String): String =
+        context.getString(R.string.editor_err_field_summary, formatFieldLabel(fieldKey), errorMessage)
+
+    override fun startFailedFallback(): String = context.getString(R.string.editor_err_start_failed)
+}
+
+/** 编辑页 ViewModel。 */
+class EditorViewModel internal constructor(
+    private val gateway: EditorGateway,
+    private val formatter: EditorErrorFormatter,
+) : ViewModel() {
+
+    constructor(container: AppContainer) : this(
+        gateway = AppContainerEditorGateway(container),
+        formatter = AndroidEditorErrorFormatter(container.appContext),
+    )
 
     private val _network = MutableStateFlow<SavedNetwork?>(null)
     val network = _network.asStateFlow()
@@ -102,21 +201,47 @@ class EditorViewModel(val container: AppContainer) : ViewModel() {
     private val _saveError = MutableStateFlow<String?>(null)
     val saveError = _saveError.asStateFlow()
 
-    val serviceRunning = container.vpnController.serviceRunning
+    /** 保存被拦截时需跳转的目标 Tab 索引（一次性事件，消费后清 null）。 */
+    private val _focusTab = MutableStateFlow<Int?>(null)
+    val focusTab = _focusTab.asStateFlow()
+
+    /** 合并实时输入错误（数值解析/范围）与保存时模型校验错误，按 Tab 与字段顺序排列。 */
+    private val liveFieldErrors = LinkedHashMap<String, String>()
+    private val modelFieldErrors = LinkedHashMap<String, String>()
+    private val _fieldErrors = MutableStateFlow<Map<String, String>>(emptyMap())
+    val fieldErrors: StateFlow<Map<String, String>> = _fieldErrors.asStateFlow()
+
+    /** 暂存非法数值输入框的原始文本，确保跨 Tab 销毁重建时不丢失用户正在修正的输入。 */
+    private val _rawFieldTexts = MutableStateFlow<Map<String, String>>(emptyMap())
+    val rawFieldTexts: StateFlow<Map<String, String>> = _rawFieldTexts.asStateFlow()
+
+    /** 删除端口转发条目时自增，通知 UI 重新挂载剩余行以对齐重排后的 rawFieldTexts。 */
+    private val _pfRevision = MutableStateFlow(0)
+    val pfRevision: StateFlow<Int> = _pfRevision.asStateFlow()
+
+    val serviceRunning = gateway.serviceRunning
 
     fun consumeSaveError() {
         _saveError.value = null
     }
 
+    fun consumeFocusTab() {
+        _focusTab.value = null
+    }
+
     fun load(id: String?) {
         viewModelScope.launch {
+            liveFieldErrors.clear()
+            modelFieldErrors.clear()
+            _fieldErrors.value = emptyMap()
+            _rawFieldTexts.value = emptyMap()
             if (id == null) {
                 val created = NetworksRepository_newNetwork()
                 _network.value = created
                 _original.value = created
                 _notFound.value = false
             } else {
-                val loaded = container.networksRepository.get(id)
+                val loaded = gateway.getNetwork(id)
                 _notFound.value = loaded == null
                 _network.value = loaded
                 _original.value = loaded
@@ -127,8 +252,117 @@ class EditorViewModel(val container: AppContainer) : ViewModel() {
     private fun NetworksRepository_newNetwork(): SavedNetwork =
         com.easytier.android.data.store.NetworksRepository.newNetwork()
 
+    /** 由数值控件上报实时解析/范围错误；传 null 表示该字段输入已恢复合法。 */
+    fun onFieldErrorChange(fieldKey: String, error: String?) {
+        if (error == null) {
+            liveFieldErrors.remove(fieldKey)
+            modelFieldErrors.remove(fieldKey)
+            if (fieldKey in _rawFieldTexts.value) {
+                _rawFieldTexts.value = _rawFieldTexts.value - fieldKey
+            }
+        } else {
+            liveFieldErrors[fieldKey] = error
+        }
+        publishFieldErrors()
+    }
+
+    /** 记录或清除数值控件的非法原始输入文本。 */
+    fun onRawFieldTextChange(fieldKey: String, rawText: String?) {
+        val current = _rawFieldTexts.value
+        if (rawText == null) {
+            if (fieldKey in current) _rawFieldTexts.value = current - fieldKey
+        } else if (current[fieldKey] != rawText) {
+            _rawFieldTexts.value = current + (fieldKey to rawText)
+        }
+    }
+
+    /** 删除端口转发规则，并清理/重排后续行的字段错误与暂存文本。 */
+    fun deletePortForward(index: Int) {
+        val current = _network.value ?: return
+        if (index !in current.config.portForwards.indices) return
+        val updatedList = current.config.portForwards.toMutableList().apply { removeAt(index) }
+        _network.value = current.copy(config = current.config.copy(portForwards = updatedList))
+
+        remapPortForwardErrors(liveFieldErrors, index)
+        remapPortForwardErrors(modelFieldErrors, index)
+        val remappedRaw = LinkedHashMap<String, String>(_rawFieldTexts.value)
+        remapPortForwardErrors(remappedRaw, index)
+        _rawFieldTexts.value = remappedRaw
+        _pfRevision.value += 1
+        publishFieldErrors()
+    }
+
     fun update(transform: (NetworkConfig) -> NetworkConfig) {
-        _network.value = _network.value?.let { it.copy(config = transform(it.config)) }
+        val prev = _network.value ?: return
+        val nextConfig = transform(prev.config)
+        _network.value = prev.copy(config = nextConfig)
+
+        // 开启 DHCP 时清理静态 IPv4 / 前缀长度的残留错误与非法原始输入
+        if (!prev.config.dhcp && nextConfig.dhcp) {
+            clearFieldKeys(ConfigValidator.VIRTUAL_IPV4, ConfigValidator.NETWORK_LENGTH)
+        }
+
+        // 已有模型校验错误时，随用户修改自动清除已修复的字段错误
+        if (modelFieldErrors.isNotEmpty()) {
+            val revalidated = ConfigValidator.validate(nextConfig)
+            val iter = modelFieldErrors.keys.iterator()
+            while (iter.hasNext()) {
+                val key = iter.next()
+                if (key == ConfigValidator.NETWORK_NAME && prev.config.networkName != nextConfig.networkName) {
+                    val nameErr = revalidated[ConfigValidator.NETWORK_NAME]
+                    if (nameErr == null) {
+                        iter.remove()
+                    } else {
+                        modelFieldErrors[key] = formatter.formatError(nameErr)
+                    }
+                } else {
+                    val err = revalidated[key]
+                    if (err == null) {
+                        iter.remove()
+                    } else {
+                        modelFieldErrors[key] = formatter.formatError(err)
+                    }
+                }
+            }
+            publishFieldErrors()
+        }
+    }
+
+    private fun clearFieldKeys(vararg keys: String) {
+        var rawUpdated = _rawFieldTexts.value
+        for (key in keys) {
+            liveFieldErrors.remove(key)
+            modelFieldErrors.remove(key)
+            rawUpdated = rawUpdated - key
+        }
+        _rawFieldTexts.value = rawUpdated
+        publishFieldErrors()
+    }
+
+    private fun remapPortForwardErrors(map: MutableMap<String, String>, deletedIndex: Int) {
+        if (map.isEmpty()) return
+        val snapshot = map.entries.toList()
+        map.clear()
+        for ((key, value) in snapshot) {
+            val pf = ConfigValidator.parsePortForwardKey(key)
+            when {
+                pf == null -> map[key] = value
+                pf.first == deletedIndex -> Unit // 删除已移除行的残留错误
+                pf.first > deletedIndex -> map["pf.${pf.first - 1}.${pf.second}"] = value
+                else -> map[key] = value
+            }
+        }
+    }
+
+    private fun publishFieldErrors(): Map<String, String> {
+        val merged = LinkedHashMap<String, String>()
+        merged.putAll(modelFieldErrors)
+        merged.putAll(liveFieldErrors)
+        val sorted = merged.entries
+            .sortedWith(compareBy({ ConfigValidator.fieldSortOrder(it.key).first }, { ConfigValidator.fieldSortOrder(it.key).second }))
+            .associateTo(LinkedHashMap()) { it.key to it.value }
+        _fieldErrors.value = sorted
+        return sorted
     }
 
     /**
@@ -138,39 +372,44 @@ class EditorViewModel(val container: AppContainer) : ViewModel() {
     fun save(startEnabled: Boolean, onSaved: (String) -> Unit) {
         val current = _network.value ?: return
         viewModelScope.launch {
-            // 引擎按 network_name 组织实例：空名/与其他网络重名都会冲突，统一在落库前拦截
-            val name = current.config.networkName.trim()
-            when {
-                name.isBlank() -> {
-                    _saveError.value = appContext.getString(R.string.editor_err_empty_name)
-                    return@launch
-                }
-                container.networksRepository.networks.first()
-                    .any { it.id != current.id && it.config.networkName == name } -> {
-                    _saveError.value = appContext.getString(R.string.editor_err_dup_name, name)
-                    return@launch
-                }
+            val existingNames = gateway.allNetworks()
+                .asSequence()
+                .filter { it.id != current.id }
+                .map { it.config.networkName }
+                .toSet()
+
+            val validationErrors = ConfigValidator.validate(current.config, existingNames)
+            modelFieldErrors.clear()
+            validationErrors.forEach { (key, err) ->
+                modelFieldErrors[key] = formatter.formatError(err)
             }
+            val merged = publishFieldErrors()
+            if (merged.isNotEmpty()) {
+                val (firstKey, firstMsg) = merged.entries.first()
+                _saveError.value = formatter.formatFieldSummary(firstKey, firstMsg)
+                _focusTab.value = ConfigValidator.tabIndexForField(firstKey)
+                return@launch
+            }
+
+            val name = current.config.networkName.trim()
             val updated = current.copy(
                 config = current.config.copy(networkName = name),
                 enabled = current.enabled || startEnabled,
                 updatedAt = System.currentTimeMillis(),
             )
             _saveError.value = null
-            container.networksRepository.save(updated)
+            gateway.saveNetwork(updated)
             _network.value = updated
             _original.value = updated
             if (startEnabled) {
-                if (container.vpnController.serviceRunning.value) {
-                    container.vpnController.onEnabledChanged(updated, true)
+                if (gateway.serviceRunning.value) {
+                    gateway.onEnabledChanged(updated, true)
                 } else {
                     // 服务未运行时 onEnabledChanged 是空操作：直接拉起服务（含刚保存的此网络）
-                    val enabledNetworks = container.networksRepository.networks.first()
-                        .filter { it.enabled }
-                    container.vpnController.startService(enabledNetworks)
+                    val enabledNetworks = gateway.allNetworks().filter { it.enabled }
+                    gateway.startService(enabledNetworks)
                         .onFailure {
-                            _saveError.value = it.message
-                                ?: appContext.getString(R.string.editor_err_start_failed)
+                            _saveError.value = it.message ?: formatter.startFailedFallback()
                             return@launch
                         }
                 }
@@ -195,11 +434,23 @@ fun NetworkEditorScreen(
     val original by vm.original.collectAsStateWithLifecycle()
     val notFound by vm.notFound.collectAsStateWithLifecycle()
     val saveError by vm.saveError.collectAsStateWithLifecycle()
+    val focusTab by vm.focusTab.collectAsStateWithLifecycle()
+    val fieldErrors by vm.fieldErrors.collectAsStateWithLifecycle()
+    val rawFieldTexts by vm.rawFieldTexts.collectAsStateWithLifecycle()
+    val pfRevision by vm.pfRevision.collectAsStateWithLifecycle()
     val serviceRunning by vm.serviceRunning.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
     val context = LocalContext.current
     val haptics = rememberHaptics()
+
+    val pagerState = rememberPagerState(pageCount = { 3 })
+    val basicScroll = rememberScrollState()
+    val advancedScroll = rememberScrollState()
+    val pfScroll = rememberScrollState()
+    var searchActive by rememberSaveable { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var showDiscardDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(saveError) {
         saveError?.let {
@@ -209,15 +460,31 @@ fun NetworkEditorScreen(
         }
     }
 
+    LaunchedEffect(focusTab) {
+        focusTab?.let { targetTab ->
+            if (searchActive) {
+                searchActive = false
+                searchQuery = ""
+            }
+            if (pagerState.currentPage != targetTab) {
+                pagerState.animateScrollToPage(targetTab)
+            }
+            vm.consumeFocusTab()
+        }
+    }
+
     LaunchedEffect(networkId) { vm.load(networkId) }
 
-    val pagerState = rememberPagerState(pageCount = { 3 })
-    val basicScroll = rememberScrollState()
-    val advancedScroll = rememberScrollState()
-    val pfScroll = rememberScrollState()
-    var searchActive by rememberSaveable { mutableStateOf(false) }
-    var searchQuery by rememberSaveable { mutableStateOf("") }
-    var showDiscardDialog by remember { mutableStateOf(false) }
+    val validationCallbacks = remember(fieldErrors, rawFieldTexts, pfRevision, vm) {
+        EditorValidationCallbacks(
+            fieldErrors = fieldErrors,
+            rawFieldTexts = rawFieldTexts,
+            pfRevision = pfRevision,
+            onFieldErrorChange = vm::onFieldErrorChange,
+            onRawFieldTextChange = vm::onRawFieldTextChange,
+            onDeletePortForward = vm::deletePortForward,
+        )
+    }
 
     val dirty = network != null && network != original
     fun attemptBack() {
@@ -440,6 +707,7 @@ fun NetworkEditorScreen(
                                 query = searchQuery,
                                 config = saved.config,
                                 update = vm::update,
+                                validation = validationCallbacks,
                             )
                         } else {
                             HorizontalPager(
@@ -454,7 +722,7 @@ fun NetworkEditorScreen(
                                             .verticalScroll(basicScroll)
                                             .padding(horizontal = 16.dp),
                                     ) {
-                                        BasicTab(saved.config, vm::update)
+                                        BasicTab(saved.config, vm::update, validationCallbacks)
                                         Spacer(Modifier.height(24.dp))
                                     }
                                     1 -> Column(
@@ -463,7 +731,7 @@ fun NetworkEditorScreen(
                                             .verticalScroll(advancedScroll)
                                             .padding(horizontal = 16.dp),
                                     ) {
-                                        AdvancedTab(saved.config, vm::update)
+                                        AdvancedTab(saved.config, vm::update, validationCallbacks)
                                         Spacer(Modifier.height(24.dp))
                                     }
                                     2 -> Column(
@@ -472,7 +740,7 @@ fun NetworkEditorScreen(
                                             .verticalScroll(pfScroll)
                                             .padding(horizontal = 16.dp),
                                     ) {
-                                        PortForwardTab(saved.config, vm::update)
+                                        PortForwardTab(saved.config, vm::update, validationCallbacks)
                                         Spacer(Modifier.height(24.dp))
                                     }
                                 }
