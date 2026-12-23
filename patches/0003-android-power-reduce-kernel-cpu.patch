@@ -1,0 +1,45 @@
+diff --git a/easytier-contrib/easytier-ffi/src/state.rs b/easytier-contrib/easytier-ffi/src/state.rs
+index 749acea..9f9d62e 100644
+--- a/easytier-contrib/easytier-ffi/src/state.rs
++++ b/easytier-contrib/easytier-ffi/src/state.rs
+@@ -28,7 +28,12 @@ pub(crate) struct FfiContext {
+ 
+ impl FfiContext {
+     fn new() -> Self {
+-        let runtime = Builder::new_multi_thread()
++        let mut builder = Builder::new_multi_thread();
++        // Android uses a single worker thread to avoid cross-worker futex
++        // wake/park churn and cache bouncing across cores on mobile VPN traffic.
++        #[cfg(target_os = "android")]
++        builder.worker_threads(1);
++        let runtime = builder
+             .enable_all()
+             .build()
+             .expect("tokio runtime for easytier-ffi");
+diff --git a/easytier/src/instance/virtual_nic.rs b/easytier/src/instance/virtual_nic.rs
+index 43c97aa..d4a19ae 100644
+--- a/easytier/src/instance/virtual_nic.rs
++++ b/easytier/src/instance/virtual_nic.rs
+@@ -214,9 +214,19 @@ impl AsyncWrite for TunAsyncWrite {
+     }
+ 
+     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), io::Error>> {
+-        let self_mut = self.project();
+-        let mut g = ready!(self_mut.l.poll_lock(cx));
+-        g.as_pin_mut().poll_flush(cx)
++        // Android TUN writes are unbuffered packet syscalls; skip re-acquiring
++        // the shared BiLock for a no-op flush after every packet.
++        #[cfg(target_os = "android")]
++        {
++            let _ = (self, cx);
++            return Poll::Ready(Ok(()));
++        }
++        #[cfg(not(target_os = "android"))]
++        {
++            let self_mut = self.project();
++            let mut g = ready!(self_mut.l.poll_lock(cx));
++            g.as_pin_mut().poll_flush(cx)
++        }
+     }
+ 
+     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), io::Error>> {
