@@ -393,6 +393,7 @@ class NetworkConnectivityMonitorTest {
             assertTrue(held.get())
 
             monitor.cancelDiscoveryBurst()
+            executor.submit {}.get(5, TimeUnit.SECONDS)
             assertFalse(held.get())
 
             monitor.triggerDiscoveryBurst()
@@ -738,8 +739,9 @@ class NetworkConnectivityMonitorTest {
             val cellNet = ShadowNetwork.newInstance(501)
             callback.onAvailable(cellNet)
             callback.onCapabilitiesChanged(cellNet, physicalCellCaps())
+            runCurrent()
 
-            // MulticastLock must be released immediately on switching away from Wi-Fi.
+            // MulticastLock must be released on IO scope immediately on switching away from Wi-Fi.
             assertFalse(bridge.lock.isHeld)
             assertEquals(1, notifyCount.get())
 
@@ -928,6 +930,7 @@ class NetworkConnectivityMonitorTest {
     @Test
     fun `interleaving triggerDiscoveryBurst with cancelDiscoveryBurst releases multicast lock without holding lockGuard`() {
         runAcquireRaceScenario(
+            expectInvalidationBlocked = false,
             concurrentInvalidation = { monitor, screenInteractive ->
                 screenInteractive.set(false)
                 monitor.cancelDiscoveryBurst()
@@ -944,6 +947,7 @@ class NetworkConnectivityMonitorTest {
     @Test
     fun `interleaving triggerDiscoveryBurst with onLost cancels burst and releases multicast lock without holding lockGuard`() {
         runAcquireRaceScenario(
+            expectInvalidationBlocked = false,
             concurrentInvalidation = { monitor, _ ->
                 monitor.onNetworkLost("wifi-1")
             },
@@ -959,6 +963,7 @@ class NetworkConnectivityMonitorTest {
     @Test
     fun `interleaving triggerDiscoveryBurst with stop releases multicast lock without holding lockGuard`() {
         runAcquireRaceScenario(
+            expectInvalidationBlocked = true,
             concurrentInvalidation = { monitor, _ ->
                 monitor.stop()
             },
@@ -1070,7 +1075,8 @@ class NetworkConnectivityMonitorTest {
                     },
                     "burst-cancel",
                 ).apply { start() }
-            awaitThreadBlocked(screenOffCancel)
+            screenOffCancel.join(5_000)
+            assertFalse("cancelDiscoveryBurst must return immediately without blocking on multicastIpcGuard", screenOffCancel.isAlive)
 
             val screenOnTrigger =
                 Thread(
@@ -1084,10 +1090,9 @@ class NetworkConnectivityMonitorTest {
 
             allowAcquireToFinish.countDown()
             firstTrigger.join(5_000)
-            screenOffCancel.join(5_000)
             screenOnTrigger.join(5_000)
+            executor.submit {}.get(5, TimeUnit.SECONDS)
             assertFalse(firstTrigger.isAlive)
-            assertFalse(screenOffCancel.isAlive)
             assertFalse(screenOnTrigger.isAlive)
 
             assertTrue("Newer burst lock should remain held after rapid screen-off/screen-on", held.get())
@@ -1176,6 +1181,7 @@ class NetworkConnectivityMonitorTest {
         }
 
     private fun runAcquireRaceScenario(
+        expectInvalidationBlocked: Boolean,
         concurrentInvalidation: (NetworkConnectivityMonitor, AtomicBoolean) -> Unit,
         assertions: (
             monitor: NetworkConnectivityMonitor,
@@ -1279,11 +1285,20 @@ class NetworkConnectivityMonitorTest {
                     { concurrentInvalidation(monitor, screenInteractive) },
                     "burst-invalidate",
                 ).apply { start() }
-            awaitThreadBlocked(invalidationThread)
+            if (expectInvalidationBlocked) {
+                awaitThreadBlocked(invalidationThread)
+            } else {
+                invalidationThread.join(5_000)
+                assertFalse(
+                    "Expected ${invalidationThread.name} to return immediately without blocking on multicastIpcGuard",
+                    invalidationThread.isAlive,
+                )
+            }
 
             allowAcquireToFinish.countDown()
             triggerThread.join(5_000)
             invalidationThread.join(5_000)
+            executor.submit {}.get(5, TimeUnit.SECONDS)
             assertFalse(triggerThread.isAlive)
             assertFalse(invalidationThread.isAlive)
 
@@ -1353,6 +1368,74 @@ class NetworkConnectivityMonitorTest {
             assertEquals(1, notifyCount.get())
 
             monitor.stop()
+        } finally {
+            scope.cancel()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `cancelDiscoveryBurst returns immediately and runs MulticastLock release on IO scope`() {
+        val callerThread = Thread.currentThread().name
+        val releaseThread = AtomicReference<String?>(null)
+        val released = CountDownLatch(1)
+        val held = AtomicBoolean(false)
+        val executor =
+            Executors.newSingleThreadExecutor { runnable ->
+                Thread(runnable, "net-monitor-cancel-io")
+            }
+        val scope = CoroutineScope(SupervisorJob() + executor.asCoroutineDispatcher())
+        try {
+            val fakeLock =
+                object : NetworkConnectivityMonitor.MulticastLockHandle {
+                    override val isHeld: Boolean get() = held.get()
+
+                    override fun acquire() {
+                        held.set(true)
+                    }
+
+                    override fun release() {
+                        releaseThread.set(Thread.currentThread().name)
+                        held.set(false)
+                        released.countDown()
+                    }
+                }
+            val bridge =
+                object : NetworkConnectivityMonitor.SystemBridge {
+                    override fun querySystemConnectivity(): NetworkConnectivityMonitor.ConnectivitySnapshot =
+                        NetworkConnectivityMonitor.ConnectivitySnapshot(
+                            hasPhysicalNetwork = true,
+                            hasValidatedInternet = true,
+                        )
+
+                    override fun registerNetworkCallback(callback: ConnectivityManager.NetworkCallback) = Unit
+
+                    override fun unregisterNetworkCallback(callback: ConnectivityManager.NetworkCallback) = Unit
+
+                    override fun isScreenInteractive(): Boolean = true
+
+                    override fun createMulticastLock(): NetworkConnectivityMonitor.MulticastLockHandle = fakeLock
+                }
+            val monitor =
+                NetworkConnectivityMonitor(
+                    scope = scope,
+                    onPhysicalNetworkChanged = {},
+                    bridge = bridge,
+                )
+            executor.submit {}.get(5, TimeUnit.SECONDS)
+            monitor.start()
+            monitor.putActiveNetworkForTest("wifi-1", isWifi = true, isValidated = true)
+            monitor.triggerDiscoveryBurst()
+            assertTrue(held.get())
+
+            monitor.cancelDiscoveryBurst()
+            assertTrue("Timed out waiting for MulticastLock.release on IO scope", released.await(5, TimeUnit.SECONDS))
+            assertFalse(held.get())
+            assertTrue(
+                "Expected release to run on net-monitor-cancel-io, was ${releaseThread.get()}",
+                releaseThread.get()?.startsWith("net-monitor-cancel-io") == true,
+            )
+            assertNotEquals(callerThread, releaseThread.get())
         } finally {
             scope.cancel()
             executor.shutdownNow()
