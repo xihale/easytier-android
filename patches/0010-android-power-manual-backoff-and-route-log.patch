@@ -1,0 +1,145 @@
+diff --git a/easytier-core/src/connectivity/manual/mod.rs b/easytier-core/src/connectivity/manual/mod.rs
+index 20f8469..7452c37 100644
+--- a/easytier-core/src/connectivity/manual/mod.rs
++++ b/easytier-core/src/connectivity/manual/mod.rs
+@@ -1,7 +1,7 @@
+ pub mod discovery;
+ 
+ use std::{
+-    collections::BTreeSet,
++    collections::{BTreeSet, HashMap},
+     future::Future,
+     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+     sync::{Arc, Mutex, Weak},
+@@ -38,6 +38,16 @@ use crate::{
+ 
+ const MANUAL_PREFLIGHT_DEFAULT_PORT: u16 = 1000;
+ const MAX_MANUAL_ENDPOINT_HOPS: usize = 16;
++const MANUAL_RECONNECT_MAX_BACKOFF: Duration = Duration::from_secs(30);
++
++fn manual_reconnect_backoff_delay(base: Duration, consecutive_failures: u32) -> Duration {
++    if consecutive_failures <= 1 {
++        return base.min(MANUAL_RECONNECT_MAX_BACKOFF);
++    }
++    let exp = (consecutive_failures - 1).min(5);
++    let factor = 1u32 << exp;
++    base.saturating_mul(factor).min(MANUAL_RECONNECT_MAX_BACKOFF)
++}
+ 
+ fn manual_default_port(url: &Url) -> u16 {
+     crate::connectivity::protocol::protocol_default_port(url.scheme()).unwrap_or(11010)
+@@ -500,12 +510,21 @@ where
+     async fn run(data: Arc<ManualConnectorData<H>>, cancel: CancellationToken) {
+         let mut interval = crate::foundation::time::interval(data.options.reconnect_interval);
+         let mut reconnect_tasks = JoinSet::new();
++        let mut backoff_state: HashMap<Url, (u32, Instant)> = HashMap::new();
+ 
+         loop {
+             tokio::select! {
+                 _ = cancel.cancelled() => break,
+                 _ = interval.tick() => {
++                    let now = Instant::now();
+                     for url in take_dead_connectors_for_reconnect(&data) {
++                        if let Some((_, next_allowed)) = backoff_state.get(&url)
++                            && now < *next_allowed
++                        {
++                            let _state_guard = data.state.state_lock.lock().unwrap();
++                            finish_reconnect_attempt(&data.state, &url);
++                            continue;
++                        }
+                         let task_data = data.clone();
+                         let reservation =
+                             ReconnectReservation::new(data.state.clone(), url.clone());
+@@ -521,8 +540,37 @@ where
+                         continue;
+                     };
+                     match result {
+-                        Ok((url, reconnect_result)) => {
+-                            tracing::warn!(?url, ?reconnect_result, "manual reconnect task done");
++                        Ok((url, Ok(()))) => {
++                            backoff_state.remove(&url);
++                            tracing::info!(?url, "manual reconnect succeeded");
++                        }
++                        Ok((url, Err(error))) => {
++                            let attempts = backoff_state
++                                .get(&url)
++                                .map(|(count, _)| count.saturating_add(1).min(6))
++                                .unwrap_or(1);
++                            let delay = manual_reconnect_backoff_delay(
++                                data.options.reconnect_interval,
++                                attempts,
++                            );
++                            backoff_state.insert(url.clone(), (attempts, Instant::now() + delay));
++                            if attempts <= 2 {
++                                tracing::warn!(
++                                    ?url,
++                                    ?error,
++                                    backoff_secs = delay.as_secs(),
++                                    attempts,
++                                    "manual reconnect task done"
++                                );
++                            } else {
++                                tracing::debug!(
++                                    ?url,
++                                    ?error,
++                                    backoff_secs = delay.as_secs(),
++                                    attempts,
++                                    "manual reconnect task done"
++                                );
++                            }
+                         }
+                         Err(error) => {
+                             tracing::error!(?error, "manual reconnect task failed");
+@@ -1442,4 +1490,17 @@ mod tests {
+         assert!(!state.reconnecting.contains(&url));
+         assert!(!state.removed.contains(&url));
+     }
++
++    #[test]
++    fn manual_reconnect_backoff_scales_and_caps() {
++        let base = Duration::from_secs(1);
++        assert_eq!(manual_reconnect_backoff_delay(base, 0), Duration::from_secs(1));
++        assert_eq!(manual_reconnect_backoff_delay(base, 1), Duration::from_secs(1));
++        assert_eq!(manual_reconnect_backoff_delay(base, 2), Duration::from_secs(2));
++        assert_eq!(manual_reconnect_backoff_delay(base, 3), Duration::from_secs(4));
++        assert_eq!(manual_reconnect_backoff_delay(base, 4), Duration::from_secs(8));
++        assert_eq!(manual_reconnect_backoff_delay(base, 5), Duration::from_secs(16));
++        assert_eq!(manual_reconnect_backoff_delay(base, 6), Duration::from_secs(30));
++        assert_eq!(manual_reconnect_backoff_delay(base, 20), Duration::from_secs(30));
++    }
+ }
+diff --git a/easytier-core/src/gateway/proxy/wrapped_transport.rs b/easytier-core/src/gateway/proxy/wrapped_transport.rs
+index 02280ae..10aa913 100644
+--- a/easytier-core/src/gateway/proxy/wrapped_transport.rs
++++ b/easytier-core/src/gateway/proxy/wrapped_transport.rs
+@@ -253,13 +253,23 @@ impl WrappedTransportProxyModule {
+                 let role = datagram.role;
+                 let packet = datagram.into_packet(peer_manager.my_peer_id());
+                 if let Err(error) = peer_manager.send_msg_for_proxy(packet, peer_id).await {
+-                    tracing::error!(
+-                        ?error,
+-                        ?transport,
+-                        ?role,
+-                        peer_id,
+-                        "failed to send wrapped transport packet"
+-                    );
++                    if matches!(error, crate::peers::error::Error::RouteError(_)) {
++                        tracing::debug!(
++                            ?error,
++                            ?transport,
++                            ?role,
++                            peer_id,
++                            "failed to send wrapped transport packet"
++                        );
++                    } else {
++                        tracing::error!(
++                            ?error,
++                            ?transport,
++                            ?role,
++                            peer_id,
++                            "failed to send wrapped transport packet"
++                        );
++                    }
+                 }
+             }
+         });
