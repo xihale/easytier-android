@@ -1,0 +1,251 @@
+diff --git a/easytier-contrib/easytier-android-jni/src/logger.rs b/easytier-contrib/easytier-android-jni/src/logger.rs
+index 20c149b..a91abfc 100644
+--- a/easytier-contrib/easytier-android-jni/src/logger.rs
++++ b/easytier-contrib/easytier-android-jni/src/logger.rs
+@@ -1,9 +1,14 @@
+ use once_cell::sync::Lazy;
+ 
+ static LOGGER_INIT: Lazy<()> = Lazy::new(|| {
++    #[cfg(debug_assertions)]
++    let max_level = log::LevelFilter::Debug;
++    #[cfg(not(debug_assertions))]
++    let max_level = log::LevelFilter::Warn;
++
+     android_logger::init_once(
+         android_logger::Config::default()
+-            .with_max_level(log::LevelFilter::Debug)
++            .with_max_level(max_level)
+             .with_tag("EasyTier-JNI"),
+     );
+ });
+diff --git a/easytier-core/src/peers/conn/peer_conn_ping.rs b/easytier-core/src/peers/conn/peer_conn_ping.rs
+index 9eb592f..2e9d79c 100644
+--- a/easytier-core/src/peers/conn/peer_conn_ping.rs
++++ b/easytier-core/src/peers/conn/peer_conn_ping.rs
+@@ -1,7 +1,7 @@
+ use std::{
+     sync::{
+         Arc,
+-        atomic::{AtomicU32, Ordering},
++        atomic::{AtomicU32, AtomicU64, Ordering},
+     },
+     time::{Duration, Instant},
+ };
+@@ -32,6 +32,7 @@ enum PingResponse {
+ struct PingIntervalController {
+     throughput: Arc<Throughput>,
+     loss_counter: Arc<AtomicU32>,
++    ping_tx_count: Arc<AtomicU64>,
+     wake_notify: Arc<Notify>,
+ 
+     logic_time: u64,
+@@ -42,6 +43,7 @@ struct PingIntervalController {
+     max_backoff_idx: i32,
+ 
+     last_throughput: Throughput,
++    last_ping_tx: u64,
+     suppress_tx_wake_once: bool,
+ }
+ 
+@@ -63,13 +65,16 @@ impl PingIntervalController {
+     fn new(
+         throughput: Arc<Throughput>,
+         loss_counter: Arc<AtomicU32>,
++        ping_tx_count: Arc<AtomicU64>,
+         wake_notify: Arc<Notify>,
+     ) -> Self {
+         let last_throughput = (*throughput).clone();
++        let last_ping_tx = ping_tx_count.load(Ordering::Acquire);
+ 
+         Self {
+             throughput,
+             loss_counter,
++            ping_tx_count,
+             wake_notify,
+             logic_time: 0,
+             subsec_accum: Duration::ZERO,
+@@ -82,6 +87,7 @@ impl PingIntervalController {
+             max_backoff_idx: 5,
+ 
+             last_throughput,
++            last_ping_tx,
+             suppress_tx_wake_once: false,
+         }
+     }
+@@ -128,6 +134,9 @@ impl PingIntervalController {
+                 true
+             } else if self.suppress_tx_wake_once {
+                 self.suppress_tx_wake_once = false;
++                #[cfg(target_os = "android")]
++                let cap = wait_duration.min(Duration::from_secs(5));
++                #[cfg(not(target_os = "android"))]
+                 let cap = wait_duration.min(Duration::from_secs(1));
+                 tokio::select! {
+                     _ = sleep(cap) => {}
+@@ -163,7 +172,15 @@ impl PingIntervalController {
+     }
+ 
+     fn tx_increase(&self) -> bool {
+-        self.throughput.tx_packets() > self.last_throughput.tx_packets()
++        let tx_delta = self
++            .throughput
++            .tx_packets()
++            .saturating_sub(self.last_throughput.tx_packets());
++        let ping_tx_delta = self
++            .ping_tx_count
++            .load(Ordering::Acquire)
++            .saturating_sub(self.last_ping_tx);
++        tx_delta > ping_tx_delta
+     }
+ 
+     fn rx_increase(&self) -> bool {
+@@ -181,6 +198,7 @@ impl PingIntervalController {
+         }
+ 
+         self.last_throughput = (*self.throughput).clone();
++        self.last_ping_tx = self.ping_tx_count.load(Ordering::Acquire);
+ 
+         if (self.logic_time - self.last_send_logic_time) < (1 << self.backoff_idx) {
+             return false;
+@@ -259,11 +277,16 @@ impl PeerConnPinger {
+         receiver: &mut broadcast::Receiver<ZCPacket>,
+         seq: u32,
+         liveness_token: Option<u8>,
++        ping_tx_count: &AtomicU64,
+     ) -> Result<PingResponse, Error> {
+         // should add seq here. so latency can be calculated more accurately
+         let req = Self::new_ping_packet(self.my_peer_id, self.peer_id, seq);
+         let req_len = req.buf_len() as u64;
+-        self.sink.send(req).await?;
++        ping_tx_count.fetch_add(1, Ordering::Release);
++        if let Err(err) = self.sink.send(req).await {
++            ping_tx_count.fetch_sub(1, Ordering::Release);
++            return Err(err.into());
++        }
+         self.context.record_control_tx(&self.network_name, req_len);
+ 
+         let now = Instant::now();
+@@ -326,14 +349,17 @@ impl PeerConnPinger {
+ 
+         let (trigger_sender, mut trigger_receiver) = tokio::sync::mpsc::channel(1);
+         let wake_notify = Arc::new(Notify::new());
++        let ping_tx_count = Arc::new(AtomicU64::new(0));
+         let mut controller_tasks = JoinSet::new();
+         let throughput = self.throughput_stats.clone();
+         let controller_loss_counter = loss_counter.clone();
++        let controller_ping_tx_count = ping_tx_count.clone();
+         let controller_wake_notify = wake_notify.clone();
+         controller_tasks.spawn(async move {
+             let mut controller = PingIntervalController::new(
+                 throughput,
+                 controller_loss_counter,
++                controller_ping_tx_count,
+                 controller_wake_notify,
+             );
+             loop {
+@@ -361,7 +387,7 @@ impl PeerConnPinger {
+                 .flatten();
+             let mut receiver = self.ctrl_sender.subscribe();
+             let ret = self
+-                .do_pingpong_once(&mut receiver, req_seq, liveness_token)
++                .do_pingpong_once(&mut receiver, req_seq, liveness_token, &ping_tx_count)
+                 .await;
+             req_seq = req_seq.wrapping_add(1);
+ 
+@@ -520,10 +546,15 @@ mod tests {
+         let _domain = crate::wasi::time::enter_domain(domain);
+         let throughput = Arc::new(Throughput::new());
+         let loss_counter = Arc::new(AtomicU32::new(0));
++        let ping_tx_count = Arc::new(AtomicU64::new(0));
+         let wake_notify = Arc::new(Notify::new());
+ 
+-        let mut controller =
+-            PingIntervalController::new(throughput, loss_counter, wake_notify.clone());
++        let mut controller = PingIntervalController::new(
++            throughput,
++            loss_counter,
++            ping_tx_count,
++            wake_notify.clone(),
++        );
+         controller.max_backoff_idx = 7;
+         controller.backoff_idx = 7;
+ 
+@@ -551,10 +582,15 @@ mod tests {
+         let _domain = crate::wasi::time::enter_domain(domain);
+         let throughput = Arc::new(Throughput::new());
+         let loss_counter = Arc::new(AtomicU32::new(0));
++        let ping_tx_count = Arc::new(AtomicU64::new(0));
+         let wake_notify = Arc::new(Notify::new());
+ 
+-        let mut controller =
+-            PingIntervalController::new(throughput, loss_counter.clone(), wake_notify.clone());
++        let mut controller = PingIntervalController::new(
++            throughput,
++            loss_counter.clone(),
++            ping_tx_count,
++            wake_notify.clone(),
++        );
+         controller.max_backoff_idx = 7;
+         controller.backoff_idx = 7;
+ 
+@@ -586,10 +622,15 @@ mod tests {
+         let _domain = crate::wasi::time::enter_domain(domain);
+         let throughput = Arc::new(Throughput::new());
+         let loss_counter = Arc::new(AtomicU32::new(0));
++        let ping_tx_count = Arc::new(AtomicU64::new(0));
+         let wake_notify = Arc::new(Notify::new());
+ 
+-        let mut controller =
+-            PingIntervalController::new(throughput.clone(), loss_counter, wake_notify);
++        let mut controller = PingIntervalController::new(
++            throughput.clone(),
++            loss_counter,
++            ping_tx_count,
++            wake_notify,
++        );
+         controller.max_backoff_idx = 7;
+         controller.backoff_idx = 7;
+ 
+@@ -613,4 +654,42 @@ mod tests {
+         let _ = controller.should_send_ping();
+         assert_eq!(controller.backoff_idx, 0);
+     }
++
++    #[tokio::test(flavor = "current_thread")]
++    async fn self_ping_tx_does_not_reset_backoff() {
++        let domain = 42_004;
++        let _domain = crate::wasi::time::enter_domain(domain);
++        let throughput = Arc::new(Throughput::new());
++        let loss_counter = Arc::new(AtomicU32::new(0));
++        let ping_tx_count = Arc::new(AtomicU64::new(0));
++        let wake_notify = Arc::new(Notify::new());
++
++        let mut controller = PingIntervalController::new(
++            throughput.clone(),
++            loss_counter,
++            ping_tx_count.clone(),
++            wake_notify,
++        );
++        controller.max_backoff_idx = 7;
++        controller.backoff_idx = 6;
++        controller.logic_time = 64;
++        controller.last_send_logic_time = 0;
++
++        assert!(controller.should_send_ping());
++        assert_eq!(controller.backoff_idx, 7);
++
++        // Simulate sending the ping packet itself before any pong arrives.
++        ping_tx_count.fetch_add(1, Ordering::Release);
++        throughput.record_tx_bytes(64);
++
++        assert!(
++            !controller.tx_increase(),
++            "self-sent ping packet must not be treated as non-ping TX traffic"
++        );
++        assert!(!controller.should_send_ping());
++        assert_eq!(
++            controller.backoff_idx, 7,
++            "self-sent ping packet must not reset backoff_idx to 0"
++        );
++    }
+ }
