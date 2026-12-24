@@ -19,6 +19,15 @@
   - Unit tests: `./gradlew :app:testDebugUnitTest`
   - Debug APK build: `./gradlew :app:assembleDebug`
 - Note: `.github/workflows/ci.yml` runs these commands automatically on `pull_request` and `push` events targeting `main` (after fetching the pinned prebuilt JNI libraries via `.github/actions/fetch-jni`).
+- Upstream patch validation (when modifying `patches/`):
+  - Every `patches/*.patch` file must use a unique four-digit numeric prefix matching `^[0-9]{4}-.*\.patch$` (e.g. `0001-description.patch`); duplicate prefixes or non-matching filenames fail validation.
+  - Validate patches locally against a clean checkout of `EasyTier/EasyTier` at `patches/UPSTREAM_REF` using the same script run by `.github/workflows/patch-check.yml` and `.github/workflows/jni-build.yml`:
+    ```bash
+    git clone https://github.com/EasyTier/EasyTier.git /tmp/easytier-upstream
+    git -C /tmp/easytier-upstream checkout "$(tr -d '[:space:]' < patches/UPSTREAM_REF)"
+    bash .github/scripts/verify-patches.sh /tmp/easytier-upstream patches
+    ```
+  - `.github/workflows/patch-check.yml` runs this check automatically on `pull_request` and `push` to `main` whenever `patches/**`, `.github/scripts/verify-patches.sh`, or `.github/workflows/patch-check.yml` changes.
 
 ## Release
 
