@@ -2,6 +2,7 @@ package com.easytier.android.ui.screens.toml
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.os.SystemClock
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -69,6 +70,9 @@ import kotlinx.coroutines.launch
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+
+private const val LIVE_DECODE_MIN_INTERVAL_MS = 120L
+private const val THOROUGH_DECODE_EVERY_N_FRAMES = 4
 
 /**
  * 全屏二维码扫描器弹窗。
@@ -422,10 +426,27 @@ private fun CameraQrPreview(
                             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                             .build()
 
+                    val decoderState = TomlQrImageHelper.YuvQrDecoderState()
+                    var lastAnalyzeElapsedMs = 0L
+                    var analyzedFrameCount = 0
+
                     imageAnalysis.setAnalyzer(analysisExecutor) { imageProxy ->
                         try {
                             if (hasCompleted.get()) return@setAnalyzer
-                            val raw = TomlQrImageHelper.decodeQrFromImageProxy(imageProxy)
+                            val nowMs = SystemClock.elapsedRealtime()
+                            if (analyzedFrameCount > 0 && nowMs - lastAnalyzeElapsedMs < LIVE_DECODE_MIN_INTERVAL_MS) {
+                                return@setAnalyzer
+                            }
+                            lastAnalyzeElapsedMs = nowMs
+                            analyzedFrameCount++
+                            val useThoroughFallback = analyzedFrameCount % THOROUGH_DECODE_EVERY_N_FRAMES == 0
+                            val raw =
+                                TomlQrImageHelper.decodeQrFromImageProxy(
+                                    imageProxy = imageProxy,
+                                    decoderState = decoderState,
+                                    tryHarder = useThoroughFallback,
+                                    tryGlobalHistogram = useThoroughFallback,
+                                )
                             if (raw != null && raw != lastInvalidRaw.get()) {
                                 lastInvalidRaw.set(raw)
                                 mainExecutor.execute {

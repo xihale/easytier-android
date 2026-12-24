@@ -15,6 +15,7 @@ import com.google.zxing.qrcode.QRCodeWriter
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.util.Collections
 import java.util.EnumMap
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
@@ -43,6 +44,23 @@ object TomlQrCodec {
 
     /** 默认最大解压/导入字节数（与 TomlIoScreen.MAX_IMPORT_TOML_BYTES 保持一致，1 MiB）。 */
     const val DEFAULT_MAX_DECODED_BYTES = 1024 * 1024
+
+    private val STANDARD_DECODE_HINTS: Map<DecodeHintType, Any> =
+        Collections.unmodifiableMap(
+            EnumMap<DecodeHintType, Any>(DecodeHintType::class.java).apply {
+                put(DecodeHintType.POSSIBLE_FORMATS, listOf(BarcodeFormat.QR_CODE))
+                put(DecodeHintType.CHARACTER_SET, Charsets.UTF_8.name())
+            },
+        )
+
+    private val TRY_HARDER_DECODE_HINTS: Map<DecodeHintType, Any> =
+        Collections.unmodifiableMap(
+            EnumMap<DecodeHintType, Any>(DecodeHintType::class.java).apply {
+                put(DecodeHintType.POSSIBLE_FORMATS, listOf(BarcodeFormat.QR_CODE))
+                put(DecodeHintType.CHARACTER_SET, Charsets.UTF_8.name())
+                put(DecodeHintType.TRY_HARDER, true)
+            },
+        )
 
     sealed interface EncodeResult {
         data object Empty : EncodeResult
@@ -145,42 +163,49 @@ object TomlQrCodec {
         return QRCodeWriter().encode(payload, BarcodeFormat.QR_CODE, sizePx, sizePx, hints)
     }
 
-    /** 从任意 ZXing [LuminanceSource] 解码单个 QR 码（依次尝试 Hybrid / GlobalHistogram，可选反色）。 */
+    /**
+     * 从任意 ZXing [LuminanceSource] 解码单个 QR 码。
+     *
+     * 默认执行完整双通道（Hybrid + GlobalHistogram）与 `TRY_HARDER` 策略；
+     * 实时相机扫描可关闭 [tryHarder] 与 [tryGlobalHistogram] 并复用 [reader] 以降低单帧开销。
+     */
     fun decodeQrFromLuminance(
         source: LuminanceSource,
         tryInverted: Boolean = false,
+        tryHarder: Boolean = true,
+        tryGlobalHistogram: Boolean = true,
+        reader: QRCodeReader = QRCodeReader(),
     ): String? {
-        val hints =
-            EnumMap<DecodeHintType, Any>(DecodeHintType::class.java).apply {
-                put(DecodeHintType.POSSIBLE_FORMATS, listOf(BarcodeFormat.QR_CODE))
-                put(DecodeHintType.CHARACTER_SET, Charsets.UTF_8.name())
-                put(DecodeHintType.TRY_HARDER, true)
-            }
-        val reader = QRCodeReader()
-        val candidates =
-            buildList {
-                add(BinaryBitmap(HybridBinarizer(source)))
-                add(BinaryBitmap(GlobalHistogramBinarizer(source)))
-                if (tryInverted) {
-                    val inverted = source.invert()
-                    add(BinaryBitmap(HybridBinarizer(inverted)))
-                    add(BinaryBitmap(GlobalHistogramBinarizer(inverted)))
-                }
-            }
-        for (bitmap in candidates) {
-            try {
-                val result = reader.decode(bitmap, hints)
-                if (!result.text.isNullOrEmpty()) return result.text
-            } catch (_: NotFoundException) {
-                // 继续尝试下一种二值化策略
-            } catch (_: ReaderException) {
-                // 格式或校验失败，继续尝试
-            } finally {
-                reader.reset()
+        val hints = if (tryHarder) TRY_HARDER_DECODE_HINTS else STANDARD_DECODE_HINTS
+        decodeSingle(reader, BinaryBitmap(HybridBinarizer(source)), hints)?.let { return it }
+        if (tryGlobalHistogram) {
+            decodeSingle(reader, BinaryBitmap(GlobalHistogramBinarizer(source)), hints)?.let { return it }
+        }
+        if (tryInverted) {
+            val inverted = source.invert()
+            decodeSingle(reader, BinaryBitmap(HybridBinarizer(inverted)), hints)?.let { return it }
+            if (tryGlobalHistogram) {
+                decodeSingle(reader, BinaryBitmap(GlobalHistogramBinarizer(inverted)), hints)?.let { return it }
             }
         }
         return null
     }
+
+    private fun decodeSingle(
+        reader: QRCodeReader,
+        bitmap: BinaryBitmap,
+        hints: Map<DecodeHintType, Any>,
+    ): String? =
+        try {
+            val result = reader.decode(bitmap, hints)
+            result.text?.takeIf { it.isNotEmpty() }
+        } catch (_: NotFoundException) {
+            null
+        } catch (_: ReaderException) {
+            null
+        } finally {
+            reader.reset()
+        }
 
     private fun gzip(input: ByteArray): ByteArray {
         val out = ByteArrayOutputStream()

@@ -9,6 +9,7 @@ import androidx.camera.core.ImageProxy
 import com.easytier.android.core.toml.TomlQrCodec
 import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.RGBLuminanceSource
+import com.google.zxing.qrcode.QRCodeReader
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -16,6 +17,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStream
+import java.nio.ByteBuffer
 
 /**
  * 二维码位图渲染、相册图片解码、CameraX YUV 帧解码与 PNG 导出工具。
@@ -23,6 +25,31 @@ import java.io.OutputStream
 internal object TomlQrImageHelper {
     private const val MAX_DECODE_IMAGE_SIDE = 1600
     private const val QR_EXPORT_CACHE_DIR = "qr_exports"
+
+    /**
+     * 实时扫码器复用缓冲区与 [QRCodeReader] 的状态容器（非线程安全，仅限单线程分析执行器使用）。
+     */
+    internal class YuvQrDecoderState {
+        val reader: QRCodeReader = QRCodeReader()
+        internal var yBytes: ByteArray = ByteArray(0)
+            private set
+        internal var rowBuffer: ByteArray = ByteArray(0)
+            private set
+
+        fun obtainYBuffer(requiredSize: Int): ByteArray {
+            if (yBytes.size < requiredSize) {
+                yBytes = ByteArray(requiredSize)
+            }
+            return yBytes
+        }
+
+        fun obtainRowBuffer(requiredSize: Int): ByteArray {
+            if (rowBuffer.size < requiredSize) {
+                rowBuffer = ByteArray(requiredSize)
+            }
+            return rowBuffer
+        }
+    }
 
     /** 将二维码载荷渲染为高对比度纯黑白位图。 */
     fun renderQrBitmap(
@@ -53,7 +80,12 @@ internal object TomlQrImageHelper {
         val pixels = IntArray(width * height)
         bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
         val source = RGBLuminanceSource(width, height, pixels)
-        return TomlQrCodec.decodeQrFromLuminance(source, tryInverted = true)
+        return TomlQrCodec.decodeQrFromLuminance(
+            source = source,
+            tryInverted = true,
+            tryHarder = true,
+            tryGlobalHistogram = true,
+        )
     }
 
     /**
@@ -110,34 +142,53 @@ internal object TomlQrImageHelper {
 
     /**
      * 从 CameraX `ImageAnalysis` 提供的 YUV_420_888 帧提取 Y 亮度平面并解码二维码。
-     * 按行拷贝去除 rowStride 末尾填充，兼容不同厂商相机最后一行的缓冲区长度差异。
+     * 按行拷贝去除 rowStride 末尾填充，兼容不同厂商相机最后一行的缓冲区长度差异；
+     * 通过 [decoderState] 复用亮度与行缓冲区以及 [QRCodeReader] 以避免逐帧堆分配。
      */
-    fun decodeQrFromImageProxy(imageProxy: ImageProxy): String? {
+    fun decodeQrFromImageProxy(
+        imageProxy: ImageProxy,
+        decoderState: YuvQrDecoderState = YuvQrDecoderState(),
+        tryHarder: Boolean = true,
+        tryGlobalHistogram: Boolean = true,
+    ): String? {
         val plane = imageProxy.planes.firstOrNull() ?: return null
-        val width = imageProxy.width
-        val height = imageProxy.height
-        if (width <= 0 || height <= 0) return null
+        return decodeQrFromYuvPlane(
+            buffer = plane.buffer,
+            width = imageProxy.width,
+            height = imageProxy.height,
+            rowStride = plane.rowStride,
+            pixelStride = plane.pixelStride,
+            decoderState = decoderState,
+            tryHarder = tryHarder,
+            tryGlobalHistogram = tryGlobalHistogram,
+        )
+    }
 
-        val buffer = plane.buffer
-        val rowStride = plane.rowStride
-        val pixelStride = plane.pixelStride
-        val yBytes = ByteArray(width * height)
+    internal fun decodeQrFromYuvPlane(
+        buffer: ByteBuffer,
+        width: Int,
+        height: Int,
+        rowStride: Int,
+        pixelStride: Int,
+        decoderState: YuvQrDecoderState = YuvQrDecoderState(),
+        tryHarder: Boolean = true,
+        tryGlobalHistogram: Boolean = true,
+    ): String? {
+        if (width <= 0 || height <= 0 || rowStride <= 0 || pixelStride <= 0) return null
+
+        val requiredYBytes = width * height
+        val yBytes = decoderState.obtainYBuffer(requiredYBytes)
 
         if (pixelStride == 1 && rowStride == width) {
             buffer.rewind()
-            buffer.get(yBytes, 0, yBytes.size.coerceAtMost(buffer.remaining()))
+            buffer.get(yBytes, 0, requiredYBytes.coerceAtMost(buffer.remaining()))
         } else {
-            val rowBuffer = ByteArray(rowStride)
+            val rowBuffer = decoderState.obtainRowBuffer(rowStride)
             buffer.rewind()
             for (row in 0 until height) {
                 val remaining = buffer.remaining()
                 if (remaining <= 0) break
-                val toRead =
-                    if (row == height - 1) {
-                        minOf(rowStride, remaining)
-                    } else {
-                        minOf(rowStride, remaining)
-                    }
+                val toRead = minOf(rowStride, remaining)
                 buffer.get(rowBuffer, 0, toRead)
                 val destOffset = row * width
                 if (pixelStride == 1) {
@@ -166,7 +217,13 @@ internal object TomlQrImageHelper {
                 height,
                 false,
             )
-        return TomlQrCodec.decodeQrFromLuminance(source, tryInverted = false)
+        return TomlQrCodec.decodeQrFromLuminance(
+            source = source,
+            tryInverted = false,
+            tryHarder = tryHarder,
+            tryGlobalHistogram = tryGlobalHistogram,
+            reader = decoderState.reader,
+        )
     }
 
     /** 将二维码位图异步写入用户通过 SAF 选择的 PNG 输出流。 */
