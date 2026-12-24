@@ -1,16 +1,22 @@
 package com.easytier.android.data.update
 
+import android.content.Intent
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -23,10 +29,13 @@ import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import java.util.Collections
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 class ApkUpdaterTest {
     @Rule
@@ -496,6 +505,228 @@ class ApkUpdaterTest {
     fun `mapUpdateError falls back to Unknown for unexpected exceptions`() {
         assertEquals(ApkUpdateError.Unknown, mapUpdateError(IllegalStateException("boom")))
     }
+
+    @Test
+    fun `canInstallPackagesAsync runs permission check on ioDispatcher`() =
+        runBlocking {
+            val ioDispatcher = Executors.newSingleThreadExecutor { Thread(it, "apk-install-io") }.asCoroutineDispatcher()
+            try {
+                val threadNames = Collections.synchronizedList(mutableListOf<String>())
+                val allowed =
+                    ApkUpdater.canInstallPackagesAsync(ioDispatcher = ioDispatcher) {
+                        threadNames += Thread.currentThread().name.substringBefore(" @coroutine#")
+                        true
+                    }
+                val denied =
+                    ApkUpdater.canInstallPackagesAsync(ioDispatcher = ioDispatcher) {
+                        threadNames += Thread.currentThread().name.substringBefore(" @coroutine#")
+                        false
+                    }
+                assertTrue(allowed)
+                assertFalse(denied)
+                assertEquals(listOf("apk-install-io", "apk-install-io"), threadNames)
+            } finally {
+                ioDispatcher.close()
+            }
+        }
+
+    @Test
+    fun `installApkAsync runs verification and intent prep on ioDispatcher and starts activity on mainDispatcher`() =
+        runBlocking {
+            val ioDispatcher = Executors.newSingleThreadExecutor { Thread(it, "apk-install-io") }.asCoroutineDispatcher()
+            val mainDispatcher = Executors.newSingleThreadExecutor { Thread(it, "apk-install-main") }.asCoroutineDispatcher()
+            try {
+                val apkFile = createCachedApkFile("0.3.1")
+                val expectedIntent = Intent()
+                val events = Collections.synchronizedList(mutableListOf<Pair<String, String>>())
+                val launchedIntent = AtomicReference<Intent?>(null)
+
+                val result =
+                    ApkUpdater.installApkAsync(
+                        file = apkFile,
+                        ioDispatcher = ioDispatcher,
+                        mainDispatcher = mainDispatcher,
+                        verifyApk = { target ->
+                            assertEquals(apkFile, target)
+                            events += "verify" to Thread.currentThread().name.substringBefore(" @coroutine#")
+                        },
+                        prepareIntent = { target ->
+                            assertEquals(apkFile, target)
+                            events += "prepare" to Thread.currentThread().name.substringBefore(" @coroutine#")
+                            expectedIntent
+                        },
+                        startActivity = { intent ->
+                            events += "startActivity" to Thread.currentThread().name.substringBefore(" @coroutine#")
+                            launchedIntent.set(intent)
+                        },
+                    )
+
+                assertTrue(result.isSuccess)
+                assertSame(expectedIntent, launchedIntent.get())
+                assertEquals(
+                    listOf(
+                        "verify" to "apk-install-io",
+                        "prepare" to "apk-install-io",
+                        "startActivity" to "apk-install-main",
+                    ),
+                    events,
+                )
+            } finally {
+                ioDispatcher.close()
+                mainDispatcher.close()
+            }
+        }
+
+    @Test
+    fun `installApkAsync returns failure without calling startActivity when verification fails`() =
+        runBlocking {
+            val ioDispatcher = Executors.newSingleThreadExecutor { Thread(it, "apk-install-io") }.asCoroutineDispatcher()
+            val mainDispatcher = Executors.newSingleThreadExecutor { Thread(it, "apk-install-main") }.asCoroutineDispatcher()
+            try {
+                val apkFile = createCachedApkFile("0.3.1")
+                val prepareCalled = AtomicBoolean(false)
+                val startCalled = AtomicBoolean(false)
+
+                val result =
+                    ApkUpdater.installApkAsync(
+                        file = apkFile,
+                        ioDispatcher = ioDispatcher,
+                        mainDispatcher = mainDispatcher,
+                        verifyApk = { throw SecurityException("APK signing certificate mismatch") },
+                        prepareIntent = {
+                            prepareCalled.set(true)
+                            Intent()
+                        },
+                        startActivity = { startCalled.set(true) },
+                    )
+
+                assertTrue(result.isFailure)
+                assertTrue(result.exceptionOrNull() is SecurityException)
+                assertFalse(prepareCalled.get())
+                assertFalse(startCalled.get())
+            } finally {
+                ioDispatcher.close()
+                mainDispatcher.close()
+            }
+        }
+
+    @Test
+    fun `installApkAsync propagates CancellationException without calling startActivity`() =
+        runBlocking {
+            val ioDispatcher = Executors.newSingleThreadExecutor { Thread(it, "apk-install-io") }.asCoroutineDispatcher()
+            val mainDispatcher = Executors.newSingleThreadExecutor { Thread(it, "apk-install-main") }.asCoroutineDispatcher()
+            try {
+                val apkFile = createCachedApkFile("0.3.1")
+                val verifyStarted = CountDownLatch(1)
+                val allowVerifyFinish = CountDownLatch(1)
+                val prepareCalled = AtomicBoolean(false)
+                val startCalled = AtomicBoolean(false)
+                val caughtCancellation = AtomicBoolean(false)
+                val returnedResult = AtomicReference<Result<Unit>?>(null)
+
+                val job =
+                    launch(mainDispatcher) {
+                        try {
+                            returnedResult.set(
+                                ApkUpdater.installApkAsync(
+                                    file = apkFile,
+                                    ioDispatcher = ioDispatcher,
+                                    mainDispatcher = mainDispatcher,
+                                    verifyApk = {
+                                        verifyStarted.countDown()
+                                        allowVerifyFinish.await(3, TimeUnit.SECONDS)
+                                    },
+                                    prepareIntent = {
+                                        prepareCalled.set(true)
+                                        Intent()
+                                    },
+                                    startActivity = { startCalled.set(true) },
+                                ),
+                            )
+                        } catch (e: CancellationException) {
+                            caughtCancellation.set(true)
+                            throw e
+                        }
+                    }
+
+                assertTrue(verifyStarted.await(3, TimeUnit.SECONDS))
+                job.cancel()
+                allowVerifyFinish.countDown()
+                job.join()
+
+                assertTrue(job.isCancelled)
+                assertTrue(caughtCancellation.get())
+                assertNull(returnedResult.get())
+                assertFalse(prepareCalled.get())
+                assertFalse(startCalled.get())
+            } finally {
+                ioDispatcher.close()
+                mainDispatcher.close()
+            }
+        }
+
+    @Test
+    fun `installApkAsync keeps main thread non-blocking compared to synchronous verification`() =
+        runBlocking {
+            val ioDispatcher = Executors.newSingleThreadExecutor { Thread(it, "apk-install-io") }.asCoroutineDispatcher()
+            val mainExecutor = Executors.newSingleThreadExecutor { Thread(it, "apk-install-main") }
+            val mainDispatcher = mainExecutor.asCoroutineDispatcher()
+            try {
+                val apkFile = createCachedApkFile("0.3.1")
+                val simulatedVerifyMs = 80L
+
+                // Baseline: synchronous verification on the main thread blocks the main thread for >= simulatedVerifyMs.
+                val syncBlockMs =
+                    mainExecutor
+                        .submit<Long> {
+                            val start = System.nanoTime()
+                            Thread.sleep(simulatedVerifyMs)
+                            TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)
+                        }.get(3, TimeUnit.SECONDS)
+
+                // Async: launching installApkAsync from the main thread yields immediately while verifyApk runs on IO.
+                val verifyStarted = CountDownLatch(1)
+                val allowVerifyFinish = CountDownLatch(1)
+                val mainUiTickWhileVerifying = CountDownLatch(1)
+                val launchScope = CoroutineScope(SupervisorJob() + mainDispatcher)
+                try {
+                    val asyncDispatchMs =
+                        mainExecutor
+                            .submit<Long> {
+                                val start = System.nanoTime()
+                                launchScope.launch {
+                                    ApkUpdater.installApkAsync(
+                                        file = apkFile,
+                                        ioDispatcher = ioDispatcher,
+                                        mainDispatcher = mainDispatcher,
+                                        verifyApk = {
+                                            verifyStarted.countDown()
+                                            allowVerifyFinish.await(3, TimeUnit.SECONDS)
+                                        },
+                                        prepareIntent = { Intent() },
+                                        startActivity = {},
+                                    )
+                                }
+                                TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)
+                            }.get(3, TimeUnit.SECONDS)
+
+                    assertTrue(verifyStarted.await(3, TimeUnit.SECONDS))
+                    // Main thread remains responsive and processes another task while IO verification is blocked.
+                    mainExecutor.execute { mainUiTickWhileVerifying.countDown() }
+                    assertTrue(mainUiTickWhileVerifying.await(1, TimeUnit.SECONDS))
+                    assertTrue(
+                        "Expected async main-thread dispatch (${asyncDispatchMs}ms) to be faster than sync (${syncBlockMs}ms)",
+                        asyncDispatchMs < syncBlockMs,
+                    )
+                    allowVerifyFinish.countDown()
+                } finally {
+                    launchScope.cancel()
+                }
+            } finally {
+                ioDispatcher.close()
+                mainDispatcher.close()
+            }
+        }
 
     private class StubHttpURLConnection(
         url: URL,
