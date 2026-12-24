@@ -1,0 +1,129 @@
+diff --git a/easytier-core/src/connectivity/hole_punch/tcp.rs b/easytier-core/src/connectivity/hole_punch/tcp.rs
+index b822a96..f1d6ed1 100644
+--- a/easytier-core/src/connectivity/hole_punch/tcp.rs
++++ b/easytier-core/src/connectivity/hole_punch/tcp.rs
+@@ -431,6 +431,14 @@ fn is_symmetric_tcp_nat(nat_type: NatType) -> bool {
+     )
+ }
+ 
++#[cfg_attr(not(target_os = "android"), allow(dead_code))]
++fn tcp_hole_punch_unavailable_error() -> rpc_types::error::Error {
++    rpc_types::error::Error::InvalidServiceKey(
++        "TcpHolePunchRpc".to_owned(),
++        "TcpHolePunchRpc".to_owned(),
++    )
++}
++
+ const REMOTE_COOLDOWN_INITIAL_SECS: u64 = 30;
+ const REMOTE_COOLDOWN_MAX_SECS: u64 = 600;
+ 
+@@ -566,7 +574,11 @@ where
+ {
+     type Controller = BaseController;
+ 
+-    #[tracing::instrument(skip(self), fields(a_mapped_addr = ?input.connector_mapped_addr), err)]
++    #[tracing::instrument(
++        skip(self),
++        fields(a_mapped_addr = ?input.connector_mapped_addr),
++        err(level = tracing::Level::DEBUG)
++    )]
+     async fn exchange_mapped_addr(
+         &self,
+         _controller: Self::Controller,
+@@ -579,6 +591,11 @@ where
+             tracing::warn!(?local_nat_type, "tcp hole punch rpc rejected (unknown)");
+             return Err(anyhow::anyhow!("tcp nat type unknown not supported").into());
+         }
++        #[cfg(target_os = "android")]
++        if is_symmetric_tcp_nat(local_nat_type) {
++            tracing::debug!(?local_nat_type, "tcp hole punch rpc rejected (symmetric nat)");
++            return Err(tcp_hole_punch_unavailable_error());
++        }
+ 
+         let remote_mapped_addr = input
+             .connector_mapped_addr
+@@ -599,7 +616,7 @@ where
+                 ?remote_mapped_addr,
+                 "tcp hole punch rpc skipped (remote in cooldown)"
+             );
+-            return Err(anyhow::anyhow!("tcp hole punch remote in cooldown").into());
++            return Err(tcp_hole_punch_unavailable_error());
+         }
+ 
+         let local_port = select_local_port(
+@@ -1206,4 +1223,14 @@ mod tests {
+         cooldown.record_success(ip);
+         assert!(!cooldown.is_cooling_down(ip));
+     }
++
++    #[test]
++    fn unavailable_error_triggers_remote_blacklist() {
++        let blacklist = TcpHolePunchBlacklist::new();
++        let peer_id = 42;
++        assert!(!blacklist.contains(peer_id));
++        let err = handle_rpc_result::<()>(Err(tcp_hole_punch_unavailable_error()), peer_id, &blacklist);
++        assert!(err.is_err());
++        assert!(blacklist.contains(peer_id));
++    }
+ }
+diff --git a/easytier-core/src/gateway/dataplane/error.rs b/easytier-core/src/gateway/dataplane/error.rs
+index d74d9ee..372dbc5 100644
+--- a/easytier-core/src/gateway/dataplane/error.rs
++++ b/easytier-core/src/gateway/dataplane/error.rs
+@@ -107,11 +107,28 @@ impl From<anyhow::Error> for DataPlaneError {
+         if let Some(error) = error.downcast_ref::<Self>() {
+             return Self::new(error.kind, error.message.clone());
+         }
+-        if let Some(error) = error.downcast_ref::<io::Error>() {
+-            return Self::from(io::Error::new(error.kind(), error.to_string()));
++        for cause in error.chain() {
++            if let Some(io_err) = cause.downcast_ref::<io::Error>() {
++                return Self::from(io::Error::new(io_err.kind(), io_err.to_string()));
++            }
+         }
+         Self::new(DataPlaneErrorKind::Io, format!("{error:#}"))
+     }
+ }
+ 
+ pub type DataPlaneResult<T> = Result<T, DataPlaneError>;
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn from_anyhow_preserves_nested_io_error_kind() {
++        let nested = crate::tunnel::TunnelError::IOError(io::Error::new(
++            io::ErrorKind::ConnectionRefused,
++            "connection refused",
++        ));
++        let err = DataPlaneError::from(anyhow::Error::new(nested));
++        assert_eq!(err.kind(), DataPlaneErrorKind::ConnectionRefused);
++    }
++}
+diff --git a/easytier-core/src/gateway/socks5/adapter.rs b/easytier-core/src/gateway/socks5/adapter.rs
+index 6fd14d3..8954b20 100644
+--- a/easytier-core/src/gateway/socks5/adapter.rs
++++ b/easytier-core/src/gateway/socks5/adapter.rs
+@@ -103,7 +103,20 @@ async fn handle_socks5_stream<H, S>(
+     };
+     let socket = Socks5Socket::new(stream, Arc::new(config), connector, command_runtime);
+     if let Err(error) = socket.upgrade_to_socks5().await {
+-        tracing::error!(?error, "SOCKS5 session failed");
++        match &error {
++            SocksError::ReplyError(ReplyError::ConnectionRefused) => {
++                tracing::debug!(?error, "SOCKS5 target refused connection");
++            }
++            SocksError::Io(io_err)
++                if matches!(
++                    io_err.kind(),
++                    std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::BrokenPipe
++                ) =>
++            {
++                tracing::debug!(?error, "SOCKS5 client closed connection");
++            }
++            _ => tracing::error!(?error, "SOCKS5 session failed"),
++        }
+     }
+ }
+ 
