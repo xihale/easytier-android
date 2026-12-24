@@ -12,11 +12,14 @@
 
 ## CI Verification
 
-- Run the same Gradle checks executed by `.github/workflows/ci.yml` locally before opening or updating a pull request:
+- Run the same checks executed by `.github/workflows/ci.yml` locally before opening or updating a pull request:
+  - `fetch-jni` action tests: `bash .github/actions/fetch-jni/test_fetch_jni.sh`
   - Kotlin formatting: `./gradlew spotlessCheck`
+  - Localization verification: `./gradlew :app:verifyLocalization`
   - Unit tests: `./gradlew :app:testDebugUnitTest`
+  - Android Lint: `./gradlew :app:lintDebug`
   - Debug APK build: `./gradlew :app:assembleDebug`
-- Note: `.github/workflows/ci.yml` runs these commands automatically on `pull_request` and `push` events targeting `main` (after fetching the pinned prebuilt JNI libraries via `.github/actions/fetch-jni`).
+- Note: `.github/workflows/ci.yml` runs these commands automatically on `pull_request` and `push` events targeting `main` (along with commit message validation via `.githooks/commit-msg`, and fetching/building the pinned JNI libraries via `.github/actions/fetch-jni` before running unit tests, Android Lint, and the debug APK build).
 
 ## Release
 
