@@ -574,9 +574,9 @@ class EditorViewModel internal constructor(
     ) {
         val current = _network.value ?: return
         viewModelScope.launch {
+            val allNetworks = gateway.allNetworks()
             val existingNames =
-                gateway
-                    .allNetworks()
+                allNetworks
                     .asSequence()
                     .filter { it.id != current.id }
                     .map { it.config.networkName }
@@ -623,7 +623,9 @@ class EditorViewModel internal constructor(
                     gateway.onEnabledChanged(updated, true)
                 } else {
                     // 服务未运行时 onEnabledChanged 是空操作：直接拉起服务（含刚保存的此网络）
-                    val enabledNetworks = gateway.allNetworks().filter { it.enabled }
+                    val enabledNetworks =
+                        (allNetworks.filter { it.id != updated.id && it.enabled } + updated)
+                            .sortedBy { it.createdAt }
                     gateway
                         .startService(enabledNetworks)
                         .onFailure {
