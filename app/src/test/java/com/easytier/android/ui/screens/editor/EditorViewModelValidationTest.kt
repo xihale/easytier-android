@@ -45,11 +45,17 @@ class EditorViewModelValidationTest {
                 initialNetworks.forEach { put(it.id, it) }
             }
         val savedCalls = mutableListOf<SavedNetwork>()
+        val startedWithNetworks = mutableListOf<List<SavedNetwork>>()
+        var allNetworksCalls: Int = 0
+        var startServiceResult: Result<Unit> = Result.success(Unit)
         override val serviceRunning: StateFlow<Boolean> = MutableStateFlow(false)
 
         override suspend fun getNetwork(id: String): SavedNetwork? = store[id]
 
-        override suspend fun allNetworks(): List<SavedNetwork> = store.values.toList()
+        override suspend fun allNetworks(): List<SavedNetwork> {
+            allNetworksCalls += 1
+            return store.values.sortedBy { it.createdAt }
+        }
 
         override suspend fun saveNetwork(network: SavedNetwork) {
             store[network.id] = network
@@ -61,7 +67,10 @@ class EditorViewModelValidationTest {
             enabled: Boolean,
         ) = Unit
 
-        override suspend fun startService(enabledNetworks: List<SavedNetwork>): Result<Unit> = Result.success(Unit)
+        override suspend fun startService(enabledNetworks: List<SavedNetwork>): Result<Unit> {
+            startedWithNetworks.add(enabledNetworks)
+            return startServiceResult
+        }
     }
 
     private object TestErrorFormatter : EditorErrorFormatter {
@@ -216,5 +225,117 @@ class EditorViewModelValidationTest {
             )
             assertNull(vm.saveError.value)
             assertNull(vm.focusTab.value)
+        }
+
+    @Test
+    fun `save with startEnabled calls allNetworks once and passes createdAt-sorted enabled list to startService`() =
+        runTest(testDispatcher) {
+            val existingLate =
+                SavedNetwork(
+                    id = "net-late",
+                    config =
+                        NetworkConfig(
+                            instanceId = "net-late",
+                            networkName = "late-enabled",
+                            publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+                        ),
+                    enabled = true,
+                    createdAt = 300L,
+                    updatedAt = 300L,
+                )
+            val existingDisabled =
+                SavedNetwork(
+                    id = "net-disabled",
+                    config =
+                        NetworkConfig(
+                            instanceId = "net-disabled",
+                            networkName = "disabled-net",
+                            publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+                        ),
+                    enabled = false,
+                    createdAt = 200L,
+                    updatedAt = 200L,
+                )
+            val existingTarget =
+                SavedNetwork(
+                    id = "net-target",
+                    config =
+                        NetworkConfig(
+                            instanceId = "net-target",
+                            networkName = "target-net",
+                            publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+                        ),
+                    enabled = false,
+                    createdAt = 100L,
+                    updatedAt = 100L,
+                )
+
+            val gateway = FakeEditorGateway(listOf(existingLate, existingDisabled, existingTarget))
+            val vm = EditorViewModel(gateway, TestErrorFormatter)
+            vm.load(existingTarget.id)
+            advanceUntilIdle()
+            assertEquals("load(id) should use getNetwork without calling allNetworks", 0, gateway.allNetworksCalls)
+
+            vm.update { it.copy(networkName = "target-net-renamed") }
+
+            var savedId: String? = null
+            vm.save(startEnabled = true) { savedId = it }
+            advanceUntilIdle()
+
+            assertEquals(existingTarget.id, savedId)
+            assertEquals("save(startEnabled = true) must call allNetworks exactly once", 1, gateway.allNetworksCalls)
+            assertEquals(1, gateway.startedWithNetworks.size)
+            val started = gateway.startedWithNetworks.single()
+            assertEquals(listOf("net-target", "net-late"), started.map { it.id })
+            assertTrue(started.all { it.enabled })
+            assertEquals("target-net-renamed", started.first().config.networkName)
+        }
+
+    @Test
+    fun `save new network with startEnabled calls allNetworks once and surfaces startService failure`() =
+        runTest(testDispatcher) {
+            val existingEnabled =
+                SavedNetwork(
+                    id = "net-1",
+                    config =
+                        NetworkConfig(
+                            instanceId = "net-1",
+                            networkName = "existing-enabled",
+                            publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+                        ),
+                    enabled = true,
+                    createdAt = 10L,
+                    updatedAt = 10L,
+                )
+            val gateway = FakeEditorGateway(listOf(existingEnabled))
+            gateway.startServiceResult = Result.failure(IllegalStateException("vpn busy"))
+
+            val newDraft =
+                SavedNetwork(
+                    id = "net-new",
+                    config =
+                        NetworkConfig(
+                            instanceId = "net-new",
+                            networkName = "brand-new",
+                            publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+                        ),
+                    enabled = false,
+                    createdAt = 20L,
+                    updatedAt = 20L,
+                )
+            val vm = EditorViewModel(gateway, TestErrorFormatter, createNewNetwork = { newDraft })
+            vm.load(null)
+            advanceUntilIdle()
+            assertEquals(0, gateway.allNetworksCalls)
+
+            var onSavedCalled = false
+            vm.save(startEnabled = true) { onSavedCalled = true }
+            advanceUntilIdle()
+
+            assertEquals(1, gateway.allNetworksCalls)
+            assertEquals(1, gateway.savedCalls.size)
+            assertEquals(listOf("net-1", "net-new"), gateway.startedWithNetworks.single().map { it.id })
+            assertFalse("onSaved must not fire when startService fails", onSavedCalled)
+            assertEquals("vpn busy", vm.saveError.value)
         }
 }
