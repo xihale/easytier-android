@@ -24,6 +24,8 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      CARGO_NDK_VERSION: '4.1.2'
     permissions:
       contents: read
       id-token: write
@@ -73,12 +75,21 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: easytier-upstream
+          cache-bin: false
 
       - name: Install protoc
         run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
 
+      - name: Cache cargo-ndk
+        id: cache-cargo-ndk
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-ndk*
+          key: cargo-ndk-${{ runner.os }}-${{ runner.arch }}-${{ env.CARGO_NDK_VERSION }}
+
       - name: Install cargo-ndk
-        run: cargo install cargo-ndk --locked
+        if: steps.cache-cargo-ndk.outputs.cache-hit != 'true'
+        run: cargo install cargo-ndk --version "=${CARGO_NDK_VERSION}" --locked
 
       - name: Build libeasytier_android_jni.so (arm64-v8a)
         env:
