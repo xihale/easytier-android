@@ -3,6 +3,7 @@ package com.easytier.android.util
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
 
@@ -17,6 +18,21 @@ object BackgroundPermission {
     fun isIgnoringBatteryOptimizations(context: Context): Boolean {
         val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return false
         return pm.isIgnoringBatteryOptimizations(context.packageName)
+    }
+
+    /**
+     * 判断是否为省电策略与 Android 标准 Doze 白名单不同步的机型（小米 / Redmi / POCO / 黑鲨）。
+     * 这类机型上即使用户已设为「无限制」，系统 API 仍可能返回 false，因此仅提示一次。
+     */
+    fun hasCustomBatteryPolicy(
+        manufacturer: String = Build.MANUFACTURER.orEmpty(),
+        brand: String = Build.BRAND.orEmpty(),
+    ): Boolean {
+        val id = "$manufacturer $brand".lowercase()
+        return id.contains("xiaomi") ||
+            id.contains("redmi") ||
+            id.contains("poco") ||
+            id.contains("blackshark")
     }
 
     /**

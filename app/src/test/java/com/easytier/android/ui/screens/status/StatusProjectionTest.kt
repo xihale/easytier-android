@@ -424,10 +424,12 @@ class StatusProjectionTest {
 
         assertEquals(listOf("net-a", "net-b"), projected.exitNodes.map { it.network })
         assertTrue(projected.exitNodes[0].manualRoutesActive)
+        assertEquals(ExitNodeEffectiveStatus.OVERRIDDEN_BY_MANUAL_ROUTES, projected.exitNodes[0].status)
         assertEquals("10.144.144.5", projected.exitNodes[0].activePeerIp)
         assertFalse(projected.exitNodes[1].manualRoutesActive)
         // CIDR entry in config.exitNodes still matches live peer via TunRoutePlanner.matchesExitNode
         assertEquals("10.144.144.5", projected.exitNodes[1].activePeerIp)
+        assertEquals(ExitNodeEffectiveStatus.ACTIVE, projected.exitNodes[1].status)
     }
 
     @Test

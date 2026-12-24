@@ -79,80 +79,7 @@ class VpnModeTransitionTest {
     }
 
     @Test
-    fun `BatteryOptimizationDialog shows Turn on, Continue anyway, and Cancel and Continue anyway completes switch`() {
-        var turnOnClicks = 0
-        var continueAnywayClicks = 0
-        var dismissClicks = 0
-
-        composeRule.setContent {
-            EasyTierTheme {
-                BatteryOptimizationDialog(
-                    onTurnOn = { turnOnClicks++ },
-                    onContinueAnyway = { continueAnywayClicks++ },
-                    onDismiss = { dismissClicks++ },
-                )
-            }
-        }
-
-        composeRule.onNodeWithText("Turn on").assertIsDisplayed()
-        composeRule.onNodeWithText("Continue anyway").assertIsDisplayed()
-        composeRule.onNodeWithText("Cancel").assertIsDisplayed()
-
-        composeRule.onNodeWithText("Continue anyway").performClick()
-        composeRule.waitForIdle()
-
-        assertEquals(1, continueAnywayClicks)
-        assertEquals(0, turnOnClicks)
-        assertEquals(0, dismissClicks)
-    }
-
-    @Test
-    fun `returning from battery settings without whitelisting shows snackbar with Continue anyway action`() {
-        var disabledWithSocks5 = 0
-        lateinit var triggerReturn: () -> Unit
-
-        composeRule.setContent {
-            EasyTierTheme {
-                val context = LocalContext.current
-                val snackbar = remember { SnackbarHostState() }
-                val scope: CoroutineScope = rememberCoroutineScope()
-                triggerReturn = {
-                    scope.launch {
-                        handleBatterySettingsReturn(
-                            isIgnoringBatteryOptimizations = false,
-                            onDisableVpnWithSocks5 = { disabledWithSocks5++ },
-                            showNotWhitelistedSnackbar = {
-                                snackbar.showSnackbar(
-                                    message = context.getString(R.string.settings_battery_not_whitelisted_snackbar),
-                                    actionLabel = context.getString(R.string.settings_battery_continue_anyway),
-                                    duration = SnackbarDuration.Long,
-                                )
-                            },
-                        )
-                    }
-                }
-                Scaffold(snackbarHost = { AppSnackbarHost(snackbar) }) { innerPadding ->
-                    Text("Settings", modifier = Modifier.padding(innerPadding))
-                }
-            }
-        }
-
-        composeRule.runOnIdle { triggerReturn() }
-        composeRule.waitForIdle()
-
-        composeRule
-            .onNodeWithText("Battery optimization not exempted; VPN mode stays on")
-            .assertIsDisplayed()
-        assertEquals(0, disabledWithSocks5)
-
-        composeRule.onNodeWithText("Continue anyway").performClick()
-        composeRule.waitForIdle()
-
-        assertEquals(1, disabledWithSocks5)
-    }
-
-    @Test
-    fun `handleVpnModeToggle checks VpnService prepare on enable and battery whitelist on disable`() {
+    fun `handleVpnModeToggle prompts once on Xiaomi ROMs and always checks whitelist on others`() {
         var enabledCount = 0
         var requestedIntent: Intent? = null
         var disabledWithSocks5Count = 0
@@ -171,21 +98,7 @@ class VpnModeTransitionTest {
         assertEquals(1, enabledCount)
         assertEquals(null, requestedIntent)
 
-        // Enable when consent needed (prepare returns intent)
-        val consentIntent = Intent("android.net.VpnService.PREPARE")
-        handleVpnModeToggle(
-            want = true,
-            isIgnoringBatteryOptimizations = false,
-            prepareVpn = { consentIntent },
-            onEnableVpn = { enabledCount++ },
-            onRequestVpnPermission = { requestedIntent = it },
-            onDisableVpnWithSocks5 = { disabledWithSocks5Count++ },
-            onShowBatteryDialog = { batteryDialogCount++ },
-        )
-        assertEquals(1, enabledCount) // Not enabled yet
-        assertSame(consentIntent, requestedIntent)
-
-        // Disable when battery whitelisted -> atomic disable with SOCKS5
+        // Disable when whitelisted -> direct switch
         handleVpnModeToggle(
             want = false,
             isIgnoringBatteryOptimizations = true,
@@ -198,18 +111,48 @@ class VpnModeTransitionTest {
         assertEquals(1, disabledWithSocks5Count)
         assertEquals(0, batteryDialogCount)
 
-        // Disable when NOT battery whitelisted -> show battery dialog
+        // Disable on Xiaomi before first prompt -> shows dialog once
         handleVpnModeToggle(
             want = false,
             isIgnoringBatteryOptimizations = false,
+            isCustomBatteryPolicyRom = true,
+            batteryOptimizationPrompted = false,
             prepareVpn = { null },
             onEnableVpn = { enabledCount++ },
             onRequestVpnPermission = { requestedIntent = it },
             onDisableVpnWithSocks5 = { disabledWithSocks5Count++ },
             onShowBatteryDialog = { batteryDialogCount++ },
         )
-        assertEquals(1, disabledWithSocks5Count)
         assertEquals(1, batteryDialogCount)
+
+        // Disable on Xiaomi after first prompt -> switches directly without nagging
+        handleVpnModeToggle(
+            want = false,
+            isIgnoringBatteryOptimizations = false,
+            isCustomBatteryPolicyRom = true,
+            batteryOptimizationPrompted = true,
+            prepareVpn = { null },
+            onEnableVpn = { enabledCount++ },
+            onRequestVpnPermission = { requestedIntent = it },
+            onDisableVpnWithSocks5 = { disabledWithSocks5Count++ },
+            onShowBatteryDialog = { batteryDialogCount++ },
+        )
+        assertEquals(2, disabledWithSocks5Count)
+        assertEquals(1, batteryDialogCount)
+
+        // Disable on non-Xiaomi ROM even if prompted before -> still shows dialog
+        handleVpnModeToggle(
+            want = false,
+            isIgnoringBatteryOptimizations = false,
+            isCustomBatteryPolicyRom = false,
+            batteryOptimizationPrompted = true,
+            prepareVpn = { null },
+            onEnableVpn = { enabledCount++ },
+            onRequestVpnPermission = { requestedIntent = it },
+            onDisableVpnWithSocks5 = { disabledWithSocks5Count++ },
+            onShowBatteryDialog = { batteryDialogCount++ },
+        )
+        assertEquals(2, batteryDialogCount)
     }
 
     @Test

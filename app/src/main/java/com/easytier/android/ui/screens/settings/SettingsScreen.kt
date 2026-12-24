@@ -197,6 +197,8 @@ class SettingsViewModel internal constructor(
 
     fun disableVpnWithSocks5() = launchIO { repo.disableVpnWithSocks5() }
 
+    fun setBatteryOptimizationPrompted(prompted: Boolean) = launchIO { repo.setBatteryOptimizationPrompted(prompted) }
+
     fun setSplitTunnelMode(mode: SplitTunnelMode) = launchIO { repo.setSplitTunnelMode(mode) }
 
     fun setSplitTunnelApps(packages: Set<String>) = launchIO { repo.setSplitTunnelApps(packages) }
@@ -579,41 +581,26 @@ fun SettingsScreen(
 
     var showBatteryDialog by remember { mutableStateOf(false) }
 
-    fun showBatteryNotWhitelistedSnackbar() {
-        scope.launch {
-            handleBatterySettingsReturn(
-                isIgnoringBatteryOptimizations = false,
-                onDisableVpnWithSocks5 = { vm.disableVpnWithSocks5() },
-                showNotWhitelistedSnackbar = {
-                    snackbar.currentSnackbarData?.dismiss()
-                    snackbar.showSnackbar(
-                        message = context.getString(R.string.settings_battery_not_whitelisted_snackbar),
-                        actionLabel = context.getString(R.string.settings_battery_continue_anyway),
-                        duration = SnackbarDuration.Long,
-                    )
-                },
-            )
-        }
-    }
-
     val batteryLauncher =
         rememberLauncherForActivityResult(
             ActivityResultContracts.StartActivityForResult(),
         ) {
             val whitelisted = BackgroundPermission.isIgnoringBatteryOptimizations(context)
-            scope.launch {
-                handleBatterySettingsReturn(
-                    isIgnoringBatteryOptimizations = whitelisted,
-                    onDisableVpnWithSocks5 = { vm.disableVpnWithSocks5() },
-                    showNotWhitelistedSnackbar = {
-                        snackbar.currentSnackbarData?.dismiss()
+            if (whitelisted || BackgroundPermission.hasCustomBatteryPolicy()) {
+                vm.disableVpnWithSocks5()
+            } else {
+                scope.launch {
+                    snackbar.currentSnackbarData?.dismiss()
+                    val res =
                         snackbar.showSnackbar(
                             message = context.getString(R.string.settings_battery_not_whitelisted_snackbar),
                             actionLabel = context.getString(R.string.settings_battery_continue_anyway),
                             duration = SnackbarDuration.Long,
                         )
-                    },
-                )
+                    if (res == SnackbarResult.ActionPerformed) {
+                        vm.disableVpnWithSocks5()
+                    }
+                }
             }
         }
 
@@ -830,6 +817,8 @@ fun SettingsScreen(
                             handleVpnModeToggle(
                                 want = want,
                                 isIgnoringBatteryOptimizations = BackgroundPermission.isIgnoringBatteryOptimizations(context),
+                                isCustomBatteryPolicyRom = BackgroundPermission.hasCustomBatteryPolicy(),
+                                batteryOptimizationPrompted = s.batteryOptimizationPrompted,
                                 prepareVpn = { VpnService.prepare(context) },
                                 onEnableVpn = { vm.setVpnEnabled(true) },
                                 onRequestVpnPermission = { prepareIntent ->
@@ -842,7 +831,12 @@ fun SettingsScreen(
                                     }
                                 },
                                 onDisableVpnWithSocks5 = { vm.disableVpnWithSocks5() },
-                                onShowBatteryDialog = { showBatteryDialog = true },
+                                onShowBatteryDialog = {
+                                    if (BackgroundPermission.hasCustomBatteryPolicy()) {
+                                        vm.setBatteryOptimizationPrompted(true)
+                                    }
+                                    showBatteryDialog = true
+                                },
                             )
                         },
                     )
@@ -1157,7 +1151,7 @@ fun SettingsScreen(
                 runCatching {
                     batteryLauncher.launch(intent)
                 }.onFailure {
-                    showBatteryNotWhitelistedSnackbar()
+                    vm.disableVpnWithSocks5()
                 }
             },
             onContinueAnyway = {
@@ -1312,6 +1306,8 @@ internal fun handleVpnModeToggle(
     onRequestVpnPermission: (Intent) -> Unit,
     onDisableVpnWithSocks5: () -> Unit,
     onShowBatteryDialog: () -> Unit,
+    isCustomBatteryPolicyRom: Boolean = false,
+    batteryOptimizationPrompted: Boolean = false,
 ) {
     if (want) {
         val prepareIntent = prepareVpn()
@@ -1320,37 +1316,10 @@ internal fun handleVpnModeToggle(
         } else {
             onRequestVpnPermission(prepareIntent)
         }
-    } else if (isIgnoringBatteryOptimizations) {
+    } else if (isIgnoringBatteryOptimizations || (isCustomBatteryPolicyRom && batteryOptimizationPrompted)) {
         onDisableVpnWithSocks5()
     } else {
         onShowBatteryDialog()
-    }
-}
-
-internal fun handleVpnPermissionResult(
-    pendingVpnEnable: Boolean,
-    resultCode: Int,
-    onEnableVpn: () -> Unit,
-    onPermissionDenied: () -> Unit,
-): Boolean {
-    if (!pendingVpnEnable) return false
-    if (resultCode == Activity.RESULT_OK) {
-        onEnableVpn()
-    } else {
-        onPermissionDenied()
-    }
-    return false
-}
-
-internal suspend fun handleBatterySettingsReturn(
-    isIgnoringBatteryOptimizations: Boolean,
-    onDisableVpnWithSocks5: () -> Unit,
-    showNotWhitelistedSnackbar: suspend () -> SnackbarResult,
-) {
-    if (isIgnoringBatteryOptimizations) {
-        onDisableVpnWithSocks5()
-    } else if (showNotWhitelistedSnackbar() == SnackbarResult.ActionPerformed) {
-        onDisableVpnWithSocks5()
     }
 }
 
@@ -1381,6 +1350,21 @@ internal fun BatteryOptimizationDialog(
             }
         },
     )
+}
+
+internal fun handleVpnPermissionResult(
+    pendingVpnEnable: Boolean,
+    resultCode: Int,
+    onEnableVpn: () -> Unit,
+    onPermissionDenied: () -> Unit,
+): Boolean {
+    if (!pendingVpnEnable) return false
+    if (resultCode == Activity.RESULT_OK) {
+        onEnableVpn()
+    } else {
+        onPermissionDenied()
+    }
+    return false
 }
 
 @Composable
