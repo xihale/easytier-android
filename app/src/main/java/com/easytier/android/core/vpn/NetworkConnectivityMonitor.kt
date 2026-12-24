@@ -309,6 +309,7 @@ internal class NetworkConnectivityMonitor internal constructor(
         var shouldNotify = false
         var triggerMulticastBurst = false
         var shouldReleaseMulticast = false
+        var shouldFallbackQuery = false
         var hasPhysicalNow: Boolean? = null
 
         synchronized(lockGuard) {
@@ -316,12 +317,14 @@ internal class NetworkConnectivityMonitor internal constructor(
             val prev = activeDefaultNetwork
             if (!isPhysical) {
                 if (prev == null) {
-                    hasObservedDefaultNetworkState = true
-                    hasPhysicalNow = false
+                    // 默认网络为 VPN 时，底层物理网络可能仍然在线（如 FlClash 等并行 VPN 场景），
+                    // 保持未观测到物理默认网络状态并回退查询系统快照，避免误报无网络。
+                    hasObservedDefaultNetworkState = false
+                    shouldFallbackQuery = true
                 } else if (prev.key == key) {
                     activeDefaultNetwork = null
-                    hasObservedDefaultNetworkState = true
-                    hasPhysicalNow = false
+                    hasObservedDefaultNetworkState = false
+                    shouldFallbackQuery = true
                     shouldReleaseMulticast = true
                 }
             } else {
@@ -355,6 +358,13 @@ internal class NetworkConnectivityMonitor internal constructor(
         }
 
         hasPhysicalNow?.let { _hasPhysicalNetwork.value = it }
+        if (shouldFallbackQuery) {
+            val fallbackHasPhysical = querySystemConnectivity().hasPhysicalNetwork
+            val shouldApply = synchronized(lockGuard) { monitoring && activeDefaultNetwork == null }
+            if (shouldApply) {
+                _hasPhysicalNetwork.value = fallbackHasPhysical
+            }
+        }
         if (shouldReleaseMulticast) {
             cancelDiscoveryBurst()
         }

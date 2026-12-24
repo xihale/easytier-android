@@ -499,7 +499,14 @@ class NetworkConnectivityMonitorTest {
     fun `non-default and VPN-only callbacks do not trigger onPhysicalNetworkChanged or MulticastLock`() =
         runTest {
             val notifyCount = AtomicInteger(0)
-            val bridge = RecordingBridge()
+            val bridge =
+                RecordingBridge(
+                    systemSnapshot =
+                        NetworkConnectivityMonitor.ConnectivitySnapshot(
+                            hasPhysicalNetwork = false,
+                            hasValidatedInternet = false,
+                        ),
+                )
             val monitor =
                 NetworkConnectivityMonitor(
                     scope = backgroundScope,
@@ -548,6 +555,54 @@ class NetworkConnectivityMonitorTest {
             assertEquals(acquiresAfterWifi, bridge.lock.acquireCalls.get())
             assertTrue(monitor.hasPhysicalNetwork.value)
             assertTrue(monitor.querySnapshot().hasPhysicalNetwork)
+
+            monitor.stop()
+        }
+
+    @Test
+    fun `VPN default network falls back to querySystemConnectivity instead of falsely reporting offline`() =
+        runTest {
+            val notifyCount = AtomicInteger(0)
+            val bridge =
+                RecordingBridge(
+                    systemSnapshot =
+                        NetworkConnectivityMonitor.ConnectivitySnapshot(
+                            hasPhysicalNetwork = true,
+                            hasValidatedInternet = true,
+                        ),
+                )
+            val monitor =
+                NetworkConnectivityMonitor(
+                    scope = backgroundScope,
+                    onPhysicalNetworkChanged = { notifyCount.incrementAndGet() },
+                    bridge = bridge,
+                )
+            runCurrent()
+            monitor.start()
+            val callback = requireNotNull(bridge.registeredCallback)
+
+            val vpnNet = ShadowNetwork.newInstance(250)
+            callback.onAvailable(vpnNet)
+            callback.onCapabilitiesChanged(vpnNet, vpnCaps(includeNotVpn = false, includeTransportVpn = true))
+            callback.onLinkPropertiesChanged(vpnNet, buildLinkProperties(iface = "tun0"))
+            advanceTimeBy(NetworkConnectivityMonitor.HANDOFF_DEBOUNCE_MS + 100L)
+            runCurrent()
+
+            assertEquals(0, notifyCount.get())
+            assertEquals(0, bridge.lock.acquireCalls.get())
+            assertTrue(monitor.hasPhysicalNetwork.value)
+            assertTrue(monitor.querySnapshot().hasPhysicalNetwork)
+            assertTrue(monitor.querySnapshot().hasValidatedInternet)
+
+            // When the underlying physical network truly disappears behind the VPN, report offline.
+            bridge.systemSnapshot =
+                NetworkConnectivityMonitor.ConnectivitySnapshot(
+                    hasPhysicalNetwork = false,
+                    hasValidatedInternet = false,
+                )
+            callback.onCapabilitiesChanged(vpnNet, vpnCaps(includeNotVpn = false, includeTransportVpn = true))
+            assertFalse(monitor.hasPhysicalNetwork.value)
+            assertFalse(monitor.querySnapshot().hasPhysicalNetwork)
 
             monitor.stop()
         }
