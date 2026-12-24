@@ -2,7 +2,6 @@ package com.easytier.android.ui.screens.settings
 
 import android.content.Context
 import android.content.pm.ApplicationInfo
-import android.content.pm.PackageManager
 import android.util.LruCache
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -90,6 +89,8 @@ internal data class InstalledAppItem(
     val packageName: String,
     val label: String,
     val isSystemApp: Boolean,
+    val labelLower: String = label.lowercase(),
+    val packageNameLower: String = packageName.lowercase(),
 )
 
 private val SPLIT_TUNNEL_MODES =
@@ -123,6 +124,7 @@ fun SplitTunnelSettingsScreen(onBack: () -> Unit) {
                 query = searchQuery,
                 showSystemApps = showSystemApps,
                 selectedPackages = s.splitTunnelApps,
+                presorted = true,
             )
         }
 
@@ -519,53 +521,79 @@ private fun InstalledAppRow(
     }
 }
 
-private suspend fun loadInstalledApps(context: Context): List<InstalledAppItem> =
-    withContext(Dispatchers.IO) {
-        val pm = context.packageManager
-        val selfPkg = context.packageName
-        runCatching {
-            pm
-                .getInstalledApplications(PackageManager.GET_META_DATA)
-                .asSequence()
-                .filter { it.packageName != selfPkg }
-                .map { info ->
-                    val label =
-                        runCatching { pm.getApplicationLabel(info).toString() }
-                            .getOrNull()
-                            ?.takeIf(String::isNotBlank)
-                            ?: info.packageName
-                    val isSystem =
-                        (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0 &&
-                            (info.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0
-                    InstalledAppItem(
-                        packageName = info.packageName,
-                        label = label,
-                        isSystemApp = isSystem,
-                    )
-                }.distinctBy { it.packageName }
-                .sortedWith(compareBy<InstalledAppItem> { it.label.lowercase() }.thenBy { it.packageName })
-                .toList()
-        }.getOrDefault(emptyList())
+private suspend fun loadInstalledApps(context: Context): List<InstalledAppItem> {
+    val rawItems =
+        withContext(Dispatchers.IO) {
+            val pm = context.packageManager
+            val selfPkg = context.packageName
+            runCatching {
+                pm
+                    .getInstalledApplications(0)
+                    .mapNotNull { info ->
+                        if (info.packageName == selfPkg) return@mapNotNull null
+                        val label =
+                            runCatching { pm.getApplicationLabel(info).toString() }
+                                .getOrNull()
+                                ?.takeIf(String::isNotBlank)
+                                ?: info.packageName
+                        val isSystem =
+                            (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0 &&
+                                (info.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0
+                        InstalledAppItem(
+                            packageName = info.packageName,
+                            label = label,
+                            isSystemApp = isSystem,
+                        )
+                    }
+            }.getOrDefault(emptyList())
+        }
+    if (rawItems.isEmpty()) return emptyList()
+    return withContext(Dispatchers.Default) {
+        rawItems
+            .distinctBy { it.packageName }
+            .sortedWith(compareBy<InstalledAppItem> { it.labelLower }.thenBy { it.packageName })
     }
+}
 
 internal fun filterAndSortInstalledApps(
     apps: List<InstalledAppItem>,
     query: String,
     showSystemApps: Boolean,
     selectedPackages: Set<String>,
+    presorted: Boolean = false,
 ): List<InstalledAppItem> {
     val needle = query.trim().lowercase()
+    if (presorted) {
+        val selected = ArrayList<InstalledAppItem>(selectedPackages.size.coerceAtMost(apps.size))
+        val unselected = ArrayList<InstalledAppItem>(apps.size)
+        for (app in apps) {
+            val isSelected = app.packageName in selectedPackages
+            if (!showSystemApps && app.isSystemApp && !isSelected) continue
+            if (needle.isNotEmpty() && !app.labelLower.contains(needle) && !app.packageNameLower.contains(needle)) {
+                continue
+            }
+            if (isSelected) {
+                selected.add(app)
+            } else {
+                unselected.add(app)
+            }
+        }
+        if (selected.isEmpty()) return unselected
+        if (unselected.isEmpty()) return selected
+        selected.addAll(unselected)
+        return selected
+    }
     return apps
         .asSequence()
         .filter { app ->
             showSystemApps || !app.isSystemApp || app.packageName in selectedPackages
         }.filter { app ->
             needle.isEmpty() ||
-                app.label.lowercase().contains(needle) ||
-                app.packageName.lowercase().contains(needle)
+                app.labelLower.contains(needle) ||
+                app.packageNameLower.contains(needle)
         }.sortedWith(
             compareByDescending<InstalledAppItem> { it.packageName in selectedPackages }
-                .thenBy { it.label.lowercase() }
+                .thenBy { it.labelLower }
                 .thenBy { it.packageName },
         ).toList()
 }
