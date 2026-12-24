@@ -214,10 +214,6 @@ internal object TunRoutePlanner {
         if (peerCidr != null && exitNodes.any { it.equals(peerCidr, ignoreCase = true) }) {
             return true
         }
-        val hostname = route.hostname.trim()
-        if (hostname.isNotEmpty() && exitNodes.any { it.equals(hostname, ignoreCase = true) }) {
-            return true
-        }
         return false
     }
 

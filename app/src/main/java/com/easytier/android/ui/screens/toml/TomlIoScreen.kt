@@ -133,9 +133,15 @@ internal data class TomlPalette(
     val warningFg: Color,
     val errorBg: Color,
     val errorFg: Color,
-)
+) {
+    val commentSpanStyle: SpanStyle = SpanStyle(color = codeMuted, fontStyle = FontStyle.Italic)
+    val stringSpanStyle: SpanStyle = SpanStyle(color = stringFg)
+    val sectionSpanStyle: SpanStyle = SpanStyle(color = sectionFg, fontWeight = FontWeight.SemiBold)
+    val boolSpanStyle: SpanStyle = SpanStyle(color = boolFg, fontWeight = FontWeight.Medium)
+    val numberSpanStyle: SpanStyle = SpanStyle(color = numberFg)
+}
 
-private val LightTomlPalette =
+internal val LightTomlPalette =
     TomlPalette(
         codeBg = Color(0xFFF8F9FB),
         codeFg = Color(0xFF181A1F),
@@ -187,6 +193,65 @@ private val MonoCodeStyle =
     )
 
 internal const val MAX_IMPORT_TOML_BYTES = 1024 * 1024
+internal const val MAX_LIVE_HIGHLIGHT_CHARS = 32_768
+internal const val HIGHLIGHT_DEBOUNCE_MS = 60L
+
+internal data class CachedTomlHighlight(
+    val palette: TomlPalette,
+    val annotated: AnnotatedString,
+)
+
+internal fun createLiveTomlVisualTransformation(
+    cached: CachedTomlHighlight?,
+    palette: TomlPalette,
+    maxChars: Int = MAX_LIVE_HIGHLIGHT_CHARS,
+): VisualTransformation =
+    VisualTransformation { text ->
+        val raw = text.text
+        val styled =
+            if (raw.length <= maxChars && cached != null && cached.palette == palette && cached.annotated.text == raw) {
+                cached.annotated
+            } else {
+                AnnotatedString(raw)
+            }
+        TransformedText(styled, OffsetMapping.Identity)
+    }
+
+internal object LineNumberGutterCache {
+    private val lock = Any()
+    private val buffer = StringBuilder("1")
+    private var endOffsets = IntArray(64).apply { this[0] = 1 }
+    private var cachedLineCount = 1
+
+    fun gutterText(lineCount: Int): String {
+        val target = lineCount.coerceAtLeast(1)
+        synchronized(lock) {
+            if (target > cachedLineCount) {
+                if (target > endOffsets.size) {
+                    var newCap = endOffsets.size
+                    while (newCap < target) newCap *= 2
+                    endOffsets = endOffsets.copyOf(newCap)
+                }
+                for (line in (cachedLineCount + 1)..target) {
+                    buffer.append('\n').append(line)
+                    endOffsets[line - 1] = buffer.length
+                }
+                cachedLineCount = target
+            }
+            return buffer.substring(0, endOffsets[target - 1])
+        }
+    }
+}
+
+internal fun countLines(text: String): Int {
+    var count = 1
+    var idx = text.indexOf('\n')
+    while (idx != -1) {
+        count++
+        idx = text.indexOf('\n', idx + 1)
+    }
+    return count
+}
 
 internal sealed interface ImportValidation {
     data object Empty : ImportValidation
@@ -777,7 +842,7 @@ private fun ExportContent(
                     }
                 val lineNumbers =
                     remember(linesCount) {
-                        (1..linesCount).joinToString("\n")
+                        LineNumberGutterCache.gutterText(linesCount)
                     }
                 Row(
                     modifier =
@@ -1013,27 +1078,31 @@ private fun ImportContent(
     onPasteClipboard: () -> Unit,
     onConfirmImport: () -> Unit,
 ) {
-    val visualTransformation =
-        remember(palette) {
-            var lastRaw: String? = null
-            var lastResult: TransformedText? = null
-            VisualTransformation { text ->
-                val raw = text.text
-                val cached = lastResult
-                if (raw == lastRaw && cached != null) {
-                    cached
-                } else {
-                    TransformedText(highlightTomlThemed(raw, palette), OffsetMapping.Identity).also {
-                        lastRaw = raw
-                        lastResult = it
-                    }
-                }
+    val cachedHighlight by produceState<CachedTomlHighlight?>(
+        initialValue = null,
+        key1 = value.text,
+        key2 = palette,
+    ) {
+        val raw = value.text
+        if (raw.isEmpty() || raw.length > MAX_LIVE_HIGHLIGHT_CHARS) {
+            this.value = null
+            return@produceState
+        }
+        delay(HIGHLIGHT_DEBOUNCE_MS)
+        val annotated =
+            withContext(Dispatchers.Default) {
+                highlightTomlThemed(raw, palette)
             }
+        this.value = CachedTomlHighlight(palette = palette, annotated = annotated)
+    }
+    val visualTransformation =
+        remember(cachedHighlight, palette) {
+            createLiveTomlVisualTransformation(cachedHighlight, palette)
         }
 
     val lineCount =
         remember(value.text) {
-            value.text.count { it == '\n' } + 1
+            countLines(value.text)
         }
     val gutterWidth =
         remember(lineCount) {
@@ -1041,7 +1110,7 @@ private fun ImportContent(
         }
     val lineNumbers =
         remember(lineCount) {
-            (1..lineCount).joinToString("\n")
+            LineNumberGutterCache.gutterText(lineCount)
         }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -1508,11 +1577,7 @@ internal fun highlightTomlThemed(
         when {
             ch == '#' -> {
                 val end = lineEnd(i)
-                builder.addStyle(
-                    SpanStyle(color = palette.codeMuted, fontStyle = FontStyle.Italic),
-                    i,
-                    end,
-                )
+                builder.addStyle(palette.commentSpanStyle, i, end)
                 i = end
             }
 
@@ -1540,33 +1605,36 @@ internal fun highlightTomlThemed(
                     j++
                 }
                 if (end == -1) end = if (triple) n else lineEnd(i)
-                builder.addStyle(SpanStyle(color = palette.stringFg), i, end)
+                builder.addStyle(palette.stringSpanStyle, i, end)
                 i = end
             }
 
             ch == '[' && isLineStart(i) -> {
                 val close = text.indexOf(']', i)
                 val end = (if (close == -1) lineEnd(i) else close + 1).coerceAtMost(n)
-                builder.addStyle(
-                    SpanStyle(color = palette.sectionFg, fontWeight = FontWeight.SemiBold),
-                    i,
-                    end,
-                )
+                builder.addStyle(palette.sectionSpanStyle, i, end)
                 i = end
             }
 
-            ch.isLetterOrDigit() || ch in "_-.:" -> {
+            isTokenStartChar(ch) -> {
                 var j = i
-                while (j < n && (text[j].isLetterOrDigit() || text[j] in "_-.:+")) j++
-                val token = text.substring(i, j)
+                var hasDigit = false
+                while (j < n) {
+                    val c = text[j]
+                    if (!isTokenBodyChar(c)) break
+                    if (!hasDigit && c.isDigit()) hasDigit = true
+                    j++
+                }
+                val len = j - i
                 val style =
                     when {
-                        token == "true" || token == "false" -> {
-                            SpanStyle(color = palette.boolFg, fontWeight = FontWeight.Medium)
+                        (len == 4 && text.regionMatches(i, "true", 0, 4)) ||
+                            (len == 5 && text.regionMatches(i, "false", 0, 5)) -> {
+                            palette.boolSpanStyle
                         }
 
-                        token.any(Char::isDigit) -> {
-                            SpanStyle(color = palette.numberFg)
+                        hasDigit -> {
+                            palette.numberSpanStyle
                         }
 
                         else -> {
@@ -1584,3 +1652,7 @@ internal fun highlightTomlThemed(
     }
     return builder.toAnnotatedString()
 }
+
+private fun isTokenStartChar(ch: Char): Boolean = ch.isLetterOrDigit() || ch == '_' || ch == '-' || ch == '.' || ch == ':'
+
+private fun isTokenBodyChar(ch: Char): Boolean = ch.isLetterOrDigit() || ch == '_' || ch == '-' || ch == '.' || ch == ':' || ch == '+'

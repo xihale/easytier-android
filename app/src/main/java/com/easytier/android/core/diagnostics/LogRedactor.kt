@@ -48,6 +48,19 @@ object LogRedactor {
         )
 
     /**
+     * 对已知明文密钥去重、去空并按长度降序预排序，供热路径复用以避免逐条重复 O(S log S) 排序。
+     */
+    fun prepareSecrets(secrets: Collection<String?>): List<String> {
+        if (secrets.isEmpty()) return emptyList()
+        return secrets
+            .asSequence()
+            .mapNotNull { it?.takeIf(String::isNotBlank) }
+            .distinct()
+            .sortedByDescending { it.length }
+            .toList()
+    }
+
+    /**
      * 对日志文本执行密钥脱敏并按需截断。
      *
      * @param input 原始日志文本
@@ -60,22 +73,49 @@ object LogRedactor {
         maxLength: Int = MAX_LINE_LENGTH,
     ): String {
         if (input.isEmpty()) return input
+        return redactPreSorted(
+            input = input,
+            sortedSecrets = prepareSecrets(knownSecrets),
+            maxLength = maxLength,
+        )
+    }
+
+    /**
+     * 仅对已完成正则脱敏的日志消息执行预排序明文密钥替换并按需截断（用于历史缓冲二次脱敏）。
+     */
+    internal fun replacePreSortedSecrets(
+        input: String,
+        sortedSecrets: List<String>,
+        maxLength: Int = MAX_LINE_LENGTH,
+    ): String {
+        if (input.isEmpty() || sortedSecrets.isEmpty()) return input
+        var result = input
+        var changed = false
+        for (secret in sortedSecrets) {
+            if (result.contains(secret)) {
+                result = result.replace(secret, REDACTED)
+                changed = true
+            }
+        }
+        return if (changed && maxLength > 0) truncate(result, maxLength) else result
+    }
+
+    /**
+     * 使用已通过 [prepareSecrets] 预排序的密钥列表对日志文本执行脱敏并按需截断。
+     */
+    fun redactPreSorted(
+        input: String,
+        sortedSecrets: List<String>,
+        maxLength: Int = MAX_LINE_LENGTH,
+    ): String {
+        if (input.isEmpty()) return input
 
         var result = input
 
-        // 先按长度降序替换已知明文密钥，避免短子串提前截断长密钥匹配
-        if (knownSecrets.isNotEmpty()) {
-            val orderedSecrets =
-                knownSecrets
-                    .asSequence()
-                    .filter { it.isNotBlank() }
-                    .distinct()
-                    .sortedByDescending { it.length }
-                    .toList()
-            for (secret in orderedSecrets) {
-                if (result.contains(secret)) {
-                    result = result.replace(secret, REDACTED)
-                }
+        // 按长度降序替换已知明文密钥，避免短子串提前截断长密钥匹配
+        for (secret in sortedSecrets) {
+            if (result.contains(secret)) {
+                result = result.replace(secret, REDACTED)
             }
         }
 

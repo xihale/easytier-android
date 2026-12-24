@@ -1,8 +1,9 @@
 package com.easytier.android.core.diagnostics
 
+import kotlinx.coroutines.ExperimentalForInheritanceCoroutinesApi
+import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -40,7 +41,36 @@ data class DiagnosticLogEntry(
     val level: DiagnosticLogLevel,
     val tag: String,
     val message: String,
-)
+) {
+    /** 标记该条目是否已经由 [DiagnosticLogStore] 完成正则脱敏与长度截断。 */
+    @Volatile
+    internal var sanitizedByStore: Boolean = false
+
+    /** 该条目完成脱敏时所针对的已知密钥集合快照。 */
+    @Volatile
+    internal var sanitizedSecrets: Set<String> = emptySet()
+
+    internal companion object {
+        fun createSanitized(
+            id: Long,
+            timestampMs: Long,
+            level: DiagnosticLogLevel,
+            tag: String,
+            message: String,
+            sanitizedSecrets: Set<String>,
+        ): DiagnosticLogEntry =
+            DiagnosticLogEntry(
+                id = id,
+                timestampMs = timestampMs,
+                level = level,
+                tag = tag,
+                message = message,
+            ).apply {
+                this.sanitizedByStore = true
+                this.sanitizedSecrets = sanitizedSecrets
+            }
+    }
+}
 
 /**
  * 进程级共享、线程安全的诊断日志存储。
@@ -56,41 +86,120 @@ class DiagnosticLogStore(
         require(maxEntries > 0) { "maxEntries must be positive" }
     }
 
+    private class SecretState(
+        val version: Long,
+        val secretSet: Set<String>,
+        val sortedSecrets: List<String>,
+    )
+
     private val lock = Any()
     private val buffer = ArrayDeque<DiagnosticLogEntry>(maxEntries)
     private var nextId: Long = 1L
-    private var knownSecrets: Set<String> = emptySet()
+
+    @Volatile
+    private var secretState =
+        SecretState(
+            version = 0L,
+            secretSet = emptySet(),
+            sortedSecrets = emptyList(),
+        )
 
     private val _entries = MutableStateFlow<List<DiagnosticLogEntry>>(emptyList())
-    val entries: StateFlow<List<DiagnosticLogEntry>> = _entries.asStateFlow()
+    private var entriesDirty: Boolean = false
+    private var activeSubscribers: Int = 0
+
+    @OptIn(ExperimentalForInheritanceCoroutinesApi::class)
+    val entries: StateFlow<List<DiagnosticLogEntry>> =
+        object : StateFlow<List<DiagnosticLogEntry>> {
+            override val replayCache: List<List<DiagnosticLogEntry>>
+                get() = listOf(value)
+
+            override val value: List<DiagnosticLogEntry>
+                get() = syncEntriesIfDirty()
+
+            override suspend fun collect(collector: FlowCollector<List<DiagnosticLogEntry>>): Nothing {
+                synchronized(lock) {
+                    activeSubscribers++
+                    if (entriesDirty) {
+                        _entries.value = buffer.toList()
+                        entriesDirty = false
+                    }
+                }
+                try {
+                    _entries.collect(collector)
+                } finally {
+                    synchronized(lock) {
+                        activeSubscribers--
+                    }
+                }
+            }
+        }
+
+    private fun hasActiveSubscribers(): Boolean = activeSubscribers > 0 || _entries.subscriptionCount.value > 0
+
+    private fun syncEntriesIfDirty(): List<DiagnosticLogEntry> =
+        synchronized(lock) {
+            if (entriesDirty) {
+                val snapshot = buffer.toList()
+                _entries.value = snapshot
+                entriesDirty = false
+                snapshot
+            } else {
+                _entries.value
+            }
+        }
 
     /**
      * 更新已知的 `networkSecret` 明文集合。
      * 新注册密钥不仅对后续写入生效，也会同步对当前缓冲中的历史条目执行二次脱敏。
      */
     fun updateKnownSecrets(secrets: Collection<String?>) {
-        val cleaned = secrets.mapNotNull { it?.takeIf(String::isNotBlank) }.toSet()
-        val updatedSnapshot =
-            synchronized(lock) {
-                if (cleaned == knownSecrets) return
-                knownSecrets = cleaned
-                if (cleaned.isEmpty() || buffer.isEmpty()) {
-                    null
+        val prepared = LogRedactor.prepareSecrets(secrets)
+        val cleanedSet = prepared.toSet()
+        synchronized(lock) {
+            if (cleanedSet == secretState.secretSet) return
+            val nextVersion = secretState.version + 1L
+            secretState =
+                SecretState(
+                    version = nextVersion,
+                    secretSet = cleanedSet,
+                    sortedSecrets = prepared,
+                )
+            if (prepared.isEmpty() || buffer.isEmpty()) {
+                return
+            }
+            var changed = false
+            for (i in 0 until buffer.size) {
+                val entry = buffer[i]
+                val redacted =
+                    LogRedactor.replacePreSortedSecrets(
+                        input = entry.message,
+                        sortedSecrets = prepared,
+                        maxLength = LogRedactor.MAX_LINE_LENGTH,
+                    )
+                if (redacted != entry.message) {
+                    buffer[i] =
+                        DiagnosticLogEntry.createSanitized(
+                            id = entry.id,
+                            timestampMs = entry.timestampMs,
+                            level = entry.level,
+                            tag = entry.tag,
+                            message = redacted,
+                            sanitizedSecrets = cleanedSet,
+                        )
+                    changed = true
                 } else {
-                    var changed = false
-                    for (i in 0 until buffer.size) {
-                        val entry = buffer[i]
-                        val redacted = LogRedactor.redact(entry.message, cleaned)
-                        if (redacted != entry.message) {
-                            buffer[i] = entry.copy(message = redacted)
-                            changed = true
-                        }
-                    }
-                    if (changed) buffer.toList() else null
+                    entry.sanitizedSecrets = cleanedSet
                 }
             }
-        if (updatedSnapshot != null) {
-            _entries.value = updatedSnapshot
+            if (changed) {
+                if (hasActiveSubscribers()) {
+                    _entries.value = buffer.toList()
+                    entriesDirty = false
+                } else {
+                    entriesDirty = true
+                }
+            }
         }
     }
 
@@ -101,31 +210,93 @@ class DiagnosticLogStore(
         message: String,
         timestampMs: Long = clockMs(),
     ): DiagnosticLogEntry {
-        val (entry, snapshot) =
+        val sanitizedTag = tag.trim().ifEmpty { "EasyTier" }
+        var state = secretState
+        var sanitizedMessage =
+            LogRedactor.redactPreSorted(
+                input = message,
+                sortedSecrets = state.sortedSecrets,
+                maxLength = LogRedactor.MAX_LINE_LENGTH,
+            )
+
+        var retries = 0
+        while (true) {
+            var retryState: SecretState? = null
+            var created: DiagnosticLogEntry? = null
+
             synchronized(lock) {
-                val sanitizedMessage =
-                    LogRedactor.redact(
+                val current = secretState
+                if (current.version != state.version) {
+                    if (retries < MAX_OPTIMISTIC_REDACT_RETRIES) {
+                        retryState = current
+                    } else {
+                        // 极端并发下达到乐观重试上限，持锁完成脱敏以保证必然前进（避免活锁）
+                        sanitizedMessage =
+                            LogRedactor.redactPreSorted(
+                                input = message,
+                                sortedSecrets = current.sortedSecrets,
+                                maxLength = LogRedactor.MAX_LINE_LENGTH,
+                            )
+                        val entry =
+                            DiagnosticLogEntry.createSanitized(
+                                id = nextId++,
+                                timestampMs = timestampMs,
+                                level = level,
+                                tag = sanitizedTag,
+                                message = sanitizedMessage,
+                                sanitizedSecrets = current.secretSet,
+                            )
+                        if (buffer.size >= maxEntries) {
+                            buffer.removeFirst()
+                        }
+                        buffer.addLast(entry)
+                        created = entry
+                        if (hasActiveSubscribers()) {
+                            _entries.value = buffer.toList()
+                            entriesDirty = false
+                        } else {
+                            entriesDirty = true
+                        }
+                    }
+                } else {
+                    val entry =
+                        DiagnosticLogEntry.createSanitized(
+                            id = nextId++,
+                            timestampMs = timestampMs,
+                            level = level,
+                            tag = sanitizedTag,
+                            message = sanitizedMessage,
+                            sanitizedSecrets = current.secretSet,
+                        )
+                    if (buffer.size >= maxEntries) {
+                        buffer.removeFirst()
+                    }
+                    buffer.addLast(entry)
+                    created = entry
+                    if (hasActiveSubscribers()) {
+                        _entries.value = buffer.toList()
+                        entriesDirty = false
+                    } else {
+                        entriesDirty = true
+                    }
+                }
+            }
+
+            val nextRetry = retryState
+            if (nextRetry != null) {
+                retries++
+                state = nextRetry
+                sanitizedMessage =
+                    LogRedactor.redactPreSorted(
                         input = message,
-                        knownSecrets = knownSecrets,
+                        sortedSecrets = state.sortedSecrets,
                         maxLength = LogRedactor.MAX_LINE_LENGTH,
                     )
-                val sanitizedTag = tag.trim().ifEmpty { "EasyTier" }
-                val created =
-                    DiagnosticLogEntry(
-                        id = nextId++,
-                        timestampMs = timestampMs,
-                        level = level,
-                        tag = sanitizedTag,
-                        message = sanitizedMessage,
-                    )
-                if (buffer.size >= maxEntries) {
-                    buffer.removeFirst()
-                }
-                buffer.addLast(created)
-                created to buffer.toList()
+                continue
             }
-        _entries.value = snapshot
-        return entry
+
+            return created!!
+        }
     }
 
     fun d(
@@ -161,8 +332,9 @@ class DiagnosticLogStore(
     fun clear() {
         synchronized(lock) {
             buffer.clear()
+            _entries.value = emptyList()
+            entriesDirty = false
         }
-        _entries.value = emptyList()
     }
 
     /** 获取当前日志列表快照。 */
@@ -172,13 +344,38 @@ class DiagnosticLogStore(
         }
 
     /** 获取当前已注册的密钥快照（供导出时二次防御性脱敏）。 */
-    fun currentKnownSecrets(): Set<String> =
-        synchronized(lock) {
-            knownSecrets
-        }
+    fun currentKnownSecrets(): Set<String> = secretState.secretSet
 
     companion object {
         const val MAX_ENTRIES = 500
+        private const val MAX_OPTIMISTIC_REDACT_RETRIES = 2
+
+        private val FULL_TIMESTAMP_FORMATTER: ThreadLocal<SimpleDateFormat> =
+            object : ThreadLocal<SimpleDateFormat>() {
+                override fun initialValue(): SimpleDateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
+            }
+
+        private fun resolveFormattedMessage(
+            entry: DiagnosticLogEntry,
+            additionalSecrets: Collection<String>,
+            preparedSecrets: List<String>,
+        ): String {
+            if (
+                entry.sanitizedByStore &&
+                (
+                    preparedSecrets.isEmpty() ||
+                        entry.sanitizedSecrets === additionalSecrets ||
+                        preparedSecrets.all { it in entry.sanitizedSecrets }
+                )
+            ) {
+                return entry.message
+            }
+            return LogRedactor.redactPreSorted(
+                input = entry.message,
+                sortedSecrets = preparedSecrets,
+                maxLength = LogRedactor.MAX_LINE_LENGTH,
+            )
+        }
 
         /** 将异常摘要附加到日志消息尾部（不展开完整多行堆栈，保持单条日志紧凑）。 */
         fun formatMessageWithThrowable(
@@ -227,13 +424,10 @@ class DiagnosticLogStore(
             entry: DiagnosticLogEntry,
             additionalSecrets: Collection<String> = emptyList(),
         ): String {
-            val ts = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US).format(Date(entry.timestampMs))
-            val safeMessage =
-                LogRedactor.redact(
-                    input = entry.message,
-                    knownSecrets = additionalSecrets,
-                    maxLength = LogRedactor.MAX_LINE_LENGTH,
-                )
+            val formatter = requireNotNull(FULL_TIMESTAMP_FORMATTER.get())
+            val ts = formatter.format(Date(entry.timestampMs))
+            val preparedSecrets = LogRedactor.prepareSecrets(additionalSecrets)
+            val safeMessage = resolveFormattedMessage(entry, additionalSecrets, preparedSecrets)
             return "$ts ${entry.level.shortLabel}/${entry.tag}: $safeMessage"
         }
 
@@ -243,17 +437,13 @@ class DiagnosticLogStore(
             additionalSecrets: Collection<String> = emptyList(),
         ): String {
             if (entries.isEmpty()) return ""
-            val formatter = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
+            val formatter = requireNotNull(FULL_TIMESTAMP_FORMATTER.get())
+            val preparedSecrets = LogRedactor.prepareSecrets(additionalSecrets)
             return buildString(entries.size * 96) {
                 entries.forEachIndexed { index, entry ->
                     if (index > 0) append('\n')
                     val ts = formatter.format(Date(entry.timestampMs))
-                    val safeMessage =
-                        LogRedactor.redact(
-                            input = entry.message,
-                            knownSecrets = additionalSecrets,
-                            maxLength = LogRedactor.MAX_LINE_LENGTH,
-                        )
+                    val safeMessage = resolveFormattedMessage(entry, additionalSecrets, preparedSecrets)
                     append(ts)
                     append(' ')
                     append(entry.level.shortLabel)

@@ -191,7 +191,7 @@ class TunRoutePlannerTest {
         val config =
             NetworkConfig(
                 networkName = "mesh",
-                exitNodes = listOf("10.144.144.5", "exit-gw"),
+                exitNodes = listOf("10.144.144.5", "10.144.144.6"),
             )
         val info =
             NetworkInstanceRunningInfo(
@@ -223,6 +223,43 @@ class TunRoutePlannerTest {
             listOf("0.0.0.0/0", "0.0.0.0/1", "10.144.144.0/24", "128.0.0.0/1", "192.168.60.0/24"),
             spec.routes,
         )
+    }
+
+    @Test
+    fun `rejects peer spoofing configured exit node IP via hostname`() {
+        val config =
+            NetworkConfig(
+                networkName = "mesh",
+                exitNodes = listOf("10.144.144.1"),
+            )
+        val spoofRoute =
+            Route(
+                peerId = 2,
+                ipv4Addr = inet("10.144.144.99", 24),
+                hostname = "10.144.144.1",
+                proxyCidrs = listOf("0.0.0.0/0", "0.0.0.0/1", "128.0.0.0/1"),
+            )
+        val noIpSpoofRoute =
+            Route(
+                peerId = 3,
+                ipv4Addr = null,
+                hostname = "10.144.144.1",
+                proxyCidrs = listOf("0.0.0.0/0"),
+            )
+        val info =
+            NetworkInstanceRunningInfo(
+                myNodeInfo = MyNodeInfo(virtualIpv4 = inet("10.144.144.2", 24)),
+                routes = listOf(spoofRoute, noIpSpoofRoute),
+            )
+
+        assertFalse(TunRoutePlanner.matchesExitNode(spoofRoute, setOf("10.144.144.1")))
+        assertFalse(TunRoutePlanner.matchesExitNode(noIpSpoofRoute, setOf("10.144.144.1")))
+
+        val spec = TunRoutePlanner.plan("mesh", config, info)!!
+        assertFalse("0.0.0.0/0" in spec.routes)
+        assertFalse("0.0.0.0/1" in spec.routes)
+        assertFalse("128.0.0.0/1" in spec.routes)
+        assertEquals(listOf("10.144.144.0/24"), spec.routes)
     }
 
     @Test

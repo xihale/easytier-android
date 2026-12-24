@@ -108,6 +108,7 @@ import com.easytier.android.util.BackgroundPermission
 import com.easytier.android.util.Format
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -483,6 +484,7 @@ fun SettingsScreen(
     var isBackgrounded by rememberSaveable { mutableStateOf(false) }
     val checkState by vm.updateCheckResult.collectAsStateWithLifecycle()
     var pendingInstallFile by remember { mutableStateOf<File?>(null) }
+    var installJob by remember { mutableStateOf<Job?>(null) }
     var autoInstalledVersion by rememberSaveable { mutableStateOf<String?>(null) }
 
     lateinit var launchInstall: (File) -> Unit
@@ -493,56 +495,85 @@ fun SettingsScreen(
         ) {
             val file = pendingInstallFile
             pendingInstallFile = null
-            if (file != null) {
-                if (ApkUpdater.canInstallPackages(context)) {
-                    ApkUpdater.installApk(context, file).onFailure { err ->
-                        scope.launch {
-                            snackbar.showSnackbar(
-                                context.getString(R.string.update_install_failed, err.message ?: err.javaClass.simpleName),
-                            )
-                        }
-                    }
-                } else {
+            if (file != null && installJob?.isActive != true) {
+                installJob =
                     scope.launch {
-                        val result =
-                            snackbar.showSnackbar(
-                                message = context.getString(R.string.update_install_permission_denied),
-                                actionLabel = context.getString(R.string.update_retry),
-                                withDismissAction = true,
-                                duration = SnackbarDuration.Long,
-                            )
-                        if (result == SnackbarResult.ActionPerformed) {
-                            launchInstall(file)
+                        try {
+                            if (ApkUpdater.canInstallPackagesAsync(context)) {
+                                ApkUpdater.installApkAsync(context, file).onFailure { err ->
+                                    scope.launch {
+                                        snackbar.showSnackbar(
+                                            context.getString(
+                                                R.string.update_install_failed,
+                                                err.message ?: err.javaClass.simpleName,
+                                            ),
+                                        )
+                                    }
+                                }
+                            } else {
+                                scope.launch {
+                                    val result =
+                                        snackbar.showSnackbar(
+                                            message = context.getString(R.string.update_install_permission_denied),
+                                            actionLabel = context.getString(R.string.update_retry),
+                                            withDismissAction = true,
+                                            duration = SnackbarDuration.Long,
+                                        )
+                                    if (result == SnackbarResult.ActionPerformed) {
+                                        launchInstall(file)
+                                    }
+                                }
+                            }
+                        } finally {
+                            if (installJob === coroutineContext[Job]) {
+                                installJob = null
+                            }
                         }
                     }
-                }
             }
         }
 
     launchInstall = { file ->
-        if (!ApkUpdater.canInstallPackages(context)) {
-            pendingInstallFile = file
-            scope.launch {
-                snackbar.showSnackbar(context.getString(R.string.update_install_permission_hint))
-            }
-            runCatching {
-                installPermLauncher.launch(ApkUpdater.manageInstallPermissionIntent(context))
-            }.onFailure { err ->
-                pendingInstallFile = null
+        if (installJob?.isActive != true) {
+            installJob =
                 scope.launch {
-                    snackbar.showSnackbar(
-                        context.getString(R.string.update_install_failed, err.message ?: err.javaClass.simpleName),
-                    )
+                    try {
+                        if (!ApkUpdater.canInstallPackagesAsync(context)) {
+                            pendingInstallFile = file
+                            scope.launch {
+                                snackbar.showSnackbar(context.getString(R.string.update_install_permission_hint))
+                            }
+                            runCatching {
+                                installPermLauncher.launch(ApkUpdater.manageInstallPermissionIntent(context))
+                            }.onFailure { err ->
+                                pendingInstallFile = null
+                                scope.launch {
+                                    snackbar.showSnackbar(
+                                        context.getString(
+                                            R.string.update_install_failed,
+                                            err.message ?: err.javaClass.simpleName,
+                                        ),
+                                    )
+                                }
+                            }
+                        } else {
+                            ApkUpdater.installApkAsync(context, file).onFailure { err ->
+                                scope.launch {
+                                    snackbar.showSnackbar(
+                                        context.getString(
+                                            R.string.update_install_failed,
+                                            err.message ?: err.javaClass.simpleName,
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+                    } finally {
+                        if (installJob === coroutineContext[Job]) {
+                            installJob = null
+                        }
+                    }
                 }
-            }
-        } else {
-            ApkUpdater.installApk(context, file).onFailure { err ->
-                scope.launch {
-                    snackbar.showSnackbar(
-                        context.getString(R.string.update_install_failed, err.message ?: err.javaClass.simpleName),
-                    )
-                }
-            }
         }
     }
 
