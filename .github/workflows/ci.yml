@@ -49,6 +49,9 @@ jobs:
       - name: Check Kotlin formatting
         run: ./gradlew spotlessCheck
 
+      - name: Verify localization
+        run: ./gradlew :app:verifyLocalization
+
       - name: Build EasyTier JNI .so from upstream source
         uses: ./.github/actions/fetch-jni
 

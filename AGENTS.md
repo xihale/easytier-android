@@ -13,12 +13,15 @@
 ## CI Verification
 
 - Run the same checks executed by `.github/workflows/ci.yml` locally before opening or updating a pull request:
+  - `fetch-jni` action tests: `bash .github/actions/fetch-jni/test_fetch_jni.sh`
   - Commit-message check regression tests: `bash .github/scripts/test_check_commit_messages.sh`
   - Commit-message range check: `EVENT_NAME=pull_request PR_BASE_SHA=origin/main PR_HEAD_SHA=HEAD bash .github/scripts/check_commit_messages.sh`
   - Kotlin formatting: `./gradlew spotlessCheck`
+  - Localization verification: `./gradlew :app:verifyLocalization`
   - Unit tests: `./gradlew :app:testDebugUnitTest`
+  - Android Lint: `./gradlew :app:lintDebug`
   - Debug APK build: `./gradlew :app:assembleDebug`
-- Note: `.github/workflows/ci.yml` runs these commands automatically on `pull_request` and `push` events targeting `main` (after fetching the pinned prebuilt JNI libraries via `.github/actions/fetch-jni`).
+- Note: `.github/workflows/ci.yml` runs these commands automatically on `pull_request` and `push` events targeting `main` (along with commit message validation via `.githooks/commit-msg`, and fetching/building the pinned JNI libraries via `.github/actions/fetch-jni` before running unit tests, Android Lint, and the debug APK build).
 - Upstream patch validation (when modifying `patches/`):
   - Every `patches/*.patch` file must use a unique four-digit numeric prefix matching `^[0-9]{4}-.*\.patch$` (e.g. `0001-description.patch`); duplicate prefixes or non-matching filenames fail validation.
   - Validate patches locally against a clean checkout of `EasyTier/EasyTier` at `patches/UPSTREAM_REF` using the same script run by `.github/workflows/patch-check.yml` and `.github/workflows/jni-build.yml`:
