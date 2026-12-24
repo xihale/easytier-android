@@ -1,5 +1,8 @@
 package com.easytier.android.ui.screens.status
 
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
 import com.easytier.android.core.engine.InstanceState
 import com.easytier.android.data.model.Ipv4Addr
 import com.easytier.android.data.model.Ipv4Inet
@@ -23,7 +26,14 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.mapLatest
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -631,4 +641,163 @@ class StatusProjectionTest {
         assertEquals(350L, state.latestLatencyMs)
         assertEquals(1.5f, state.currentLossPercent!!, 0.01f)
     }
+
+    @Test
+    fun `TrafficRateTracker samples projected totals without traversing peers`() {
+        val forbiddenPeers =
+            object : AbstractList<PeerInfo>() {
+                override val size: Int
+                    get() = throw AssertionError("Rate sampling must not traverse NetworkInstanceRunningInfo.peers")
+
+                override fun get(index: Int): PeerInfo =
+                    throw AssertionError("Rate sampling must not traverse NetworkInstanceRunningInfo.peers")
+            }
+        val runningStub =
+            listOf(
+                "mesh" to NetworkInstanceRunningInfo(peers = forbiddenPeers, running = true),
+            )
+        val tracker = TrafficRateTracker()
+
+        // First sample establishes baseline -> 0 B/s
+        tracker.sample(StatusUiState(running = runningStub, rxTotal = 1_000L, txTotal = 2_000L))
+        assertEquals(listOf(0L), tracker.rxRateHistory.value)
+        assertEquals(listOf(0L), tracker.txRateHistory.value)
+
+        // Second sample computes 2-second delta rate from projected totals only
+        tracker.sample(StatusUiState(running = runningStub, rxTotal = 3_000L, txTotal = 5_000L))
+        assertEquals(listOf(0L, 1_000L), tracker.rxRateHistory.value)
+        assertEquals(listOf(0L, 1_500L), tracker.txRateHistory.value)
+
+        // Third sample verifies rolling 60-sample cap
+        var rx = 3_000L
+        var tx = 5_000L
+        repeat(TrafficRateTracker.HISTORY_LEN) {
+            rx += 200L
+            tx += 400L
+            tracker.sample(StatusUiState(running = runningStub, rxTotal = rx, txTotal = tx))
+        }
+        assertEquals(TrafficRateTracker.HISTORY_LEN, tracker.rxRateHistory.value.size)
+        assertEquals(TrafficRateTracker.HISTORY_LEN, tracker.txRateHistory.value.size)
+        assertEquals(100L, tracker.rxRateHistory.value.last())
+        assertEquals(200L, tracker.txRateHistory.value.last())
+    }
+
+    @Test
+    fun `TrafficRateTracker resets baseline on service stop and empty running state`() {
+        val runningStub = listOf("mesh" to NetworkInstanceRunningInfo(running = true))
+        val tracker = TrafficRateTracker()
+
+        tracker.sample(StatusUiState(running = runningStub, rxTotal = 1_000L, txTotal = 500L))
+        tracker.sample(StatusUiState(running = runningStub, rxTotal = 3_000L, txTotal = 1_500L))
+        assertEquals(listOf(0L, 1_000L), tracker.rxRateHistory.value)
+        assertEquals(listOf(0L, 500L), tracker.txRateHistory.value)
+
+        // Explicit baseline reset (service stopped)
+        tracker.resetBaseline()
+        tracker.sample(StatusUiState(running = runningStub, rxTotal = 9_000L, txTotal = 7_500L))
+        assertEquals(listOf(0L, 1_000L, 0L), tracker.rxRateHistory.value)
+        assertEquals(listOf(0L, 500L, 0L), tracker.txRateHistory.value)
+
+        // Empty running state while service is starting also resets baseline without emitting a sample
+        tracker.sample(StatusUiState(running = emptyList(), rxTotal = 0L, txTotal = 0L))
+        assertEquals(listOf(0L, 1_000L, 0L), tracker.rxRateHistory.value)
+
+        // Next running sample establishes a fresh baseline -> 0 B/s (no spike from 9_000L)
+        tracker.sample(StatusUiState(running = runningStub, rxTotal = 20_000L, txTotal = 15_000L))
+        assertEquals(listOf(0L, 1_000L, 0L, 0L), tracker.rxRateHistory.value)
+        assertEquals(listOf(0L, 500L, 0L, 0L), tracker.txRateHistory.value)
+
+        // Following sample computes rate relative to the fresh baseline
+        tracker.sample(StatusUiState(running = runningStub, rxTotal = 24_000L, txTotal = 17_000L))
+        assertEquals(listOf(0L, 1_000L, 0L, 0L, 2_000L), tracker.rxRateHistory.value)
+        assertEquals(listOf(0L, 500L, 0L, 0L, 1_000L), tracker.txRateHistory.value)
+    }
+
+    @Test
+    fun `TrafficRateTracker clamps non-monotonic counter restarts to zero and resumes from new baseline`() {
+        val runningStub = listOf("mesh" to NetworkInstanceRunningInfo(running = true))
+        val tracker = TrafficRateTracker()
+
+        tracker.sample(StatusUiState(running = runningStub, rxTotal = 10_000L, txTotal = 8_000L))
+        tracker.sample(StatusUiState(running = runningStub, rxTotal = 14_000L, txTotal = 10_000L))
+        assertEquals(listOf(0L, 2_000L), tracker.rxRateHistory.value)
+        assertEquals(listOf(0L, 1_000L), tracker.txRateHistory.value)
+
+        // Counter drops after a running network restarts -> rate clamped to 0L
+        tracker.sample(StatusUiState(running = runningStub, rxTotal = 1_200L, txTotal = 600L))
+        assertEquals(listOf(0L, 2_000L, 0L), tracker.rxRateHistory.value)
+        assertEquals(listOf(0L, 1_000L, 0L), tracker.txRateHistory.value)
+
+        // Next sample measures delta from the restarted counter
+        tracker.sample(StatusUiState(running = runningStub, rxTotal = 2_200L, txTotal = 1_000L))
+        assertEquals(listOf(0L, 2_000L, 0L, 500L), tracker.rxRateHistory.value)
+        assertEquals(listOf(0L, 1_000L, 0L, 200L), tracker.txRateHistory.value)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `runStatusRatePolling resets baseline and schedules no 2000ms wakeups when service is stopped`() =
+        runTest {
+            val testDispatcher = StandardTestDispatcher(testScheduler)
+            Dispatchers.setMain(testDispatcher)
+            try {
+                val owner =
+                    object : LifecycleOwner {
+                        val registry = LifecycleRegistry.createUnsafe(this)
+                        override val lifecycle: Lifecycle get() = registry
+                    }
+                owner.registry.currentState = Lifecycle.State.RESUMED
+
+                var resetCalls = 0
+                var tickCalls = 0
+                val stoppedJob =
+                    launch {
+                        runStatusRatePolling(
+                            lifecycle = owner.lifecycle,
+                            serviceRunning = false,
+                            onResetBaseline = { resetCalls++ },
+                            onTick = { tickCalls++ },
+                        )
+                    }
+                runCurrent()
+                assertTrue("Stopped polling coroutine must complete immediately", stoppedJob.isCompleted)
+                assertEquals(1, resetCalls)
+                assertEquals(0, tickCalls)
+
+                // Advancing virtual time confirms zero scheduled 2000 ms wakeups
+                advanceTimeBy(10_000L)
+                runCurrent()
+                assertEquals(0, tickCalls)
+
+                // When service is running and lifecycle is RESUMED, ticks fire every 2000 ms
+                val runningJob =
+                    launch {
+                        runStatusRatePolling(
+                            lifecycle = owner.lifecycle,
+                            serviceRunning = true,
+                            onResetBaseline = { resetCalls++ },
+                            onTick = { tickCalls++ },
+                        )
+                    }
+                runCurrent()
+                assertEquals(0, tickCalls)
+                advanceTimeBy(2_000L)
+                runCurrent()
+                assertEquals(1, tickCalls)
+                advanceTimeBy(4_000L)
+                runCurrent()
+                assertEquals(3, tickCalls)
+
+                // Dropping below RESUMED stops ticks
+                owner.registry.currentState = Lifecycle.State.STARTED
+                runCurrent()
+                advanceTimeBy(6_000L)
+                runCurrent()
+                assertEquals(3, tickCalls)
+
+                runningJob.cancel()
+            } finally {
+                Dispatchers.resetMain()
+            }
+        }
 }
