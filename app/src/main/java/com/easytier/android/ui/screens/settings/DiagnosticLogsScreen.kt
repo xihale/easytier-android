@@ -90,6 +90,11 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+private val LOG_ROW_TIME_FORMATTER: ThreadLocal<SimpleDateFormat> =
+    object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
+    }
+
 @Immutable
 data class DiagnosticLogsUiState(
     val totalCount: Int = 0,
@@ -102,7 +107,7 @@ data class DiagnosticLogsUiState(
  * 诊断日志页 ViewModel：在后台 [Dispatchers.Default] 线程完成级别筛选与关键字匹配，
  * 确保主线程在高频日志写入与输入搜索时零阻塞。
  */
-class DiagnosticLogsViewModel(
+open class DiagnosticLogsViewModel(
     private val logStore: DiagnosticLogStore,
     filterDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : ViewModel() {
@@ -147,7 +152,7 @@ class DiagnosticLogsViewModel(
         logStore.clear()
     }
 
-    fun formatVisibleForCopy(entries: List<DiagnosticLogEntry>): String =
+    open fun formatVisibleForCopy(entries: List<DiagnosticLogEntry>): String =
         DiagnosticLogStore.formatEntries(
             entries = entries,
             additionalSecrets = logStore.currentKnownSecrets(),
@@ -166,6 +171,14 @@ fun DiagnosticLogsScreen(
         viewModel {
             DiagnosticLogsViewModel(container.diagnosticLogStore)
         }
+    DiagnosticLogsScreen(vm = vm, onBack = onBack)
+}
+
+@Composable
+internal fun DiagnosticLogsScreen(
+    vm: DiagnosticLogsViewModel,
+    onBack: () -> Unit,
+) {
     val uiState by vm.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -188,9 +201,12 @@ fun DiagnosticLogsScreen(
                     snackbar.showSnackbar(context.getString(R.string.logs_nothing_to_copy))
                 }
             } else {
-                val text = vm.formatVisibleForCopy(entries)
-                clipboard.setText(AnnotatedString(text))
                 scope.launch {
+                    val text =
+                        withContext(Dispatchers.Default) {
+                            vm.formatVisibleForCopy(entries)
+                        }
+                    clipboard.setText(AnnotatedString(text))
                     snackbar.showSnackbar(context.getString(R.string.logs_copied, entries.size))
                 }
             }
@@ -492,7 +508,7 @@ private fun DiagnosticLogRow(entry: DiagnosticLogEntry) {
         }
     val timeText =
         remember(entry.timestampMs) {
-            SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date(entry.timestampMs))
+            requireNotNull(LOG_ROW_TIME_FORMATTER.get()).format(Date(entry.timestampMs))
         }
 
     Surface(
