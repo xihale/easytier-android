@@ -1,14 +1,124 @@
 package com.easytier.android.core.vpn
 
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.VpnService
+import android.os.ParcelFileDescriptor
+import com.easytier.android.core.vpn.EasyTierVpnService.Companion.AppliedUnderlyingState
 import com.easytier.android.core.vpn.EasyTierVpnService.Companion.PhysicalNetworkCapabilities
 import com.easytier.android.core.vpn.EasyTierVpnService.Companion.UnderlyingNetworkAction
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.shadow.api.Shadow
+import org.robolectric.shadows.ShadowConnectivityManager
+import org.robolectric.shadows.ShadowNetwork
+import org.robolectric.shadows.ShadowNetworkCapabilities
+import org.robolectric.shadows.ShadowVpnService
+import org.robolectric.util.ReflectionHelpers
+import java.io.File
 
+@RunWith(RobolectricTestRunner::class)
+@Config(
+    sdk = [34],
+    shadows = [
+        VpnMeterednessPolicyTest.RecordingVpnServiceShadow::class,
+        VpnMeterednessPolicyTest.ControllableConnectivityManagerShadow::class,
+    ],
+)
 class VpnMeterednessPolicyTest {
+    @Implements(VpnService::class)
+    class RecordingVpnServiceShadow : ShadowVpnService() {
+        val calls = mutableListOf<List<Network>?>()
+        var handler: (Array<Network>?) -> Boolean = { true }
+
+        @Implementation
+        fun setUnderlyingNetworks(networks: Array<Network>?): Boolean {
+            calls += networks?.toList()
+            return handler(networks)
+        }
+    }
+
+    @Implements(ConnectivityManager::class)
+    class ControllableConnectivityManagerShadow : ShadowConnectivityManager() {
+        var activeNetworkOverride: Network? = null
+        var useActiveNetworkOverride: Boolean = false
+
+        @Implementation
+        override fun getActiveNetwork(): Network? =
+            if (useActiveNetworkOverride) {
+                activeNetworkOverride
+            } else {
+                super.getActiveNetwork()
+            }
+    }
+
+    private fun createServiceHarness(): ServiceHarness {
+        val service = Robolectric.buildService(EasyTierVpnService::class.java).create().get()
+        val vpnShadow = Shadow.extract<RecordingVpnServiceShadow>(service)
+        val cm = service.getSystemService(ConnectivityManager::class.java)
+        val cmShadow = Shadow.extract<ControllableConnectivityManagerShadow>(cm)
+        cmShadow.useActiveNetworkOverride = true
+        return ServiceHarness(service, vpnShadow, cmShadow)
+    }
+
+    private class ServiceHarness(
+        val service: EasyTierVpnService,
+        val vpnShadow: RecordingVpnServiceShadow,
+        val cmShadow: ControllableConnectivityManagerShadow,
+    ) {
+        private val tempFiles = mutableListOf<File>()
+
+        fun activateTun(): ConnectivityManager.NetworkCallback {
+            ReflectionHelpers.setField(service, "stopped", false)
+            val tmp = File.createTempFile("easytier-tun-test", ".tmp").also { tempFiles += it }
+            val pfd = ParcelFileDescriptor.open(tmp, ParcelFileDescriptor.MODE_READ_ONLY)
+            ReflectionHelpers.setField(service, "vpnInterface", pfd)
+            assertTrue(service.registerDefaultNetworkCallbackIfNeeded())
+            val callback =
+                ReflectionHelpers.getField<ConnectivityManager.NetworkCallback>(
+                    service,
+                    "defaultNetworkCallback",
+                )
+            assertNotNull(callback)
+            return callback
+        }
+
+        fun close() {
+            service.stopVpn()
+            tempFiles.forEach { it.delete() }
+        }
+    }
+
+    private fun createPhysicalNetwork(
+        netId: Int,
+        unmetered: Boolean,
+        cmShadow: ControllableConnectivityManagerShadow,
+    ): Pair<Network, NetworkCapabilities> {
+        val network = ShadowNetwork.newInstance(netId)
+        val caps =
+            ShadowNetworkCapabilities.newInstance().apply {
+                val shadow = Shadows.shadowOf(this)
+                shadow.addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                if (unmetered) {
+                    shadow.addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+                }
+            }
+        cmShadow.setNetworkCapabilities(network, caps)
+        return network to caps
+    }
+
     @Test
     fun `unmetered wifi binds underlying network and keeps builder unmetered`() {
         val wifiCaps = PhysicalNetworkCapabilities(hasNotVpn = true, hasNotMetered = true)
@@ -141,5 +251,206 @@ class VpnMeterednessPolicyTest {
                 fallbackActiveNetworkMetered = false,
             ),
         )
+    }
+
+    @Test
+    fun `shouldApplyUnderlyingNetwork compares tri-state applied state against target network`() {
+        val wifiToken = Any()
+        val cellularToken = Any()
+
+        assertTrue(EasyTierVpnService.shouldApplyUnderlyingNetwork(AppliedUnderlyingState.Unset, wifiToken))
+        assertTrue(EasyTierVpnService.shouldApplyUnderlyingNetwork(AppliedUnderlyingState.Unset, null))
+        assertFalse(EasyTierVpnService.shouldApplyUnderlyingNetwork(AppliedUnderlyingState.Empty, null))
+        assertTrue(EasyTierVpnService.shouldApplyUnderlyingNetwork(AppliedUnderlyingState.Empty, wifiToken))
+        assertFalse(
+            EasyTierVpnService.shouldApplyUnderlyingNetwork(
+                AppliedUnderlyingState.Single(wifiToken),
+                wifiToken,
+            ),
+        )
+        assertTrue(
+            EasyTierVpnService.shouldApplyUnderlyingNetwork(
+                AppliedUnderlyingState.Single(wifiToken),
+                cellularToken,
+            ),
+        )
+        assertTrue(
+            EasyTierVpnService.shouldApplyUnderlyingNetwork(
+                AppliedUnderlyingState.Single(wifiToken),
+                null,
+            ),
+        )
+    }
+
+    @Test
+    fun `100 repeated onCapabilitiesChanged ticks on one network trigger only 1 IPC call`() {
+        val harness = createServiceHarness()
+        try {
+            val callback = harness.activateTun()
+            val (wifi, wifiCaps) = createPhysicalNetwork(101, unmetered = true, harness.cmShadow)
+
+            repeat(100) {
+                callback.onCapabilitiesChanged(wifi, wifiCaps)
+            }
+
+            assertEquals(1, harness.vpnShadow.calls.size)
+            assertEquals(listOf(wifi), harness.vpnShadow.calls.single())
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun `wifi to cellular handoff applies each network once and ignores stale wifi loss`() {
+        val harness = createServiceHarness()
+        try {
+            val callback = harness.activateTun()
+            val (wifi, wifiCaps) = createPhysicalNetwork(201, unmetered = true, harness.cmShadow)
+            val (cellular, cellularCaps) = createPhysicalNetwork(202, unmetered = false, harness.cmShadow)
+
+            callback.onAvailable(wifi)
+            callback.onCapabilitiesChanged(wifi, wifiCaps)
+            callback.onAvailable(cellular)
+            callback.onLost(wifi)
+            callback.onCapabilitiesChanged(cellular, cellularCaps)
+
+            assertEquals(listOf(listOf(wifi), listOf(cellular)), harness.vpnShadow.calls)
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun `repeated onLost events apply empty array once on cold offline start and after disconnect`() {
+        val harness = createServiceHarness()
+        try {
+            val callback = harness.activateTun()
+            val (wifi, wifiCaps) = createPhysicalNetwork(301, unmetered = true, harness.cmShadow)
+
+            // Cold start while offline: Unset -> Empty applies once; subsequent onLost skips IPC.
+            callback.onLost(wifi)
+            callback.onLost(wifi)
+            assertEquals(listOf(emptyList<Network>()), harness.vpnShadow.calls)
+
+            // Reconnect to Wi-Fi, then lose Wi-Fi twice: transitions Empty -> Single -> Empty once.
+            callback.onCapabilitiesChanged(wifi, wifiCaps)
+            callback.onLost(wifi)
+            callback.onLost(wifi)
+            assertEquals(
+                listOf(emptyList(), listOf(wifi), emptyList()),
+                harness.vpnShadow.calls,
+            )
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun `syncUnderlyingNetworks skips duplicate IPC when callback already applied same network`() {
+        val harness = createServiceHarness()
+        try {
+            val callback = harness.activateTun()
+            val (wifi, wifiCaps) = createPhysicalNetwork(401, unmetered = true, harness.cmShadow)
+            harness.cmShadow.activeNetworkOverride = wifi
+
+            // Callback applies first, then sync sees same active physical network -> skipped.
+            callback.onAvailable(wifi)
+            harness.service.syncUnderlyingNetworks()
+            assertEquals(listOf(listOf(wifi)), harness.vpnShadow.calls)
+
+            // Reset session: sync applies first, then callback sees same network -> skipped.
+            harness.service.stopVpn()
+            val newCallback = harness.activateTun()
+            harness.service.syncUnderlyingNetworks()
+            newCallback.onCapabilitiesChanged(wifi, wifiCaps)
+            assertEquals(listOf(listOf(wifi), listOf(wifi)), harness.vpnShadow.calls)
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun `failed or throwing setUnderlyingNetworks keeps prior state and retries on next event`() {
+        val harness = createServiceHarness()
+        try {
+            val callback = harness.activateTun()
+            val (wifi, wifiCaps) = createPhysicalNetwork(501, unmetered = true, harness.cmShadow)
+            harness.cmShadow.activeNetworkOverride = wifi
+
+            // Return false -> state stays Unset, next capability tick retries.
+            harness.vpnShadow.handler = { false }
+            callback.onCapabilitiesChanged(wifi, wifiCaps)
+            assertEquals(1, harness.vpnShadow.calls.size)
+
+            // Throw exception -> state still Unset, sync retries.
+            harness.vpnShadow.handler = { throw SecurityException("binder failure") }
+            callback.onCapabilitiesChanged(wifi, wifiCaps)
+            assertEquals(2, harness.vpnShadow.calls.size)
+
+            // Succeed -> state commits to Single(wifi), subsequent tick is deduplicated.
+            harness.vpnShadow.handler = { true }
+            harness.service.syncUnderlyingNetworks()
+            callback.onCapabilitiesChanged(wifi, wifiCaps)
+            assertEquals(3, harness.vpnShadow.calls.size)
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun `in-flight network switch releases lock and does not commit stale applied state`() {
+        val harness = createServiceHarness()
+        try {
+            val callback = harness.activateTun()
+            val (wifi, wifiCaps) = createPhysicalNetwork(601, unmetered = true, harness.cmShadow)
+            val (cellular, cellularCaps) = createPhysicalNetwork(602, unmetered = false, harness.cmShadow)
+
+            var injectedHandoff = false
+            harness.vpnShadow.handler = { networks ->
+                if (!injectedHandoff && networks?.singleOrNull() == wifi) {
+                    injectedHandoff = true
+                    // Simulate cellular arriving while Wi-Fi Binder IPC is still in flight.
+                    callback.onAvailable(cellular)
+                }
+                true
+            }
+
+            callback.onAvailable(wifi)
+
+            // Cellular was applied during Wi-Fi IPC and committed; stale Wi-Fi return must not overwrite it.
+            assertEquals(listOf(listOf(wifi), listOf(cellular)), harness.vpnShadow.calls)
+            // Repeated cellular tick is deduplicated because Single(cellular) is committed.
+            callback.onCapabilitiesChanged(cellular, cellularCaps)
+            assertEquals(2, harness.vpnShadow.calls.size)
+            // Switching back to Wi-Fi must still apply because applied state is Single(cellular), not Single(wifi).
+            callback.onCapabilitiesChanged(wifi, wifiCaps)
+            assertEquals(
+                listOf(listOf(wifi), listOf(cellular), listOf(wifi)),
+                harness.vpnShadow.calls,
+            )
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun `stopVpn resets applied state so next VPN session re-applies same physical network`() {
+        val harness = createServiceHarness()
+        try {
+            val firstCallback = harness.activateTun()
+            val (wifi, wifiCaps) = createPhysicalNetwork(701, unmetered = true, harness.cmShadow)
+
+            firstCallback.onCapabilitiesChanged(wifi, wifiCaps)
+            assertEquals(1, harness.vpnShadow.calls.size)
+
+            harness.service.stopVpn()
+            val secondCallback = harness.activateTun()
+            secondCallback.onCapabilitiesChanged(wifi, wifiCaps)
+            secondCallback.onCapabilitiesChanged(wifi, wifiCaps)
+
+            assertEquals(listOf(listOf(wifi), listOf(wifi)), harness.vpnShadow.calls)
+        } finally {
+            harness.close()
+        }
     }
 }

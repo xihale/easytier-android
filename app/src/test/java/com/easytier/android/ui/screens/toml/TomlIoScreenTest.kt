@@ -242,4 +242,71 @@ class TomlIoScreenTest {
             .assertIsNotEnabled()
         assertEquals(0, importedCount)
     }
+
+    @Test
+    fun `import editor updates cached gutter and settles after rapid edits`() {
+        composeRule.setContent {
+            EasyTierTheme {
+                Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    TomlIoScreen(
+                        networks = emptyList(),
+                        initialMode = TomlIoMode.Import,
+                        lockMode = true,
+                        onBack = {},
+                        onImported = {},
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        val editor = composeRule.onNode(hasSetTextAction())
+        editor.performTextInput("[network_identity]\n")
+        editor.performTextInput("network_name = \"rapid-net\"\n")
+        editor.performTextInput("latency_first = true")
+        composeRule.mainClock.advanceTimeBy(300)
+        composeRule.waitForIdle()
+
+        val expectedText = "[network_identity]\nnetwork_name = \"rapid-net\"\nlatency_first = true"
+        val editorNode = composeRule.onNode(hasSetTextAction()).fetchSemanticsNode()
+        assertEquals(expectedText, editorNode.config[SemanticsProperties.EditableText].text)
+        composeRule.onNodeWithText("1\n2\n3").assertIsDisplayed()
+    }
+
+    @Test
+    fun `import editor above live highlight threshold preserves text and gutter`() {
+        val oversizedToml =
+            buildString(MAX_LIVE_HIGHLIGHT_CHARS + 512) {
+                appendLine("[network_identity]")
+                appendLine("network_name = \"large-net\"")
+                var i = 0
+                while (length <= MAX_LIVE_HIGHLIGHT_CHARS) {
+                    appendLine("# padding line $i with extra characters to exceed live highlight limit")
+                    i++
+                }
+            }
+        assertTrue(oversizedToml.length > MAX_LIVE_HIGHLIGHT_CHARS)
+
+        composeRule.setContent {
+            EasyTierTheme {
+                Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    TomlIoScreen(
+                        networks = emptyList(),
+                        initialMode = TomlIoMode.Import,
+                        initialImportText = oversizedToml,
+                        lockMode = true,
+                        onBack = {},
+                        onImported = {},
+                    )
+                }
+            }
+        }
+        composeRule.mainClock.advanceTimeBy(300)
+        composeRule.waitForIdle()
+
+        val editorNode = composeRule.onNode(hasSetTextAction()).fetchSemanticsNode()
+        assertEquals(oversizedToml, editorNode.config[SemanticsProperties.EditableText].text)
+        val expectedGutter = LineNumberGutterCache.gutterText(countLines(oversizedToml))
+        composeRule.onNodeWithText(expectedGutter).assertExists()
+    }
 }
