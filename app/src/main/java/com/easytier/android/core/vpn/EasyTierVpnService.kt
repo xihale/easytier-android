@@ -51,6 +51,8 @@ class EasyTierVpnService : VpnService() {
     private val networkCallbackLock = Any()
     private var defaultNetworkCallback: ConnectivityManager.NetworkCallback? = null
     private var activePhysicalNetwork: Network? = null
+    private var appliedUnderlyingState: AppliedUnderlyingState = AppliedUnderlyingState.Unset
+    private var underlyingStateEpoch: Long = 0L
     private val tunMutex = Mutex()
     private var applyJob: Job? = null
     private var recoveryJob: Job? = null
@@ -380,13 +382,18 @@ class EasyTierVpnService : VpnService() {
         logDiagnosticI(readyMsg)
     }
 
-    private fun stopVpn() {
+    internal fun stopVpn() {
         val old =
             synchronized(fdLock) {
                 stopped = true
                 appliedSpec = null
                 vpnInterface.also { vpnInterface = null }
             }
+        synchronized(networkCallbackLock) {
+            activePhysicalNetwork = null
+            appliedUnderlyingState = AppliedUnderlyingState.Unset
+            underlyingStateEpoch++
+        }
         unregisterDefaultNetworkCallback()
         applyJob?.cancel()
         applyJob = null
@@ -400,7 +407,7 @@ class EasyTierVpnService : VpnService() {
             !stopped && vpnInterface != null
         }
 
-    private fun registerDefaultNetworkCallbackIfNeeded(): Boolean {
+    internal fun registerDefaultNetworkCallbackIfNeeded(): Boolean {
         if (stopped) return false
         val cm = connectivityManager() ?: return false
         val callback =
@@ -438,10 +445,12 @@ class EasyTierVpnService : VpnService() {
         return true
     }
 
-    private fun unregisterDefaultNetworkCallback() {
+    internal fun unregisterDefaultNetworkCallback() {
         val callback =
             synchronized(networkCallbackLock) {
                 activePhysicalNetwork = null
+                appliedUnderlyingState = AppliedUnderlyingState.Unset
+                underlyingStateEpoch++
                 defaultNetworkCallback.also { defaultNetworkCallback = null }
             } ?: return
         runCatching {
@@ -461,12 +470,19 @@ class EasyTierVpnService : VpnService() {
                         )
                     }.getOrNull()
                 if (resolveUnderlyingNetworkUpdate(caps) == UnderlyingNetworkAction.SET_NETWORK) {
-                    synchronized(networkCallbackLock) {
-                        if (stopped || defaultNetworkCallback !== this) return
-                        activePhysicalNetwork = network
-                    }
+                    val epoch =
+                        synchronized(networkCallbackLock) {
+                            if (stopped || defaultNetworkCallback !== this) return
+                            activePhysicalNetwork = network
+                            if (!shouldApplyUnderlyingNetwork(appliedUnderlyingState, network)) return
+                            underlyingStateEpoch
+                        }
                     if (hasActiveTun()) {
-                        applyUnderlyingNetworks(arrayOf(network))
+                        applyUnderlyingNetworks(
+                            targetNetwork = network,
+                            expectedEpoch = epoch,
+                            expectedCallback = this,
+                        )
                     }
                 }
             }
@@ -477,35 +493,44 @@ class EasyTierVpnService : VpnService() {
             ) {
                 val caps = inspectNetworkCapabilities(networkCapabilities)
                 if (resolveUnderlyingNetworkUpdate(caps) == UnderlyingNetworkAction.SET_NETWORK) {
-                    synchronized(networkCallbackLock) {
-                        if (stopped || defaultNetworkCallback !== this) return
-                        activePhysicalNetwork = network
-                    }
+                    val epoch =
+                        synchronized(networkCallbackLock) {
+                            if (stopped || defaultNetworkCallback !== this) return
+                            activePhysicalNetwork = network
+                            if (!shouldApplyUnderlyingNetwork(appliedUnderlyingState, network)) return
+                            underlyingStateEpoch
+                        }
                     if (hasActiveTun()) {
-                        applyUnderlyingNetworks(arrayOf(network))
+                        applyUnderlyingNetworks(
+                            targetNetwork = network,
+                            expectedEpoch = epoch,
+                            expectedCallback = this,
+                        )
                     }
                 }
             }
 
             override fun onLost(network: Network) {
-                val shouldClear =
+                val epoch =
                     synchronized(networkCallbackLock) {
                         if (stopped || defaultNetworkCallback !== this) return
                         val action = resolveUnderlyingNetworkLoss(activePhysicalNetwork, network)
-                        if (action == UnderlyingNetworkAction.SET_EMPTY) {
-                            activePhysicalNetwork = null
-                            true
-                        } else {
-                            false
-                        }
+                        if (action != UnderlyingNetworkAction.SET_EMPTY) return
+                        activePhysicalNetwork = null
+                        if (!shouldApplyUnderlyingNetwork(appliedUnderlyingState, null)) return
+                        underlyingStateEpoch
                     }
-                if (shouldClear && hasActiveTun()) {
-                    applyUnderlyingNetworks(emptyArray())
+                if (hasActiveTun()) {
+                    applyUnderlyingNetworks(
+                        targetNetwork = null,
+                        expectedEpoch = epoch,
+                        expectedCallback = this,
+                    )
                 }
             }
         }
 
-    private fun syncUnderlyingNetworks() {
+    internal fun syncUnderlyingNetworks() {
         if (!hasActiveTun()) return
         val cm = connectivityManager()
         val activeNetwork = runCatching { cm?.activeNetwork }.getOrNull()
@@ -521,22 +546,40 @@ class EasyTierVpnService : VpnService() {
             } else {
                 null
             }
-        val networks =
+        val epoch =
             synchronized(networkCallbackLock) {
                 if (stopped) return
                 activePhysicalNetwork = physicalNetwork
-                if (physicalNetwork != null) arrayOf(physicalNetwork) else emptyArray()
+                if (!shouldApplyUnderlyingNetwork(appliedUnderlyingState, physicalNetwork)) return
+                underlyingStateEpoch
             }
         if (hasActiveTun()) {
-            applyUnderlyingNetworks(networks)
+            applyUnderlyingNetworks(
+                targetNetwork = physicalNetwork,
+                expectedEpoch = epoch,
+            )
         }
     }
 
-    private fun applyUnderlyingNetworks(networks: Array<Network>) {
-        runCatching { setUnderlyingNetworks(networks) }
-            .onFailure { err ->
-                Log.w(TAG, "更新 VPN 底层物理网络失败: ${err.message}")
+    private fun applyUnderlyingNetworks(
+        targetNetwork: Network?,
+        expectedEpoch: Long,
+        expectedCallback: ConnectivityManager.NetworkCallback? = null,
+    ) {
+        val networks = if (targetNetwork != null) arrayOf(targetNetwork) else emptyArray()
+        val applied =
+            runCatching { setUnderlyingNetworks(networks) }
+                .onFailure { err ->
+                    Log.w(TAG, "更新 VPN 底层物理网络失败: ${err.message}")
+                }.getOrDefault(false)
+        if (!applied) return
+        synchronized(networkCallbackLock) {
+            if (stopped || underlyingStateEpoch != expectedEpoch) return
+            if (expectedCallback != null && defaultNetworkCallback !== expectedCallback) return
+            if (activePhysicalNetwork == targetNetwork) {
+                appliedUnderlyingState = targetUnderlyingState(targetNetwork)
             }
+        }
     }
 
     override fun onRevoke() {
@@ -800,6 +843,16 @@ class EasyTierVpnService : VpnService() {
             IGNORE,
         }
 
+        internal sealed interface AppliedUnderlyingState {
+            data object Unset : AppliedUnderlyingState
+
+            data object Empty : AppliedUnderlyingState
+
+            data class Single(
+                val network: Any,
+            ) : AppliedUnderlyingState
+        }
+
         internal data class PhysicalNetworkCapabilities(
             val hasNotVpn: Boolean,
             val hasNotMetered: Boolean,
@@ -847,6 +900,22 @@ class EasyTierVpnService : VpnService() {
             } else {
                 UnderlyingNetworkAction.IGNORE
             }
+
+        internal fun targetUnderlyingState(physicalNetwork: Any?): AppliedUnderlyingState =
+            if (physicalNetwork != null) {
+                AppliedUnderlyingState.Single(physicalNetwork)
+            } else {
+                AppliedUnderlyingState.Empty
+            }
+
+        /**
+         * 判断目标底层物理网络是否与最近一次成功提交给系统的状态不同，
+         * 避免相同物理网络上的高频能力刷新或重复 sync 触发冗余 Binder IPC。
+         */
+        internal fun shouldApplyUnderlyingNetwork(
+            appliedState: AppliedUnderlyingState,
+            targetPhysicalNetwork: Any?,
+        ): Boolean = appliedState != targetUnderlyingState(targetPhysicalNetwork)
 
         /** 决定网络丢失时是否清空 [setUnderlyingNetworks]（忽略已被新网络取代的旧网络回调）。 */
         internal fun resolveUnderlyingNetworkLoss(
