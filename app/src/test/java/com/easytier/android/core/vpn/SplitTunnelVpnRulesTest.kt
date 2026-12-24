@@ -143,4 +143,104 @@ class SplitTunnelVpnRulesTest {
             )
         assertEquals(listOf("com.alpha.bank"), byPkg.map { it.packageName })
     }
+
+    @Test
+    fun `filterAndSortInstalledApps presorted matches unsorted output across queries, toggles, and selections`() {
+        val unsorted =
+            listOf(
+                InstalledAppItem("com.zebra.chat", "Zebra Chat", isSystemApp = false),
+                InstalledAppItem("com.alpha.bank", "Alpha Bank", isSystemApp = false),
+                InstalledAppItem("com.alpha.alt", "alpha bank", isSystemApp = false),
+                InstalledAppItem("com.android.settings", "Settings", isSystemApp = true),
+                InstalledAppItem("com.android.systemui", "System UI", isSystemApp = true),
+                InstalledAppItem("org.mozilla.firefox", "Firefox", isSystemApp = false),
+                InstalledAppItem("com.sys.dialer", "Dialer", isSystemApp = true),
+            )
+        val presorted =
+            unsorted.sortedWith(
+                compareBy<InstalledAppItem> { it.labelLower }.thenBy { it.packageName },
+            )
+
+        val queries = listOf("", "   ", "alpha", "  BANK ", "com.android", "FIRE", "no-match")
+        val selectionSets =
+            listOf(
+                emptySet(),
+                setOf("com.zebra.chat", "com.android.settings"),
+                setOf("com.alpha.alt", "com.sys.dialer"),
+                unsorted.map { it.packageName }.toSet(),
+            )
+
+        for (query in queries) {
+            for (showSystemApps in listOf(false, true)) {
+                for (selected in selectionSets) {
+                    val expected =
+                        filterAndSortInstalledApps(
+                            apps = unsorted,
+                            query = query,
+                            showSystemApps = showSystemApps,
+                            selectedPackages = selected,
+                            presorted = false,
+                        )
+                    val actual =
+                        filterAndSortInstalledApps(
+                            apps = presorted,
+                            query = query,
+                            showSystemApps = showSystemApps,
+                            selectedPackages = selected,
+                            presorted = true,
+                        )
+                    assertEquals(
+                        "Mismatch for query='$query', showSystemApps=$showSystemApps, selected=$selected",
+                        expected,
+                        actual,
+                    )
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `filterAndSortInstalledApps presorted matches unsorted over 500 synthetic apps`() {
+        val unsorted =
+            List(500) { i ->
+                val idx = (i * 97 + 13) % 500
+                InstalledAppItem(
+                    packageName = "com.example.pkg$idx.app",
+                    label = "App ${(idx % 26 + 'A'.code).toChar()}$idx",
+                    isSystemApp = idx % 4 == 0,
+                )
+            }
+        val presorted =
+            unsorted.sortedWith(
+                compareBy<InstalledAppItem> { it.labelLower }.thenBy { it.packageName },
+            )
+        val selected =
+            unsorted
+                .asSequence()
+                .filterIndexed { i, _ -> i % 10 == 0 }
+                .map { it.packageName }
+                .toSet()
+
+        for (query in listOf("", "app c", "pkg4", "nomatch")) {
+            for (showSystemApps in listOf(false, true)) {
+                val expected =
+                    filterAndSortInstalledApps(
+                        apps = unsorted,
+                        query = query,
+                        showSystemApps = showSystemApps,
+                        selectedPackages = selected,
+                        presorted = false,
+                    )
+                val actual =
+                    filterAndSortInstalledApps(
+                        apps = presorted,
+                        query = query,
+                        showSystemApps = showSystemApps,
+                        selectedPackages = selected,
+                        presorted = true,
+                    )
+                assertEquals(expected, actual)
+            }
+        }
+    }
 }
