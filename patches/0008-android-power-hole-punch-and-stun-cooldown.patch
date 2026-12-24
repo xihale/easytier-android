@@ -1,0 +1,331 @@
+diff --git a/easytier-core/src/connectivity/hole_punch/tcp.rs b/easytier-core/src/connectivity/hole_punch/tcp.rs
+index 2aee071..b822a96 100644
+--- a/easytier-core/src/connectivity/hole_punch/tcp.rs
++++ b/easytier-core/src/connectivity/hole_punch/tcp.rs
+@@ -29,7 +29,8 @@ use crate::{
+         transport::ConnectedTransport,
+     },
+     foundation::task::{
+-        ExternalTaskSignal, PeerTaskLauncher, PeerTaskManager, reap_joinset_background,
++        ExternalTaskSignal, JoinSetReaper, PeerTaskLauncher, PeerTaskManager,
++        reap_joinset_background, spawn_reapable,
+     },
+     proto::{
+         common::{NatType, PeerFeatureFlag},
+@@ -430,6 +431,58 @@ fn is_symmetric_tcp_nat(nat_type: NatType) -> bool {
+     )
+ }
+ 
++const REMOTE_COOLDOWN_INITIAL_SECS: u64 = 30;
++const REMOTE_COOLDOWN_MAX_SECS: u64 = 600;
++
++fn remote_cooldown_duration(failures: u32) -> Duration {
++    let shift = failures.saturating_sub(1).min(5);
++    let secs = REMOTE_COOLDOWN_INITIAL_SECS
++        .saturating_mul(1u64 << shift)
++        .min(REMOTE_COOLDOWN_MAX_SECS);
++    Duration::from_secs(secs)
++}
++
++#[cfg_attr(not(target_os = "android"), allow(dead_code))]
++struct TcpHolePunchCooldown {
++    entries: DashMap<IpAddr, (u32, Instant)>,
++}
++
++#[cfg_attr(not(target_os = "android"), allow(dead_code))]
++impl TcpHolePunchCooldown {
++    fn new() -> Self {
++        Self {
++            entries: DashMap::new(),
++        }
++    }
++
++    fn is_cooling_down(&self, ip: IpAddr) -> bool {
++        let Some(entry) = self.entries.get(&ip) else {
++            return false;
++        };
++        let (failures, failed_at) = *entry;
++        drop(entry);
++        if failed_at.elapsed() < remote_cooldown_duration(failures) {
++            true
++        } else {
++            false
++        }
++    }
++
++    fn record_failure(&self, ip: IpAddr) {
++        if self.entries.len() > 128 {
++            self.entries
++                .retain(|_, (failures, failed_at)| failed_at.elapsed() < remote_cooldown_duration(*failures));
++        }
++        let mut entry = self.entries.entry(ip).or_insert((0, Instant::now()));
++        entry.0 = entry.0.saturating_add(1);
++        entry.1 = Instant::now();
++    }
++
++    fn record_success(&self, ip: IpAddr) {
++        self.entries.remove(&ip);
++    }
++}
++
+ struct TcpHolePunchServer<H>
+ where
+     H: TcpHolePunchHost,
+@@ -439,8 +492,11 @@ where
+     socket_context: SocketContext,
+     transport_sink: Arc<TcpHolePunchTransportSinkFor<H>>,
+     tasks: Arc<Mutex<JoinSet<()>>>,
++    reaper_owner: JoinSetReaper,
+     reaper: Mutex<Option<AbortOnDropHandle<()>>>,
+     stopping: AtomicBool,
++    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
++    remote_cooldown: Arc<TcpHolePunchCooldown>,
+ }
+ 
+ impl<H> TcpHolePunchServer<H>
+@@ -459,8 +515,10 @@ where
+             socket_context,
+             transport_sink,
+             tasks: Arc::new(Mutex::new(JoinSet::new())),
++            reaper_owner: JoinSetReaper::new(),
+             reaper: Mutex::new(None),
+             stopping: AtomicBool::new(true),
++            remote_cooldown: Arc::new(TcpHolePunchCooldown::new()),
+         })
+     }
+ 
+@@ -474,7 +532,11 @@ where
+             self.stopping.store(false, Ordering::Release);
+         }
+         reaper.replace(AbortOnDropHandle::new(tokio::spawn(
+-            reap_joinset_background(Arc::downgrade(&self.tasks), "tcp hole punch"),
++            reap_joinset_background(
++                Arc::downgrade(&self.tasks),
++                self.reaper_owner.signal(),
++                "tcp hole punch",
++            ),
+         )));
+     }
+ 
+@@ -531,17 +593,29 @@ where
+             return Err(anyhow::anyhow!("connector_mapped_addr is malformed").into());
+         }
+ 
++        #[cfg(target_os = "android")]
++        if self.remote_cooldown.is_cooling_down(remote_ip) {
++            tracing::debug!(
++                ?remote_mapped_addr,
++                "tcp hole punch rpc skipped (remote in cooldown)"
++            );
++            return Err(anyhow::anyhow!("tcp hole punch remote in cooldown").into());
++        }
++
+         let local_port = select_local_port(
+             self.host.as_ref(),
+             self.socket_context.clone(),
+             remote_mapped_addr.is_ipv6(),
+         )
+         .await?;
+-        let local_mapped_addr = self
+-            .stun
+-            .get_tcp_port_mapping(local_port)
+-            .await
+-            .context("failed to get tcp port mapping")?;
++        let local_mapped_addr = match self.stun.get_tcp_port_mapping(local_port).await {
++            Ok(addr) => addr,
++            Err(error) => {
++                #[cfg(target_os = "android")]
++                self.remote_cooldown.record_failure(remote_ip);
++                return Err(error).context("failed to get tcp port mapping").map_err(Into::into);
++            }
++        };
+ 
+         tracing::info!(
+             ?remote_mapped_addr,
+@@ -553,12 +627,14 @@ where
+         let host = self.host.clone();
+         let socket_context = self.socket_context.clone();
+         let transport_sink = self.transport_sink.clone();
++        #[cfg(target_os = "android")]
++        let remote_cooldown = self.remote_cooldown.clone();
+         let mut tasks = self.tasks.lock().unwrap();
+         if self.stopping.load(Ordering::Acquire) {
+             return Err(rpc_types::error::Error::Shutdown);
+         }
+-        tasks.spawn(async move {
+-            let _ = try_connect_to_remote(
++        spawn_reapable(&mut tasks, &self.reaper_owner.signal(), async move {
++            let result = try_connect_to_remote(
+                 host,
+                 transport_sink,
+                 remote_mapped_addr,
+@@ -568,6 +644,13 @@ where
+                 5,
+             )
+             .await;
++            #[cfg(target_os = "android")]
++            match result {
++                Ok(()) => remote_cooldown.record_success(remote_ip),
++                Err(_) => remote_cooldown.record_failure(remote_ip),
++            }
++            #[cfg(not(target_os = "android"))]
++            let _ = result;
+         });
+ 
+         Ok(TcpHolePunchResponse {
+@@ -829,6 +912,10 @@ where
+     fn loop_interval_ms(&self) -> u64 {
+         5000
+     }
++
++    fn should_park_when_idle(&self) -> bool {
++        self.0.peer_source.p2p_policy_flags().lazy_p2p
++    }
+ }
+ 
+ pub struct TcpHolePunchConnector<H, P>
+@@ -1101,4 +1188,22 @@ mod tests {
+         assert_eq!(options.bind.reuse_addr, None);
+         assert!(!options.bind.reuse_port);
+     }
++
++    #[test]
++    fn remote_cooldown_backs_off_and_resets() {
++        assert_eq!(remote_cooldown_duration(1), Duration::from_secs(30));
++        assert_eq!(remote_cooldown_duration(2), Duration::from_secs(60));
++        assert_eq!(remote_cooldown_duration(3), Duration::from_secs(120));
++        assert_eq!(remote_cooldown_duration(5), Duration::from_secs(480));
++        assert_eq!(remote_cooldown_duration(6), Duration::from_secs(600));
++        assert_eq!(remote_cooldown_duration(99), Duration::from_secs(600));
++
++        let cooldown = TcpHolePunchCooldown::new();
++        let ip: IpAddr = "1.2.3.4".parse().unwrap();
++        assert!(!cooldown.is_cooling_down(ip));
++        cooldown.record_failure(ip);
++        assert!(cooldown.is_cooling_down(ip));
++        cooldown.record_success(ip);
++        assert!(!cooldown.is_cooling_down(ip));
++    }
+ }
+diff --git a/easytier-core/src/connectivity/stun/collector.rs b/easytier-core/src/connectivity/stun/collector.rs
+index fc2f6fe..0caadbf 100644
+--- a/easytier-core/src/connectivity/stun/collector.rs
++++ b/easytier-core/src/connectivity/stun/collector.rs
+@@ -1,13 +1,13 @@
+ //! Per-instance STUN state and background detection lifecycle.
+ 
+ use std::{
+-    collections::BTreeSet,
++    collections::{BTreeSet, HashMap},
+     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+     sync::{
+         Arc, Mutex, RwLock,
+         atomic::{AtomicBool, Ordering},
+     },
+-    time::{Duration, SystemTime, UNIX_EPOCH},
++    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+ };
+ 
+ use async_trait::async_trait;
+@@ -74,14 +74,28 @@ where
+ const IPV4_INITIAL_RETRY_SECS: u64 = 10;
+ const IPV6_INITIAL_RETRY_SECS: u64 = 60;
+ #[cfg(target_os = "android")]
+-const IPV4_MAX_RETRY_SECS: u64 = 600;
++const IPV4_MAX_RETRY_SECS: u64 = 1800;
+ #[cfg(not(target_os = "android"))]
+ const IPV4_MAX_RETRY_SECS: u64 = IPV4_INITIAL_RETRY_SECS;
+ #[cfg(target_os = "android")]
+-const IPV6_MAX_RETRY_SECS: u64 = 600;
++const IPV6_MAX_RETRY_SECS: u64 = 1800;
+ #[cfg(not(target_os = "android"))]
+ const IPV6_MAX_RETRY_SECS: u64 = IPV6_INITIAL_RETRY_SECS;
+ 
++#[cfg_attr(not(target_os = "android"), allow(dead_code))]
++const TCP_STUN_COOLDOWN_INITIAL_SECS: u64 = 60;
++#[cfg_attr(not(target_os = "android"), allow(dead_code))]
++const TCP_STUN_COOLDOWN_MAX_SECS: u64 = 600;
++
++#[cfg_attr(not(target_os = "android"), allow(dead_code))]
++fn tcp_stun_cooldown_duration(failures: u32) -> Duration {
++    let shift = failures.saturating_sub(1).min(4);
++    let secs = TCP_STUN_COOLDOWN_INITIAL_SECS
++        .saturating_mul(1u64 << shift)
++        .min(TCP_STUN_COOLDOWN_MAX_SECS);
++    Duration::from_secs(secs)
++}
++
+ #[derive(Debug, Clone, Copy)]
+ struct StunRetryBackoff {
+     initial_secs: u64,
+@@ -130,6 +144,8 @@ where
+     started: AtomicBool,
+     ipv4_max_retry_secs: u64,
+     ipv6_max_retry_secs: u64,
++    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
++    tcp_server_cooldown: Mutex<HashMap<SocketAddr, (u32, Instant)>>,
+     #[cfg(test)]
+     sleep_unit: Duration,
+     #[cfg(test)]
+@@ -186,6 +202,7 @@ where
+             started: AtomicBool::new(false),
+             ipv4_max_retry_secs: IPV4_MAX_RETRY_SECS,
+             ipv6_max_retry_secs: IPV6_MAX_RETRY_SECS,
++            tcp_server_cooldown: Mutex::new(HashMap::new()),
+             #[cfg(test)]
+             sleep_unit: Duration::from_secs(1),
+             #[cfg(test)]
+@@ -600,6 +617,22 @@ where
+         }
+ 
+         for server in servers {
++            #[cfg(target_os = "android")]
++            {
++                let cooling_down = self
++                    .tcp_server_cooldown
++                    .lock()
++                    .unwrap()
++                    .get(&server)
++                    .is_some_and(|(failures, failed_at)| {
++                        failed_at.elapsed() < tcp_stun_cooldown_duration(*failures)
++                    });
++                if cooling_down {
++                    tracing::debug!(?server, "tcp stun bind request skipped (in cooldown)");
++                    continue;
++                }
++            }
++
+             match tcp_bind_request(
+                 self.runtime.clone(),
+                 self.tcp_socket_context.clone(),
+@@ -609,17 +642,29 @@ where
+             .await
+             {
+                 Ok(response) => {
++                    #[cfg(target_os = "android")]
++                    self.tcp_server_cooldown.lock().unwrap().remove(&server);
+                     if let Some(mapped_addr) = response.mapped_socket_addr {
+                         return Ok(mapped_addr);
+                     }
+                 }
+-                Err(error) => tracing::warn!(?server, ?error, "tcp stun bind request failed"),
++                Err(error) => {
++                    #[cfg(target_os = "android")]
++                    {
++                        let mut cooldown = self.tcp_server_cooldown.lock().unwrap();
++                        let entry = cooldown.entry(server).or_insert((0, Instant::now()));
++                        entry.0 = entry.0.saturating_add(1);
++                        entry.1 = Instant::now();
++                    }
++                    tracing::warn!(?server, ?error, "tcp stun bind request failed");
++                }
+             }
+         }
+         anyhow::bail!("no TCP STUN mapping found")
+     }
+ 
+     fn update_stun_info(&self) {
++        self.tcp_server_cooldown.lock().unwrap().clear();
+         self.redetect_notify.notify_waiters();
+     }
+ }
