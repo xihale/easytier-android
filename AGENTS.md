@@ -12,7 +12,9 @@
 
 ## CI Verification
 
-- Run the same Gradle checks executed by `.github/workflows/ci.yml` locally before opening or updating a pull request:
+- Run the same checks executed by `.github/workflows/ci.yml` locally before opening or updating a pull request:
+  - Commit-message check regression tests: `bash .github/scripts/test_check_commit_messages.sh`
+  - Commit-message range check: `EVENT_NAME=pull_request PR_BASE_SHA=origin/main PR_HEAD_SHA=HEAD bash .github/scripts/check_commit_messages.sh`
   - Kotlin formatting: `./gradlew spotlessCheck`
   - Unit tests: `./gradlew :app:testDebugUnitTest`
   - Debug APK build: `./gradlew :app:assembleDebug`
