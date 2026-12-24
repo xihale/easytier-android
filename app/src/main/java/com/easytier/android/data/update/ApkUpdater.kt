@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -575,12 +576,44 @@ class ApkUpdater internal constructor(
                 true
             }
 
+        /** 在 IO 线程异步检查 Android 8.0+ 是否已授予本应用「安装未知应用」权限。 */
+        suspend fun canInstallPackagesAsync(
+            context: Context,
+            ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+        ): Boolean =
+            canInstallPackagesAsync(
+                ioDispatcher = ioDispatcher,
+                checkPermission = { canInstallPackages(context) },
+            )
+
+        internal suspend fun canInstallPackagesAsync(
+            ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+            checkPermission: () -> Boolean,
+        ): Boolean = withContext(ioDispatcher) { checkPermission() }
+
         /** 跳转到系统「允许安装未知应用」授权页。 */
         fun manageInstallPermissionIntent(context: Context): Intent =
             Intent(
                 Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                 Uri.parse("package:${context.packageName}"),
             )
+
+        private fun createInstallIntent(
+            context: Context,
+            file: File,
+        ): Intent {
+            val uri =
+                FileProvider.getUriForFile(
+                    context,
+                    "${context.packageName}.fileprovider",
+                    file,
+                )
+            return Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        }
 
         /** 校验 APK 包名与签名证书后，通过 FileProvider 调起系统原生 APK 安装器。 */
         fun installApk(
@@ -589,19 +622,48 @@ class ApkUpdater internal constructor(
         ): Result<Unit> =
             runCatching {
                 ApkVerifier.verifyApk(context, file)
-                val uri =
-                    FileProvider.getUriForFile(
-                        context,
-                        "${context.packageName}.fileprovider",
-                        file,
-                    )
+                context.startActivity(createInstallIntent(context, file))
+            }
+
+        /** 在 IO 线程校验 APK 包名与签名证书并构造安装 Intent，再切回主线程调起系统原生 APK 安装器。 */
+        suspend fun installApkAsync(
+            context: Context,
+            file: File,
+            ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+            mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
+        ): Result<Unit> =
+            installApkAsync(
+                file = file,
+                ioDispatcher = ioDispatcher,
+                mainDispatcher = mainDispatcher,
+                verifyApk = { target -> ApkVerifier.verifyApk(context, target) },
+                prepareIntent = { target -> createInstallIntent(context, target) },
+                startActivity = { intent -> context.startActivity(intent) },
+            )
+
+        internal suspend fun installApkAsync(
+            file: File,
+            ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+            mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
+            verifyApk: (File) -> Unit,
+            prepareIntent: (File) -> Intent,
+            startActivity: (Intent) -> Unit,
+        ): Result<Unit> =
+            try {
                 val intent =
-                    Intent(Intent.ACTION_VIEW).apply {
-                        setDataAndType(uri, "application/vnd.android.package-archive")
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    withContext(ioDispatcher) {
+                        verifyApk(file)
+                        currentCoroutineContext().ensureActive()
+                        prepareIntent(file)
                     }
-                context.startActivity(intent)
+                withContext(mainDispatcher) {
+                    startActivity(intent)
+                }
+                Result.success(Unit)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Result.failure(e)
             }
     }
 }
