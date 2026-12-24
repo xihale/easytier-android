@@ -61,18 +61,7 @@ jobs:
           ref: ${{ steps.resolve-ref.outputs.ref }}
 
       - name: Apply repo patches to upstream
-        run: |
-          set -e
-          shopt -s nullglob
-          patches=("$GITHUB_WORKSPACE"/patches/*.patch)
-          if [ ${#patches[@]} -eq 0 ]; then
-            echo "无本地 patch，跳过"
-            exit 0
-          fi
-          for p in "${patches[@]}"; do
-            echo "应用 $p"
-            git -C easytier-upstream apply --whitespace=nowarn "$p"
-          done
+        run: bash .github/scripts/verify-patches.sh easytier-upstream "$GITHUB_WORKSPACE/patches"
 
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1

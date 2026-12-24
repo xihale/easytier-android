@@ -309,14 +309,14 @@ class StatusProjectionTest {
                 peers = listOf(makePeer(peerId = 4L, latencyUs = 18_000L)),
                 running = true,
             )
-        // Match by hostname case-insensitively (mirrors TunRoutePlanner.matchesExitNode)
+        // Match strictly by peer IPv4 address (mirrors TunRoutePlanner.matchesExitNode)
         val saved =
             SavedNetwork(
                 id = "net-1",
                 config =
                     NetworkConfig(
                         networkName = "mesh",
-                        exitNodes = listOf("EXIT-GW"),
+                        exitNodes = listOf("10.144.144.5"),
                     ),
             )
 
@@ -342,6 +342,44 @@ class StatusProjectionTest {
         assertFalse(group.candidates[1].isSelected)
         assertFalse(group.candidates[2].isExitCapable)
         assertFalse(group.candidates[2].isSelected)
+    }
+
+    @Test
+    fun `projectStatusUiState does not mark peer spoofing exit node IP via hostname as selected`() {
+        val info =
+            NetworkInstanceRunningInfo(
+                routes =
+                    listOf(
+                        makeRoute(
+                            peerId = 1L,
+                            ipAddr = 0x0A909063L, // 10.144.144.99
+                            hostname = "10.144.144.1",
+                            proxyCidrs = listOf("0.0.0.0/0"),
+                        ),
+                    ),
+                running = true,
+            )
+        val saved =
+            SavedNetwork(
+                id = "net-1",
+                config =
+                    NetworkConfig(
+                        networkName = "mesh",
+                        exitNodes = listOf("10.144.144.1"),
+                    ),
+            )
+
+        val projected =
+            projectStatusUiState(
+                states = mapOf("mesh" to InstanceState.Running(info)),
+                savedNetworks = listOf(saved),
+            )
+
+        val group = projected.exitNodes.single()
+        assertNull(group.activePeerHostname)
+        assertNull(group.activePeerIp)
+        assertEquals(1, group.candidates.size)
+        assertFalse(group.candidates.single().isSelected)
     }
 
     @Test

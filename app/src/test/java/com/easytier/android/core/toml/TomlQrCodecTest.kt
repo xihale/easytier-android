@@ -3,14 +3,19 @@ package com.easytier.android.core.toml
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.NetworkingMethod
 import com.easytier.android.ui.screens.toml.MAX_IMPORT_TOML_BYTES
+import com.easytier.android.ui.screens.toml.TomlQrImageHelper
+import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.RGBLuminanceSource
+import com.google.zxing.qrcode.QRCodeReader
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
 import java.util.Random
 import java.util.zip.GZIPOutputStream
 import kotlin.io.encoding.Base64
@@ -193,8 +198,321 @@ class TomlQrCodecTest {
         assertTrue(oversizedPlain.exceptionOrNull() is TomlQrCodec.PayloadTooLargeException)
     }
 
-    private fun encodeAndScanMatrix(payload: String): String? {
-        val matrix = TomlQrCodec.encodeQrMatrix(payload, sizePx = 512)
+    @Test
+    fun fastModeDecodesPlainAndCompressedMatrices() {
+        val plainToml =
+            TomlGenerator
+                .generate(
+                    NetworkConfig(
+                        networkName = "fast-mode-net",
+                        networkSecret = "fast-secret",
+                        networkingMethod = NetworkingMethod.Standalone,
+                    ),
+                    includeInstanceId = false,
+                ).trimEnd()
+        val plainEncoded = TomlQrCodec.encode(plainToml) as TomlQrCodec.EncodeResult.Success
+        assertFalse(plainEncoded.compressed)
+
+        val largeToml =
+            TomlGenerator
+                .generate(
+                    NetworkConfig(
+                        networkName = "fast-compressed-net",
+                        networkingMethod = NetworkingMethod.Manual,
+                        peerUrls = (1..45).map { "tcp://fast-peer-$it.example.org:11010" },
+                    ),
+                    includeInstanceId = false,
+                ).trimEnd()
+        val compressedEncoded = TomlQrCodec.encode(largeToml) as TomlQrCodec.EncodeResult.Success
+        assertTrue(compressedEncoded.compressed)
+
+        val plainSource = buildRgbLuminanceSource(plainEncoded.payload, sizePx = 512)
+        val compressedSource = buildRgbLuminanceSource(compressedEncoded.payload, sizePx = 512)
+
+        assertEquals(
+            plainEncoded.payload,
+            TomlQrCodec.decodeQrFromLuminance(
+                source = plainSource,
+                tryInverted = false,
+                tryHarder = false,
+                tryGlobalHistogram = false,
+            ),
+        )
+        assertEquals(
+            compressedEncoded.payload,
+            TomlQrCodec.decodeQrFromLuminance(
+                source = compressedSource,
+                tryInverted = false,
+                tryHarder = false,
+                tryGlobalHistogram = false,
+            ),
+        )
+    }
+
+    @Test
+    fun fallbackModeDecodesLowContrastInput() {
+        val payload = "network_name = \"low-contrast-mesh\""
+        val matrix = TomlQrCodec.encodeQrMatrix(payload, sizePx = 384)
+        val width = matrix.width
+        val height = matrix.height
+        val yBytes = ByteArray(width * height)
+        for (y in 0 until height) {
+            val rowOffset = y * width
+            for (x in 0 until width) {
+                // Low-contrast luminance (dark = 112, light = 136)
+                yBytes[rowOffset + x] = (if (matrix.get(x, y)) 112 else 136).toByte()
+            }
+        }
+        val source = PlanarYUVLuminanceSource(yBytes, width, height, 0, 0, width, height, false)
+
+        val decoded =
+            TomlQrCodec.decodeQrFromLuminance(
+                source = source,
+                tryInverted = false,
+                tryHarder = true,
+                tryGlobalHistogram = true,
+            )
+        assertEquals(payload, decoded)
+    }
+
+    @Test
+    fun reusedQrCodeReaderPreservesResultsAcrossMissesAndHits() {
+        val reader = QRCodeReader()
+        val plainPayload = "network_name = \"reader-reuse-plain\""
+        val secondPayload = "network_name = \"reader-reuse-second\""
+        val plainSource = buildRgbLuminanceSource(plainPayload, sizePx = 384)
+        val secondSource = buildRgbLuminanceSource(secondPayload, sizePx = 384)
+        val blankY = ByteArray(256 * 256) { 0x80.toByte() }
+        val blankSource = PlanarYUVLuminanceSource(blankY, 256, 256, 0, 0, 256, 256, false)
+
+        assertEquals(
+            plainPayload,
+            TomlQrCodec.decodeQrFromLuminance(
+                source = plainSource,
+                tryHarder = false,
+                tryGlobalHistogram = false,
+                reader = reader,
+            ),
+        )
+        assertNull(
+            TomlQrCodec.decodeQrFromLuminance(
+                source = blankSource,
+                tryHarder = false,
+                tryGlobalHistogram = false,
+                reader = reader,
+            ),
+        )
+        assertEquals(
+            secondPayload,
+            TomlQrCodec.decodeQrFromLuminance(
+                source = secondSource,
+                tryHarder = true,
+                tryGlobalHistogram = true,
+                reader = reader,
+            ),
+        )
+        assertNull(
+            TomlQrCodec.decodeQrFromLuminance(
+                source = blankSource,
+                tryHarder = true,
+                tryGlobalHistogram = true,
+                reader = reader,
+            ),
+        )
+        assertEquals(
+            plainPayload,
+            TomlQrCodec.decodeQrFromLuminance(
+                source = plainSource,
+                tryHarder = false,
+                tryGlobalHistogram = false,
+                reader = reader,
+            ),
+        )
+    }
+
+    @Test
+    fun yuvDecoderStateReusesAndGrowsBuffersSafely() {
+        val state = TomlQrImageHelper.YuvQrDecoderState()
+        val payloadA = "network_name = \"yuv-buffer-a\""
+        val payloadB = "network_name = \"yuv-buffer-b\""
+
+        // Stride-padded frame with a short final row (missing trailing stride padding on last row)
+        val smallStride = 320
+        val smallWidth = 288
+        val smallHeight = 288
+        val smallBuffer =
+            buildYuvPlaneBuffer(
+                payload = payloadA,
+                sizePx = smallWidth,
+                rowStride = smallStride,
+                truncateLastRowPadding = true,
+            )
+        assertEquals(
+            payloadA,
+            TomlQrImageHelper.decodeQrFromYuvPlane(
+                buffer = smallBuffer,
+                width = smallWidth,
+                height = smallHeight,
+                rowStride = smallStride,
+                pixelStride = 1,
+                decoderState = state,
+                tryHarder = false,
+                tryGlobalHistogram = false,
+            ),
+        )
+        val initialYBytes = state.yBytes
+        val initialRowBuffer = state.rowBuffer
+
+        // Repeat with same dimensions: buffers must be reused with zero reallocation
+        assertEquals(
+            payloadA,
+            TomlQrImageHelper.decodeQrFromYuvPlane(
+                buffer = smallBuffer,
+                width = smallWidth,
+                height = smallHeight,
+                rowStride = smallStride,
+                pixelStride = 1,
+                decoderState = state,
+                tryHarder = false,
+                tryGlobalHistogram = false,
+            ),
+        )
+        assertSame(initialYBytes, state.yBytes)
+        assertSame(initialRowBuffer, state.rowBuffer)
+
+        // Larger dimensions and rowStride: buffers grow safely
+        val largeWidth = 416
+        val largeHeight = 416
+        val largeStride = 448
+        val largeBuffer =
+            buildYuvPlaneBuffer(
+                payload = payloadB,
+                sizePx = largeWidth,
+                rowStride = largeStride,
+                truncateLastRowPadding = false,
+            )
+        assertEquals(
+            payloadB,
+            TomlQrImageHelper.decodeQrFromYuvPlane(
+                buffer = largeBuffer,
+                width = largeWidth,
+                height = largeHeight,
+                rowStride = largeStride,
+                pixelStride = 1,
+                decoderState = state,
+                tryHarder = false,
+                tryGlobalHistogram = false,
+            ),
+        )
+        assertTrue(state.yBytes.size >= largeWidth * largeHeight)
+        assertTrue(state.rowBuffer.size >= largeStride)
+        val grownYBytes = state.yBytes
+        val grownRowBuffer = state.rowBuffer
+
+        // Smaller contiguous frame (rowStride == width): reuses grown buffers without shrinking or overflowing
+        val contiguousBuffer =
+            buildYuvPlaneBuffer(
+                payload = payloadA,
+                sizePx = smallWidth,
+                rowStride = smallWidth,
+                truncateLastRowPadding = false,
+            )
+        assertEquals(
+            payloadA,
+            TomlQrImageHelper.decodeQrFromYuvPlane(
+                buffer = contiguousBuffer,
+                width = smallWidth,
+                height = smallHeight,
+                rowStride = smallWidth,
+                pixelStride = 1,
+                decoderState = state,
+                tryHarder = false,
+                tryGlobalHistogram = false,
+            ),
+        )
+        assertSame(grownYBytes, state.yBytes)
+        assertSame(grownRowBuffer, state.rowBuffer)
+    }
+
+    @Test
+    fun benchmarkRepeatedFramesConfirmsFasterFastModeAndZeroSteadyStateBufferAllocations() {
+        val width = 640
+        val height = 480
+        val rowStride = 672
+        val rng = Random(2026)
+        val noisyYuv = ByteArray(rowStride * height) { (64 + rng.nextInt(128)).toByte() }
+        val yuvBuffer = ByteBuffer.wrap(noisyYuv)
+
+        val state = TomlQrImageHelper.YuvQrDecoderState()
+
+        // Warm up JIT and initialize steady-state buffers
+        repeat(10) {
+            TomlQrImageHelper.decodeQrFromYuvPlane(
+                buffer = yuvBuffer,
+                width = width,
+                height = height,
+                rowStride = rowStride,
+                pixelStride = 1,
+                decoderState = state,
+                tryHarder = false,
+                tryGlobalHistogram = false,
+            )
+            TomlQrCodec.decodeQrFromLuminance(
+                source = PlanarYUVLuminanceSource(state.yBytes, width, height, 0, 0, width, height, false),
+                tryInverted = false,
+                tryHarder = true,
+                tryGlobalHistogram = true,
+            )
+        }
+
+        val steadyYBytes = state.yBytes
+        val steadyRowBuffer = state.rowBuffer
+        val frameCount = 100
+
+        val fastStartNs = System.nanoTime()
+        repeat(frameCount) {
+            assertNull(
+                TomlQrImageHelper.decodeQrFromYuvPlane(
+                    buffer = yuvBuffer,
+                    width = width,
+                    height = height,
+                    rowStride = rowStride,
+                    pixelStride = 1,
+                    decoderState = state,
+                    tryHarder = false,
+                    tryGlobalHistogram = false,
+                ),
+            )
+            assertSame(steadyYBytes, state.yBytes)
+            assertSame(steadyRowBuffer, state.rowBuffer)
+        }
+        val fastElapsedNs = System.nanoTime() - fastStartNs
+
+        val fixedSource = PlanarYUVLuminanceSource(steadyYBytes, width, height, 0, 0, width, height, false)
+        val thoroughStartNs = System.nanoTime()
+        repeat(frameCount) {
+            assertNull(
+                TomlQrCodec.decodeQrFromLuminance(
+                    source = fixedSource,
+                    tryInverted = false,
+                    tryHarder = true,
+                    tryGlobalHistogram = true,
+                ),
+            )
+        }
+        val thoroughElapsedNs = System.nanoTime() - thoroughStartNs
+
+        assertTrue(
+            "Expected 100-frame fast single-pass decode (${fastElapsedNs / 1_000_000} ms) to be faster than thorough dual-pass (${thoroughElapsedNs / 1_000_000} ms)",
+            fastElapsedNs < thoroughElapsedNs,
+        )
+    }
+
+    private fun buildRgbLuminanceSource(
+        payload: String,
+        sizePx: Int,
+    ): RGBLuminanceSource {
+        val matrix = TomlQrCodec.encodeQrMatrix(payload, sizePx = sizePx)
         val width = matrix.width
         val height = matrix.height
         val pixels = IntArray(width * height)
@@ -204,7 +522,36 @@ class TomlQrCodecTest {
                 pixels[offset + x] = if (matrix.get(x, y)) 0xFF000000.toInt() else 0xFFFFFFFF.toInt()
             }
         }
-        val source = RGBLuminanceSource(width, height, pixels)
+        return RGBLuminanceSource(width, height, pixels)
+    }
+
+    private fun buildYuvPlaneBuffer(
+        payload: String,
+        sizePx: Int,
+        rowStride: Int,
+        truncateLastRowPadding: Boolean,
+    ): ByteBuffer {
+        val matrix = TomlQrCodec.encodeQrMatrix(payload, sizePx = sizePx)
+        val width = matrix.width
+        val height = matrix.height
+        val totalBytes =
+            if (truncateLastRowPadding) {
+                rowStride * (height - 1) + width
+            } else {
+                rowStride * height
+            }
+        val data = ByteArray(totalBytes) { 0xFF.toByte() }
+        for (y in 0 until height) {
+            val rowOffset = y * rowStride
+            for (x in 0 until width) {
+                data[rowOffset + x] = if (matrix.get(x, y)) 0x00.toByte() else 0xFF.toByte()
+            }
+        }
+        return ByteBuffer.wrap(data)
+    }
+
+    private fun encodeAndScanMatrix(payload: String): String? {
+        val source = buildRgbLuminanceSource(payload, sizePx = 512)
         val decoded = TomlQrCodec.decodeQrFromLuminance(source)
         assertNotNull("Expected ZXing to decode generated QR matrix", decoded)
         return decoded
