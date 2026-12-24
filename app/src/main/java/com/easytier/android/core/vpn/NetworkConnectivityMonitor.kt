@@ -476,7 +476,9 @@ internal class NetworkConnectivityMonitor internal constructor(
             multicastBurstJob?.cancel()
             multicastBurstJob = null
         }
-        syncMulticastLockState()
+        scope.launch {
+            syncMulticastLockState()
+        }
     }
 
     internal fun expireDiscoveryBurst(generation: Long) {

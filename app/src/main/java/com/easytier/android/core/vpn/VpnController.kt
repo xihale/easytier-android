@@ -34,6 +34,7 @@ import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -479,7 +480,29 @@ class VpnController internal constructor(
     /** 是否处于无流量空闲休眠状态（核心已暂停，亮屏或走出时段后自动恢复）。 */
     val isSleeping: StateFlow<Boolean> = _isSleeping.asStateFlow()
 
-    private val sleepAlarmLock = Any()
+    internal val sleepAlarmLock = Any()
+    private val sleepAlarmIpcMutex = Mutex()
+    private val sleepEvalMutex = Mutex()
+    private val screenSleepEvents = Channel<ScreenSleepSnapshot>(Channel.UNLIMITED)
+
+    private var idleSleepAlarmGeneration: Long = 0L
+    private var idleSleepAlarmPlatformSyncedGeneration: Long = 0L
+    private var idleSleepAlarmPlatformArmed: Boolean = false
+
+    private var sleepScheduleGeneration: Long = 0L
+    private var sleepSchedulePlatformSyncedGeneration: Long = 0L
+    private var sleepSchedulePlatformArmed: Boolean = false
+
+    private data class PendingAlarmCancels(
+        val cancelIdle: Boolean,
+        val cancelBoundary: Boolean,
+    )
+
+    private data class AlarmSyncSnapshot(
+        val generation: Long,
+        val deadlineMs: Long,
+        val platformArmed: Boolean,
+    )
 
     @Volatile
     private var sleepScheduleKey: Pair<Int, Int>? = null
@@ -545,15 +568,7 @@ class VpnController internal constructor(
     /** 亮屏、充电、无线调试与时间状态监听（用于按设置自动暂停/恢复核心以降低待机耗电）。 */
     private val screenSleepMonitor: ScreenSleepMonitorPort =
         screenSleepMonitorFactory { state ->
-            if (!state.screenInteractive) {
-                connectivityMonitor.cancelDiscoveryBurst()
-            }
-            if (state.isUserEngaged && _isSleeping.value) {
-                cancelIdleSleepAlarm()
-                scope.launch { exitSleep() }
-            } else {
-                evaluateScreenSleepState()
-            }
+            screenSleepEvents.trySend(state)
         }
 
     /** 串行化启动与 TUN 建立：避免并发读到彼此注册前的旧快照。 */
@@ -596,8 +611,10 @@ class VpnController internal constructor(
     fun onAppForeground() {
         if (!_serviceRunning.value) return
         if (_isSleeping.value) {
-            cancelIdleSleepAlarm()
-            scope.launch { exitSleep() }
+            scope.launch {
+                cancelIdleSleepAlarm()
+                exitSleep()
+            }
         } else {
             scope.launch {
                 if (_serviceRunning.value && !_isSleeping.value) {
@@ -608,6 +625,19 @@ class VpnController internal constructor(
     }
 
     init {
+        scope.launch {
+            for (state in screenSleepEvents) {
+                if (!state.screenInteractive) {
+                    connectivityMonitor.cancelDiscoveryBurst()
+                }
+                if (state.isUserEngaged && _isSleeping.value) {
+                    cancelIdleSleepAlarm()
+                    scope.launch { exitSleep() }
+                } else {
+                    evaluateScreenSleepState()
+                }
+            }
+        }
         scope.launch {
             var prevVpnEnabled: Boolean? = null
             var prevSleepOptions: ScreenSleepOptions? = null
@@ -1353,12 +1383,13 @@ class VpnController internal constructor(
         val epoch = lifecycleEpoch.incrementAndGet()
         notifyBackgroundErrors = notifyBackgroundError
         autoRecoverMode = persistentMode
-        cancelAllSleepAlarms()
+        val pendingAlarmCancels = clearAllSleepAlarmState()
         _isSleeping.value = false
         sleepingNetworks.clear()
         setLifecycleState(ServiceLifecycleState.Starting)
         engine.markTrafficActiveNow()
         return scope.launch {
+            reconcilePendingAlarmCancelsOnIo(pendingAlarmCancels)
             startMutex.withLock {
                 if (!isServiceActive() || lifecycleEpoch.get() != epoch) return@withLock
                 val requiresPhysical = requiresPhysicalNetwork(enabledNetworks)
@@ -1554,11 +1585,13 @@ class VpnController internal constructor(
             when (kind) {
                 SleepAlarmKind.Idle -> {
                     idleSleepAlarmDeadlineMs = 0L
+                    idleSleepAlarmPlatformArmed = false
                 }
 
                 SleepAlarmKind.ScheduleBoundary -> {
                     sleepScheduleDeadlineMs = 0L
                     sleepScheduleKey = null
+                    sleepSchedulePlatformArmed = false
                 }
             }
         }
@@ -1599,8 +1632,9 @@ class VpnController internal constructor(
 
     private fun requestStopServiceAsync(clearDesiredRunning: Boolean): Job {
         val epoch = lifecycleEpoch.incrementAndGet()
-        resetServiceStateInMemory()
+        val pendingAlarmCancels = resetServiceStateInMemory()
         return scope.launch {
+            reconcilePendingAlarmCancelsOnIo(pendingAlarmCancels)
             startMutex.withLock {
                 if (lifecycleEpoch.get() != epoch) return@withLock
                 teardownServiceResourcesLocked(
@@ -1612,11 +1646,11 @@ class VpnController internal constructor(
     }
 
     /** 纯内存状态重置：无任何 Binder IPC，可在主线程同步调用以立即更新 UI 状态。 */
-    private fun resetServiceStateInMemory() {
+    private fun resetServiceStateInMemory(): PendingAlarmCancels {
         setLifecycleState(ServiceLifecycleState.Stopped)
         _isSleeping.value = false
         autoRecoverMode = false
-        cancelAllSleepAlarms()
+        val pendingAlarmCancels = clearAllSleepAlarmState()
         keepAwakeHoldActive = false
         keepAwakeReleasedAtMs = 0L
         sleepingNetworks.clear()
@@ -1627,6 +1661,7 @@ class VpnController internal constructor(
         recoveryJobs.values.forEach { it.cancel() }
         recoveryJobs.clear()
         recoveryAttempts.clear()
+        return pendingAlarmCancels
     }
 
     /** 在 IO 协程与 [startMutex] 保护下停止监听、服务与引擎资源（每项仅执行一次）。 */
@@ -1634,7 +1669,8 @@ class VpnController internal constructor(
         clearDesiredRunning: Boolean = false,
         stopEngine: Boolean = false,
     ) {
-        resetServiceStateInMemory()
+        val pendingAlarmCancels = resetServiceStateInMemory()
+        reconcilePendingAlarmCancelsOnIo(pendingAlarmCancels)
         clearAllInstancesLocked()
         screenSleepMonitor.stop()
         connectivityMonitor.stop()
@@ -1648,34 +1684,155 @@ class VpnController internal constructor(
         }
     }
 
-    private fun cancelIdleSleepAlarm() {
-        synchronized(sleepAlarmLock) {
-            clearIdleSleepAlarmLocked()
-        }
-    }
-
-    private fun clearIdleSleepAlarmLocked() {
-        val hadAlarm = idleSleepAlarmDeadlineMs != 0L
+    private fun clearIdleSleepAlarmStateLocked(): Boolean {
+        val hadPendingOrArmed =
+            idleSleepAlarmDeadlineMs != 0L ||
+                idleSleepAlarmPlatformArmed ||
+                idleSleepAlarmPlatformSyncedGeneration != idleSleepAlarmGeneration
         idleSleepAlarmDeadlineMs = 0L
-        if (hadAlarm) {
-            platform.cancelIdleSleepAlarm()
+        if (hadPendingOrArmed) {
+            idleSleepAlarmGeneration++
         }
+        return hadPendingOrArmed
     }
 
-    private fun clearSleepScheduleAlarmLocked() {
-        val hadAlarm = sleepScheduleDeadlineMs != 0L || sleepScheduleKey != null
+    private fun clearSleepScheduleAlarmStateLocked(): Boolean {
+        val hadPendingOrArmed =
+            sleepScheduleDeadlineMs != 0L ||
+                sleepScheduleKey != null ||
+                sleepSchedulePlatformArmed ||
+                sleepSchedulePlatformSyncedGeneration != sleepScheduleGeneration
         sleepScheduleDeadlineMs = 0L
         sleepScheduleKey = null
-        if (hadAlarm) {
-            platform.cancelBoundaryAlarm()
+        if (hadPendingOrArmed) {
+            sleepScheduleGeneration++
+        }
+        return hadPendingOrArmed
+    }
+
+    private fun clearAllSleepAlarmState(): PendingAlarmCancels =
+        synchronized(sleepAlarmLock) {
+            PendingAlarmCancels(
+                cancelIdle = clearIdleSleepAlarmStateLocked(),
+                cancelBoundary = clearSleepScheduleAlarmStateLocked(),
+            )
+        }
+
+    private suspend fun reconcilePendingAlarmCancelsOnIo(pending: PendingAlarmCancels) {
+        if (pending.cancelIdle) {
+            reconcileIdleSleepAlarmOnIo()
+        }
+        if (pending.cancelBoundary) {
+            reconcileBoundarySleepAlarmOnIo()
         }
     }
 
-    private fun cancelAllSleepAlarms() {
-        synchronized(sleepAlarmLock) {
-            clearIdleSleepAlarmLocked()
-            clearSleepScheduleAlarmLocked()
+    private suspend fun reconcileIdleSleepAlarmOnIo() {
+        sleepAlarmIpcMutex.withLock {
+            while (true) {
+                val snapshot =
+                    synchronized(sleepAlarmLock) {
+                        if (idleSleepAlarmPlatformSyncedGeneration == idleSleepAlarmGeneration) {
+                            return@withLock
+                        }
+                        AlarmSyncSnapshot(
+                            generation = idleSleepAlarmGeneration,
+                            deadlineMs = idleSleepAlarmDeadlineMs,
+                            platformArmed = idleSleepAlarmPlatformArmed,
+                        )
+                    }
+                if (snapshot.deadlineMs != 0L) {
+                    platform.scheduleIdleSleepAlarm(snapshot.deadlineMs)
+                    val converged =
+                        synchronized(sleepAlarmLock) {
+                            idleSleepAlarmPlatformArmed = true
+                            if (idleSleepAlarmGeneration == snapshot.generation) {
+                                idleSleepAlarmPlatformSyncedGeneration = snapshot.generation
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                    if (converged) return@withLock
+                } else {
+                    if (snapshot.platformArmed) {
+                        platform.cancelIdleSleepAlarm()
+                    }
+                    val converged =
+                        synchronized(sleepAlarmLock) {
+                            idleSleepAlarmPlatformArmed = false
+                            if (idleSleepAlarmGeneration == snapshot.generation) {
+                                idleSleepAlarmPlatformSyncedGeneration = snapshot.generation
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                    if (converged) return@withLock
+                }
+            }
         }
+    }
+
+    private suspend fun reconcileBoundarySleepAlarmOnIo() {
+        sleepAlarmIpcMutex.withLock {
+            while (true) {
+                val snapshot =
+                    synchronized(sleepAlarmLock) {
+                        if (sleepSchedulePlatformSyncedGeneration == sleepScheduleGeneration) {
+                            return@withLock
+                        }
+                        AlarmSyncSnapshot(
+                            generation = sleepScheduleGeneration,
+                            deadlineMs = sleepScheduleDeadlineMs,
+                            platformArmed = sleepSchedulePlatformArmed,
+                        )
+                    }
+                if (snapshot.deadlineMs != 0L) {
+                    platform.scheduleBoundaryAlarm(snapshot.deadlineMs)
+                    val converged =
+                        synchronized(sleepAlarmLock) {
+                            sleepSchedulePlatformArmed = true
+                            if (sleepScheduleGeneration == snapshot.generation) {
+                                sleepSchedulePlatformSyncedGeneration = snapshot.generation
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                    if (converged) return@withLock
+                } else {
+                    if (snapshot.platformArmed) {
+                        platform.cancelBoundaryAlarm()
+                    }
+                    val converged =
+                        synchronized(sleepAlarmLock) {
+                            sleepSchedulePlatformArmed = false
+                            if (sleepScheduleGeneration == snapshot.generation) {
+                                sleepSchedulePlatformSyncedGeneration = snapshot.generation
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                    if (converged) return@withLock
+                }
+            }
+        }
+    }
+
+    private suspend fun cancelIdleSleepAlarm() {
+        val needsSync =
+            synchronized(sleepAlarmLock) {
+                clearIdleSleepAlarmStateLocked()
+            }
+        if (needsSync) {
+            reconcileIdleSleepAlarmOnIo()
+        }
+    }
+
+    private suspend fun cancelAllSleepAlarms() {
+        reconcilePendingAlarmCancelsOnIo(clearAllSleepAlarmState())
     }
 
     private fun currentScreenSleepSnapshot(): ScreenSleepSnapshot =
@@ -1719,113 +1876,131 @@ class VpnController internal constructor(
             minuteOfDay = currentMinuteOfDay(nowMillis),
         )
 
-    private fun evaluateScreenSleepState(): Job? {
-        if (!_serviceRunning.value) {
-            cancelAllSleepAlarms()
-            return null
-        }
-        val opts = sleepOptions
-        val state = currentScreenSleepSnapshot()
-        val nowElapsed = platform.currentElapsedRealtimeMs()
-        val nowMillis = platform.currentTimeMillis()
-        if (isKeepAwakeHeld(opts, state)) {
-            keepAwakeHoldActive = true
-        } else if (keepAwakeHoldActive) {
-            // 连接（充电/无线调试）断开时刷新倒计时起点，等到无连接满 idleSleepMinutes 后再休眠
-            keepAwakeHoldActive = false
-            keepAwakeReleasedAtMs = nowElapsed
-        }
+    private suspend fun evaluateScreenSleepState(): Job? =
+        sleepEvalMutex.withLock {
+            if (!_serviceRunning.value) {
+                cancelAllSleepAlarms()
+                return@withLock null
+            }
+            val opts = sleepOptions
+            val state = currentScreenSleepSnapshot()
+            val nowElapsed = platform.currentElapsedRealtimeMs()
+            val nowMillis = platform.currentTimeMillis()
+            if (isKeepAwakeHeld(opts, state)) {
+                keepAwakeHoldActive = true
+            } else if (keepAwakeHoldActive) {
+                // 连接（充电/无线调试）断开时刷新倒计时起点，等到无连接满 idleSleepMinutes 后再休眠
+                keepAwakeHoldActive = false
+                keepAwakeReleasedAtMs = nowElapsed
+            }
 
-        scheduleNextBoundaryCheck(opts, nowMillis)
+            scheduleNextBoundaryCheck(opts, nowMillis)
 
-        val decision =
-            computeCurrentSleepDecision(
-                opts = opts,
-                state = state,
-                nowElapsedMs = nowElapsed,
-                nowMillis = nowMillis,
-            )
+            val decision =
+                computeCurrentSleepDecision(
+                    opts = opts,
+                    state = state,
+                    nowElapsedMs = nowElapsed,
+                    nowMillis = nowMillis,
+                )
 
-        return when (decision) {
-            SleepDecision.SleepNow -> {
-                cancelIdleSleepAlarm()
-                if (!_isSleeping.value) {
-                    scope.launch { enterSleep() }
-                } else {
+            when (decision) {
+                SleepDecision.SleepNow -> {
+                    cancelIdleSleepAlarm()
+                    if (!_isSleeping.value) {
+                        scope.launch { enterSleep() }
+                    } else {
+                        null
+                    }
+                }
+
+                is SleepDecision.SleepAfter -> {
+                    if (_isSleeping.value) return@withLock null
+                    armIdleSleepAlarmIfNeeded(nowElapsed = nowElapsed, decision = decision)
                     null
                 }
-            }
 
-            is SleepDecision.SleepAfter -> {
-                if (_isSleeping.value) return null
-                armIdleSleepAlarmIfNeeded(nowElapsed = nowElapsed, decision = decision)
-                null
-            }
-
-            SleepDecision.Awake -> {
-                cancelIdleSleepAlarm()
-                if (_isSleeping.value) {
-                    scope.launch { exitSleep() }
-                } else {
-                    null
+                SleepDecision.Awake -> {
+                    cancelIdleSleepAlarm()
+                    if (_isSleeping.value) {
+                        scope.launch { exitSleep() }
+                    } else {
+                        null
+                    }
                 }
             }
         }
-    }
 
     /**
      * 合并空闲休眠闹钟更新：当已有更早且尚未到期的闹钟时保持原闹钟，避免高频流量刷新反复触发
      * AlarmManager IPC；若该闹钟提前触发，重评时会为剩余时长重新注册一次闹钟。
      */
-    private fun armIdleSleepAlarmIfNeeded(
+    private suspend fun armIdleSleepAlarmIfNeeded(
         nowElapsed: Long,
         decision: SleepDecision.SleepAfter,
     ) {
         val targetDeadlineMs = nowElapsed + decision.delayMs
-        synchronized(sleepAlarmLock) {
-            if (!_serviceRunning.value || _isSleeping.value) {
-                clearIdleSleepAlarmLocked()
-                return
+        var logSchedule = false
+        val needsSync =
+            synchronized(sleepAlarmLock) {
+                if (!_serviceRunning.value || _isSleeping.value) {
+                    clearIdleSleepAlarmStateLocked()
+                } else {
+                    val existingDeadline = idleSleepAlarmDeadlineMs
+                    if (existingDeadline > nowElapsed && existingDeadline <= targetDeadlineMs) {
+                        false
+                    } else {
+                        idleSleepAlarmDeadlineMs = targetDeadlineMs
+                        idleSleepAlarmGeneration++
+                        logSchedule = true
+                        true
+                    }
+                }
             }
-            val existingDeadline = idleSleepAlarmDeadlineMs
-            if (existingDeadline > nowElapsed && existingDeadline <= targetDeadlineMs) {
-                return
-            }
-            idleSleepAlarmDeadlineMs = targetDeadlineMs
+        if (logSchedule) {
             platform.logD(TAG, "将在 ${decision.delayMs / 1000}s 后进入无流量休眠")
-            platform.scheduleIdleSleepAlarm(targetDeadlineMs)
+        }
+        if (needsSync) {
+            reconcileIdleSleepAlarmOnIo()
         }
     }
 
-    private fun scheduleNextBoundaryCheck(
+    private suspend fun scheduleNextBoundaryCheck(
         opts: ScreenSleepOptions,
         nowMillis: Long,
     ) {
-        synchronized(sleepAlarmLock) {
-            if (!_serviceRunning.value || !opts.scheduleEnabled || opts.idleSleepMinutes <= 0) {
-                clearSleepScheduleAlarmLocked()
-                return
-            }
-            val delayMs =
-                millisUntilNextScheduleBoundary(
-                    nowMillis = nowMillis,
-                    startMinutes = opts.scheduleStartMinutes,
-                    endMinutes = opts.scheduleEndMinutes,
-                ) ?: run {
-                    clearSleepScheduleAlarmLocked()
-                    return
+        val needsSync =
+            synchronized(sleepAlarmLock) {
+                if (!_serviceRunning.value || !opts.scheduleEnabled || opts.idleSleepMinutes <= 0) {
+                    clearSleepScheduleAlarmStateLocked()
+                } else {
+                    val delayMs =
+                        millisUntilNextScheduleBoundary(
+                            nowMillis = nowMillis,
+                            startMinutes = opts.scheduleStartMinutes,
+                            endMinutes = opts.scheduleEndMinutes,
+                        )
+                    if (delayMs == null) {
+                        clearSleepScheduleAlarmStateLocked()
+                    } else {
+                        val targetDeadlineMs = nowMillis + delayMs
+                        val key = opts.scheduleStartMinutes to opts.scheduleEndMinutes
+                        if (sleepScheduleDeadlineMs > nowMillis &&
+                            sleepScheduleKey == key &&
+                            kotlin.math.abs(sleepScheduleDeadlineMs - targetDeadlineMs) < 1_000L
+                        ) {
+                            false
+                        } else {
+                            sleepScheduleKey = key
+                            sleepScheduleDeadlineMs = targetDeadlineMs
+                            sleepScheduleGeneration++
+                            true
+                        }
+                    }
                 }
-            val targetDeadlineMs = nowMillis + delayMs
-            val key = opts.scheduleStartMinutes to opts.scheduleEndMinutes
-            if (sleepScheduleDeadlineMs > nowMillis &&
-                sleepScheduleKey == key &&
-                kotlin.math.abs(sleepScheduleDeadlineMs - targetDeadlineMs) < 1_000L
-            ) {
-                return
             }
-            sleepScheduleKey = key
-            sleepScheduleDeadlineMs = targetDeadlineMs
-            platform.scheduleBoundaryAlarm(targetDeadlineMs)
+        if (needsSync) {
+            reconcileBoundarySleepAlarmOnIo()
         }
     }
 
