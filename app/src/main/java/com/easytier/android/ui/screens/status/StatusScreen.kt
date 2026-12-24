@@ -584,6 +584,92 @@ internal fun filterStatusUiStateFlow(
             initialValue = StatusUiState(),
         )
 
+/**
+ * 流量速率采样器：直接复用后台投影好的 [StatusUiState.rxTotal] / [StatusUiState.txTotal]，
+ * 在 O(1) 时间内计算 2 秒窗口速率与 60 拍滚动历史，避免在主线程重复遍历实例与节点连接。
+ */
+internal class TrafficRateTracker(
+    private val historyLen: Int = HISTORY_LEN,
+    private val tickSec: Long = TICK_SEC,
+) {
+    private val rxHistoryDeque = ArrayDeque<Long>(historyLen)
+    private val txHistoryDeque = ArrayDeque<Long>(historyLen)
+
+    private val _rxRateHistory = MutableStateFlow<List<Long>>(emptyList())
+    val rxRateHistory: StateFlow<List<Long>> = _rxRateHistory.asStateFlow()
+
+    private val _txRateHistory = MutableStateFlow<List<Long>>(emptyList())
+    val txRateHistory: StateFlow<List<Long>> = _txRateHistory.asStateFlow()
+
+    private var lastRxTotal: Long = -1L
+    private var lastTxTotal: Long = -1L
+
+    /** 重置采样基线（例如服务停止或尚无运行中实例时），避免下次启动产生跳变峰值。 */
+    fun resetBaseline() {
+        lastRxTotal = -1L
+        lastTxTotal = -1L
+    }
+
+    /** 根据已投影的 [StatusUiState] 累加字节总数记录一拍速率样本。 */
+    fun sample(state: StatusUiState) {
+        if (state.running.isEmpty()) {
+            resetBaseline()
+            return
+        }
+        val rx = state.rxTotal
+        val tx = state.txTotal
+
+        val rxRate = if (lastRxTotal in 0 until rx) (rx - lastRxTotal) / tickSec else 0L
+        val txRate = if (lastTxTotal in 0 until tx) (tx - lastTxTotal) / tickSec else 0L
+        lastRxTotal = rx
+        lastTxTotal = tx
+
+        val rxWasFullAndZero = rxRate == 0L && rxHistoryDeque.size >= historyLen && _rxRateHistory.value.all { it == 0L }
+        if (rxHistoryDeque.size >= historyLen) rxHistoryDeque.removeFirst()
+        rxHistoryDeque.addLast(rxRate)
+        if (!rxWasFullAndZero) {
+            _rxRateHistory.value = rxHistoryDeque.toList()
+        }
+
+        val txWasFullAndZero = txRate == 0L && txHistoryDeque.size >= historyLen && _txRateHistory.value.all { it == 0L }
+        if (txHistoryDeque.size >= historyLen) txHistoryDeque.removeFirst()
+        txHistoryDeque.addLast(txRate)
+        if (!txWasFullAndZero) {
+            _txRateHistory.value = txHistoryDeque.toList()
+        }
+    }
+
+    companion object {
+        internal const val HISTORY_LEN = 60
+        internal const val TICK_SEC = 2L
+        internal const val TICK_INTERVAL_MS = TICK_SEC * 1_000L
+    }
+}
+
+/**
+ * 根据 [serviceRunning] 与生命周期状态门控 2 秒流量速率轮询：
+ * - 服务未运行时立即重置采样基线并返回，不启动周期性协程唤醒；
+ * - 服务运行时仅在 [Lifecycle.State.RESUMED] 期间以 [intervalMs] 节拍调用 [onTick]。
+ */
+internal suspend fun runStatusRatePolling(
+    lifecycle: Lifecycle,
+    serviceRunning: Boolean,
+    intervalMs: Long = TrafficRateTracker.TICK_INTERVAL_MS,
+    onResetBaseline: () -> Unit,
+    onTick: () -> Unit,
+) {
+    if (!serviceRunning) {
+        onResetBaseline()
+        return
+    }
+    lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+        while (true) {
+            delay(intervalMs)
+            onTick()
+        }
+    }
+}
+
 /** 测试用重组观察点：生产环境恒为 null，无运行时订阅开销。 */
 internal val LocalPeerRowCompositionObserver = staticCompositionLocalOf<((String) -> Unit)?> { null }
 
@@ -723,47 +809,19 @@ class StatusViewModel(
         super.onCleared()
     }
 
-    private val rxHistoryDeque = ArrayDeque<Long>(HISTORY_LEN)
-    private val txHistoryDeque = ArrayDeque<Long>(HISTORY_LEN)
+    private val rateTracker = TrafficRateTracker()
 
-    private val _rxRateHistory = MutableStateFlow<List<Long>>(emptyList())
-    val rxRateHistory = _rxRateHistory.asStateFlow()
+    val rxRateHistory: StateFlow<List<Long>> = rateTracker.rxRateHistory
+    val txRateHistory: StateFlow<List<Long>> = rateTracker.txRateHistory
 
-    private val _txRateHistory = MutableStateFlow<List<Long>>(emptyList())
-    val txRateHistory = _txRateHistory.asStateFlow()
+    /** 重置流量速率采样基线（服务停止时调用）。 */
+    fun resetRateBaseline() {
+        rateTracker.resetBaseline()
+    }
 
-    private var lastRxTotal: Long = -1
-    private var lastTxTotal: Long = -1
-
-    /** 由 UI 周期调用：所有运行中网络的流量合计。 */
+    /** 由 UI 周期调用：直接复用后台投影好的 [StatusUiState.rxTotal] / [StatusUiState.txTotal] 计算速率。 */
     fun tick() {
-        val running = states.value.values.mapNotNull { it as? InstanceState.Running }
-        if (running.isEmpty()) {
-            lastRxTotal = -1
-            lastTxTotal = -1
-            return
-        }
-        val rx = running.sumOf { it.info.peers.sumOf { p -> p.conns.sumOf { c -> c.stats?.rxBytesLong ?: 0L } } }
-        val tx = running.sumOf { it.info.peers.sumOf { p -> p.conns.sumOf { c -> c.stats?.txBytesLong ?: 0L } } }
-
-        val rxRate = if (lastRxTotal in 0 until rx) (rx - lastRxTotal) / TICK_SEC else 0L
-        val txRate = if (lastTxTotal in 0 until tx) (tx - lastTxTotal) / TICK_SEC else 0L
-        lastRxTotal = rx
-        lastTxTotal = tx
-
-        val rxWasFullAndZero = rxRate == 0L && rxHistoryDeque.size >= HISTORY_LEN && _rxRateHistory.value.all { it == 0L }
-        if (rxHistoryDeque.size >= HISTORY_LEN) rxHistoryDeque.removeFirst()
-        rxHistoryDeque.addLast(rxRate)
-        if (!rxWasFullAndZero) {
-            _rxRateHistory.value = rxHistoryDeque.toList()
-        }
-
-        val txWasFullAndZero = txRate == 0L && txHistoryDeque.size >= HISTORY_LEN && _txRateHistory.value.all { it == 0L }
-        if (txHistoryDeque.size >= HISTORY_LEN) txHistoryDeque.removeFirst()
-        txHistoryDeque.addLast(txRate)
-        if (!txWasFullAndZero) {
-            _txRateHistory.value = txHistoryDeque.toList()
-        }
+        rateTracker.sample(baseUiState.value)
     }
 
     /** 重试启动已勾选的网络；若无勾选网络或当前无网络连接，通过 [onError] 返回错误文案。 */
@@ -782,8 +840,6 @@ class StatusViewModel(
     }
 
     companion object {
-        private const val HISTORY_LEN = 60
-        private const val TICK_SEC = 2L
         internal const val DIAGNOSTIC_SAMPLE_INTERVAL_MS = EasyTierEngine.FAST_POLL_INTERVAL_MS
         internal const val DIAGNOSTIC_DURATION_MS = EasyTierEngine.DIAGNOSTIC_POLL_MAX_DURATION_MS
     }
@@ -845,13 +901,13 @@ fun StatusScreen(
         }
     }
 
-    LaunchedEffect(lifecycleOwner) {
-        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            while (true) {
-                delay(2000)
-                vm.tick()
-            }
-        }
+    LaunchedEffect(lifecycleOwner, serviceRunning) {
+        runStatusRatePolling(
+            lifecycle = lifecycleOwner.lifecycle,
+            serviceRunning = serviceRunning,
+            onResetBaseline = vm::resetRateBaseline,
+            onTick = vm::tick,
+        )
     }
 
     StatusScreenContent(
