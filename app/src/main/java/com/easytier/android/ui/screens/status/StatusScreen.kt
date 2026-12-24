@@ -682,74 +682,6 @@ class StatusViewModel(
         _selectedFilter.value = PeerFilterType.ALL
     }
 
-    /** 启动针对指定节点的有界 500ms 实时延迟诊断（最长 60 秒，保留最近 30 个采样点）。 */
-    fun startPeerDiagnostics(
-        network: String,
-        peerId: Long,
-    ) {
-        diagnosticJob?.cancel()
-        val target = network to peerId
-        val totalSeconds = (DIAGNOSTIC_DURATION_MS / 1000L).toInt()
-        _diagnosticState.value =
-            PeerDiagnosticUiState(
-                targetKey = target,
-                isRunning = true,
-                remainingSeconds = totalSeconds,
-            )
-        container.engine.startDiagnosticPolling(DIAGNOSTIC_DURATION_MS)
-
-        diagnosticJob =
-            viewModelScope.launch {
-                try {
-                    val totalSteps = (DIAGNOSTIC_DURATION_MS / DIAGNOSTIC_SAMPLE_INTERVAL_MS).toInt()
-                    for (step in 0 until totalSteps) {
-                        val remainingMs = DIAGNOSTIC_DURATION_MS - step * DIAGNOSTIC_SAMPLE_INTERVAL_MS
-                        val remainingSec = ((remainingMs + 999L) / 1000L).toInt()
-                        val runningInfo = (states.value[network] as? InstanceState.Running)?.info
-                        if (runningInfo != null) {
-                            val route = runningInfo.routes.firstOrNull { it.peerId == peerId }
-                            if (route != null) {
-                                val peer = runningInfo.peers.firstOrNull { it.peerId == peerId }
-                                val sample = extractPeerDiagnosticSample(PeerRoutePair(route = route, peer = peer))
-                                _diagnosticState.value =
-                                    appendDiagnosticSample(
-                                        current = _diagnosticState.value,
-                                        sample = sample,
-                                        remainingSeconds = remainingSec,
-                                    )
-                            }
-                        }
-                        if (!isActive) break
-                        delay(DIAGNOSTIC_SAMPLE_INTERVAL_MS)
-                    }
-                } finally {
-                    container.engine.stopDiagnosticPolling()
-                    val cur = _diagnosticState.value
-                    if (cur.targetKey == target && cur.isRunning) {
-                        _diagnosticState.value = cur.copy(isRunning = false, remainingSeconds = 0)
-                    }
-                }
-            }
-    }
-
-    /** 停止实时延迟诊断并恢复引擎正常轮询节拍。 */
-    fun stopPeerDiagnostics(clearSamples: Boolean = false) {
-        diagnosticJob?.cancel()
-        diagnosticJob = null
-        container.engine.stopDiagnosticPolling()
-        _diagnosticState.value =
-            if (clearSamples) {
-                PeerDiagnosticUiState()
-            } else {
-                _diagnosticState.value.copy(isRunning = false, remainingSeconds = 0)
-            }
-    }
-
-    override fun onCleared() {
-        stopPeerDiagnostics(clearSamples = true)
-        super.onCleared()
-    }
-
     private val rateTracker = TrafficRateTracker()
 
     val rxRateHistory: StateFlow<List<Long>> = rateTracker.rxRateHistory
@@ -778,11 +710,6 @@ class StatusViewModel(
                 ?.message
                 ?.let(onError)
         }
-    }
-
-    companion object {
-        internal const val DIAGNOSTIC_SAMPLE_INTERVAL_MS = EasyTierEngine.FAST_POLL_INTERVAL_MS
-        internal const val DIAGNOSTIC_DURATION_MS = EasyTierEngine.DIAGNOSTIC_POLL_MAX_DURATION_MS
     }
 }
 

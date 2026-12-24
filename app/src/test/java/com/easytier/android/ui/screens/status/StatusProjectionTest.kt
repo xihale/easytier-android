@@ -587,64 +587,6 @@ class StatusProjectionTest {
     }
 
     @Test
-    fun `extractPeerDiagnosticSample uses direct conn latency when present and falls back to route pathLatency when defaultConn is null`() {
-        val directRoute = makeRoute(peerId = 1L, cost = 1L, nextHopPeerId = 1L, pathLatency = 42L)
-        val directPeer =
-            PeerInfo(
-                peerId = 1L,
-                conns =
-                    listOf(
-                        PeerConnInfo(
-                            connId = "c1",
-                            stats = PeerConnStats(latencyUs = "18000"),
-                            lossRate = 0.025f,
-                        ),
-                    ),
-            )
-        val directSample = extractPeerDiagnosticSample(PeerRoutePair(directRoute, directPeer))
-        assertEquals(18L, directSample.latencyMs)
-        assertEquals(2.5f, directSample.lossPercent!!, 0.01f)
-        assertFalse(directSample.usesPathLatencyFallback)
-        assertFalse(directSample.isRelayed)
-
-        // Relayed peer with defaultConn == null falls back to Route.pathLatency
-        val relayRoute = makeRoute(peerId = 2L, cost = 2L, nextHopPeerId = 1L, pathLatency = 65L)
-        val relaySample = extractPeerDiagnosticSample(PeerRoutePair(relayRoute, peer = null))
-        assertEquals(65L, relaySample.latencyMs)
-        assertNull(relaySample.lossPercent)
-        assertTrue(relaySample.usesPathLatencyFallback)
-        assertTrue(relaySample.isRelayed)
-    }
-
-    @Test
-    fun `appendDiagnosticSample keeps rolling 30-sample window and computes min avg max jitter`() {
-        var state = PeerDiagnosticUiState(targetKey = "mesh" to 1L, isRunning = true, remainingSeconds = 60)
-        // Push 35 samples: 10, 20, 30, ...
-        for (i in 1..35) {
-            state =
-                appendDiagnosticSample(
-                    current = state,
-                    sample =
-                        PeerLatencySample(
-                            latencyMs = (i * 10).toLong(),
-                            lossPercent = 1.5f,
-                            usesPathLatencyFallback = false,
-                            isRelayed = false,
-                        ),
-                    remainingSeconds = 60 - i,
-                )
-        }
-        assertEquals(DIAGNOSTIC_WINDOW_SIZE, state.latencySamples.size)
-        // Window should contain 60..350 (steps 6..35)
-        assertEquals(60L, state.minLatencyMs)
-        assertEquals(350L, state.maxLatencyMs)
-        assertEquals(205L, state.avgLatencyMs)
-        assertEquals(10L, state.jitterMs)
-        assertEquals(350L, state.latestLatencyMs)
-        assertEquals(1.5f, state.currentLossPercent!!, 0.01f)
-    }
-
-    @Test
     fun `TrafficRateTracker samples projected totals without traversing peers`() {
         val forbiddenPeers =
             object : AbstractList<PeerInfo>() {
