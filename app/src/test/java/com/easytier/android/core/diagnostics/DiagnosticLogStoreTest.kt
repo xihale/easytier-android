@@ -4,8 +4,13 @@ import com.easytier.android.core.engine.EasyTierEngine
 import com.easytier.android.core.engine.NativeEngineBridge
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.SavedNetwork
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -13,6 +18,7 @@ import org.junit.Test
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 class DiagnosticLogStoreTest {
     @Test
@@ -193,4 +199,185 @@ class DiagnosticLogStoreTest {
 
             engine.shutdown()
         }
+
+    @Test
+    fun `append redacts correctly under concurrent updateKnownSecrets calls without leaking secrets`() {
+        val store = DiagnosticLogStore()
+        val allSecrets = (0 until 20).map { "concurrent-secret-token-${it.toString().padStart(2, '0')}" }
+        val writerThreads = 4
+        val writesPerThread = 250
+        val pool = Executors.newFixedThreadPool(writerThreads + 1)
+        val startLatch = CountDownLatch(1)
+        val writersDone = CountDownLatch(writerThreads)
+        val updaterRunning = AtomicBoolean(true)
+        val updaterDone = CountDownLatch(1)
+
+        // Continuously update secrets while writers append messages containing those secrets
+        pool.submit {
+            startLatch.await()
+            try {
+                var step = 0
+                while (updaterRunning.get() || step < allSecrets.size) {
+                    val count = (step % allSecrets.size) + 1
+                    store.updateKnownSecrets(allSecrets.take(count))
+                    step++
+                }
+                store.updateKnownSecrets(allSecrets)
+            } finally {
+                updaterDone.countDown()
+            }
+        }
+
+        repeat(writerThreads) { workerId ->
+            pool.submit {
+                startLatch.await()
+                try {
+                    repeat(writesPerThread) { i ->
+                        val secret = allSecrets[(workerId + i) % allSecrets.size]
+                        store.append(
+                            level = DiagnosticLogLevel.WARN,
+                            tag = "ConcurrentWriter-$workerId",
+                            message = "peer=$workerId iter=$i secret=$secret raw=$secret",
+                        )
+                    }
+                } finally {
+                    writersDone.countDown()
+                }
+            }
+        }
+
+        startLatch.countDown()
+        assertTrue("Writers did not finish in time", writersDone.await(20, TimeUnit.SECONDS))
+        updaterRunning.set(false)
+        assertTrue("Secret updater did not finish in time", updaterDone.await(20, TimeUnit.SECONDS))
+        pool.shutdownNow()
+
+        val snapshot = store.snapshot()
+        assertEquals(DiagnosticLogStore.MAX_ENTRIES, snapshot.size)
+        val ids = snapshot.map { it.id }
+        assertEquals("IDs must be unique", snapshot.size, ids.toSet().size)
+        assertEquals("IDs must be strictly ascending", ids.sorted(), ids)
+
+        for (entry in snapshot) {
+            for (secret in allSecrets) {
+                assertFalse(
+                    "Secret $secret leaked in entry ${entry.id}: ${entry.message}",
+                    entry.message.contains(secret),
+                )
+            }
+            assertTrue(entry.message.contains(LogRedactor.REDACTED))
+        }
+        assertEquals(snapshot, store.entries.value)
+    }
+
+    @Test
+    fun `entries publishes latest snapshot when subscriber attaches after unsubscribed appends`() =
+        runBlocking {
+            val store = DiagnosticLogStore()
+
+            // Append while zero subscribers exist
+            for (i in 1..20) {
+                store.append(
+                    level = DiagnosticLogLevel.INFO,
+                    tag = "LazySync",
+                    message = "before-subscribe-$i",
+                    timestampMs = i.toLong(),
+                )
+            }
+
+            // First subscriber attaches and must immediately observe all 20 buffered entries
+            val initialEmission = CompletableDeferred<List<DiagnosticLogEntry>>()
+            val liveEmission = CompletableDeferred<List<DiagnosticLogEntry>>()
+            val collectorJob1 =
+                launch(Dispatchers.Default) {
+                    store.entries.collect { list ->
+                        if (!initialEmission.isCompleted && list.size == 20) {
+                            initialEmission.complete(list)
+                        } else if (list.size == 21 && !liveEmission.isCompleted) {
+                            liveEmission.complete(list)
+                        }
+                    }
+                }
+
+            val firstSnapshot = withTimeout(5_000) { initialEmission.await() }
+            assertEquals(store.snapshot(), firstSnapshot)
+            assertEquals("before-subscribe-1", firstSnapshot.first().message)
+            assertEquals("before-subscribe-20", firstSnapshot.last().message)
+
+            // Live append while subscribed must publish immediately
+            store.append(
+                level = DiagnosticLogLevel.WARN,
+                tag = "LazySync",
+                message = "while-subscribed-21",
+                timestampMs = 21L,
+            )
+            val secondSnapshot = withTimeout(5_000) { liveEmission.await() }
+            assertEquals(21, secondSnapshot.size)
+            assertEquals("while-subscribed-21", secondSnapshot.last().message)
+
+            // Unsubscribe, append more entries, then re-subscribe
+            collectorJob1.cancel()
+            collectorJob1.join()
+
+            for (i in 22..26) {
+                store.append(
+                    level = DiagnosticLogLevel.ERROR,
+                    tag = "LazySync",
+                    message = "after-unsubscribe-$i",
+                    timestampMs = i.toLong(),
+                )
+            }
+
+            val resubscribeEmission = CompletableDeferred<List<DiagnosticLogEntry>>()
+            val collectorJob2 =
+                launch(Dispatchers.Default) {
+                    store.entries.collect { list ->
+                        if (!resubscribeEmission.isCompleted && list.size == 26) {
+                            resubscribeEmission.complete(list)
+                        }
+                    }
+                }
+
+            val finalSnapshot = withTimeout(5_000) { resubscribeEmission.await() }
+            collectorJob2.cancel()
+            assertEquals(store.snapshot(), finalSnapshot)
+            assertEquals("after-unsubscribe-26", finalSnapshot.last().message)
+        }
+
+    @Test
+    fun `formatEntries skips redundant work for store entries while redacting extra secrets and raw entries`() {
+        val store = DiagnosticLogStore()
+        store.updateKnownSecrets(listOf("known-secret-1"))
+        val stored =
+            store.append(
+                level = DiagnosticLogLevel.INFO,
+                tag = "EasyTierEngine",
+                message = "connected with known-secret-1 and late-extra-secret",
+                timestampMs = 1_700_000_000_000L,
+            )
+
+        // Formatting with store's current secrets preserves redacted message
+        val formattedCurrent = DiagnosticLogStore.formatEntries(listOf(stored), store.currentKnownSecrets())
+        assertFalse(formattedCurrent.contains("known-secret-1"))
+        assertTrue(formattedCurrent.contains(LogRedactor.REDACTED))
+
+        // Passing an additional secret not yet registered in store still redacts it
+        val formattedExtra = DiagnosticLogStore.formatEntries(listOf(stored), listOf("known-secret-1", "late-extra-secret"))
+        assertFalse(formattedExtra.contains("late-extra-secret"))
+
+        // Externally constructed raw entry still receives full regex redaction and truncation
+        val rawEntry =
+            DiagnosticLogEntry(
+                id = 99L,
+                timestampMs = 1_700_000_000_000L,
+                level = DiagnosticLogLevel.ERROR,
+                tag = "External",
+                message = """network_secret = "raw-toml-secret" Bearer abc.def.ghi """ + "X".repeat(1200),
+            )
+        val formattedRaw = DiagnosticLogStore.formatEntries(listOf(rawEntry))
+        assertFalse(formattedRaw.contains("raw-toml-secret"))
+        assertFalse(formattedRaw.contains("abc.def.ghi"))
+        assertTrue(formattedRaw.contains(LogRedactor.REDACTED))
+        assertTrue(formattedRaw.endsWith("…"))
+    }
 }
