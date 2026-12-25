@@ -986,7 +986,7 @@ class VpnControllerBatchAndSleepTest {
                         running = true,
                     )
                 val specWithExit = TunRoutePlanner.plan("net-a", controller.runningConfigsSnapshot()["net-a"]!!, runningInfo)!!
-                assertTrue("0.0.0.0/0" in specWithExit.routes)
+                assertTrue("0.0.0.0/0" in specWithExit.routes.map { it.format() })
 
                 // 2. Clear exit node (None) for net-a -> only net-a reloads without exit_nodes, default route drops
                 bridge.startedTomls.clear()
@@ -1004,7 +1004,7 @@ class VpnControllerBatchAndSleepTest {
                 assertTrue("net-b" in controller.runningConfigsSnapshot())
 
                 val specCleared = TunRoutePlanner.plan("net-a", controller.runningConfigsSnapshot()["net-a"]!!, runningInfo)!!
-                assertFalse("0.0.0.0/0" in specCleared.routes)
+                assertFalse("0.0.0.0/0" in specCleared.routes.map { it.format() })
             } finally {
                 controller.shutdown()
                 engine.shutdown()
@@ -1068,12 +1068,12 @@ class VpnControllerBatchAndSleepTest {
                     platform.startedTunSpecs
                         .lastOrNull()
                         ?.routes
-                        ?.contains("192.168.1.0/24") == true
+                        ?.any { it.format() == "192.168.1.0/24" } == true
                 }
                 val initialSpec = platform.startedTunSpecs.last()
                 assertEquals(
-                    listOf("10.144.144.0/24", "10.50.0.0/16", "192.168.1.0/24"),
-                    initialSpec.routes,
+                    listOf("10.50.0.0/16", "10.144.144.0/24", "192.168.1.0/24"),
+                    initialSpec.routes.map { it.format() },
                 )
 
                 bridge.runCalls.set(0)
@@ -1090,8 +1090,11 @@ class VpnControllerBatchAndSleepTest {
                 }
                 assertEquals(0, bridge.runCalls.get())
                 assertEquals(
-                    listOf("10.144.144.0/24", "10.50.0.0/16"),
-                    platform.startedTunSpecs.last().routes,
+                    listOf("10.50.0.0/16", "10.144.144.0/24"),
+                    platform.startedTunSpecs
+                        .last()
+                        .routes
+                        .map { it.format() },
                 )
 
                 // 2. Disable acceptPeerSubnets -> omits all remote subnets without restarting Rust core
@@ -1107,7 +1110,10 @@ class VpnControllerBatchAndSleepTest {
                 assertEquals(0, bridge.runCalls.get())
                 assertEquals(
                     listOf("10.144.144.0/24"),
-                    platform.startedTunSpecs.last().routes,
+                    platform.startedTunSpecs
+                        .last()
+                        .routes
+                        .map { it.format() },
                 )
             } finally {
                 controller.shutdown()

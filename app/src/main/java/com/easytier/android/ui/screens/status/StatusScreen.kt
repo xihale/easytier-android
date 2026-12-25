@@ -91,6 +91,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.easytier.android.AppContainer
 import com.easytier.android.R
+import com.easytier.android.core.clash.ParsedCidr
 import com.easytier.android.core.engine.EasyTierEngine
 import com.easytier.android.core.engine.InstanceState
 import com.easytier.android.core.toml.TomlGenerator
@@ -299,17 +300,17 @@ internal fun projectStatusUiState(
             config
                 ?.excludedPeerSubnets
                 .orEmpty()
-                .mapNotNullTo(HashSet()) { TunRoutePlanner.normalizeTargetCidr(it) }
+                .mapNotNullTo(HashSet()) { TunRoutePlanner.parseTargetCidr(it) }
         val configuredExitNodes =
             config
                 ?.exitNodes
                 .orEmpty()
                 .map { it.trim() }
                 .filter { it.isNotEmpty() }
-        val exitNodeSet = configuredExitNodes.toSet()
+        val exitNodeIndex = TunRoutePlanner.ExitNodeIndex.from(configuredExitNodes)
         val exitCapableCandidates = ArrayList<ExitNodeCandidateUiModel>()
         val otherCandidates = ArrayList<ExitNodeCandidateUiModel>()
-        val advertisedByCidr = LinkedHashMap<String, LinkedHashSet<String>>()
+        val advertisedByCidr = LinkedHashMap<ParsedCidr, LinkedHashSet<String>>()
 
         for (peer in info.peers) {
             for (conn in peer.conns) {
@@ -326,6 +327,7 @@ internal fun projectStatusUiState(
             if (isDirect) hasDirectPeer = true
             val conn = pair.defaultConn
             val hostname = route.hostname.takeIf { it.isNotBlank() } ?: "peer-${route.peerId}"
+            val peerIpv4Addr = route.ipv4Addr?.address?.addr
             val peerIp = route.ipv4Addr?.toIpString()
             val latencyBadge = peerLatencyBadge(conn?.stats?.latencyMs, route.pathLatency)
             val key = "$network-${route.peerId}"
@@ -344,8 +346,16 @@ internal fun projectStatusUiState(
                     showNetworkName = multi,
                 ),
             )
-            if (peerIp != null && TunRoutePlanner.isValidExitNodeIpv4(peerIp)) {
-                val isExitCapable = TunRoutePlanner.isExitCapableRoute(route)
+            var isExitCapable = false
+            for (proxy in route.proxyCidrs) {
+                val parsed = TunRoutePlanner.parseTargetCidr(proxy) ?: continue
+                if (TunRoutePlanner.isDefaultRouteCidr(parsed)) {
+                    isExitCapable = true
+                } else if (TunRoutePlanner.isSafePeerProxyCidr(parsed, allowDefaultRoute = false)) {
+                    advertisedByCidr.getOrPut(parsed) { LinkedHashSet() }.add(hostname)
+                }
+            }
+            if (peerIp != null && peerIpv4Addr != null && (peerIpv4Addr and 0xFFFFFFFFL) != 0L) {
                 val candidate =
                     ExitNodeCandidateUiModel(
                         key = key,
@@ -354,7 +364,7 @@ internal fun projectStatusUiState(
                         hostname = hostname,
                         ip = peerIp,
                         isExitCapable = isExitCapable,
-                        isSelected = TunRoutePlanner.matchesExitNode(route, exitNodeSet),
+                        isSelected = TunRoutePlanner.matchesExitNode(route, exitNodeIndex),
                         isDirect = isDirect,
                         latencyBadge = latencyBadge,
                     )
@@ -364,25 +374,20 @@ internal fun projectStatusUiState(
                     otherCandidates.add(candidate)
                 }
             }
-            for (proxy in route.proxyCidrs) {
-                val normalized = TunRoutePlanner.normalizeTargetCidr(proxy) ?: continue
-                if (!TunRoutePlanner.isSafeRemoteSubnetCidr(normalized)) continue
-                advertisedByCidr.getOrPut(normalized) { LinkedHashSet() }.add(hostname)
-            }
         }
         if (advertisedByCidr.isNotEmpty()) {
             val routeItems =
                 advertisedByCidr.entries
-                    .sortedBy { it.key }
-                    .map { (cidr, advertisingPeers) ->
+                    .map { (parsedCidr, advertisingPeers) ->
+                        val cidr = parsedCidr.format()
                         RemoteSubnetRouteUiModel(
                             key = "$network-$cidr",
                             network = network,
                             cidr = cidr,
                             advertisingPeers = advertisingPeers.toList(),
-                            isExcluded = cidr in excludedSubnetSet,
+                            isExcluded = parsedCidr in excludedSubnetSet,
                         )
-                    }
+                    }.sortedBy { it.cidr }
             subnetRoutes.add(
                 NetworkSubnetRoutesUiModel(
                     network = network,
