@@ -14,7 +14,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.RequiresApi
 import androidx.annotation.StringRes
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -22,7 +21,6 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -103,10 +101,10 @@ import com.easytier.android.ui.components.AppSnackbarHost
 import com.easytier.android.ui.components.ChoiceRow
 import com.easytier.android.ui.components.EmptyState
 import com.easytier.android.ui.components.GroupedSection
-import com.easytier.android.ui.components.InlineSearchBar
 import com.easytier.android.ui.components.OssLicensesDialog
 import com.easytier.android.ui.components.PillBadge
 import com.easytier.android.ui.components.RadioChoiceDialog
+import com.easytier.android.ui.components.SearchableTopBar
 import com.easytier.android.ui.components.SectionHeader
 import com.easytier.android.ui.components.SettingRow
 import com.easytier.android.ui.components.SwitchRow
@@ -887,45 +885,33 @@ fun SettingsScreen(
         snackbarHost = { AppSnackbarHost(snackbar) },
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
-            AnimatedContent(
-                targetState = searchActive,
-                transitionSpec = {
-                    fadeIn(tween(160, easing = FastOutSlowInEasing)) togetherWith
-                        fadeOut(tween(120))
-                },
+            SearchableTopBar(
+                searchActive = searchActive,
+                query = searchQuery,
+                onQueryChange = { searchQuery = it },
+                onCloseSearch = { searchActive = false },
+                placeholder = stringResource(R.string.settings_search_placeholder),
                 label = "settingsTopBarMode",
-            ) { searching ->
-                if (searching) {
-                    InlineSearchBar(
-                        query = searchQuery,
-                        onQueryChange = { searchQuery = it },
-                        onClose = {
-                            searchActive = false
-                            searchQuery = ""
-                        },
-                        placeholder = stringResource(R.string.settings_search_placeholder),
+            ) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(start = 20.dp, end = 8.dp, top = 16.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(R.string.settings_title),
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f),
                     )
-                } else {
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(start = 20.dp, end = 8.dp, top = 16.dp, bottom = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = stringResource(R.string.settings_title),
-                            style = MaterialTheme.typography.headlineMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.weight(1f),
+                    IconButton(onClick = { searchActive = true }) {
+                        Icon(
+                            Icons.Filled.Search,
+                            stringResource(R.string.common_search),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        IconButton(onClick = { searchActive = true }) {
-                            Icon(
-                                Icons.Filled.Search,
-                                stringResource(R.string.common_search),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
                     }
                 }
             }

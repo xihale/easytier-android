@@ -3,6 +3,7 @@ package com.easytier.android.ui.components
 import android.os.Build
 import android.view.HapticFeedbackConstants
 import android.view.View
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -16,6 +17,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -83,6 +85,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -314,12 +317,13 @@ fun SettingsSectionLabel(
     )
 }
 
-/** 返回导航顶栏（返回图标按钮 + 标题，供二级设置页复用）。 */
+/** 返回导航顶栏（返回图标按钮 + 标题 + 可选尾部操作，供二级设置页复用）。 */
 @Composable
 fun BackTopBar(
     title: String,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    actions: @Composable RowScope.() -> Unit = {},
 ) {
     Row(
         modifier =
@@ -339,8 +343,11 @@ fun BackTopBar(
             text = title,
             style = MaterialTheme.typography.titleLarge,
             color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
+        actions()
     }
 }
 
@@ -725,6 +732,46 @@ fun InlineSearchBar(
                     }
                 }
             }
+        }
+    }
+}
+
+/**
+ * 可切换内联搜索栏的顶栏容器：在常规顶栏 [content] 与 [InlineSearchBar] 之间淡入淡出过渡，
+ * 关闭搜索时先调用 [onCloseSearch] 再清空查询词。
+ */
+@Composable
+fun SearchableTopBar(
+    searchActive: Boolean,
+    query: String,
+    onQueryChange: (String) -> Unit,
+    onCloseSearch: () -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+    label: String = "searchableTopBarMode",
+    content: @Composable () -> Unit,
+) {
+    AnimatedContent(
+        targetState = searchActive,
+        modifier = modifier,
+        transitionSpec = {
+            fadeIn(tween(160, easing = FastOutSlowInEasing)) togetherWith
+                fadeOut(tween(120))
+        },
+        label = label,
+    ) { searching ->
+        if (searching) {
+            InlineSearchBar(
+                query = query,
+                onQueryChange = onQueryChange,
+                onClose = {
+                    onCloseSearch()
+                    onQueryChange("")
+                },
+                placeholder = placeholder,
+            )
+        } else {
+            content()
         }
     }
 }

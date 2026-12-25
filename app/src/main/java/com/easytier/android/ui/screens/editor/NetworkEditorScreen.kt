@@ -1,12 +1,6 @@
 package com.easytier.android.ui.screens.editor
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -76,8 +70,8 @@ import com.easytier.android.data.store.SplitTunnelMode
 import com.easytier.android.ui.components.AppSnackbarHost
 import com.easytier.android.ui.components.ConfirmDialog
 import com.easytier.android.ui.components.EmptyState
-import com.easytier.android.ui.components.InlineSearchBar
 import com.easytier.android.ui.components.PillBadge
+import com.easytier.android.ui.components.SearchableTopBar
 import com.easytier.android.ui.components.rememberFirstStartNotificationRequester
 import com.easytier.android.ui.components.rememberHaptics
 import com.easytier.android.ui.components.rememberWithVpnPermission
@@ -915,95 +909,83 @@ fun NetworkEditorScreen(
         snackbarHost = { AppSnackbarHost(snackbar) },
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
-            AnimatedContent(
-                targetState = searchActive,
-                transitionSpec = {
-                    fadeIn(tween(160, easing = FastOutSlowInEasing)) togetherWith
-                        fadeOut(tween(120))
-                },
+            SearchableTopBar(
+                searchActive = searchActive,
+                query = searchQuery,
+                onQueryChange = { searchQuery = it },
+                onCloseSearch = { searchActive = false },
+                placeholder = stringResource(R.string.editor_search_placeholder),
                 label = "editorTopBarMode",
-            ) { searching ->
-                if (searching) {
-                    InlineSearchBar(
-                        query = searchQuery,
-                        onQueryChange = { searchQuery = it },
-                        onClose = {
-                            searchActive = false
-                            searchQuery = ""
-                        },
-                        placeholder = stringResource(R.string.editor_search_placeholder),
-                    )
-                } else {
-                    Row(
+            ) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = ::attemptBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.common_back))
+                    }
+                    Column(
                         Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 4.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                            .weight(1f)
+                            .padding(end = 4.dp),
                     ) {
-                        IconButton(onClick = ::attemptBack) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.common_back))
-                        }
-                        Column(
-                            Modifier
-                                .weight(1f)
-                                .padding(end = 4.dp),
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Text(
-                                    text =
-                                        if (networkId == null) {
-                                            stringResource(R.string.editor_new)
-                                        } else {
-                                            stringResource(R.string.editor_edit)
-                                        },
-                                    style = MaterialTheme.typography.titleLarge,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                if (dirty) {
-                                    PillBadge(
-                                        text = stringResource(R.string.editor_unsaved_badge),
-                                        containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                                        labelColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                                    )
-                                }
-                            }
-                            network?.config?.networkName?.takeIf { it.isNotBlank() }?.let { name ->
-                                Text(
-                                    text = name,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                            Text(
+                                text =
+                                    if (networkId == null) {
+                                        stringResource(R.string.editor_new)
+                                    } else {
+                                        stringResource(R.string.editor_edit)
+                                    },
+                                style = MaterialTheme.typography.titleLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (dirty) {
+                                PillBadge(
+                                    text = stringResource(R.string.editor_unsaved_badge),
+                                    containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                    labelColor = MaterialTheme.colorScheme.onTertiaryContainer,
                                 )
                             }
                         }
-                        if (network != null && !notFound) {
-                            IconButton(onClick = { searchActive = true }) {
-                                Icon(
-                                    Icons.Filled.Search,
-                                    stringResource(R.string.common_search),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            IconButton(
-                                onClick = {
-                                    val currentDraft = network
-                                    if (onOpenExportToml != null && currentDraft != null) {
-                                        onOpenExportToml(currentDraft)
-                                    }
-                                },
-                            ) {
-                                Icon(
-                                    AppIcons.Download,
-                                    stringResource(R.string.editor_export_toml),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            }
+                        network?.config?.networkName?.takeIf { it.isNotBlank() }?.let { name ->
+                            Text(
+                                text = name,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    if (network != null && !notFound) {
+                        IconButton(onClick = { searchActive = true }) {
+                            Icon(
+                                Icons.Filled.Search,
+                                stringResource(R.string.common_search),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                val currentDraft = network
+                                if (onOpenExportToml != null && currentDraft != null) {
+                                    onOpenExportToml(currentDraft)
+                                }
+                            },
+                        ) {
+                            Icon(
+                                AppIcons.Download,
+                                stringResource(R.string.editor_export_toml),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp),
+                            )
                         }
                     }
                 }
