@@ -8,6 +8,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -34,6 +35,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHostState
@@ -48,6 +50,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboard
@@ -70,6 +73,7 @@ import com.easytier.android.core.diagnostics.DiagnosticLogLevel
 import com.easytier.android.core.diagnostics.DiagnosticLogStore
 import com.easytier.android.core.diagnostics.LogSeverityFilter
 import com.easytier.android.ui.components.AppSnackbarHost
+import com.easytier.android.ui.components.ConfirmDialog
 import com.easytier.android.ui.components.EmptyState
 import com.easytier.android.ui.components.InlineSearchBar
 import com.easytier.android.ui.icons.AppIcons
@@ -213,10 +217,24 @@ internal fun DiagnosticLogsScreen(
                 }
             }
         },
-        onClear = {
-            vm.clearLogs()
+        onCopyEntry = { entry ->
             scope.launch {
-                snackbar.showSnackbar(context.getString(R.string.logs_cleared))
+                val text =
+                    withContext(Dispatchers.Default) {
+                        vm.formatVisibleForCopy(listOf(entry))
+                    }
+                clipboard.setClipEntry(
+                    SensitiveClipboard.createSensitiveClipEntry("diagnostic_log_entry", text),
+                )
+                snackbar.showSnackbar(context.getString(R.string.logs_entry_copied))
+            }
+        },
+        onClear = {
+            if (uiState.totalCount > 0) {
+                vm.clearLogs()
+                scope.launch {
+                    snackbar.showSnackbar(context.getString(R.string.logs_cleared))
+                }
             }
         },
         onShareFile = {
@@ -277,12 +295,19 @@ internal fun DiagnosticLogsContent(
     onSelectSeverity: (LogSeverityFilter) -> Unit = {},
     onSearchQueryChange: (String) -> Unit = {},
     onCopyAll: () -> Unit = {},
+    onCopyEntry: (DiagnosticLogEntry) -> Unit = {},
     onClear: () -> Unit = {},
     onShareFile: () -> Unit = {},
 ) {
     var searchActive by rememberSaveable { mutableStateOf(false) }
     var autoScroll by rememberSaveable { mutableStateOf(true) }
+    var showClearConfirm by rememberSaveable { mutableStateOf(false) }
     val listState = rememberLazyListState()
+    var programmaticScroll by remember { mutableStateOf(false) }
+    var userScrolled by remember { mutableStateOf(false) }
+
+    val hasVisibleEntries = uiState.visibleEntries.isNotEmpty()
+    val hasAnyEntries = uiState.totalCount > 0
 
     BackHandler(enabled = searchActive) {
         searchActive = false
@@ -292,8 +317,61 @@ internal fun DiagnosticLogsContent(
     val lastEntryId = uiState.visibleEntries.lastOrNull()?.id
     LaunchedEffect(lastEntryId, autoScroll, uiState.visibleEntries.size) {
         if (autoScroll && uiState.visibleEntries.isNotEmpty()) {
-            listState.scrollToItem(uiState.visibleEntries.lastIndex)
+            programmaticScroll = true
+            try {
+                listState.scrollToItem(uiState.visibleEntries.lastIndex)
+            } finally {
+                programmaticScroll = false
+            }
         }
+    }
+
+    LaunchedEffect(listState) {
+        snapshotFlow {
+            val info = listState.layoutInfo
+            Triple(
+                listState.isScrollInProgress,
+                info.totalItemsCount,
+                info.visibleItemsInfo.lastOrNull()?.index,
+            )
+        }.collect { (inProgress, total, lastVisible) ->
+            if (programmaticScroll) {
+                return@collect
+            }
+            if (inProgress) {
+                userScrolled = true
+                if (total > 0 && lastVisible != null) {
+                    val nearBottom = lastVisible >= total - 2
+                    if (!nearBottom && autoScroll) {
+                        autoScroll = false
+                    }
+                }
+            } else if (userScrolled) {
+                userScrolled = false
+                if (total > 0 && lastVisible != null) {
+                    val nearBottom = lastVisible >= total - 2
+                    if (!nearBottom && autoScroll) {
+                        autoScroll = false
+                    } else if (nearBottom && !autoScroll) {
+                        autoScroll = true
+                    }
+                }
+            }
+        }
+    }
+
+    if (showClearConfirm && hasAnyEntries) {
+        ConfirmDialog(
+            title = stringResource(R.string.logs_clear_confirm_title),
+            text = stringResource(R.string.logs_clear_confirm_message, uiState.totalCount),
+            confirmText = stringResource(R.string.common_clear),
+            destructive = true,
+            onConfirm = {
+                showClearConfirm = false
+                onClear()
+            },
+            onDismiss = { showClearConfirm = false },
+        )
     }
 
     Scaffold(
@@ -341,32 +419,47 @@ internal fun DiagnosticLogsContent(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
                             )
-                            IconButton(onClick = { searchActive = true }) {
+                            val actionIconColors =
+                                IconButtonDefaults.iconButtonColors(
+                                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            IconButton(
+                                onClick = { searchActive = true },
+                                colors = actionIconColors,
+                            ) {
                                 Icon(
                                     Icons.Filled.Search,
                                     contentDescription = stringResource(R.string.common_search),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            IconButton(onClick = onCopyAll) {
+                            IconButton(
+                                onClick = onCopyAll,
+                                enabled = hasVisibleEntries,
+                                colors = actionIconColors,
+                            ) {
                                 Icon(
                                     AppIcons.ContentCopy,
                                     contentDescription = stringResource(R.string.logs_copy_all),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            IconButton(onClick = onShareFile) {
+                            IconButton(
+                                onClick = onShareFile,
+                                enabled = hasVisibleEntries,
+                                colors = actionIconColors,
+                            ) {
                                 Icon(
                                     AppIcons.Share,
                                     contentDescription = stringResource(R.string.logs_export_share),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            IconButton(onClick = onClear) {
+                            IconButton(
+                                onClick = { showClearConfirm = true },
+                                enabled = hasAnyEntries,
+                                colors = actionIconColors,
+                            ) {
                                 Icon(
                                     Icons.Filled.Delete,
                                     contentDescription = stringResource(R.string.logs_clear),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
                         }
@@ -434,6 +527,27 @@ internal fun DiagnosticLogsContent(
                         )
                     }
                 }
+
+                Row(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = AppIcons.Shield,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.logs_redaction_notice),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         },
     ) { padding ->
@@ -473,7 +587,10 @@ internal fun DiagnosticLogsContent(
                     key = { it.id },
                     contentType = { "log_entry" },
                 ) { entry ->
-                    DiagnosticLogRow(entry = entry)
+                    DiagnosticLogRow(
+                        entry = entry,
+                        onCopy = { onCopyEntry(entry) },
+                    )
                 }
             }
         }
@@ -499,7 +616,10 @@ private fun SeverityFilterChip(
 }
 
 @Composable
-private fun DiagnosticLogRow(entry: DiagnosticLogEntry) {
+private fun DiagnosticLogRow(
+    entry: DiagnosticLogEntry,
+    onCopy: () -> Unit,
+) {
     val statusColors = LocalStatusColors.current
     val (badgeBg, badgeFg) =
         when (entry.level) {
@@ -512,6 +632,7 @@ private fun DiagnosticLogRow(entry: DiagnosticLogEntry) {
         remember(entry.timestampMs) {
             requireNotNull(LOG_ROW_TIME_FORMATTER.get()).format(Date(entry.timestampMs))
         }
+    val copyActionLabel = stringResource(R.string.logs_copy_entry)
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -524,7 +645,12 @@ private fun DiagnosticLogRow(entry: DiagnosticLogEntry) {
             modifier =
                 Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .combinedClickable(
+                        onClick = onCopy,
+                        onLongClick = onCopy,
+                        onClickLabel = copyActionLabel,
+                        onLongClickLabel = copyActionLabel,
+                    ).padding(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Row(
