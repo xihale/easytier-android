@@ -29,6 +29,7 @@
     <string name="common_edit_item">Edit %1$s</string>
     <string name="common_search">Search</string>
     <string name="common_clear">Clear</string>
+    <string name="common_undo">Undo</string>
     <string name="common_logo_cd">EasyTier logo</string>
     <string name="list_add_title">Add %1$s</string>
     <string name="list_edit_title">Edit %1$s</string>
@@ -359,6 +360,11 @@
     <string name="settings_split_tunnel_summary_exclude">Exclude · %1$d apps</string>
     <string name="settings_split_tunnel_summary_include">Include · %1$d apps</string>
     <string name="settings_split_tunnel_summary_include_empty">Include · 0 apps (inactive)</string>
+    <string name="settings_split_tunnel_summary_vpn_off">Inactive (VPN mode off)</string>
+    <string name="settings_split_tunnel_summary_vpn_off_with_rule">Inactive (VPN mode off) · %1$s</string>
+    <string name="split_tunnel_vpn_off_banner">VPN mode is off. You can still configure split-tunnel rules now; they will take effect once VPN mode is enabled.</string>
+    <string name="split_tunnel_live_rebuild_notice">Saved. The VPN tunnel will refresh automatically.</string>
+    <string name="split_tunnel_cleared_snackbar">Cleared selected apps</string>
     <string name="split_tunnel_mode_section">Mode</string>
     <string name="split_tunnel_mode_off">Off</string>
     <string name="split_tunnel_mode_off_desc">Route all apps through the VPN tunnel</string>
@@ -374,6 +380,7 @@
     <string name="split_tunnel_clear">Clear</string>
     <string name="split_tunnel_empty_title">No matching apps</string>
     <string name="split_tunnel_empty_hint">Try another keyword or enable "System apps"</string>
+    <string name="split_tunnel_empty_hint_with_system">Try another keyword</string>
     <string name="split_tunnel_system_badge">System</string>
     <string name="split_tunnel_mode_global">Use global default</string>
     <string name="split_tunnel_mode_global_hint">This network inherits the global split-tunnel policy (%1$s). You can change the global default in Settings → Split tunneling.</string>

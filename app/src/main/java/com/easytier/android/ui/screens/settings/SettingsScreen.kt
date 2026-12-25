@@ -136,6 +136,11 @@ class SettingsViewModel internal constructor(
     ) -> Unit,
     private val nowMillisProvider: () -> Long = System::currentTimeMillis,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val serviceRunningProvider: () -> StateFlow<Boolean> = {
+        EasyTierApp
+            .get()
+            .container.vpnController.serviceRunning
+    },
 ) : ViewModel() {
     constructor() : this(
         repoProvider = { EasyTierApp.get().container.settingsRepository },
@@ -164,6 +169,8 @@ class SettingsViewModel internal constructor(
             repo.initialSettings(),
         )
     }
+
+    val serviceRunning: StateFlow<Boolean> by lazy(serviceRunningProvider)
 
     fun setTheme(mode: String) = launchIO { repo.setThemeMode(mode) }
 
@@ -683,30 +690,7 @@ fun SettingsScreen(
             ?: stringResource(R.string.update_freq_off)
 
     val vpnSubtitle = vpnModeSubtitle(s)
-    val splitTunnelSubtitle =
-        when (s.splitTunnelMode) {
-            SplitTunnelMode.Off -> {
-                stringResource(R.string.settings_split_tunnel_summary_off)
-            }
-
-            SplitTunnelMode.Exclude -> {
-                stringResource(
-                    R.string.settings_split_tunnel_summary_exclude,
-                    s.splitTunnelApps.size,
-                )
-            }
-
-            SplitTunnelMode.Include -> {
-                if (s.splitTunnelApps.isEmpty()) {
-                    stringResource(R.string.settings_split_tunnel_summary_include_empty)
-                } else {
-                    stringResource(
-                        R.string.settings_split_tunnel_summary_include,
-                        s.splitTunnelApps.size,
-                    )
-                }
-            }
-        }
+    val splitTunnelSubtitle = splitTunnelSummarySubtitle(s)
     val socksSubtitle =
         if (s.enableSocks5) {
             stringResource(R.string.settings_socks5_on_subtitle, s.socks5Port)
@@ -1366,6 +1350,24 @@ internal fun vpnModeSubtitle(settings: AppSettings): String =
         settings.enableSocks5 -> stringResource(R.string.settings_vpn_mode_off_subtitle, settings.socks5Port)
         else -> stringResource(R.string.settings_vpn_mode_off_no_socks5_subtitle)
     }
+
+@Composable
+internal fun splitTunnelSummarySubtitle(settings: AppSettings): String {
+    if (settings.enableVpn) {
+        return formatSplitTunnelSummary(settings.splitTunnelMode, settings.splitTunnelApps.size)
+    }
+    return when {
+        settings.splitTunnelMode == SplitTunnelMode.Off ||
+            (settings.splitTunnelMode == SplitTunnelMode.Include && settings.splitTunnelApps.isEmpty()) -> {
+            stringResource(R.string.settings_split_tunnel_summary_vpn_off)
+        }
+
+        else -> {
+            val baseSummary = formatSplitTunnelSummary(settings.splitTunnelMode, settings.splitTunnelApps.size)
+            stringResource(R.string.settings_split_tunnel_summary_vpn_off_with_rule, baseSummary)
+        }
+    }
+}
 
 internal suspend fun handleVpnModeToggle(
     want: Boolean,
