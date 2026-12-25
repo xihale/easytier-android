@@ -26,6 +26,7 @@
     <string name="common_copy_ip">复制 IP 地址</string>
     <string name="common_copy_magic_dns">复制 Magic DNS 域名</string>
     <string name="common_delete_item">删除 %1$s</string>
+    <string name="common_edit">编辑</string>
     <string name="common_edit_item">编辑 %1$s</string>
     <string name="common_search">搜索</string>
     <string name="common_clear">清空</string>
@@ -46,6 +47,16 @@
     <string name="networks_empty_hint">创建你的第一个组网\n或从 TOML 配置文件导入</string>
     <string name="networks_import_toml">导入 TOML 配置</string>
     <string name="networks_new">新建网络</string>
+    <string name="networks_add_sheet_title">添加网络</string>
+    <string name="networks_add_scan_qr">扫描二维码</string>
+    <string name="networks_add_scan_qr_subtitle">扫描相机二维码或选择二维码图片直接导入</string>
+    <string name="networks_add_import_file">从文件导入</string>
+    <string name="networks_add_import_file_subtitle">从设备存储选择 .toml 配置文件</string>
+    <string name="networks_add_create_manual">手动创建</string>
+    <string name="networks_add_create_manual_subtitle">配置网络名称、密钥与对等节点</string>
+    <string name="networks_add_paste_toml">粘贴 TOML 配置</string>
+    <string name="networks_add_paste_toml_subtitle">打开 TOML 编辑器粘贴或检查原始文本</string>
+    <string name="networks_direct_imported">已导入「%1$s」</string>
     <string name="networks_hero_not_running_no_selection">未运行 · 未勾选网络</string>
     <string name="networks_hero_not_running">未运行 · 已勾选 %1$d 个网络</string>
     <string name="networks_hero_connecting">正在连接…</string>

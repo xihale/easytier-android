@@ -109,6 +109,7 @@ private val LIVE_TELEMETRY_ROUTES = setOf("networks", "status")
 
 internal class ExportDraftHolderViewModel : ViewModel() {
     private var pendingDraft: SavedNetwork? = null
+    private var pendingImportText: String? = null
 
     fun setPendingDraft(draft: SavedNetwork) {
         pendingDraft = draft
@@ -127,10 +128,25 @@ internal class ExportDraftHolderViewModel : ViewModel() {
     fun clearPendingDraft() {
         pendingDraft = null
     }
+
+    fun setPendingImportText(rawToml: String) {
+        pendingImportText = rawToml
+    }
+
+    fun consumePendingImportText(): String? {
+        val text = pendingImportText
+        pendingImportText = null
+        return text
+    }
+
+    fun clearPendingImportText() {
+        pendingImportText = null
+    }
 }
 
 internal class TomlExportDraftViewModel(
     val draft: SavedNetwork?,
+    val initialImportText: String = "",
 ) : ViewModel()
 
 @Composable
@@ -245,7 +261,14 @@ private fun EasyTierAppNavHost(container: AppContainer) {
                     onCreateNetwork = { navController.navigate("editor/new") },
                     onEditNetwork = { id -> navController.navigate("editor/$id") },
                     onOpenStatus = { navController.navigateTopLevel("status") },
-                    onOpenTomlIo = { navController.navigate("toml_io?mode=import&locked=true") },
+                    onOpenTomlIo = { prefillToml ->
+                        if (prefillToml != null) {
+                            exportDraftHolder.setPendingImportText(prefillToml)
+                        } else {
+                            exportDraftHolder.clearPendingImportText()
+                        }
+                        navController.navigate("toml_io?mode=import&locked=true")
+                    },
                     onRequestNotificationPermission = requestNotificationPermission,
                 )
             }
@@ -263,7 +286,10 @@ private fun EasyTierAppNavHost(container: AppContainer) {
                     onOpenClashHelp = { navController.navigate("settings/clash") },
                     onOpenAutomation = { navController.navigate("settings/automation") },
                     onOpenSleep = { navController.navigate("settings/sleep") },
-                    onOpenTomlIo = { navController.navigate("toml_io?mode=import") },
+                    onOpenTomlIo = {
+                        exportDraftHolder.clearPendingImportText()
+                        navController.navigate("toml_io?mode=import")
+                    },
                     onOpenLogs = { navController.navigate("settings/logs") },
                 )
             }
@@ -321,16 +347,27 @@ private fun EasyTierAppNavHost(container: AppContainer) {
                             } else {
                                 null
                             }
-                        TomlExportDraftViewModel(draft)
+                        val importText =
+                            if (modeArg != "export") {
+                                exportDraftHolder.consumePendingImportText().orEmpty()
+                            } else {
+                                ""
+                            }
+                        TomlExportDraftViewModel(
+                            draft = draft,
+                            initialImportText = importText,
+                        )
                     }
                 TomlIoScreen(
                     networks = networks,
                     initialMode = if (modeArg == "export") TomlIoMode.Export else TomlIoMode.Import,
                     initialNetworkId = networkIdArg,
+                    initialImportText = entryDraftVm.initialImportText,
                     lockMode = lockedArg,
                     draftNetwork = entryDraftVm.draft,
                     onBack = {
                         exportDraftHolder.clearPendingDraft()
+                        exportDraftHolder.clearPendingImportText()
                         navController.popBackStack()
                     },
                     onImported = { cfg ->

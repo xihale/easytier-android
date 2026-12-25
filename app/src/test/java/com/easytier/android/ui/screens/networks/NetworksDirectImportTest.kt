@@ -1,0 +1,198 @@
+package com.easytier.android.ui.screens.networks
+
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import com.easytier.android.ExportDraftHolderViewModel
+import com.easytier.android.data.model.NetworkConfig
+import com.easytier.android.data.store.NetworksRepository
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class NetworksDirectImportTest {
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
+    private fun createRepository(
+        testScope: TestScope,
+        fileName: String,
+    ): NetworksRepository {
+        val dispatcher = StandardTestDispatcher(testScope.testScheduler)
+        val dataStore =
+            PreferenceDataStoreFactory.create(
+                scope = TestScope(dispatcher + SupervisorJob()),
+                produceFile = { File(tempFolder.root, "$fileName.preferences_pb") },
+            )
+        return NetworksRepository(
+            dataStore = dataStore,
+            scope = testScope.backgroundScope,
+            decodeDispatcher = dispatcher,
+        )
+    }
+
+    @Test
+    fun `clean valid unique TOML saves directly to repository`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val repo = createRepository(this, "clean_import")
+            val validToml =
+                """
+                [network_identity]
+                network_name = "office-mesh"
+                network_secret = "s3cr3t"
+
+                [[peer]]
+                uri = "tcp://public.easytier.top:11010"
+                """.trimIndent()
+
+            val outcome =
+                directImportToml(
+                    rawToml = validToml,
+                    networksRepository = repo,
+                    parseDispatcher = dispatcher,
+                )
+
+            assertTrue(outcome is DirectImportOutcome.Saved)
+            val saved = (outcome as DirectImportOutcome.Saved).network
+            assertEquals("office-mesh", saved.config.networkName)
+            assertEquals("s3cr3t", saved.config.networkSecret)
+
+            val stored = repo.getAll()
+            assertEquals(1, stored.size)
+            assertEquals(saved.id, stored.first().id)
+            assertEquals("office-mesh", stored.first().config.networkName)
+        }
+
+    @Test
+    fun `duplicate network name falls back to review without saving`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val repo = createRepository(this, "dup_import")
+            repo.save(NetworksRepository.newNetwork(NetworkConfig(networkName = "office-mesh")))
+
+            val duplicateToml =
+                """
+                [network_identity]
+                network_name = "office-mesh"
+                network_secret = "new-secret"
+                """.trimIndent()
+
+            val outcome =
+                directImportToml(
+                    rawToml = duplicateToml,
+                    networksRepository = repo,
+                    parseDispatcher = dispatcher,
+                )
+
+            assertTrue(outcome is DirectImportOutcome.NeedsReview)
+            val review = outcome as DirectImportOutcome.NeedsReview
+            assertEquals(DirectImportReviewReason.DuplicateName, review.reason)
+            assertEquals(duplicateToml, review.rawToml)
+            assertEquals(1, repo.getAll().size)
+        }
+
+    @Test
+    fun `valid TOML with skipped-field warnings falls back to review without saving`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val repo = createRepository(this, "warn_import")
+            val warningToml =
+                """
+                [network_identity]
+                network_name = "warn-mesh"
+                network_secret = "secret"
+
+                [[proxy_network]]
+                cidr = ""
+                """.trimIndent()
+
+            val outcome =
+                directImportToml(
+                    rawToml = warningToml,
+                    networksRepository = repo,
+                    parseDispatcher = dispatcher,
+                )
+
+            assertTrue(outcome is DirectImportOutcome.NeedsReview)
+            val review = outcome as DirectImportOutcome.NeedsReview
+            assertEquals(DirectImportReviewReason.Warnings, review.reason)
+            assertEquals(warningToml, review.rawToml)
+            assertTrue(repo.getAll().isEmpty())
+        }
+
+    @Test
+    fun `invalid TOML syntax falls back to review without saving`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val repo = createRepository(this, "invalid_import")
+            val invalidToml = "[network_identity\nnetwork_name = \"broken\""
+
+            val outcome =
+                directImportToml(
+                    rawToml = invalidToml,
+                    networksRepository = repo,
+                    parseDispatcher = dispatcher,
+                )
+
+            assertTrue(outcome is DirectImportOutcome.NeedsReview)
+            val review = outcome as DirectImportOutcome.NeedsReview
+            assertEquals(DirectImportReviewReason.ParseError, review.reason)
+            assertEquals(invalidToml, review.rawToml)
+            assertTrue(repo.getAll().isEmpty())
+        }
+
+    @Test
+    fun `blank network name normalizes to default and detects duplicate on second import`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val repo = createRepository(this, "blank_name_import")
+            val blankNameToml =
+                """
+                [network_identity]
+                network_name = "   "
+                network_secret = "secret"
+                """.trimIndent()
+
+            val first =
+                directImportToml(
+                    rawToml = blankNameToml,
+                    networksRepository = repo,
+                    parseDispatcher = dispatcher,
+                )
+            assertTrue(first is DirectImportOutcome.Saved)
+            assertEquals("default", (first as DirectImportOutcome.Saved).network.config.networkName)
+
+            val second =
+                directImportToml(
+                    rawToml = blankNameToml,
+                    networksRepository = repo,
+                    parseDispatcher = dispatcher,
+                )
+            assertTrue(second is DirectImportOutcome.NeedsReview)
+            assertEquals(DirectImportReviewReason.DuplicateName, (second as DirectImportOutcome.NeedsReview).reason)
+            assertEquals(1, repo.getAll().size)
+        }
+
+    @Test
+    fun `ExportDraftHolderViewModel consumes pending import text once and supports clearing`() {
+        val holder = ExportDraftHolderViewModel()
+        assertNull(holder.consumePendingImportText())
+
+        holder.setPendingImportText("ipv4 = \"10.0.0.1\"")
+        assertEquals("ipv4 = \"10.0.0.1\"", holder.consumePendingImportText())
+        assertNull(holder.consumePendingImportText())
+
+        holder.setPendingImportText("stale")
+        holder.clearPendingImportText()
+        assertNull(holder.consumePendingImportText())
+    }
+}
