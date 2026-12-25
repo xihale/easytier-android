@@ -1048,6 +1048,42 @@ class VpnController internal constructor(
     }
 
     /**
+     * 仅更新运行中网络的 Android TUN 子网路由策略（acceptPeerSubnets / excludedPeerSubnets），
+     * 通过 [reconcileTunLocked] 热更新 TUN，不重启 Rust 核心实例。
+     */
+    fun updateSubnetRouting(network: SavedNetwork) {
+        scope.launch {
+            startMutex.withLock {
+                val name = network.config.networkName
+                val currentConfig = runningConfigs[name] ?: return@withLock
+                val updatedConfig =
+                    currentConfig.copy(
+                        acceptPeerSubnets = network.config.acceptPeerSubnets,
+                        excludedPeerSubnets = network.config.excludedPeerSubnets,
+                    )
+                runningNetworks[name] = network
+                if (updatedConfig == currentConfig) return@withLock
+                runningConfigs[name] = updatedConfig
+                lastTunPlanInputs.remove(name)
+                (engine.states.value[name] as? InstanceState.Running)?.info?.let { info ->
+                    reconcileTunLocked(name, info)
+                }
+            }
+        }
+    }
+
+    /** 判断配置变更是否仅涉及 Android TUN 路由规划字段（无需重启 Rust 核心实例）。 */
+    private fun isTunOnlyConfigChange(
+        prev: NetworkConfig,
+        next: NetworkConfig,
+    ): Boolean =
+        prev != next &&
+            prev.copy(
+                acceptPeerSubnets = next.acceptPeerSubnets,
+                excludedPeerSubnets = next.excludedPeerSubnets,
+            ) == next
+
+    /**
      * 启动单个网络实例（引擎内），不改变服务开关。
      * 应用层设置（全局 SOCKS5 / DNS）在此统一注入生成的 TOML。
      */
@@ -1079,10 +1115,18 @@ class VpnController internal constructor(
         val effective = resolved.effective
         val finalConfig = resolved.finalConfig
         val name = finalConfig.networkName
-        val configChanged =
-            runningConfigs[name] != null &&
-                runningConfigs[name] != finalConfig
+        val prevConfig = runningConfigs[name]
+        val configChanged = prevConfig != null && prevConfig != finalConfig
         val alreadyRunning = engine.states.value[name] is InstanceState.Running
+        if (alreadyRunning && configChanged && isTunOnlyConfigChange(prevConfig, finalConfig)) {
+            runningNetworks[name] = network
+            runningConfigs[name] = finalConfig
+            lastTunPlanInputs.remove(name)
+            (engine.states.value[name] as? InstanceState.Running)?.info?.let { info ->
+                reconcileTunLocked(name, info)
+            }
+            return
+        }
         if (alreadyRunning && configChanged) {
             stopEngineInstance(name)
         }
@@ -1210,20 +1254,30 @@ class VpnController internal constructor(
             val engineRunning = engine.states.value[name] is InstanceState.Running
             val alreadyRunning = prevConfig != null && engineRunning
             val configChanged = prevConfig != null && prevConfig != finalConfig
-            if (engineRunning && (!alreadyRunning || configChanged)) {
-                changedNames.add(name)
-            }
-            if (!alreadyRunning || configChanged) {
-                entriesToStart.add(
-                    PlannedNetworkStart(
-                        network = network,
-                        effective = effective,
-                        finalConfig = finalConfig,
-                        toml = TomlGenerator.generate(finalConfig),
-                    ),
-                )
-            } else {
+            val tunOnlyChanged = alreadyRunning && configChanged && isTunOnlyConfigChange(prevConfig, finalConfig)
+            if (tunOnlyChanged) {
                 runningNetworks[name] = network
+                runningConfigs[name] = finalConfig
+                lastTunPlanInputs.remove(name)
+                (engine.states.value[name] as? InstanceState.Running)?.info?.let { info ->
+                    reconcileTunLocked(name, info)
+                }
+            } else {
+                if (engineRunning && (!alreadyRunning || configChanged)) {
+                    changedNames.add(name)
+                }
+                if (!alreadyRunning || configChanged) {
+                    entriesToStart.add(
+                        PlannedNetworkStart(
+                            network = network,
+                            effective = effective,
+                            finalConfig = finalConfig,
+                            toml = TomlGenerator.generate(finalConfig),
+                        ),
+                    )
+                } else {
+                    runningNetworks[name] = network
+                }
             }
         }
 

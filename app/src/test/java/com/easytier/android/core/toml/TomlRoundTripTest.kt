@@ -482,6 +482,21 @@ class TomlRoundTripTest {
     }
 
     @Test
+    fun `android TUN subnet routing fields are not emitted into core TOML`() {
+        val toml =
+            TomlGenerator.generate(
+                NetworkConfig(
+                    networkName = "office-mesh",
+                    acceptPeerSubnets = false,
+                    excludedPeerSubnets = listOf("192.168.1.0/24", "10.20.30.0/24"),
+                ),
+            )
+        assertFalse(toml.contains("accept_peer_subnets"))
+        assertFalse(toml.contains("excluded_peer_subnets"))
+        assertFalse(toml.contains("192.168.1.0/24"))
+    }
+
+    @Test
     fun `export without instance id omits identity and still parses`() {
         val config = NetworkConfig(networkName = "share", instanceId = "stable-uuid")
         val shared = TomlGenerator.generate(config, includeInstanceId = false)

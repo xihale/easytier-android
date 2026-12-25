@@ -512,6 +512,161 @@ class StatusProjectionTest {
         }
 
     @Test
+    fun `projectStatusUiState groups remote non-default subnets, excludes defaults, and omits zero-subnet networks`() {
+        val officeInfo =
+            NetworkInstanceRunningInfo(
+                routes =
+                    listOf(
+                        makeRoute(
+                            peerId = 1L,
+                            ipAddr = 0x0A909005L,
+                            hostname = "office-gw",
+                            cost = 1L,
+                            nextHopPeerId = 1L,
+                            proxyCidrs = listOf("0.0.0.0/0", "10.50.0.0/16", "127.0.0.0/8"),
+                        ),
+                        makeRoute(
+                            peerId = 2L,
+                            ipAddr = 0x0A909006L,
+                            hostname = "home-router",
+                            cost = 1L,
+                            nextHopPeerId = 2L,
+                            proxyCidrs = listOf("192.168.1.9/24", "192.168.99.0/24->172.16.20.5/24"),
+                        ),
+                    ),
+                running = true,
+            )
+        val noSubnetInfo =
+            NetworkInstanceRunningInfo(
+                routes =
+                    listOf(
+                        makeRoute(
+                            peerId = 3L,
+                            ipAddr = 0x0A909007L,
+                            hostname = "exit-only",
+                            cost = 1L,
+                            nextHopPeerId = 3L,
+                            proxyCidrs = listOf("0.0.0.0/0"),
+                        ),
+                    ),
+                running = true,
+            )
+        val savedOffice =
+            SavedNetwork(
+                id = "n1",
+                config =
+                    NetworkConfig(
+                        networkName = "office-mesh",
+                        acceptPeerSubnets = true,
+                        excludedPeerSubnets = listOf("192.168.1.0/24"),
+                    ),
+            )
+        val savedNoSubnet = SavedNetwork(id = "n2", config = NetworkConfig(networkName = "exit-only-net"))
+
+        val projected =
+            projectStatusUiState(
+                states =
+                    mapOf(
+                        "office-mesh" to InstanceState.Running(officeInfo),
+                        "exit-only-net" to InstanceState.Running(noSubnetInfo),
+                    ),
+                savedNetworks = listOf(savedOffice, savedNoSubnet),
+            )
+
+        assertEquals(1, projected.subnetRoutes.size)
+        val group = projected.subnetRoutes.single()
+        assertEquals("office-mesh", group.network)
+        assertTrue(group.acceptPeerSubnets)
+        assertFalse(group.manualRoutesActive)
+        assertEquals(3, group.totalCount)
+        assertEquals(2, group.activeCount)
+        assertEquals(
+            listOf("10.50.0.0/16", "172.16.20.0/24", "192.168.1.0/24"),
+            group.routes.map { it.cidr },
+        )
+        assertFalse(group.routes[0].isExcluded)
+        assertEquals(listOf("office-gw"), group.routes[0].advertisingPeers)
+        assertFalse(group.routes[1].isExcluded)
+        assertEquals(listOf("home-router"), group.routes[1].advertisingPeers)
+        assertTrue(group.routes[2].isExcluded)
+        assertEquals(listOf("home-router"), group.routes[2].advertisingPeers)
+    }
+
+    @Test
+    fun `applyAcceptPeerSubnets and applyToggleExcludedSubnet persist normalized config and guard manual routes`() =
+        runBlocking {
+            var stored = SavedNetwork(id = "n1", config = NetworkConfig(networkName = "office-mesh"))
+            val updatedList = mutableListOf<SavedNetwork>()
+
+            // 1. Exclude a single CIDR (normalizes host bits)
+            assertTrue(
+                applyToggleExcludedSubnet(
+                    networkName = "office-mesh",
+                    cidr = "192.168.1.42/24",
+                    included = false,
+                    loadSavedNetworks = { listOf(stored) },
+                    saveNetwork = { stored = it },
+                    updateSubnetRouting = { updatedList.add(it) },
+                ),
+            )
+            assertEquals(listOf("192.168.1.0/24"), stored.config.excludedPeerSubnets)
+            assertEquals(1, updatedList.size)
+
+            // 2. Re-including removes it
+            assertTrue(
+                applyToggleExcludedSubnet(
+                    networkName = "office-mesh",
+                    cidr = "192.168.1.0/24",
+                    included = true,
+                    loadSavedNetworks = { listOf(stored) },
+                    saveNetwork = { stored = it },
+                    updateSubnetRouting = { updatedList.add(it) },
+                ),
+            )
+            assertEquals(emptyList<String>(), stored.config.excludedPeerSubnets)
+            assertEquals(2, updatedList.size)
+
+            // 3. Disabling acceptPeerSubnets persists and triggers TUN update
+            assertTrue(
+                applyAcceptPeerSubnets(
+                    networkName = "office-mesh",
+                    accept = false,
+                    loadSavedNetworks = { listOf(stored) },
+                    saveNetwork = { stored = it },
+                    updateSubnetRouting = { updatedList.add(it) },
+                ),
+            )
+            assertFalse(stored.config.acceptPeerSubnets)
+            assertEquals(3, updatedList.size)
+
+            // 4. Manual routes override blocks both master toggle and per-CIDR toggle
+            stored =
+                stored.copy(
+                    config = stored.config.copy(enableManualRoutes = true, routes = listOf("10.0.0.0/8")),
+                )
+            assertFalse(
+                applyAcceptPeerSubnets(
+                    networkName = "office-mesh",
+                    accept = true,
+                    loadSavedNetworks = { listOf(stored) },
+                    saveNetwork = { stored = it },
+                    updateSubnetRouting = { updatedList.add(it) },
+                ),
+            )
+            assertFalse(
+                applyToggleExcludedSubnet(
+                    networkName = "office-mesh",
+                    cidr = "192.168.1.0/24",
+                    included = false,
+                    loadSavedNetworks = { listOf(stored) },
+                    saveNetwork = { stored = it },
+                    updateSubnetRouting = { updatedList.add(it) },
+                ),
+            )
+            assertEquals(3, updatedList.size)
+        }
+
+    @Test
     fun `filterPeers matches hostname ip network and protoLabel case-insensitively and filters by connection type`() {
         val officeInfo =
             NetworkInstanceRunningInfo(

@@ -160,6 +160,18 @@
     <string name="status_exit_node_allow_lan_subtitle">Keep local Wi-Fi routers, printers, and NAS reachable when using an exit node</string>
     <string name="status_exit_node_lan_allowed_badge">LAN allowed</string>
     <string name="status_a11y_pick_exit_node">Select exit node</string>
+    <string name="status_subnet_routes">Subnet routes</string>
+    <string name="status_subnet_routes_off">Off</string>
+    <string name="status_subnet_routes_active_of_total">%1$d of %2$d active</string>
+    <string name="status_subnet_routes_subtitle_single">%1$d of %2$d active · %3$s</string>
+    <string name="status_subnet_routes_accept_title">Accept peer subnets</string>
+    <string name="status_subnet_routes_accept_subtitle">Install subnets advertised by remote peers into Android VPN</string>
+    <string name="status_subnet_routes_advertised_header">Advertised subnets</string>
+    <string name="status_subnet_routes_via">via %1$s</string>
+    <string name="status_subnet_routes_via_excluded">via %1$s · Excluded</string>
+    <string name="status_subnet_routes_footer_note">Peer virtual IPs and selected exit nodes stay connected when subnets are off.</string>
+    <string name="status_subnet_routes_manual_routes_notice">Manual routes are enabled for this network and override peer subnets. Disable manual routes to manage peer subnets automatically.</string>
+    <string name="status_subnet_routes_a11y_open">Manage subnet routes</string>
 
     <!-- Network editor -->
     <string name="editor_new">New network</string>

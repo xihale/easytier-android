@@ -161,6 +161,18 @@
     <string name="status_exit_node_allow_lan_subtitle">使用出口节点时保持本地 Wi-Fi 路由器、打印机与 NAS 可访问</string>
     <string name="status_exit_node_lan_allowed_badge">允许局域网</string>
     <string name="status_a11y_pick_exit_node">切换出口节点</string>
+    <string name="status_subnet_routes">子网路由</string>
+    <string name="status_subnet_routes_off">已关闭</string>
+    <string name="status_subnet_routes_active_of_total">已启用 %1$d / %2$d 条</string>
+    <string name="status_subnet_routes_subtitle_single">已启用 %1$d / %2$d 条 · %3$s</string>
+    <string name="status_subnet_routes_accept_title">接收对端子网路由</string>
+    <string name="status_subnet_routes_accept_subtitle">将远端节点通告的子网自动下发至 Android VPN</string>
+    <string name="status_subnet_routes_advertised_header">已通告子网</string>
+    <string name="status_subnet_routes_via">来自 %1$s</string>
+    <string name="status_subnet_routes_via_excluded">来自 %1$s · 已排除</string>
+    <string name="status_subnet_routes_footer_note">关闭子网路由后，对等节点虚拟 IP 与已选出口节点仍保持连通。</string>
+    <string name="status_subnet_routes_manual_routes_notice">当前网络已启用手动路由，子网路由开关将被忽略。请先关闭手动路由后再调整子网路由。</string>
+    <string name="status_subnet_routes_a11y_open">管理子网路由</string>
 
     <!-- 网络编辑页 -->
     <string name="editor_new">新建网络</string>

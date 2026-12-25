@@ -1064,6 +1064,163 @@ class StatusScreenComposeTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText(lanAllowedBadge).assertDoesNotExist()
     }
+
+    @Test
+    fun `subnet routes card hides when zero subnets, opens sheet for toggles, and disables switches under manual routes`() {
+        val rxHistory = MutableStateFlow(emptyList<Long>())
+        val txHistory = MutableStateFlow(emptyList<Long>())
+        val infoNoSubnets =
+            NetworkInstanceRunningInfo(
+                myNodeInfo =
+                    MyNodeInfo(
+                        virtualIpv4 = Ipv4Inet(address = Ipv4Addr(0x0A900002L), networkLength = 24),
+                        hostname = "android-phone",
+                    ),
+                routes =
+                    listOf(
+                        Route(
+                            peerId = 2L,
+                            ipv4Addr = Ipv4Inet(address = Ipv4Addr(0x0A900005L), networkLength = 24),
+                            hostname = "exit-gateway",
+                            proxyCidrs = listOf("0.0.0.0/0"),
+                        ),
+                    ),
+                running = true,
+            )
+        val infoWithSubnets =
+            infoNoSubnets.copy(
+                routes =
+                    listOf(
+                        Route(
+                            peerId = 2L,
+                            ipv4Addr = Ipv4Inet(address = Ipv4Addr(0x0A900005L), networkLength = 24),
+                            hostname = "office-gw",
+                            proxyCidrs = listOf("10.50.0.0/16"),
+                        ),
+                        Route(
+                            peerId = 3L,
+                            ipv4Addr = Ipv4Inet(address = Ipv4Addr(0x0A900006L), networkLength = 24),
+                            hostname = "home-router",
+                            proxyCidrs = listOf("192.168.1.0/24"),
+                        ),
+                    ),
+            )
+        val savedNormal = SavedNetwork(id = "n1", config = NetworkConfig(networkName = "office-mesh"))
+        val savedExcluded =
+            savedNormal.copy(
+                config = savedNormal.config.copy(excludedPeerSubnets = listOf("192.168.1.0/24")),
+            )
+        val savedOff =
+            savedExcluded.copy(
+                config = savedExcluded.config.copy(acceptPeerSubnets = false),
+            )
+        val savedManual =
+            savedNormal.copy(
+                config =
+                    savedNormal.config.copy(
+                        enableManualRoutes = true,
+                        routes = listOf("10.0.0.0/8"),
+                    ),
+            )
+
+        var uiState by mutableStateOf(
+            projectStatusUiState(
+                mapOf("office-mesh" to InstanceState.Running(infoNoSubnets)),
+                listOf(savedNormal),
+            ),
+        )
+        val acceptToggles = mutableListOf<Pair<String, Boolean>>()
+        val cidrToggles = mutableListOf<Triple<String, String, Boolean>>()
+
+        composeRule.setContent {
+            EasyTierTheme {
+                androidx.compose.foundation.layout.Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    StatusScreenContent(
+                        uiState = uiState,
+                        serviceRunning = true,
+                        isNetworkAvailable = true,
+                        rxRateHistory = rxHistory,
+                        txRateHistory = txHistory,
+                        onToggleAcceptPeerSubnets = { net, accept -> acceptToggles.add(net to accept) },
+                        onToggleRemoteSubnet = { net, cidr, included ->
+                            cidrToggles.add(Triple(net, cidr, included))
+                        },
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val subnetTitle = ctx.getString(R.string.status_subnet_routes)
+        val acceptTitle = ctx.getString(R.string.status_subnet_routes_accept_title)
+        val manualNotice = ctx.getString(R.string.status_subnet_routes_manual_routes_notice)
+        val offLabel = ctx.getString(R.string.status_subnet_routes_off)
+        val excludedVia = ctx.getString(R.string.status_subnet_routes_via_excluded, "home-router")
+
+        // 1. Hidden when no remote peers advertise non-default subnets
+        composeRule.onNodeWithText(subnetTitle).assertDoesNotExist()
+
+        // 2. Shown when remote subnets exist; open sheet and verify CIDR rows & toggles
+        val statesWithSubnets = mapOf("office-mesh" to InstanceState.Running(infoWithSubnets))
+        uiState = projectStatusUiState(statesWithSubnets, listOf(savedExcluded))
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText(subnetTitle).assertIsDisplayed()
+        composeRule.onNodeWithText(subnetTitle).performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText(acceptTitle).assertIsDisplayed()
+        composeRule.onNodeWithText("10.50.0.0/16").assertIsDisplayed()
+        composeRule.onNodeWithText("192.168.1.0/24").assertIsDisplayed()
+        composeRule.onNodeWithText(excludedVia).assertIsDisplayed()
+
+        // Toggle switches inside the sheet (index 0 = master, index 1 = 10.50.0.0/16, index 2 = 192.168.1.0/24)
+        val switches =
+            composeRule.onAllNodes(
+                androidx.compose.ui.test
+                    .isToggleable() and hasAnyAncestor(isDialog()),
+            )
+        switches[0].performSemanticsAction(SemanticsActions.OnClick)
+        switches[1].performSemanticsAction(SemanticsActions.OnClick)
+        switches[2].performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+
+        assertEquals(listOf("office-mesh" to false), acceptToggles)
+        assertEquals(
+            listOf(
+                Triple("office-mesh", "10.50.0.0/16", false),
+                Triple("office-mesh", "192.168.1.0/24", true),
+            ),
+            cidrToggles,
+        )
+
+        // 3. When acceptPeerSubnets is false, per-CIDR switches are disabled and card shows Off
+        uiState = projectStatusUiState(statesWithSubnets, listOf(savedOff))
+        composeRule.waitForIdle()
+        val offSwitches =
+            composeRule.onAllNodes(
+                androidx.compose.ui.test
+                    .isToggleable() and hasAnyAncestor(isDialog()),
+            )
+        offSwitches[0].assertIsEnabled()
+        offSwitches[1].assertIsNotEnabled()
+        offSwitches[2].assertIsNotEnabled()
+
+        // 4. When manual routes are active, notice is shown and all switches are disabled
+        uiState = projectStatusUiState(statesWithSubnets, listOf(savedManual))
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(manualNotice).assertIsDisplayed()
+        val manualSwitches =
+            composeRule.onAllNodes(
+                androidx.compose.ui.test
+                    .isToggleable() and hasAnyAncestor(isDialog()),
+            )
+        manualSwitches[0].assertIsNotEnabled()
+        manualSwitches[1].assertIsNotEnabled()
+        manualSwitches[2].assertIsNotEnabled()
+        assertEquals(offLabel, ctx.getString(R.string.status_subnet_routes_off))
+    }
 }
 
 /** Reproduces pre-fix eager GroupedSection + unstable PeerRoutePair rendering for benchmark comparison. */

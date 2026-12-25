@@ -665,4 +665,100 @@ class TunRoutePlannerTest {
         assertEquals(listOf("0.0.0.0/0", "10.126.126.0/24", "192.168.10.0/24"), specOff.routes)
         assertEquals(specOff, specOn)
     }
+
+    @Test
+    fun `acceptPeerSubnets false omits remote subnets but keeps peer IPv4 and exit routes`() {
+        val config =
+            NetworkConfig(
+                networkName = "mesh",
+                exitNodes = listOf("10.144.144.5"),
+                acceptPeerSubnets = false,
+            )
+        val info =
+            NetworkInstanceRunningInfo(
+                myNodeInfo = MyNodeInfo(virtualIpv4 = inet("10.144.144.2", 24)),
+                routes =
+                    listOf(
+                        Route(
+                            peerId = 2,
+                            ipv4Addr = inet("10.144.144.5", 24),
+                            hostname = "exit-gw",
+                            proxyCidrs =
+                                listOf(
+                                    "0.0.0.0/0",
+                                    "0.0.0.0/1",
+                                    "128.0.0.0/1",
+                                    "192.168.1.0/24",
+                                ),
+                        ),
+                        Route(
+                            peerId = 3,
+                            ipv4Addr = inet("10.199.0.8", 24),
+                            hostname = "office-gw",
+                            proxyCidrs = listOf("10.50.0.0/16", "192.168.2.0/24->10.60.0.0/16"),
+                        ),
+                    ),
+            )
+
+        val spec = TunRoutePlanner.plan("mesh", config, info)!!
+        assertEquals(
+            listOf("0.0.0.0/0", "0.0.0.0/1", "10.144.144.0/24", "10.199.0.0/24", "128.0.0.0/1"),
+            spec.routes,
+        )
+    }
+
+    @Test
+    fun `excludedPeerSubnets omits only matching normalized and NAT-mapped CIDRs`() {
+        val config =
+            NetworkConfig(
+                networkName = "mesh",
+                acceptPeerSubnets = true,
+                excludedPeerSubnets =
+                    listOf(
+                        "192.168.1.55/24",
+                        "192.168.99.0/24->10.20.30.9/24",
+                    ),
+            )
+        val info =
+            NetworkInstanceRunningInfo(
+                myNodeInfo = MyNodeInfo(virtualIpv4 = inet("10.144.144.2", 24)),
+                routes =
+                    listOf(
+                        Route(
+                            peerId = 2,
+                            ipv4Addr = inet("10.144.144.5", 24),
+                            hostname = "home-router",
+                            proxyCidrs =
+                                listOf(
+                                    "192.168.1.0/24",
+                                    "172.16.0.0/24->10.20.30.0/24",
+                                    "10.50.0.0/16",
+                                ),
+                        ),
+                        Route(
+                            peerId = 3,
+                            ipv4Addr = inet("10.144.144.6", 24),
+                            hostname = "nas-box",
+                            proxyCidrs = listOf("172.16.20.0/24"),
+                        ),
+                    ),
+            )
+
+        val spec = TunRoutePlanner.plan("mesh", config, info)!!
+        assertEquals(
+            listOf("10.144.144.0/24", "10.50.0.0/16", "172.16.20.0/24"),
+            spec.routes,
+        )
+    }
+
+    @Test
+    fun `legacy saved network config JSON deserializes with acceptPeerSubnets true and empty excludedPeerSubnets`() {
+        val decoded =
+            RuntimeJson.json.decodeFromString(
+                NetworkConfig.serializer(),
+                """{"network_name":"legacy-mesh"}""",
+            )
+        assertTrue(decoded.acceptPeerSubnets)
+        assertEquals(emptyList<String>(), decoded.excludedPeerSubnets)
+    }
 }
