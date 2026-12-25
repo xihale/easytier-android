@@ -18,7 +18,7 @@ object LogRedactor {
             pattern =
                 """(?i)(["']?(?:network[_-]?secret|password|passwd|secret|token|api[_-]?key|""" +
                     """private[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret)["']?\s*[:=]\s*)""" +
-                    """(["'])(?:\\.|(?!\2).)*\2""",
+                    """("(?:\\.|[^"\\\r\n])*+"|'(?:\\.|[^'\\\r\n])*+')""",
         )
 
     private val UNQUOTED_SECRET_REGEX =
@@ -121,7 +121,8 @@ object LogRedactor {
 
         result =
             QUOTED_SECRET_REGEX.replace(result) { match ->
-                "${match.groupValues[1]}${match.groupValues[2]}$REDACTED${match.groupValues[2]}"
+                val quote = match.groupValues[2].first()
+                "${match.groupValues[1]}$quote$REDACTED$quote"
             }
         result =
             UNQUOTED_SECRET_REGEX.replace(result) { match ->
