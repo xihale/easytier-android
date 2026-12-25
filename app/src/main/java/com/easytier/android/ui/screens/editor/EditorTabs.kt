@@ -10,6 +10,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,17 +23,21 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -39,6 +45,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -47,12 +54,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.easytier.android.R
 import com.easytier.android.core.toml.TomlFlagDescriptors
@@ -61,6 +71,8 @@ import com.easytier.android.core.validation.ConfigValidator
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.NetworkingMethod
 import com.easytier.android.data.model.PortForwardEntry
+import com.easytier.android.data.model.SplitTunnelOverride
+import com.easytier.android.data.store.SplitTunnelMode
 import com.easytier.android.ui.components.CollapsibleCardSection
 import com.easytier.android.ui.components.EmptyState
 import com.easytier.android.ui.components.GroupedSection
@@ -71,6 +83,8 @@ import com.easytier.android.ui.components.SectionHeader
 import com.easytier.android.ui.components.StringListEditor
 import com.easytier.android.ui.components.SwitchRow
 import com.easytier.android.ui.icons.AppIcons
+import com.easytier.android.ui.screens.settings.formatSplitTunnelSummary
+import com.easytier.android.ui.screens.settings.loadInstalledApps
 
 private val PEER_PROTOCOL_PREFIXES = listOf("tcp://", "udp://", "wg://", "ws://", "wss://")
 private val LISTENER_PROTOCOL_PREFIXES = listOf("tcp://", "udp://", "wg://", "ws://", "wss://")
@@ -88,6 +102,16 @@ internal data class EditorValidationCallbacks(
     val onFieldErrorChange: (fieldKey: String, error: String?) -> Unit = { _, _ -> },
     val onRawFieldTextChange: (fieldKey: String, rawText: String?) -> Unit = { _, _ -> },
     val onDeletePortForward: ((Int) -> Unit)? = null,
+)
+
+/** 按网络分应用代理覆写状态与交互回调，透传至高级 Tab 与搜索结果视图。 */
+internal data class EditorSplitTunnelState(
+    val override: SplitTunnelOverride? = null,
+    val globalMode: SplitTunnelMode = SplitTunnelMode.Off,
+    val globalApps: Set<String> = emptySet(),
+    val conflictingEnabledNetworkNames: List<String> = emptyList(),
+    val onSelectMode: (SplitTunnelMode?) -> Unit = {},
+    val onOpenPicker: () -> Unit = {},
 )
 
 // ---------- Basic 标签 ----------
@@ -186,6 +210,7 @@ internal fun AdvancedTab(
     config: NetworkConfig,
     update: ((NetworkConfig) -> NetworkConfig) -> Unit,
     validation: EditorValidationCallbacks = EditorValidationCallbacks(),
+    splitTunnel: EditorSplitTunnelState = EditorSplitTunnelState(),
 ) {
     var expandP2p by rememberSaveable { mutableStateOf(false) }
     var expandTransport by rememberSaveable { mutableStateOf(false) }
@@ -194,6 +219,12 @@ internal fun AdvancedTab(
         remember(config.tldDnsZone, config.networkName) {
             TomlGenerator.effectiveDnsZone(config)
         }
+
+    SectionHeader(
+        stringResource(R.string.settings_split_tunnel),
+        modifier = Modifier.padding(horizontal = 4.dp),
+    )
+    SplitTunnelEditorSection(splitTunnel)
 
     SectionHeader(
         stringResource(R.string.editor_section_details),
@@ -354,6 +385,7 @@ internal fun EditorSearchResults(
     config: NetworkConfig,
     update: ((NetworkConfig) -> NetworkConfig) -> Unit,
     validation: EditorValidationCallbacks = EditorValidationCallbacks(),
+    splitTunnel: EditorSplitTunnelState = EditorSplitTunnelState(),
 ) {
     val context = LocalContext.current
     val staticHaystacks =
@@ -420,11 +452,13 @@ internal fun EditorSearchResults(
             )
             if (category == EditorCategory.PortForward) {
                 PortForwardsControl(config.portForwards, update, validation)
+            } else if (category == EditorCategory.SplitTunnel) {
+                SplitTunnelEditorSection(splitTunnel)
             } else {
                 GroupedSection {
                     Column(Modifier.padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         metas.forEach { meta ->
-                            RenderSearchSettingItem(meta.id, config, update, validation)
+                            RenderSearchSettingItem(meta.id, config, update, validation, splitTunnel)
                         }
                     }
                 }
@@ -440,6 +474,7 @@ private fun RenderSearchSettingItem(
     config: NetworkConfig,
     update: ((NetworkConfig) -> NetworkConfig) -> Unit,
     validation: EditorValidationCallbacks,
+    splitTunnel: EditorSplitTunnelState,
 ) {
     when (id) {
         EditorSettingId.NetworkName -> {
@@ -484,6 +519,10 @@ private fun RenderSearchSettingItem(
 
         EditorSettingId.EnableExitNode -> {
             ExitNodeSwitch(config.enableExitNode, update)
+        }
+
+        EditorSettingId.SplitTunnel -> {
+            SplitTunnelEditorSection(splitTunnel)
         }
 
         EditorSettingId.Hostname -> {
@@ -652,6 +691,261 @@ private fun RenderSearchSettingItem(
 }
 
 // ---------- 可复用原子控件 ----------
+
+private const val MAX_PREVIEW_APPS = 3
+
+@Composable
+internal fun SplitTunnelEditorSection(state: EditorSplitTunnelState) {
+    val context = LocalContext.current
+    val currentMode = state.override?.mode
+    val selectedApps =
+        remember(state.override?.apps) {
+            state.override
+                ?.apps
+                .orEmpty()
+                .sorted()
+        }
+    val globalSummary = formatSplitTunnelSummary(state.globalMode, state.globalApps.size)
+    var installedLabels by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+
+    LaunchedEffect(context, selectedApps.isNotEmpty()) {
+        if (selectedApps.isNotEmpty() && installedLabels.isEmpty()) {
+            installedLabels = loadInstalledApps(context).associate { it.packageName to it.label }
+        }
+    }
+
+    GroupedSection {
+        SplitTunnelModeOptionRow(
+            title = stringResource(R.string.split_tunnel_mode_global),
+            subtitle = globalSummary,
+            selected = currentMode == null,
+            onClick = { state.onSelectMode(null) },
+        )
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+        SplitTunnelModeOptionRow(
+            title = stringResource(R.string.split_tunnel_mode_off),
+            subtitle = stringResource(R.string.split_tunnel_mode_off_desc),
+            selected = currentMode == SplitTunnelMode.Off,
+            onClick = { state.onSelectMode(SplitTunnelMode.Off) },
+        )
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+        SplitTunnelModeOptionRow(
+            title = stringResource(R.string.split_tunnel_mode_exclude),
+            subtitle = stringResource(R.string.split_tunnel_mode_exclude_short_desc),
+            selected = currentMode == SplitTunnelMode.Exclude,
+            onClick = { state.onSelectMode(SplitTunnelMode.Exclude) },
+        )
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+        SplitTunnelModeOptionRow(
+            title = stringResource(R.string.split_tunnel_mode_include),
+            subtitle = stringResource(R.string.split_tunnel_mode_include_short_desc),
+            selected = currentMode == SplitTunnelMode.Include,
+            onClick = { state.onSelectMode(SplitTunnelMode.Include) },
+        )
+
+        AnimatedVisibility(
+            visible = currentMode == SplitTunnelMode.Exclude || currentMode == SplitTunnelMode.Include,
+            enter = expandVertically(tween(200, easing = FastOutSlowInEasing)) + fadeIn(tween(160)),
+            exit = shrinkVertically(tween(160, easing = FastOutSlowInEasing)) + fadeOut(tween(120)),
+        ) {
+            Column(Modifier.fillMaxWidth()) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                Row(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = state.onOpenPicker)
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = stringResource(R.string.split_tunnel_selected_apps),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.split_tunnel_apps_count, selectedApps.size),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(end = 4.dp),
+                        )
+                        Text(
+                            text = stringResource(R.string.split_tunnel_choose_apps),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+
+                if (currentMode == SplitTunnelMode.Include && selectedApps.isEmpty()) {
+                    Surface(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.errorContainer,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.split_tunnel_include_empty_warn),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(12.dp),
+                        )
+                    }
+                } else if (selectedApps.isNotEmpty()) {
+                    Column(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable(onClick = state.onOpenPicker)
+                                .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        selectedApps.take(MAX_PREVIEW_APPS).forEachIndexed { idx, pkg ->
+                            val label = installedLabels[pkg] ?: pkg.substringAfterLast('.')
+                            val initial = label.firstOrNull()?.uppercaseChar()?.toString() ?: "?"
+                            val (badgeBg, badgeFg) =
+                                when (idx % 3) {
+                                    0 -> MaterialTheme.colorScheme.tertiaryContainer to MaterialTheme.colorScheme.onTertiaryContainer
+                                    1 -> MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
+                                    else -> MaterialTheme.colorScheme.surfaceContainerHighest to MaterialTheme.colorScheme.onSurface
+                                }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Box(
+                                    modifier =
+                                        Modifier
+                                            .size(36.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(badgeBg),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = initial,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = badgeFg,
+                                    )
+                                }
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(1.dp),
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = pkg,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                        if (selectedApps.size > MAX_PREVIEW_APPS) {
+                            Text(
+                                text = stringResource(R.string.split_tunnel_more_apps, selectedApps.size - MAX_PREVIEW_APPS),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 2.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (state.conflictingEnabledNetworkNames.isNotEmpty()) {
+        Spacer(Modifier.height(8.dp))
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.secondaryContainer,
+        ) {
+            Text(
+                text =
+                    stringResource(
+                        R.string.split_tunnel_multi_network_notice,
+                        state.conflictingEnabledNetworkNames.joinToString(", "),
+                    ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            )
+        }
+    }
+
+    Text(
+        text = stringResource(R.string.split_tunnel_self_excluded_footnote),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+    )
+}
+
+@Composable
+private fun SplitTunnelModeOptionRow(
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .selectable(
+                    selected = selected,
+                    onClick = onClick,
+                    role = Role.RadioButton,
+                ).padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        RadioButton(selected = selected, onClick = null)
+    }
+}
 
 @Composable
 private fun NetworkNameField(

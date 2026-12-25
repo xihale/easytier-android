@@ -6,6 +6,7 @@ import com.easytier.android.core.engine.NativeEngineBridge
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.NetworkingMethod
 import com.easytier.android.data.model.SavedNetwork
+import com.easytier.android.data.model.SplitTunnelOverride
 import com.easytier.android.data.store.AppSettings
 import com.easytier.android.data.store.NetworksSource
 import com.easytier.android.data.store.SettingsSource
@@ -139,30 +140,36 @@ class VpnControllerSplitTunnelTest {
     }
 
     private class RunningInfoNativeBridge(
-        private val instanceName: String,
+        private vararg val instanceNames: String,
     ) : NativeEngineBridge {
         val runCalls = AtomicInteger(0)
         val retainCalls = AtomicInteger(0)
 
         // 10.144.144.2 = (10<<24)|(144<<16)|(144<<8)|2 = 177246210
-        private val runningJson =
-            """
-            {
-              "map": {
-                "$instanceName": {
-                  "running": true,
-                  "my_node_info": {
-                    "virtual_ipv4": {
-                      "address": { "addr": 177246210 },
-                      "network_length": 24
-                    }
-                  },
-                  "routes": [],
-                  "peers": []
+        private val runningJson: String =
+            buildString {
+                append("""{"map":{""")
+                instanceNames.forEachIndexed { idx, name ->
+                    if (idx > 0) append(',')
+                    val addr = 177246210 + idx
+                    append(
+                        """
+                        "$name": {
+                          "running": true,
+                          "my_node_info": {
+                            "virtual_ipv4": {
+                              "address": { "addr": $addr },
+                              "network_length": 24
+                            }
+                          },
+                          "routes": [],
+                          "peers": []
+                        }
+                        """.trimIndent(),
+                    )
                 }
-              }
+                append("}}")
             }
-            """.trimIndent()
 
         override fun runNetworkInstance(config: String): Int {
             runCalls.incrementAndGet()
@@ -297,6 +304,209 @@ class VpnControllerSplitTunnelTest {
                 assertEquals(emptyList<String>(), platform.tunSpecs.last().splitTunnelApps)
                 assertEquals(0, nativeBridge.runCalls.get())
                 assertEquals(0, nativeBridge.retainCalls.get())
+            } finally {
+                controller.shutdown()
+                engine.shutdown()
+            }
+        }
+
+    @Test
+    fun `per-network split tunnel override takes precedence, hot-rebuilds on change, and ignores global updates`() =
+        runBlocking {
+            val selfPkg = "com.easytier.android.native"
+            val workNet =
+                SavedNetwork(
+                    id = "work-id",
+                    config =
+                        NetworkConfig(
+                            networkName = "work",
+                            networkingMethod = NetworkingMethod.Standalone,
+                            listenerUrls = listOf("tcp://0.0.0.0:11010"),
+                        ),
+                    enabled = true,
+                    splitTunnelOverride =
+                        SplitTunnelOverride(
+                            mode = SplitTunnelMode.Include,
+                            apps = setOf("com.slack", "com.github.android", selfPkg),
+                        ),
+                )
+            val nativeBridge = RunningInfoNativeBridge("work")
+            val engine =
+                EasyTierEngine(
+                    appContext = null,
+                    nativeBridge = nativeBridge,
+                    ioDispatcher = Dispatchers.IO,
+                )
+            val settingsSource =
+                FakeSettingsSource(
+                    AppSettings(
+                        enableVpn = true,
+                        splitTunnelMode = SplitTunnelMode.Exclude,
+                        splitTunnelApps = setOf("com.global.bypass"),
+                        idleSleepMinutes = 0,
+                    ),
+                )
+            val networksSource = FakeNetworksSource(listOf(workNet))
+            val platform = RecordingPlatformBridge()
+            val controller =
+                VpnController(
+                    engine = engine,
+                    settingsSource = settingsSource,
+                    networksSource = networksSource,
+                    platform = platform,
+                    connectivityMonitorFactory = { _, _ -> FakeConnectivityMonitor() },
+                    screenSleepMonitorFactory = { _ -> FakeScreenSleepMonitor() },
+                    dispatcher = Dispatchers.IO,
+                    globalNetReloadDebounceMs = 30L,
+                    selfPackageName = selfPkg,
+                )
+            try {
+                assertTrue(controller.startServiceWithNetworksAndAwait(listOf(workNet)).isSuccess)
+                awaitCondition { platform.tunSpecs.isNotEmpty() }
+
+                val initialSpec = platform.tunSpecs.last()
+                assertEquals(SplitTunnelMode.Include, initialSpec.splitTunnelMode)
+                assertEquals(listOf("com.github.android", "com.slack"), initialSpec.splitTunnelApps)
+
+                nativeBridge.runCalls.set(0)
+                nativeBridge.retainCalls.set(0)
+                val countBeforeGlobalChange = platform.tunSpecs.size
+
+                // Global AppSettings change must NOT rebuild TUN for a network with an explicit override
+                settingsSource.state.value =
+                    settingsSource.state.value.copy(
+                        splitTunnelMode = SplitTunnelMode.Exclude,
+                        splitTunnelApps = setOf("com.other.global"),
+                    )
+                delay(100L)
+                assertEquals(countBeforeGlobalChange, platform.tunSpecs.size)
+                assertEquals(0, nativeBridge.runCalls.get())
+                assertEquals(0, nativeBridge.retainCalls.get())
+
+                // Updating the running network's splitTunnelOverride in NetworksSource debounces and hot-rebuilds TUN
+                val updatedWork =
+                    workNet.copy(
+                        splitTunnelOverride =
+                            SplitTunnelOverride(
+                                mode = SplitTunnelMode.Exclude,
+                                apps = setOf("com.media.app", selfPkg),
+                            ),
+                    )
+                networksSource.state.value = listOf(updatedWork)
+                awaitCondition {
+                    platform.tunSpecs.lastOrNull()?.splitTunnelMode == SplitTunnelMode.Exclude
+                }
+                val excludeSpec = platform.tunSpecs.last()
+                assertEquals(listOf("com.media.app"), excludeSpec.splitTunnelApps)
+                assertEquals(0, nativeBridge.runCalls.get())
+                assertEquals(0, nativeBridge.retainCalls.get())
+
+                // Reverting override to null falls back to current global AppSettings
+                networksSource.state.value = listOf(workNet.copy(splitTunnelOverride = null))
+                awaitCondition {
+                    platform.tunSpecs.lastOrNull()?.splitTunnelApps == listOf("com.other.global")
+                }
+                assertEquals(SplitTunnelMode.Exclude, platform.tunSpecs.last().splitTunnelMode)
+                assertEquals(0, nativeBridge.runCalls.get())
+                assertEquals(0, nativeBridge.retainCalls.get())
+            } finally {
+                controller.shutdown()
+                engine.shutdown()
+            }
+        }
+
+    @Test
+    fun `switching between two networks with different split-tunnel policies hot-swaps TUN`() =
+        runBlocking {
+            val selfPkg = "com.easytier.android.native"
+            val workNet =
+                SavedNetwork(
+                    id = "work-id",
+                    config =
+                        NetworkConfig(
+                            networkName = "work",
+                            networkingMethod = NetworkingMethod.Standalone,
+                            listenerUrls = listOf("tcp://0.0.0.0:11010"),
+                        ),
+                    enabled = true,
+                    splitTunnelOverride =
+                        SplitTunnelOverride(
+                            mode = SplitTunnelMode.Include,
+                            apps = setOf("com.slack"),
+                        ),
+                )
+            val homeNet =
+                SavedNetwork(
+                    id = "home-id",
+                    config =
+                        NetworkConfig(
+                            networkName = "home",
+                            networkingMethod = NetworkingMethod.Standalone,
+                            listenerUrls = listOf("tcp://0.0.0.0:11020"),
+                        ),
+                    enabled = true,
+                    splitTunnelOverride = null, // inherits global Exclude
+                )
+            val nativeBridge = RunningInfoNativeBridge("work", "home")
+            val engine =
+                EasyTierEngine(
+                    appContext = null,
+                    nativeBridge = nativeBridge,
+                    ioDispatcher = Dispatchers.IO,
+                )
+            val settingsSource =
+                FakeSettingsSource(
+                    AppSettings(
+                        enableVpn = true,
+                        splitTunnelMode = SplitTunnelMode.Exclude,
+                        splitTunnelApps = setOf("com.bank.app"),
+                        idleSleepMinutes = 0,
+                    ),
+                )
+            val networksSource = FakeNetworksSource(listOf(workNet, homeNet))
+            val platform = RecordingPlatformBridge()
+            val controller =
+                VpnController(
+                    engine = engine,
+                    settingsSource = settingsSource,
+                    networksSource = networksSource,
+                    platform = platform,
+                    connectivityMonitorFactory = { _, _ -> FakeConnectivityMonitor() },
+                    screenSleepMonitorFactory = { _ -> FakeScreenSleepMonitor() },
+                    dispatcher = Dispatchers.IO,
+                    globalNetReloadDebounceMs = 30L,
+                    selfPackageName = selfPkg,
+                )
+            try {
+                // Start both networks; Work VPN and Home Lab plan distinct TunSpecs
+                assertTrue(controller.startServiceWithNetworksAndAwait(listOf(workNet, homeNet)).isSuccess)
+                awaitCondition {
+                    platform.tunSpecs.any { it.instanceName == "work" } &&
+                        platform.tunSpecs.any { it.instanceName == "home" }
+                }
+
+                val workSpec = platform.tunSpecs.last { it.instanceName == "work" }
+                val homeSpec = platform.tunSpecs.last { it.instanceName == "home" }
+                assertEquals(SplitTunnelMode.Include, workSpec.splitTunnelMode)
+                assertEquals(listOf("com.slack"), workSpec.splitTunnelApps)
+                assertEquals(SplitTunnelMode.Exclude, homeSpec.splitTunnelMode)
+                assertEquals(listOf("com.bank.app"), homeSpec.splitTunnelApps)
+
+                // Disable active TUN owner -> remaining network reclaims TUN with its policy without restarting
+                val lastOwner = platform.tunSpecs.last().instanceName
+                val toStop = if (lastOwner == "work") workNet else homeNet
+                val remainingName = if (lastOwner == "work") "home" else "work"
+                val expectedMode = if (remainingName == "home") SplitTunnelMode.Exclude else SplitTunnelMode.Include
+                val countBeforeStop = platform.tunSpecs.size
+                nativeBridge.runCalls.set(0)
+
+                controller.onEnabledChanged(toStop, enabled = false)
+                awaitCondition { platform.tunSpecs.size > countBeforeStop }
+
+                val reclaimedSpec = platform.tunSpecs.last()
+                assertEquals(remainingName, reclaimedSpec.instanceName)
+                assertEquals(expectedMode, reclaimedSpec.splitTunnelMode)
+                assertEquals("Remaining network Rust core must not restart", 0, nativeBridge.runCalls.get())
             } finally {
                 controller.shutdown()
                 engine.shutdown()

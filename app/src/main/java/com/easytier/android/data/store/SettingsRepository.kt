@@ -22,16 +22,24 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.shareIn
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
 import java.io.IOException
 
 private val Context.settingsDataStore by preferencesDataStore(name = "settings")
 
 /** 分应用代理（Split Tunneling）模式。 */
+@Serializable
 enum class SplitTunnelMode(
     val wireValue: String,
 ) {
+    @SerialName("off")
     Off("off"),
+
+    @SerialName("exclude")
     Exclude("exclude"),
+
+    @SerialName("include")
     Include("include"),
     ;
 

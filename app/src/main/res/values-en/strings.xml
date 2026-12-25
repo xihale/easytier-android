@@ -347,6 +347,17 @@
     <string name="split_tunnel_empty_title">No matching apps</string>
     <string name="split_tunnel_empty_hint">Try another keyword or enable "System apps"</string>
     <string name="split_tunnel_system_badge">System</string>
+    <string name="split_tunnel_mode_global">Use global default</string>
+    <string name="split_tunnel_mode_global_hint">This network inherits the global split-tunnel policy (%1$s). You can change the global default in Settings → Split tunneling.</string>
+    <string name="split_tunnel_mode_exclude_short_desc">Selected apps bypass the VPN</string>
+    <string name="split_tunnel_mode_include_short_desc">Only selected apps use the VPN</string>
+    <string name="split_tunnel_selected_apps">Selected apps</string>
+    <string name="split_tunnel_apps_count">%1$d apps</string>
+    <string name="split_tunnel_choose_apps">Choose apps</string>
+    <string name="split_tunnel_more_apps">+%1$d more</string>
+    <string name="split_tunnel_self_excluded_footnote">EasyTier itself is always excluded from the VPN tunnel.</string>
+    <string name="split_tunnel_multi_network_notice">Android VPN applies one split-tunnel policy at a time. Another enabled network (%1$s) uses a different policy; the active TUN owner\'s policy will be used.</string>
+    <string name="split_tunnel_summary_global">Use global default (%1$s)</string>
     <string name="settings_socks5">SOCKS5 proxy</string>
     <string name="settings_socks5_on_subtitle">Listening on 127.0.0.1:%1$d</string>
     <string name="settings_socks5_off_subtitle">Expose a local proxy for Clash and other clients</string>

@@ -14,6 +14,7 @@ enum class EditorCategory(
     Address(R.string.editor_section_address, 0),
     Networking(R.string.editor_section_networking, 0),
     Runtime(R.string.editor_section_runtime, 0),
+    SplitTunnel(R.string.settings_split_tunnel, 1),
     Details(R.string.editor_section_details, 1),
     MagicDns(R.string.flag_magic_dns, 1),
     CommonFlags(R.string.editor_section_common_flags, 1),
@@ -34,6 +35,7 @@ enum class EditorSettingId {
     PublicServerUrl,
     PeerUrls,
     EnableExitNode,
+    SplitTunnel,
     Hostname,
     DevName,
     Mtu,
@@ -135,6 +137,14 @@ val ALL_EDITOR_SETTINGS: List<EditorSettingMeta> =
             titleRes = R.string.editor_exit_node,
             subtitleRes = R.string.editor_exit_node_subtitle,
             keywords = listOf("enable_exit_node", "exit", "gateway", "出口节点", "网关"),
+        ),
+        // --- Advanced: Split Tunnel ---
+        EditorSettingMeta(
+            id = EditorSettingId.SplitTunnel,
+            category = EditorCategory.SplitTunnel,
+            titleRes = R.string.settings_split_tunnel,
+            subtitleRes = R.string.split_tunnel_mode_global,
+            keywords = listOf("split", "tunnel", "app", "bypass", "exclude", "include", "分应用", "分流", "排除", "白名单", "黑名单"),
         ),
         // --- Advanced: Details ---
         EditorSettingMeta(

@@ -66,10 +66,13 @@ import com.easytier.android.AppContainer
 import com.easytier.android.R
 import com.easytier.android.core.validation.ConfigValidator
 import com.easytier.android.core.validation.ValidationError
+import com.easytier.android.core.vpn.TunRoutePlanner
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.NetworkingMethod
 import com.easytier.android.data.model.SavedNetwork
+import com.easytier.android.data.model.SplitTunnelOverride
 import com.easytier.android.data.store.NetworksRepository
+import com.easytier.android.data.store.SplitTunnelMode
 import com.easytier.android.ui.components.AppSnackbarHost
 import com.easytier.android.ui.components.ConfirmDialog
 import com.easytier.android.ui.components.EmptyState
@@ -79,13 +82,12 @@ import com.easytier.android.ui.components.rememberFirstStartNotificationRequeste
 import com.easytier.android.ui.components.rememberHaptics
 import com.easytier.android.ui.components.rememberWithVpnPermission
 import com.easytier.android.ui.icons.AppIcons
+import com.easytier.android.ui.screens.settings.SplitTunnelPicker
+import com.easytier.android.ui.screens.settings.formatSplitTunnelSummary
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /** 按现有网络名挑选首个未占用的默认名：default、default-2、default-3... */
@@ -409,10 +411,7 @@ class EditorViewModel internal constructor(
                 if (id == null) {
                     val created =
                         createNewNetwork?.invoke() ?: run {
-                            val existingNames =
-                                gateway
-                                    .allNetworks()
-                                    .map { it.config.networkName }
+                            val existingNames = gateway.allNetworks().map { it.config.networkName }
                             val defaultName = nextDefaultNetworkName(existingNames)
                             NetworksRepository.newNetwork(
                                 NetworkConfig(
@@ -480,6 +479,12 @@ class EditorViewModel internal constructor(
         _rawFieldTexts.value = remappedRaw
         _pfRevision.value += 1
         publishFieldErrors()
+    }
+
+    /** 更新单网络分应用代理覆写（null 表示继承全局默认），不修改全局 AppSettings。 */
+    fun updateSplitTunnelOverride(override: SplitTunnelOverride?) {
+        val prev = _network.value ?: return
+        _network.value = prev.copy(splitTunnelOverride = override)
     }
 
     fun update(transform: (NetworkConfig) -> NetworkConfig) {
@@ -612,6 +617,7 @@ class EditorViewModel internal constructor(
                     config = updatedConfig,
                     enabled = current.enabled || startEnabled,
                     updatedAt = System.currentTimeMillis(),
+                    splitTunnelOverride = current.splitTunnelOverride?.normalized(),
                 )
             _publicServerError.value = null
             _saveError.value = null
@@ -671,6 +677,7 @@ fun NetworkEditorScreen(
     val pfScroll = rememberScrollState()
     var searchActive by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
+    var showSplitTunnelPicker by rememberSaveable { mutableStateOf(false) }
     var showDiscardDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(saveError) {
@@ -719,8 +726,8 @@ fun NetworkEditorScreen(
         }
     }
 
-    // 顺序关键：先注册 dirty 拦截，再注册 searchActive 拦截（后注册的生效优先），
-    // 确保搜索态按返回键先退出搜索，而非直接弹窗放弃编辑。
+    // 顺序关键：先注册 dirty 拦截，再注册 searchActive 拦截，最后注册分应用选择器拦截（后注册的生效优先），
+    // 确保子选择器与搜索态按返回键先退出当前浮层，而非直接弹窗放弃编辑。
     BackHandler(enabled = dirty) {
         haptics.reject()
         showDiscardDialog = true
@@ -729,12 +736,101 @@ fun NetworkEditorScreen(
         searchActive = false
         searchQuery = ""
     }
+    BackHandler(enabled = showSplitTunnelPicker) {
+        showSplitTunnelPicker = false
+    }
 
-    val enableVpn by remember(container) {
-        container.settingsRepository.settings
-            .map { it.enableVpn }
-            .distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = true)
+    val globalSettings by container.settingsRepository.settings.collectAsStateWithLifecycle(
+        initialValue = container.settingsRepository.initialSettings(),
+    )
+    val allNetworks by container.networksRepository.networks.collectAsStateWithLifecycle(
+        initialValue = emptyList(),
+    )
+    val enableVpn = globalSettings.enableVpn
+
+    val conflictingEnabledNetworkNames =
+        remember(network?.id, network?.splitTunnelOverride, allNetworks, globalSettings, context.packageName) {
+            val draft = network ?: return@remember emptyList()
+            val draftEffective =
+                effectiveNormalizedSplitTunnel(
+                    override = draft.splitTunnelOverride,
+                    globalMode = globalSettings.splitTunnelMode,
+                    globalApps = globalSettings.splitTunnelApps,
+                    selfPackageName = context.packageName,
+                )
+            allNetworks
+                .filter { other ->
+                    other.id != draft.id &&
+                        other.enabled &&
+                        effectiveNormalizedSplitTunnel(
+                            override = other.splitTunnelOverride,
+                            globalMode = globalSettings.splitTunnelMode,
+                            globalApps = globalSettings.splitTunnelApps,
+                            selfPackageName = context.packageName,
+                        ) != draftEffective
+                }.map { it.config.networkName }
+        }
+
+    fun selectSplitTunnelMode(nextMode: SplitTunnelMode?) {
+        val currentApps = network?.splitTunnelOverride?.apps.orEmpty()
+        val nextOverride =
+            when (nextMode) {
+                null -> null
+                SplitTunnelMode.Off -> SplitTunnelOverride(mode = SplitTunnelMode.Off, apps = emptySet())
+                else -> SplitTunnelOverride(mode = nextMode, apps = currentApps)
+            }
+        vm.updateSplitTunnelOverride(nextOverride)
+    }
+
+    fun toggleSplitTunnelApp(packageName: String) {
+        val current = network?.splitTunnelOverride ?: return
+        val nextApps =
+            if (packageName in current.apps) {
+                current.apps - packageName
+            } else {
+                current.apps + packageName
+            }
+        vm.updateSplitTunnelOverride(current.copy(apps = nextApps))
+    }
+
+    fun clearSplitTunnelApps() {
+        val current = network?.splitTunnelOverride ?: return
+        vm.updateSplitTunnelOverride(current.copy(apps = emptySet()))
+    }
+
+    val splitTunnelState =
+        remember(
+            network?.splitTunnelOverride,
+            globalSettings.splitTunnelMode,
+            globalSettings.splitTunnelApps,
+            conflictingEnabledNetworkNames,
+            vm,
+        ) {
+            EditorSplitTunnelState(
+                override = network?.splitTunnelOverride,
+                globalMode = globalSettings.splitTunnelMode,
+                globalApps = globalSettings.splitTunnelApps,
+                conflictingEnabledNetworkNames = conflictingEnabledNetworkNames,
+                onSelectMode = ::selectSplitTunnelMode,
+                onOpenPicker = { showSplitTunnelPicker = true },
+            )
+        }
+
+    if (showSplitTunnelPicker && network != null) {
+        val globalSummary = formatSplitTunnelSummary(globalSettings.splitTunnelMode, globalSettings.splitTunnelApps.size)
+        SplitTunnelPicker(
+            title = stringResource(R.string.settings_split_tunnel),
+            mode = network?.splitTunnelOverride?.mode,
+            selectedApps = network?.splitTunnelOverride?.apps.orEmpty(),
+            allowUseGlobalDefault = true,
+            globalDefaultSummary = globalSummary,
+            onSelectMode = ::selectSplitTunnelMode,
+            onToggleApp = ::toggleSplitTunnelApp,
+            onClearApps = ::clearSplitTunnelApps,
+            onBack = { showSplitTunnelPicker = false },
+        )
+        return
+    }
 
     val defaultRequestNotification = rememberFirstStartNotificationRequester(container.settingsRepository)
     val requestNotificationPermission = onRequestNotificationPermission ?: defaultRequestNotification
@@ -952,6 +1048,7 @@ fun NetworkEditorScreen(
                                 config = saved.config,
                                 update = vm::update,
                                 validation = validationCallbacks,
+                                splitTunnel = splitTunnelState,
                             )
                         } else {
                             HorizontalPager(
@@ -979,7 +1076,12 @@ fun NetworkEditorScreen(
                                                 .verticalScroll(advancedScroll)
                                                 .padding(horizontal = 16.dp),
                                         ) {
-                                            AdvancedTab(saved.config, vm::update, validationCallbacks)
+                                            AdvancedTab(
+                                                config = saved.config,
+                                                update = vm::update,
+                                                validation = validationCallbacks,
+                                                splitTunnel = splitTunnelState,
+                                            )
                                             Spacer(Modifier.height(24.dp))
                                         }
                                     }
@@ -1053,4 +1155,19 @@ fun NetworkEditorScreen(
             onDismiss = { showDiscardDialog = false },
         )
     }
+}
+
+internal fun effectiveNormalizedSplitTunnel(
+    override: SplitTunnelOverride?,
+    globalMode: SplitTunnelMode,
+    globalApps: Set<String>,
+    selfPackageName: String? = null,
+): Pair<SplitTunnelMode, List<String>> {
+    val mode = override?.mode ?: globalMode
+    val apps = override?.apps ?: globalApps
+    return TunRoutePlanner.normalizeSplitTunnel(
+        mode = mode,
+        apps = apps,
+        selfPackageName = selfPackageName,
+    )
 }

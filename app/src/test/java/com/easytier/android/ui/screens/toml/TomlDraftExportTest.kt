@@ -3,6 +3,8 @@ package com.easytier.android.ui.screens.toml
 import com.easytier.android.ExportDraftHolderViewModel
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.SavedNetwork
+import com.easytier.android.data.model.SplitTunnelOverride
+import com.easytier.android.data.store.SplitTunnelMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -141,5 +143,30 @@ class TomlDraftExportTest {
         holder.setPendingDraft(draft)
         holder.clearPendingDraft()
         assertNull(holder.consumePendingDraft("draft-42"))
+    }
+
+    @Test
+    fun exportingNetworkWithSplitTunnelOverrideProducesValidTomlWithoutAndroidKeys() {
+        val workDraft =
+            sampleNetwork(
+                id = "work-1",
+                name = "work-vpn",
+                secret = "corp-secret",
+            ).copy(
+                splitTunnelOverride =
+                    SplitTunnelOverride(
+                        mode = SplitTunnelMode.Include,
+                        apps = setOf("com.slack", "com.google.android.gm", "com.github.android"),
+                    ),
+            )
+
+        val payload = buildExportPayload(listOf(workDraft), workDraft.id)
+
+        assertTrue(payload.toml.contains("network_name = \"work-vpn\""))
+        assertTrue(payload.toml.contains("network_secret = \"corp-secret\""))
+        assertFalse(payload.toml.contains("split_tunnel"))
+        assertFalse(payload.toml.contains("splitTunnel"))
+        assertFalse(payload.toml.contains("com.slack"))
+        assertFalse(payload.toml.contains("com.github.android"))
     }
 }

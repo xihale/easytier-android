@@ -100,11 +100,68 @@ private val SPLIT_TUNNEL_MODES =
         Triple(SplitTunnelMode.Include, R.string.split_tunnel_mode_include, R.string.split_tunnel_mode_include_desc),
     )
 
-/** 分应用代理设置页：配置模式（关闭 / 排除 / 仅代理）并搜索勾选已安装应用。 */
+@Composable
+internal fun formatSplitTunnelSummary(
+    mode: SplitTunnelMode,
+    appCount: Int,
+): String =
+    when (mode) {
+        SplitTunnelMode.Off -> {
+            stringResource(R.string.settings_split_tunnel_summary_off)
+        }
+
+        SplitTunnelMode.Exclude -> {
+            stringResource(R.string.settings_split_tunnel_summary_exclude, appCount)
+        }
+
+        SplitTunnelMode.Include -> {
+            if (appCount == 0) {
+                stringResource(R.string.settings_split_tunnel_summary_include_empty)
+            } else {
+                stringResource(R.string.settings_split_tunnel_summary_include, appCount)
+            }
+        }
+    }
+
+/** 分应用代理设置页：配置全局默认模式（关闭 / 排除 / 仅代理）并搜索勾选已安装应用。 */
 @Composable
 fun SplitTunnelSettingsScreen(onBack: () -> Unit) {
     val vm: SettingsViewModel = viewModel()
     val s by vm.settings.collectAsStateWithLifecycle()
+
+    SplitTunnelPicker(
+        title = stringResource(R.string.settings_split_tunnel),
+        mode = s.splitTunnelMode,
+        selectedApps = s.splitTunnelApps,
+        allowUseGlobalDefault = false,
+        globalDefaultSummary = null,
+        onSelectMode = { selectedMode ->
+            if (selectedMode != null) {
+                vm.setSplitTunnelMode(selectedMode)
+            }
+        },
+        onToggleApp = vm::toggleSplitTunnelApp,
+        onClearApps = { vm.setSplitTunnelApps(emptySet()) },
+        onBack = onBack,
+    )
+}
+
+/**
+ * 可复用的分应用代理选择器，供全局设置页与单网络编辑页共用。
+ * 当 [allowUseGlobalDefault] 为 true 时，[mode] == null 表示「跟随全局默认」。
+ */
+@Composable
+internal fun SplitTunnelPicker(
+    title: String,
+    mode: SplitTunnelMode?,
+    selectedApps: Set<String>,
+    allowUseGlobalDefault: Boolean = false,
+    globalDefaultSummary: String? = null,
+    onSelectMode: (SplitTunnelMode?) -> Unit,
+    onToggleApp: (String) -> Unit,
+    onClearApps: () -> Unit,
+    onBack: () -> Unit,
+) {
     val context = LocalContext.current
 
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -117,13 +174,13 @@ fun SplitTunnelSettingsScreen(onBack: () -> Unit) {
     }
 
     val filteredApps =
-        remember(installedApps, searchQuery, showSystemApps, s.splitTunnelApps) {
+        remember(installedApps, searchQuery, showSystemApps, selectedApps) {
             val all = installedApps ?: return@remember emptyList()
             filterAndSortInstalledApps(
                 apps = all,
                 query = searchQuery,
                 showSystemApps = showSystemApps,
-                selectedPackages = s.splitTunnelApps,
+                selectedPackages = selectedApps,
                 presorted = true,
             )
         }
@@ -145,13 +202,15 @@ fun SplitTunnelSettingsScreen(onBack: () -> Unit) {
                     )
                 }
                 Text(
-                    text = stringResource(R.string.settings_split_tunnel),
+                    text = title,
                     style = MaterialTheme.typography.titleLarge,
                     color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                if (s.splitTunnelMode != SplitTunnelMode.Off && s.splitTunnelApps.isNotEmpty()) {
-                    TextButton(onClick = { vm.setSplitTunnelApps(emptySet()) }) {
+                if (mode != null && mode != SplitTunnelMode.Off && selectedApps.isNotEmpty()) {
+                    TextButton(onClick = onClearApps) {
                         Text(stringResource(R.string.split_tunnel_clear))
                     }
                 }
@@ -174,15 +233,49 @@ fun SplitTunnelSettingsScreen(onBack: () -> Unit) {
 
             item(key = "mode_selector") {
                 GroupedSection {
-                    SPLIT_TUNNEL_MODES.forEach { (mode, titleRes, descRes) ->
-                        val selected = s.splitTunnelMode == mode
+                    if (allowUseGlobalDefault) {
+                        val selected = mode == null
                         Row(
                             modifier =
                                 Modifier
                                     .fillMaxWidth()
                                     .selectable(
                                         selected = selected,
-                                        onClick = { vm.setSplitTunnelMode(mode) },
+                                        onClick = { onSelectMode(null) },
+                                        role = Role.RadioButton,
+                                    ).padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            RadioButton(selected = selected, onClick = null)
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.split_tunnel_mode_global),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                if (!globalDefaultSummary.isNullOrBlank()) {
+                                    Text(
+                                        text = globalDefaultSummary,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    SPLIT_TUNNEL_MODES.forEach { (optionMode, titleRes, descRes) ->
+                        val selected = mode == optionMode
+                        Row(
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .selectable(
+                                        selected = selected,
+                                        onClick = { onSelectMode(optionMode) },
                                         role = Role.RadioButton,
                                     ).padding(horizontal = 16.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -209,7 +302,20 @@ fun SplitTunnelSettingsScreen(onBack: () -> Unit) {
                 }
             }
 
-            if (s.splitTunnelMode == SplitTunnelMode.Off) {
+            if (mode == null) {
+                item(key = "global_hint") {
+                    Text(
+                        text =
+                            stringResource(
+                                R.string.split_tunnel_mode_global_hint,
+                                globalDefaultSummary ?: stringResource(R.string.settings_split_tunnel_summary_off),
+                            ),
+                        style = MaterialTheme.typography.bodySmall.copy(lineHeight = 19.sp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 14.dp),
+                    )
+                }
+            } else if (mode == SplitTunnelMode.Off) {
                 item(key = "off_hint") {
                     Text(
                         text = stringResource(R.string.split_tunnel_off_hint),
@@ -221,7 +327,7 @@ fun SplitTunnelSettingsScreen(onBack: () -> Unit) {
             } else {
                 item(key = "include_empty_warning") {
                     AnimatedVisibility(
-                        visible = s.splitTunnelMode == SplitTunnelMode.Include && s.splitTunnelApps.isEmpty(),
+                        visible = mode == SplitTunnelMode.Include && selectedApps.isEmpty(),
                         enter = expandVertically(tween(180, easing = FastOutSlowInEasing)) + fadeIn(tween(150)),
                         exit = shrinkVertically(tween(150, easing = FastOutSlowInEasing)) + fadeOut(tween(120)),
                     ) {
@@ -267,7 +373,7 @@ fun SplitTunnelSettingsScreen(onBack: () -> Unit) {
                                 text =
                                     stringResource(
                                         R.string.split_tunnel_selected_count,
-                                        s.splitTunnelApps.size,
+                                        selectedApps.size,
                                     ),
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -331,12 +437,12 @@ fun SplitTunnelSettingsScreen(onBack: () -> Unit) {
                             items = filteredApps,
                             key = { it.packageName },
                         ) { app ->
-                            val isSelected = app.packageName in s.splitTunnelApps
+                            val isSelected = app.packageName in selectedApps
                             InstalledAppRow(
                                 app = app,
                                 selected = isSelected,
                                 iconCache = iconCache,
-                                onToggle = { vm.toggleSplitTunnelApp(app.packageName) },
+                                onToggle = { onToggleApp(app.packageName) },
                             )
                             Spacer(Modifier.height(6.dp))
                         }
@@ -521,7 +627,7 @@ private fun InstalledAppRow(
     }
 }
 
-private suspend fun loadInstalledApps(context: Context): List<InstalledAppItem> {
+internal suspend fun loadInstalledApps(context: Context): List<InstalledAppItem> {
     val rawItems =
         withContext(Dispatchers.IO) {
             val pm = context.packageManager
