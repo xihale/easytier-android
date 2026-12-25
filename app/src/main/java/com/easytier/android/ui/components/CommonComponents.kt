@@ -1,7 +1,6 @@
 package com.easytier.android.ui.components
 
 import android.os.Build
-import android.provider.Settings
 import android.view.HapticFeedbackConstants
 import android.view.View
 import androidx.compose.animation.AnimatedVisibility
@@ -93,37 +92,19 @@ import androidx.lifecycle.compose.currentStateAsState
 import com.easytier.android.R
 import com.easytier.android.ui.icons.AppIcons
 
-/** 系统触感强度键（Settings.System.HAPTIC_FEEDBACK_INTENSITY，公开 SDK 未暴露该常量）。 */
-private const val HAPTIC_FEEDBACK_INTENSITY_KEY = "haptic_feedback_intensity"
-
 /**
  * 触感反馈封装：只保留有信息量的三类（开关拨动、拒绝告警、阈值越过），兼容 API 24+。
  *
  * 工具类应用不发明触感：普通点击/成功操作均不震动（系统 UI 与 Material 组件在
  * 这些场景也不震动，且成功操作已有可见反馈），避免「比系统更吵」。
- * 全部先过系统「触摸反馈」门闸：设置里关闭触摸反馈或把触感强度调到「关闭」时
- * 全程静默，开启时强度也随系统触感强度缩放（performHapticFeedback 走
+ * 直接调用单参数 [View.performHapticFeedback]，不传 `FLAG_IGNORE_GLOBAL_SETTING`，
+ * 将系统「触摸反馈」开关与触感强度门控交给 Android 平台原生处理（走
  * USAGE_TOUCH 通道），保证与应用外的系统 UI 手感一致。
  */
 class AppHaptics(
     private val view: View,
 ) {
-    /**
-     * 系统门闸：读系统「触摸反馈」开关与触感强度（与平台 VibratorManagerService 对
-     * USAGE_TOUCH 的门控同源）。Settings 内部有按代数失效的进程内缓存，逐次读取开销可忽略。
-     * 强度键 haptic_feedback_intensity 自 API 30 起存在但常量不在公开 SDK，用字面量读；
-     * 低版本读不到时按默认值放行。
-     */
-    private fun allowed(): Boolean {
-        val resolver = view.context.contentResolver
-        if (Settings.System.getInt(resolver, Settings.System.HAPTIC_FEEDBACK_ENABLED, 1) == 0) {
-            return false
-        }
-        return Settings.System.getInt(resolver, HAPTIC_FEEDBACK_INTENSITY_KEY, -1) != 0
-    }
-
     private fun perform(constant: Int) {
-        if (!allowed()) return
         view.performHapticFeedback(constant)
     }
 
