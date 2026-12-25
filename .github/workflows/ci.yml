@@ -64,6 +64,9 @@ jobs:
       - name: Build debug APK
         run: ./gradlew :app:assembleDebug
 
+      - name: Verify release R8 and vital lint
+        run: ./gradlew :app:minifyReleaseWithR8 :app:lintVitalRelease
+
       - name: Upload debug APK
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
