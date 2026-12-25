@@ -38,15 +38,19 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -54,6 +58,8 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -78,12 +84,15 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.TransformedText
@@ -92,6 +101,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.easytier.android.R
@@ -276,10 +286,29 @@ internal fun countLines(text: String): Int {
     return count
 }
 
+/** TOML 导入确认动作：新建网络或替换同名已保存网络。 */
+sealed interface TomlImportAction {
+    val config: NetworkConfig
+
+    data class CreateNew(
+        override val config: NetworkConfig,
+    ) : TomlImportAction
+
+    data class ReplaceExisting(
+        override val config: NetworkConfig,
+    ) : TomlImportAction
+}
+
 internal sealed interface ImportValidation {
     data object Empty : ImportValidation
 
     data class Valid(
+        val config: NetworkConfig,
+        val networkName: String,
+        val warnings: List<String> = emptyList(),
+    ) : ImportValidation
+
+    data class Duplicate(
         val config: NetworkConfig,
         val networkName: String,
         val warnings: List<String> = emptyList(),
@@ -331,7 +360,7 @@ internal sealed interface OpenedImportFile {
 fun TomlIoScreen(
     networks: List<SavedNetwork>,
     onBack: () -> Unit,
-    onImported: (NetworkConfig) -> Unit,
+    onImported: (TomlImportAction) -> Unit,
     initialMode: TomlIoMode = TomlIoMode.Import,
     initialNetworkId: String? = null,
     initialImportText: String = "",
@@ -365,6 +394,7 @@ fun TomlIoScreen(
         enabled = (mode == TomlIoMode.Export && exportUnlocked) || showQrExport,
         onStop = { exportUnlocked = false },
     )
+    var pendingDuplicate by remember { mutableStateOf<ImportValidation.Duplicate?>(null) }
 
     // --- Export state ---
     val effectiveNetworks =
@@ -457,7 +487,6 @@ fun TomlIoScreen(
             buildImportValidation(
                 parseResult = parsed,
                 existingNetworkNames = existingNetworkNames,
-                duplicateError = { name -> context.getString(R.string.networks_import_dup, name) },
                 fallbackError = parseFailedFallback,
             )
     }
@@ -813,16 +842,33 @@ fun TomlIoScreen(
                                     }
                                     return@ImportContent
                                 }
-                                val valid = validation as? ImportValidation.Valid
-                                if (valid != null) {
-                                    if (valid.networkName in existingNetworkNames) {
-                                        haptics.reject()
-                                        toast(context.getString(R.string.networks_import_dup, valid.networkName))
-                                    } else {
-                                        onImported(valid.config.copy(networkName = valid.networkName))
+                                when (val current = validation) {
+                                    is ImportValidation.Valid -> {
+                                        if (current.networkName in existingNetworkNames) {
+                                            pendingDuplicate =
+                                                ImportValidation.Duplicate(
+                                                    config = current.config,
+                                                    networkName = current.networkName,
+                                                    warnings = current.warnings,
+                                                )
+                                        } else {
+                                            onImported(
+                                                TomlImportAction.CreateNew(
+                                                    current.config.copy(networkName = current.networkName),
+                                                ),
+                                            )
+                                        }
                                     }
-                                } else {
-                                    haptics.reject()
+
+                                    is ImportValidation.Duplicate -> {
+                                        pendingDuplicate = current
+                                    }
+
+                                    ImportValidation.Empty,
+                                    is ImportValidation.Invalid,
+                                    -> {
+                                        haptics.reject()
+                                    }
                                 }
                             },
                         )
@@ -853,6 +899,30 @@ fun TomlIoScreen(
             palette = palette,
             onDismiss = { showQrExport = false },
             hostLifecycleOwner = hostLifecycleOwner,
+        )
+    }
+
+    pendingDuplicate?.let { duplicate ->
+        DuplicateNetworkImportDialog(
+            duplicateName = duplicate.networkName,
+            existingNetworkNames = existingNetworkNames,
+            onReplace = {
+                pendingDuplicate = null
+                onImported(
+                    TomlImportAction.ReplaceExisting(
+                        duplicate.config.copy(networkName = duplicate.networkName),
+                    ),
+                )
+            },
+            onRename = { newName ->
+                pendingDuplicate = null
+                onImported(
+                    TomlImportAction.CreateNew(
+                        duplicate.config.copy(networkName = newName),
+                    ),
+                )
+            },
+            onDismiss = { pendingDuplicate = null },
         )
     }
 }
@@ -1860,6 +1930,31 @@ internal fun ImportContent(
                         }
                     }
 
+                    is ImportValidation.Duplicate -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ValidationBanner(
+                                dotColor = palette.warningFg,
+                                bgColor = palette.warningBg,
+                                textColor = palette.warningFg,
+                                message = stringResource(R.string.toml_duplicate_banner, validation.networkName),
+                            )
+                            if (validation.warnings.isNotEmpty()) {
+                                ValidationBanner(
+                                    dotColor = palette.warningFg,
+                                    bgColor = palette.warningBg,
+                                    textColor = palette.warningFg,
+                                    message =
+                                        stringResource(
+                                            R.string.toml_import_warnings,
+                                            validation.warnings.size,
+                                            validation.warnings.joinToString("; "),
+                                        ),
+                                    maxLines = 6,
+                                )
+                            }
+                        }
+                    }
+
                     is ImportValidation.Invalid -> {
                         ValidationBanner(
                             dotColor = palette.errorFg,
@@ -1883,7 +1978,7 @@ internal fun ImportContent(
         // Bottom full-width primary button
         Button(
             onClick = onConfirmImport,
-            enabled = if (isBatchMode) selectedReadyCount > 0 else validation is ImportValidation.Valid,
+            enabled = if (isBatchMode) selectedReadyCount > 0 else validation is ImportValidation.Valid || validation is ImportValidation.Duplicate,
             shape = RoundedCornerShape(12.dp),
             colors =
                 ButtonDefaults.buttonColors(
@@ -2541,10 +2636,211 @@ internal suspend fun readTomlFromStream(
     }
 }
 
+private enum class DuplicateImportChoice {
+    Replace,
+    Rename,
+}
+
+@Composable
+private fun DuplicateNetworkImportDialog(
+    duplicateName: String,
+    existingNetworkNames: Set<String>,
+    onReplace: () -> Unit,
+    onRename: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val haptics = rememberHaptics()
+    val suggestedName =
+        remember(duplicateName, existingNetworkNames) {
+            suggestUniqueNetworkName(duplicateName, existingNetworkNames)
+        }
+    var selectedChoice by remember(duplicateName) { mutableStateOf(DuplicateImportChoice.Rename) }
+    var renameField by remember(duplicateName, suggestedName) {
+        mutableStateOf(TextFieldValue(suggestedName, selection = TextRange(suggestedName.length)))
+    }
+    var errorMessage by remember(duplicateName) { mutableStateOf<String?>(null) }
+
+    fun validateRename(raw: String): String? {
+        val trimmed = raw.trim()
+        return when {
+            trimmed.isEmpty() -> context.getString(R.string.editor_err_empty_name)
+            trimmed in existingNetworkNames -> context.getString(R.string.toml_duplicate_name_exists, trimmed)
+            else -> null
+        }
+    }
+
+    fun tryConfirm() {
+        when (selectedChoice) {
+            DuplicateImportChoice.Replace -> {
+                onReplace()
+            }
+
+            DuplicateImportChoice.Rename -> {
+                val trimmed = renameField.text.trim()
+                val err = validateRename(trimmed)
+                if (err != null) {
+                    errorMessage = err
+                    haptics.reject()
+                    return
+                }
+                onRename(trimmed)
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+        modifier =
+            Modifier
+                .padding(horizontal = 24.dp)
+                .fillMaxWidth()
+                .widthIn(max = 560.dp),
+        shape = MaterialTheme.shapes.large,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+        tonalElevation = 0.dp,
+        title = {
+            Text(
+                text = stringResource(R.string.toml_duplicate_dialog_title),
+                style = MaterialTheme.typography.titleLarge,
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = stringResource(R.string.toml_duplicate_dialog_body, duplicateName),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .selectable(
+                                    selected = selectedChoice == DuplicateImportChoice.Replace,
+                                    onClick = {
+                                        selectedChoice = DuplicateImportChoice.Replace
+                                        errorMessage = null
+                                    },
+                                    role = Role.RadioButton,
+                                ).padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        RadioButton(
+                            selected = selectedChoice == DuplicateImportChoice.Replace,
+                            onClick = null,
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = stringResource(R.string.toml_duplicate_replace_title, duplicateName),
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = stringResource(R.string.toml_duplicate_replace_subtitle),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .selectable(
+                                        selected = selectedChoice == DuplicateImportChoice.Rename,
+                                        onClick = { selectedChoice = DuplicateImportChoice.Rename },
+                                        role = Role.RadioButton,
+                                    ).padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            RadioButton(
+                                selected = selectedChoice == DuplicateImportChoice.Rename,
+                                onClick = null,
+                            )
+                            Text(
+                                text = stringResource(R.string.toml_duplicate_rename_title),
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+
+                        if (selectedChoice == DuplicateImportChoice.Rename) {
+                            OutlinedTextField(
+                                value = renameField,
+                                onValueChange = { next ->
+                                    renameField = next
+                                    if (errorMessage != null) {
+                                        errorMessage = validateRename(next.text)
+                                    }
+                                },
+                                label = { Text(stringResource(R.string.editor_name)) },
+                                singleLine = true,
+                                isError = errorMessage != null,
+                                supportingText = {
+                                    Text(
+                                        text = errorMessage ?: stringResource(R.string.toml_duplicate_rename_hint),
+                                    )
+                                },
+                                textStyle = MaterialTheme.typography.bodyLarge,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                keyboardActions = KeyboardActions(onDone = { tryConfirm() }),
+                                modifier =
+                                    Modifier
+                                        .padding(start = 32.dp)
+                                        .fillMaxWidth(),
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = ::tryConfirm,
+                shape = RoundedCornerShape(10.dp),
+                elevation =
+                    ButtonDefaults.buttonElevation(
+                        defaultElevation = 0.dp,
+                        pressedElevation = 0.dp,
+                    ),
+            ) {
+                Text(stringResource(R.string.common_import))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.common_cancel))
+            }
+        },
+    )
+}
+
+internal fun suggestUniqueNetworkName(
+    baseName: String,
+    existingNetworkNames: Set<String>,
+): String {
+    val normalizedBase = baseName.trim().ifBlank { "default" }
+    if (normalizedBase !in existingNetworkNames) return normalizedBase
+    var suffix = 2
+    while ("$normalizedBase-$suffix" in existingNetworkNames) {
+        suffix++
+    }
+    return "$normalizedBase-$suffix"
+}
+
 internal fun buildImportValidation(
     parseResult: Result<TomlParseOutput>,
     existingNetworkNames: Set<String>,
-    duplicateError: (String) -> String,
     fallbackError: String,
 ): ImportValidation =
     parseResult.fold(
@@ -2554,7 +2850,11 @@ internal fun buildImportValidation(
                     .trim()
                     .ifBlank { "default" }
             if (normalizedName in existingNetworkNames) {
-                ImportValidation.Invalid(duplicateError(normalizedName))
+                ImportValidation.Duplicate(
+                    config = output.config,
+                    networkName = normalizedName,
+                    warnings = output.warnings,
+                )
             } else {
                 ImportValidation.Valid(
                     config = output.config,

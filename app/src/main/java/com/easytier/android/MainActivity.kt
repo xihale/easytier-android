@@ -62,6 +62,7 @@ import com.easytier.android.ui.screens.settings.SettingsScreen
 import com.easytier.android.ui.screens.settings.SleepSettingsScreen
 import com.easytier.android.ui.screens.settings.SplitTunnelSettingsScreen
 import com.easytier.android.ui.screens.status.StatusScreen
+import com.easytier.android.ui.screens.toml.TomlImportAction
 import com.easytier.android.ui.screens.toml.TomlIoMode
 import com.easytier.android.ui.screens.toml.TomlIoScreen
 import com.easytier.android.ui.theme.EasyTierTheme
@@ -370,29 +371,36 @@ private fun EasyTierAppNavHost(container: AppContainer) {
                         exportDraftHolder.clearPendingImportText()
                         navController.popBackStack()
                     },
-                    onImported = { cfg ->
+                    onImported = { action ->
                         scope.launch {
-                            val normalizedName = cfg.networkName.trim().ifBlank { "default" }
                             val currentNetworks = container.networksRepository.networks.first()
-                            if (currentNetworks.any { it.config.networkName.trim() == normalizedName }) {
-                                Toast
-                                    .makeText(
-                                        context,
-                                        context.getString(R.string.networks_import_dup, normalizedName),
-                                        Toast.LENGTH_SHORT,
-                                    ).show()
-                                return@launch
+                            when (val resolved = resolveImportedNetwork(action, currentNetworks)) {
+                                is ResolvedImport.DuplicateConflict -> {
+                                    Toast
+                                        .makeText(
+                                            context,
+                                            context.getString(R.string.networks_import_dup, resolved.networkName),
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                }
+
+                                is ResolvedImport.ReadyToSave -> {
+                                    container.networksRepository.save(resolved.network)
+                                    val toastRes =
+                                        if (resolved.replaced) {
+                                            R.string.networks_import_replaced
+                                        } else {
+                                            R.string.networks_imported
+                                        }
+                                    Toast
+                                        .makeText(
+                                            context,
+                                            context.getString(toastRes, resolved.networkName),
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                    navController.popBackStack()
+                                }
                             }
-                            container.networksRepository.save(
-                                NetworksRepository.newNetwork(cfg.copy(networkName = normalizedName)),
-                            )
-                            Toast
-                                .makeText(
-                                    context,
-                                    context.getString(R.string.networks_imported, normalizedName),
-                                    Toast.LENGTH_SHORT,
-                                ).show()
-                            navController.popBackStack()
                         }
                     },
                     onBatchImported = { batch ->
@@ -463,6 +471,65 @@ private fun EasyTierAppNavHost(container: AppContainer) {
                         navController.navigate("toml_io?mode=export&networkId=${draft.id}&locked=true")
                     },
                     onRequestNotificationPermission = requestNotificationPermission,
+                )
+            }
+        }
+    }
+}
+
+internal sealed interface ResolvedImport {
+    data class DuplicateConflict(
+        val networkName: String,
+    ) : ResolvedImport
+
+    data class ReadyToSave(
+        val network: SavedNetwork,
+        val networkName: String,
+        val replaced: Boolean,
+    ) : ResolvedImport
+}
+
+internal fun resolveImportedNetwork(
+    action: TomlImportAction,
+    currentNetworks: List<SavedNetwork>,
+    nowMillis: Long = System.currentTimeMillis(),
+): ResolvedImport {
+    val normalizedName =
+        action.config.networkName
+            .trim()
+            .ifBlank { "default" }
+    val normalizedConfig = action.config.copy(networkName = normalizedName)
+    return when (action) {
+        is TomlImportAction.CreateNew -> {
+            if (currentNetworks.any { it.config.networkName.trim() == normalizedName }) {
+                ResolvedImport.DuplicateConflict(normalizedName)
+            } else {
+                ResolvedImport.ReadyToSave(
+                    network = NetworksRepository.newNetwork(normalizedConfig),
+                    networkName = normalizedName,
+                    replaced = false,
+                )
+            }
+        }
+
+        is TomlImportAction.ReplaceExisting -> {
+            val existing = currentNetworks.firstOrNull { it.config.networkName.trim() == normalizedName }
+            if (existing != null) {
+                val preservedInstanceId = existing.config.instanceId ?: existing.id
+                ResolvedImport.ReadyToSave(
+                    network =
+                        existing.copy(
+                            config = normalizedConfig.copy(instanceId = preservedInstanceId),
+                            updatedAt = nowMillis,
+                        ),
+                    networkName = normalizedName,
+                    replaced = true,
+                )
+            } else {
+                ResolvedImport.ReadyToSave(
+                    network = NetworksRepository.newNetwork(normalizedConfig),
+                    networkName = normalizedName,
+                    replaced = false,
                 )
             }
         }

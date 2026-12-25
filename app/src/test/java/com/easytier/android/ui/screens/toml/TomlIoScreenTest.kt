@@ -7,27 +7,32 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
-import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextInputSelection
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import com.easytier.android.R
+import com.easytier.android.ResolvedImport
 import com.easytier.android.core.toml.TomlImporter
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.SavedNetwork
+import com.easytier.android.resolveImportedNetwork
 import com.easytier.android.ui.theme.EasyTierTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -171,7 +176,7 @@ class TomlIoScreenTest {
             bind_addr = "127.0.0.1:8080"
             """.trimIndent()
 
-        var imported: NetworkConfig? = null
+        var imported: TomlImportAction? = null
         composeRule.setContent {
             EasyTierTheme {
                 Box(Modifier.size(width = 400.dp, height = 800.dp)) {
@@ -202,19 +207,21 @@ class TomlIoScreenTest {
             .assertIsEnabled()
             .performClick()
         composeRule.waitForIdle()
-        assertEquals("warn-net", imported?.networkName)
+        assertTrue(imported is TomlImportAction.CreateNew)
+        assertEquals("warn-net", imported?.config?.networkName)
     }
 
     @Test
-    fun `duplicate networkName shows networks_import_dup and blocks import while unique succeeds`() {
+    fun `duplicate networkName shows warning opens dialog validates rename inline and imports renamed config`() {
         val existing = sampleNetworks()
         val duplicateToml =
             """
             [network_identity]
             network_name = "alpha-net"
+            network_secret = "updated-secret"
             """.trimIndent()
 
-        var importedCount = 0
+        var importedAction: TomlImportAction? = null
         composeRule.setContent {
             EasyTierTheme {
                 Box(Modifier.size(width = 400.dp, height = 800.dp)) {
@@ -224,23 +231,191 @@ class TomlIoScreenTest {
                         initialImportText = duplicateToml,
                         lockMode = true,
                         onBack = {},
-                        onImported = { importedCount++ },
+                        onImported = { importedAction = it },
                     )
                 }
             }
         }
-        val expectedDupMsg = context.getString(R.string.networks_import_dup, "alpha-net")
+        val expectedBanner = context.getString(R.string.toml_duplicate_banner, "alpha-net")
         composeRule.mainClock.advanceTimeBy(300)
         composeRule.waitUntil(timeoutMillis = 5_000) {
-            composeRule.onAllNodesWithText(expectedDupMsg).fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithText(expectedBanner).fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithText(expectedDupMsg).assertIsDisplayed()
+        composeRule.onNodeWithText(expectedBanner).assertIsDisplayed()
         composeRule
             .onNode(hasText(context.getString(R.string.common_import)) and hasClickAction())
-            .assertIsNotEnabled()
-        assertEquals(0, importedCount)
+            .assertIsEnabled()
+            .performClick()
+        composeRule.waitForIdle()
+
+        // Resolution dialog opens with Rename pre-filled as "alpha-net-2"
+        composeRule
+            .onNodeWithText(context.getString(R.string.toml_duplicate_dialog_title))
+            .assertIsDisplayed()
+        val dialogInput = composeRule.onNode(hasSetTextAction() and hasAnyAncestor(isDialog()))
+        assertEquals("alpha-net-2", dialogInput.fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+
+        val dialogImportButton =
+            composeRule.onNode(
+                hasText(context.getString(R.string.common_import)) and hasClickAction() and hasAnyAncestor(isDialog()),
+            )
+
+        // Blank name -> inline error, dialog stays open, no import callback
+        dialogInput.performTextClearance()
+        dialogImportButton.performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(context.getString(R.string.editor_err_empty_name)).assertIsDisplayed()
+        assertEquals(null, importedAction)
+
+        // Existing name -> inline error, dialog stays open, no import callback
+        dialogInput.performTextInput("beta-net")
+        dialogImportButton.performClick()
+        composeRule.waitForIdle()
+        composeRule
+            .onNodeWithText(context.getString(R.string.toml_duplicate_name_exists, "beta-net"))
+            .assertIsDisplayed()
+        assertEquals(null, importedAction)
+
+        // Unique name -> emits CreateNew with renamed network
+        dialogInput.performTextClearance()
+        dialogInput.performTextInput("alpha-net-custom")
+        dialogImportButton.performClick()
+        composeRule.waitForIdle()
+
+        val createAction = importedAction as? TomlImportAction.CreateNew
+        assertTrue("Expected CreateNew action", createAction != null)
+        assertEquals("alpha-net-custom", createAction?.config?.networkName)
+        assertEquals("updated-secret", createAction?.config?.networkSecret)
+    }
+
+    @Test
+    fun `duplicate resolution dialog replace option emits ReplaceExisting action`() {
+        val existing = sampleNetworks()
+        val duplicateToml =
+            """
+            [network_identity]
+            network_name = "alpha-net"
+            network_secret = "replaced-secret"
+            """.trimIndent()
+
+        var importedAction: TomlImportAction? = null
+        composeRule.setContent {
+            EasyTierTheme {
+                Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    TomlIoScreen(
+                        networks = existing,
+                        initialMode = TomlIoMode.Import,
+                        initialImportText = duplicateToml,
+                        lockMode = true,
+                        onBack = {},
+                        onImported = { importedAction = it },
+                    )
+                }
+            }
+        }
+        val expectedBanner = context.getString(R.string.toml_duplicate_banner, "alpha-net")
+        composeRule.mainClock.advanceTimeBy(300)
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText(expectedBanner).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+
+        composeRule
+            .onNode(hasText(context.getString(R.string.common_import)) and hasClickAction())
+            .performClick()
+        composeRule.waitForIdle()
+
+        composeRule
+            .onNodeWithText(context.getString(R.string.toml_duplicate_replace_title, "alpha-net"))
+            .performClick()
+        composeRule.waitForIdle()
+
+        composeRule
+            .onNode(
+                hasText(context.getString(R.string.common_import)) and hasClickAction() and hasAnyAncestor(isDialog()),
+            ).performClick()
+        composeRule.waitForIdle()
+
+        val replaceAction = importedAction as? TomlImportAction.ReplaceExisting
+        assertTrue("Expected ReplaceExisting action", replaceAction != null)
+        assertEquals("alpha-net", replaceAction?.config?.networkName)
+        assertEquals("replaced-secret", replaceAction?.config?.networkSecret)
+    }
+
+    @Test
+    fun `suggestUniqueNetworkName increments suffix until unique`() {
+        assertEquals(
+            "default-2",
+            suggestUniqueNetworkName("default", setOf("default")),
+        )
+        assertEquals(
+            "default-4",
+            suggestUniqueNetworkName("default", setOf("default", "default-2", "default-3")),
+        )
+        assertEquals(
+            "fresh",
+            suggestUniqueNetworkName("fresh", setOf("default")),
+        )
+    }
+
+    @Test
+    fun `resolveImportedNetwork preserves metadata on replace and falls back to new when deleted`() {
+        val existing =
+            SavedNetwork(
+                id = "saved-id-1",
+                config =
+                    NetworkConfig(
+                        instanceId = "inst-1",
+                        networkName = "alpha-net",
+                        networkSecret = "old-secret",
+                    ),
+                enabled = false,
+                createdAt = 1_000L,
+                updatedAt = 2_000L,
+            )
+        val incoming =
+            NetworkConfig(
+                instanceId = "incoming-inst",
+                networkName = "alpha-net",
+                networkSecret = "new-secret",
+            )
+
+        // Replace existing preserves id, enabled, createdAt, and instanceId
+        val replaced =
+            resolveImportedNetwork(
+                action = TomlImportAction.ReplaceExisting(incoming),
+                currentNetworks = listOf(existing),
+                nowMillis = 9_999L,
+            ) as ResolvedImport.ReadyToSave
+        assertTrue(replaced.replaced)
+        assertEquals("saved-id-1", replaced.network.id)
+        assertEquals(false, replaced.network.enabled)
+        assertEquals(1_000L, replaced.network.createdAt)
+        assertEquals(9_999L, replaced.network.updatedAt)
+        assertEquals("inst-1", replaced.network.config.instanceId)
+        assertEquals("new-secret", replaced.network.config.networkSecret)
+
+        // If existing was deleted before replace executes, fall back to creating a new SavedNetwork
+        val fallback =
+            resolveImportedNetwork(
+                action = TomlImportAction.ReplaceExisting(incoming.copy(instanceId = null)),
+                currentNetworks = emptyList(),
+                nowMillis = 9_999L,
+            ) as ResolvedImport.ReadyToSave
+        assertFalse(fallback.replaced)
+        assertNotEquals("saved-id-1", fallback.network.id)
+        assertEquals(fallback.network.id, fallback.network.config.instanceId)
+        assertEquals("alpha-net", fallback.network.config.networkName)
+
+        // CreateNew still guards against duplicate name
+        val conflict =
+            resolveImportedNetwork(
+                action = TomlImportAction.CreateNew(incoming),
+                currentNetworks = listOf(existing),
+            )
+        assertEquals(ResolvedImport.DuplicateConflict("alpha-net"), conflict)
     }
 
     @Test
