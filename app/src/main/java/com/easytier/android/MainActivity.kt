@@ -395,6 +395,59 @@ private fun EasyTierAppNavHost(container: AppContainer) {
                             navController.popBackStack()
                         }
                     },
+                    onBatchImported = { batch ->
+                        scope.launch {
+                            if (batch.isEmpty()) return@launch
+                            val currentNetworks = container.networksRepository.networks.first()
+                            val existingNames =
+                                currentNetworks
+                                    .map { it.config.networkName.trim() }
+                                    .toMutableSet()
+                            val toSave = ArrayList<com.easytier.android.data.model.SavedNetwork>(batch.size)
+                            val now = System.currentTimeMillis()
+                            for ((index, item) in batch.withIndex()) {
+                                val normalizedName =
+                                    item.config.networkName
+                                        .trim()
+                                        .ifBlank { "default" }
+                                if (!existingNames.add(normalizedName)) {
+                                    continue
+                                }
+                                val saved =
+                                    NetworksRepository
+                                        .newNetwork(item.config.copy(networkName = normalizedName))
+                                        .copy(
+                                            enabled = item.enabled,
+                                            createdAt = now + index,
+                                            updatedAt = now + index,
+                                        )
+                                toSave.add(saved)
+                            }
+                            val skippedCount = batch.size - toSave.size
+                            if (toSave.isEmpty()) {
+                                Toast
+                                    .makeText(
+                                        context,
+                                        context.getString(R.string.networks_batch_import_none),
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                return@launch
+                            }
+                            container.networksRepository.saveAll(toSave)
+                            val message =
+                                if (skippedCount == 0) {
+                                    context.getString(R.string.networks_batch_import_total, toSave.size)
+                                } else {
+                                    context.getString(
+                                        R.string.networks_batch_import_partial,
+                                        toSave.size,
+                                        skippedCount,
+                                    )
+                                }
+                            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                            navController.popBackStack()
+                        }
+                    },
                 )
             }
             composable("editor/{networkId}") { entry ->

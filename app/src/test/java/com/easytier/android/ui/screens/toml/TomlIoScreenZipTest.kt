@@ -1,0 +1,212 @@
+package com.easytier.android.ui.screens.toml
+
+import android.content.Context
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.unit.dp
+import androidx.test.core.app.ApplicationProvider
+import com.easytier.android.R
+import com.easytier.android.core.toml.TomlZipCodec
+import com.easytier.android.data.model.NetworkConfig
+import com.easytier.android.data.model.SavedNetwork
+import com.easytier.android.ui.theme.EasyTierTheme
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowToast
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "w411dp-h891dp-xhdpi")
+class TomlIoScreenZipTest {
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    private val context: Context
+        get() = ApplicationProvider.getApplicationContext()
+
+    private fun sampleNetworks(): List<SavedNetwork> =
+        listOf(
+            SavedNetwork(id = "id-1", config = NetworkConfig(networkName = "office-mesh"), enabled = true),
+            SavedNetwork(id = "id-2", config = NetworkConfig(networkName = "home-nas"), enabled = true),
+            SavedNetwork(id = "id-3", config = NetworkConfig(networkName = "lab-cluster"), enabled = false),
+        )
+
+    @Test
+    fun `selecting All networks previews ZIP entries and blocks QR and Copy with single-only toast`() {
+        composeRule.setContent {
+            EasyTierTheme {
+                Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    TomlIoScreen(
+                        networks = sampleNetworks(),
+                        initialMode = TomlIoMode.Export,
+                        lockMode = false,
+                        onBack = {},
+                        onImported = {},
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        val allNetworksLabel = context.getString(R.string.toml_export_all)
+        composeRule.onNodeWithText(allNetworksLabel).assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText(context.getString(R.string.toml_zip_contents_title)).assertIsDisplayed()
+        composeRule.onNodeWithText("office-mesh.toml").assertIsDisplayed()
+        composeRule.onNodeWithText("home-nas.toml").assertIsDisplayed()
+        composeRule.onNodeWithText("lab-cluster.toml").assertIsDisplayed()
+        composeRule.onNodeWithText(TomlZipCodec.MANIFEST_FILE_NAME).assertIsDisplayed()
+
+        // Tapping QR Code in All networks mode must not open QR sheet and shows single-only toast
+        composeRule.onNodeWithText(context.getString(R.string.toml_qr_export_action)).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(context.getString(R.string.toml_qr_export_title)).assertDoesNotExist()
+        assertEquals(context.getString(R.string.toml_qr_export_single_only), ShadowToast.getTextOfLatestToast())
+
+        // Tapping Copy in All networks mode shows single-only toast and does not switch to Copied
+        composeRule.onNodeWithText(context.getString(R.string.common_copy)).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(context.getString(R.string.common_copied)).assertDoesNotExist()
+        assertEquals(context.getString(R.string.toml_qr_export_single_only), ShadowToast.getTextOfLatestToast())
+    }
+
+    @Test
+    fun `All networks chip is hidden for single network`() {
+        composeRule.setContent {
+            EasyTierTheme {
+                Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    TomlIoScreen(
+                        networks = listOf(sampleNetworks().first()),
+                        initialMode = TomlIoMode.Export,
+                        lockMode = false,
+                        onBack = {},
+                        onImported = {},
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(context.getString(R.string.toml_export_all)).assertDoesNotExist()
+    }
+
+    @Test
+    fun `readImportFileFromStream auto-detects ZIP archive vs plain TOML`() =
+        runBlocking {
+            val archive = TomlZipCodec.encode(sampleNetworks())
+            val zipResult =
+                readImportFileFromStream {
+                    ByteArrayInputStream(archive.zipBytes)
+                }.getOrThrow()
+            assertTrue(zipResult is OpenedImportFile.ZipArchive)
+            assertEquals(3, (zipResult as OpenedImportFile.ZipArchive).archive.entries.size)
+
+            val plainToml = "[network_identity]\nnetwork_name = \"single-net\"\n"
+            val tomlResult =
+                readImportFileFromStream {
+                    ByteArrayInputStream(plainToml.toByteArray(Charsets.UTF_8))
+                }.getOrThrow()
+            assertTrue(tomlResult is OpenedImportFile.SingleToml)
+            assertEquals(plainToml, (tomlResult as OpenedImportFile.SingleToml).content)
+        }
+
+    @Test
+    fun `batch import review displays ready, duplicate, error badges and toggles selection`() {
+        val rawZip =
+            ByteArrayOutputStream()
+                .apply {
+                    ZipOutputStream(this).use { zos ->
+                        zos.putNextEntry(ZipEntry("new-a.toml"))
+                        zos.write("[network_identity]\nnetwork_name = \"new-a\"\n".toByteArray(Charsets.UTF_8))
+                        zos.closeEntry()
+
+                        zos.putNextEntry(ZipEntry("dup.toml"))
+                        zos.write("[network_identity]\nnetwork_name = \"existing-net\"\n".toByteArray(Charsets.UTF_8))
+                        zos.closeEntry()
+
+                        zos.putNextEntry(ZipEntry("broken.toml"))
+                        zos.write("network_name = [unclosed".toByteArray(Charsets.UTF_8))
+                        zos.closeEntry()
+                    }
+                }.toByteArray()
+
+        val decoded = TomlZipCodec.decode(ByteArrayInputStream(rawZip)).getOrThrow()
+        val items =
+            buildBatchImportItems(
+                archive = decoded,
+                existingNetworkNames = setOf("existing-net"),
+                fallbackError = "Parse failed",
+            )
+        assertEquals(3, items.size)
+        assertTrue(items[0].status is BatchImportItemStatus.Ready)
+        assertTrue(items[1].status is BatchImportItemStatus.Duplicate)
+        assertTrue(items[2].status is BatchImportItemStatus.Error)
+
+        var confirmed = 0
+        composeRule.setContent {
+            EasyTierTheme {
+                var selected by remember { mutableStateOf(setOf("new-a.toml")) }
+                Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    ImportContent(
+                        value = TextFieldValue(""),
+                        validation = ImportValidation.Empty,
+                        batchArchiveName = "backup.zip",
+                        batchItems = items,
+                        selectedBatchEntries = selected,
+                        palette = LightTomlPalette,
+                        onValueChange = {},
+                        onToggleBatchEntry = { key ->
+                            selected = if (key in selected) selected - key else selected + key
+                        },
+                        onToggleAllBatchEntries = {},
+                        onScanQr = {},
+                        onPickFile = {},
+                        onPasteClipboard = {},
+                        onConfirmImport = { confirmed++ },
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("new-a").assertIsDisplayed()
+        composeRule.onNodeWithText("existing-net").assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.toml_zip_status_ready)).assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.toml_zip_status_duplicate)).assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.toml_zip_status_error)).assertIsDisplayed()
+
+        val importBtn = composeRule.onNode(hasText(context.getString(R.string.toml_zip_import_action, 1)) and hasClickAction())
+        importBtn.assertIsEnabled().performClick()
+        assertEquals(1, confirmed)
+
+        // Uncheck the single ready row -> button becomes disabled
+        composeRule.onNodeWithText("new-a").performClick()
+        composeRule.waitForIdle()
+        composeRule
+            .onNode(hasText(context.getString(R.string.toml_zip_import_action, 0)) and hasClickAction())
+            .assertIsNotEnabled()
+    }
+}

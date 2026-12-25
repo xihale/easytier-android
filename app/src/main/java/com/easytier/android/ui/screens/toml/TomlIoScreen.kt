@@ -1,7 +1,10 @@
 package com.easytier.android.ui.screens.toml
 
 import android.content.ClipData
+import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.provider.OpenableColumns
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -45,6 +48,8 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -87,10 +92,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.FileProvider
 import com.easytier.android.R
 import com.easytier.android.core.toml.TomlGenerator
 import com.easytier.android.core.toml.TomlImporter
 import com.easytier.android.core.toml.TomlParseOutput
+import com.easytier.android.core.toml.TomlZipCodec
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.ui.components.rememberHaptics
@@ -104,8 +111,11 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.OutputStream
+import java.io.PushbackInputStream
 import java.util.Locale
 
 /** TOML 导入/导出子页面模式。 */
@@ -113,6 +123,15 @@ enum class TomlIoMode {
     Import,
     Export,
 }
+
+/** ZIP 批量导入时回调给上层持久化的单条网络配置及其启用状态。 */
+data class BatchImportNetwork(
+    val config: NetworkConfig,
+    val enabled: Boolean = true,
+)
+
+internal const val EXPORT_SCOPE_ALL = "__ALL_ZIP__"
+internal const val ZIP_EXPORT_CACHE_DIR = "zip_exports"
 
 @Immutable
 internal data class TomlPalette(
@@ -267,6 +286,36 @@ internal sealed interface ImportValidation {
     ) : ImportValidation
 }
 
+internal sealed interface BatchImportItemStatus {
+    data object Ready : BatchImportItemStatus
+
+    data object Duplicate : BatchImportItemStatus
+
+    data class Error(
+        val message: String,
+    ) : BatchImportItemStatus
+}
+
+@Immutable
+internal data class BatchImportItem(
+    val entryName: String,
+    val networkName: String,
+    val enabled: Boolean,
+    val status: BatchImportItemStatus,
+    val config: NetworkConfig?,
+    val warnings: List<String> = emptyList(),
+)
+
+internal sealed interface OpenedImportFile {
+    data class SingleToml(
+        val content: String?,
+    ) : OpenedImportFile
+
+    data class ZipArchive(
+        val archive: TomlZipCodec.ImportArchive,
+    ) : OpenedImportFile
+}
+
 /**
  * TOML 配置导入与导出全屏子页面（DESIGN.md §5.6）。
  *
@@ -284,6 +333,7 @@ fun TomlIoScreen(
     initialImportText: String = "",
     lockMode: Boolean = false,
     draftNetwork: SavedNetwork? = null,
+    onBatchImported: (List<BatchImportNetwork>) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -308,32 +358,72 @@ fun TomlIoScreen(
         remember(networks, draftNetwork) {
             mergeDraftNetwork(networks, draftNetwork)
         }
+    val canExportAll = !lockMode && effectiveNetworks.size > 1
     val initialScope =
         remember(effectiveNetworks, initialNetworkId) {
             resolveInitialExportScope(effectiveNetworks, initialNetworkId)
         }
     var selectedScope by rememberSaveable { mutableStateOf(initialScope) }
-    LaunchedEffect(effectiveNetworks, initialNetworkId) {
+    LaunchedEffect(effectiveNetworks, initialNetworkId, lockMode) {
         if (effectiveNetworks.isEmpty()) return@LaunchedEffect
-        if (effectiveNetworks.none { it.id == selectedScope }) {
+        val validAllScope = !lockMode && effectiveNetworks.size > 1 && selectedScope == EXPORT_SCOPE_ALL
+        if (!validAllScope && effectiveNetworks.none { it.id == selectedScope }) {
             selectedScope = resolveInitialExportScope(effectiveNetworks, initialNetworkId)
         }
     }
 
+    val isZipExport = canExportAll && selectedScope == EXPORT_SCOPE_ALL
     val exportPayload =
         remember(effectiveNetworks, selectedScope) {
             buildExportPayload(effectiveNetworks, selectedScope)
+        }
+    val zipArchive =
+        remember(effectiveNetworks, isZipExport) {
+            if (isZipExport) TomlZipCodec.encode(effectiveNetworks) else null
+        }
+    val zipFileName =
+        remember(isZipExport) {
+            TomlZipCodec.suggestedZipFileName()
         }
 
     // --- Import state ---
     var importValue by rememberSaveable(stateSaver = TextFieldValue.Saver) {
         mutableStateOf(TextFieldValue(initialImportText))
     }
+    var batchArchive by remember { mutableStateOf<TomlZipCodec.ImportArchive?>(null) }
+    var batchArchiveName by remember { mutableStateOf("") }
+    var selectedBatchEntries by remember { mutableStateOf<Set<String>>(emptySet()) }
+
     val existingNetworkNames =
         remember(networks) {
             networks.map { it.config.networkName.trim() }.toSet()
         }
     val parseFailedFallback = stringResource(R.string.toml_parse_failed)
+    val batchItems =
+        remember(batchArchive, existingNetworkNames, parseFailedFallback) {
+            batchArchive
+                ?.let { archive ->
+                    buildBatchImportItems(
+                        archive = archive,
+                        existingNetworkNames = existingNetworkNames,
+                        fallbackError = parseFailedFallback,
+                    )
+                }.orEmpty()
+        }
+    LaunchedEffect(batchArchive) {
+        selectedBatchEntries =
+            batchArchive
+                ?.let { archive ->
+                    buildBatchImportItems(
+                        archive = archive,
+                        existingNetworkNames = existingNetworkNames,
+                        fallbackError = parseFailedFallback,
+                    ).filter { it.status is BatchImportItemStatus.Ready }
+                        .map { it.entryName }
+                        .toSet()
+                }.orEmpty()
+    }
+
     val validation by produceState<ImportValidation>(
         initialValue = ImportValidation.Empty,
         key1 = importValue.text,
@@ -362,6 +452,40 @@ fun TomlIoScreen(
     fun toast(message: String) = Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
 
     fun shareExport() {
+        if (isZipExport) {
+            val archive = zipArchive ?: return
+            if (archive.networkCount == 0) return
+            coroutineScope.launch {
+                writeZipBytesToCacheFile(
+                    context = context,
+                    bytes = archive.zipBytes,
+                    fileName = zipFileName,
+                ).fold(
+                    onSuccess = { file ->
+                        val uri =
+                            FileProvider.getUriForFile(
+                                context,
+                                "${context.packageName}.fileprovider",
+                                file,
+                            )
+                        val send =
+                            Intent(Intent.ACTION_SEND).apply {
+                                type = "application/zip"
+                                putExtra(Intent.EXTRA_STREAM, uri)
+                                putExtra(Intent.EXTRA_SUBJECT, zipFileName)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                        context.startActivity(
+                            Intent.createChooser(send, context.getString(R.string.toml_zip_share_chooser)),
+                        )
+                    },
+                    onFailure = { e ->
+                        toast(context.getString(R.string.toml_zip_share_failed, e.message ?: ""))
+                    },
+                )
+            }
+            return
+        }
         if (exportPayload.toml.isBlank()) return
         val send =
             Intent(Intent.ACTION_SEND).apply {
@@ -395,6 +519,27 @@ fun TomlIoScreen(
             }
         }
 
+    val saveZipLauncher =
+        rememberLauncherForActivityResult(
+            ActivityResultContracts.CreateDocument("application/zip"),
+        ) { uri ->
+            if (uri == null) return@rememberLauncherForActivityResult
+            val bytes = zipArchive?.zipBytes ?: return@rememberLauncherForActivityResult
+            val fileName = zipFileName
+            val writeFailedMessage = context.getString(R.string.toml_write_failed)
+            coroutineScope.launch {
+                writeBytesToStream(
+                    bytes = bytes,
+                    nullStreamErrorMessage = writeFailedMessage,
+                ) {
+                    context.contentResolver.openOutputStream(uri)
+                }.fold(
+                    onSuccess = { toast(context.getString(R.string.toml_saved, fileName)) },
+                    onFailure = { e -> toast(context.getString(R.string.toml_save_failed, e.message ?: "")) },
+                )
+            }
+        }
+
     val openFileLauncher =
         rememberLauncherForActivityResult(
             ActivityResultContracts.OpenDocument(),
@@ -403,15 +548,38 @@ fun TomlIoScreen(
             importJobHolder.job?.cancel()
             importJobHolder.job =
                 coroutineScope.launch {
-                    readTomlFromStream {
+                    val mimeType = context.contentResolver.getType(uri)
+                    val displayName = queryDisplayName(context, uri)
+                    readImportFileFromStream(
+                        mimeType = mimeType,
+                        fileName = displayName,
+                    ) {
                         context.contentResolver.openInputStream(uri)
                     }.fold(
-                        onSuccess = { content ->
-                            if (content.isNullOrBlank()) {
-                                haptics.reject()
-                                toast(context.getString(R.string.toml_file_empty))
-                            } else {
-                                importValue = TextFieldValue(content)
+                        onSuccess = { opened ->
+                            when (opened) {
+                                is OpenedImportFile.ZipArchive -> {
+                                    if (opened.archive.entries.isEmpty()) {
+                                        haptics.reject()
+                                        toast(context.getString(R.string.toml_zip_no_configs))
+                                    } else {
+                                        batchArchiveName = displayName?.takeIf { it.isNotBlank() } ?: TomlZipCodec.suggestedZipFileName()
+                                        batchArchive = opened.archive
+                                        importValue = TextFieldValue("")
+                                    }
+                                }
+
+                                is OpenedImportFile.SingleToml -> {
+                                    if (opened.content.isNullOrBlank()) {
+                                        haptics.reject()
+                                        toast(context.getString(R.string.toml_file_empty))
+                                    } else {
+                                        batchArchive = null
+                                        batchArchiveName = ""
+                                        selectedBatchEntries = emptySet()
+                                        importValue = TextFieldValue(opened.content)
+                                    }
+                                }
                             }
                         },
                         onFailure = { e ->
@@ -430,11 +598,16 @@ fun TomlIoScreen(
             TomlTopBar(
                 mode = mode,
                 lockMode = lockMode,
-                canShare = exportPayload.toml.isNotBlank(),
-                canClear = importValue.text.isNotEmpty(),
+                canShare = if (isZipExport) (zipArchive?.networkCount ?: 0) > 0 else exportPayload.toml.isNotBlank(),
+                canClear = importValue.text.isNotEmpty() || batchArchive != null,
                 onBack = onBack,
                 onShare = ::shareExport,
-                onClear = { importValue = TextFieldValue("") },
+                onClear = {
+                    importValue = TextFieldValue("")
+                    batchArchive = null
+                    batchArchiveName = ""
+                    selectedBatchEntries = emptySet()
+                },
             )
         },
     ) { innerPadding ->
@@ -472,16 +645,22 @@ fun TomlIoScreen(
                             selectedScope = selectedScope,
                             lockMode = lockMode,
                             payload = exportPayload,
+                            zipArchive = zipArchive,
+                            zipFileName = zipFileName,
                             palette = palette,
                             onSelectScope = { selectedScope = it },
                             onShowQr = {
-                                if (!exportPayload.isSingleNetwork) {
+                                if (isZipExport || !exportPayload.isSingleNetwork) {
                                     toast(context.getString(R.string.toml_qr_export_single_only))
                                 } else if (exportPayload.toml.isNotBlank()) {
                                     showQrExport = true
                                 }
                             },
                             onCopy = {
+                                if (isZipExport) {
+                                    toast(context.getString(R.string.toml_qr_export_single_only))
+                                    return@ExportContent
+                                }
                                 val toml = exportPayload.toml
                                 if (toml.isNotBlank()) {
                                     coroutineScope.launch {
@@ -491,7 +670,11 @@ fun TomlIoScreen(
                                 }
                             },
                             onSave = {
-                                if (exportPayload.toml.isNotBlank()) {
+                                if (isZipExport) {
+                                    if ((zipArchive?.networkCount ?: 0) > 0) {
+                                        saveZipLauncher.launch(zipFileName)
+                                    }
+                                } else if (exportPayload.toml.isNotBlank()) {
                                     saveFileLauncher.launch(exportPayload.fileName)
                                 }
                             },
@@ -502,11 +685,42 @@ fun TomlIoScreen(
                         ImportContent(
                             value = importValue,
                             validation = validation,
+                            batchArchiveName = batchArchiveName,
+                            batchItems = batchItems,
+                            selectedBatchEntries = selectedBatchEntries,
                             palette = palette,
                             onValueChange = { importValue = it },
+                            onToggleBatchEntry = { entryName ->
+                                selectedBatchEntries =
+                                    if (entryName in selectedBatchEntries) {
+                                        selectedBatchEntries - entryName
+                                    } else {
+                                        selectedBatchEntries + entryName
+                                    }
+                            },
+                            onToggleAllBatchEntries = { selectAll ->
+                                selectedBatchEntries =
+                                    if (selectAll) {
+                                        batchItems
+                                            .filter { it.status is BatchImportItemStatus.Ready }
+                                            .map { it.entryName }
+                                            .toSet()
+                                    } else {
+                                        emptySet()
+                                    }
+                            },
                             onScanQr = { showQrScanner = true },
                             onPickFile = {
-                                openFileLauncher.launch(arrayOf("text/*", "application/toml", "application/octet-stream", "*/*"))
+                                openFileLauncher.launch(
+                                    arrayOf(
+                                        "application/zip",
+                                        "application/x-zip-compressed",
+                                        "text/*",
+                                        "application/toml",
+                                        "application/octet-stream",
+                                        "*/*",
+                                    ),
+                                )
                             },
                             onPasteClipboard = {
                                 coroutineScope.launch {
@@ -520,11 +734,34 @@ fun TomlIoScreen(
                                     if (pasted.isNullOrBlank()) {
                                         toast(context.getString(R.string.toml_clipboard_empty))
                                     } else {
+                                        batchArchive = null
+                                        batchArchiveName = ""
+                                        selectedBatchEntries = emptySet()
                                         importValue = TextFieldValue(pasted)
                                     }
                                 }
                             },
                             onConfirmImport = {
+                                if (batchArchive != null) {
+                                    val chosen =
+                                        batchItems
+                                            .filter {
+                                                it.status is BatchImportItemStatus.Ready &&
+                                                    it.entryName in selectedBatchEntries &&
+                                                    it.config != null
+                                            }.map { item ->
+                                                BatchImportNetwork(
+                                                    config = item.config!!.copy(networkName = item.networkName),
+                                                    enabled = item.enabled,
+                                                )
+                                            }
+                                    if (chosen.isNotEmpty()) {
+                                        onBatchImported(chosen)
+                                    } else {
+                                        haptics.reject()
+                                    }
+                                    return@ImportContent
+                                }
                                 val valid = validation as? ImportValidation.Valid
                                 if (valid != null) {
                                     if (valid.networkName in existingNetworkNames) {
@@ -549,12 +786,15 @@ fun TomlIoScreen(
             onDismiss = { showQrScanner = false },
             onDecodedToml = { decoded ->
                 showQrScanner = false
+                batchArchive = null
+                batchArchiveName = ""
+                selectedBatchEntries = emptySet()
                 importValue = TextFieldValue(decoded)
             },
         )
     }
 
-    if (showQrExport && exportPayload.isSingleNetwork && exportPayload.toml.isNotBlank()) {
+    if (showQrExport && !isZipExport && exportPayload.isSingleNetwork && exportPayload.toml.isNotBlank()) {
         TomlQrExportSheet(
             networkName = exportPayload.networkName,
             toml = exportPayload.toml,
@@ -739,6 +979,8 @@ private fun ExportContent(
     selectedScope: String,
     lockMode: Boolean,
     payload: ExportPayload,
+    zipArchive: TomlZipCodec.ExportArchive?,
+    zipFileName: String,
     palette: TomlPalette,
     onSelectScope: (String) -> Unit,
     onShowQr: () -> Unit,
@@ -752,6 +994,7 @@ private fun ExportContent(
             copied = false
         }
     }
+    val isZipExport = !lockMode && networks.size > 1 && selectedScope == EXPORT_SCOPE_ALL && zipArchive != null
 
     Column(modifier = Modifier.fillMaxSize()) {
         if (!lockMode && networks.size > 1) {
@@ -763,6 +1006,12 @@ private fun ExportContent(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                ScopeChip(
+                    label = stringResource(R.string.toml_export_all),
+                    selected = selectedScope == EXPORT_SCOPE_ALL,
+                    palette = palette,
+                    onClick = { onSelectScope(EXPORT_SCOPE_ALL) },
+                )
                 networks.forEach { net ->
                     ScopeChip(
                         label = net.config.networkName.ifBlank { "default" },
@@ -785,7 +1034,7 @@ private fun ExportContent(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = payload.fileName,
+                text = if (isZipExport) zipFileName else payload.fileName,
                 style =
                     MonoCodeStyle.copy(
                         fontSize = 12.sp,
@@ -797,7 +1046,16 @@ private fun ExportContent(
             )
             Spacer(Modifier.width(12.dp))
             Text(
-                text = stringResource(R.string.toml_export_meta, payload.lineCount, formatBytes(payload.byteCount)),
+                text =
+                    if (isZipExport) {
+                        stringResource(
+                            R.string.toml_zip_export_meta,
+                            zipArchive.networkCount,
+                            formatBytes(zipArchive.zipBytes.size),
+                        )
+                    } else {
+                        stringResource(R.string.toml_export_meta, payload.lineCount, formatBytes(payload.byteCount))
+                    },
                 style =
                     MonoCodeStyle.copy(
                         fontSize = 12.sp,
@@ -808,7 +1066,7 @@ private fun ExportContent(
         }
         Spacer(Modifier.height(10.dp))
 
-        // Full-height soft code surface
+        // Full-height soft preview surface
         Surface(
             modifier =
                 Modifier
@@ -819,7 +1077,12 @@ private fun ExportContent(
             tonalElevation = 0.dp,
             shadowElevation = 0.dp,
         ) {
-            if (payload.toml.isBlank()) {
+            if (isZipExport) {
+                ZipExportPreviewCard(
+                    archive = zipArchive,
+                    palette = palette,
+                )
+            } else if (payload.toml.isBlank()) {
                 Box(
                     modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center,
@@ -892,8 +1155,9 @@ private fun ExportContent(
                     .padding(bottom = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            val qrActive = !isZipExport && payload.isSingleNetwork && payload.toml.isNotBlank()
             val qrTint =
-                if (payload.isSingleNetwork && payload.toml.isNotBlank()) {
+                if (qrActive) {
                     MaterialTheme.colorScheme.onSurface
                 } else {
                     MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
@@ -904,7 +1168,7 @@ private fun ExportContent(
                         .weight(1f)
                         .height(48.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .clickable(enabled = payload.toml.isNotBlank(), onClick = onShowQr),
+                        .clickable(enabled = isZipExport || payload.toml.isNotBlank(), onClick = onShowQr),
                 shape = RoundedCornerShape(12.dp),
                 color = palette.secondaryButtonBg,
                 tonalElevation = 0.dp,
@@ -939,15 +1203,24 @@ private fun ExportContent(
                 }
             }
 
+            val copyActive = !isZipExport && payload.toml.isNotBlank()
+            val copyTint =
+                when {
+                    copied && copyActive -> palette.validFg
+                    copyActive -> MaterialTheme.colorScheme.onSurface
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                }
             Surface(
                 modifier =
                     Modifier
                         .weight(1f)
                         .height(48.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .clickable(enabled = payload.toml.isNotBlank()) {
+                        .clickable(enabled = isZipExport || payload.toml.isNotBlank()) {
                             onCopy()
-                            copied = true
+                            if (copyActive) {
+                                copied = true
+                            }
                         },
                 shape = RoundedCornerShape(12.dp),
                 color = palette.secondaryButtonBg,
@@ -963,20 +1236,20 @@ private fun ExportContent(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(
-                        imageVector = if (copied) AppIcons.Check else AppIcons.ContentCopy,
+                        imageVector = if (copied && copyActive) AppIcons.Check else AppIcons.ContentCopy,
                         contentDescription = null,
-                        tint = if (copied) palette.validFg else MaterialTheme.colorScheme.onSurface,
+                        tint = copyTint,
                         modifier = Modifier.size(18.dp),
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = stringResource(if (copied) R.string.common_copied else R.string.common_copy),
+                        text = stringResource(if (copied && copyActive) R.string.common_copied else R.string.common_copy),
                         style =
                             MaterialTheme.typography.labelLarge.copy(
                                 fontWeight = FontWeight.Medium,
                                 letterSpacing = 0.sp,
                             ),
-                        color = if (copied) palette.validFg else MaterialTheme.colorScheme.onSurface,
+                        color = copyTint,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -985,7 +1258,7 @@ private fun ExportContent(
 
             Button(
                 onClick = onSave,
-                enabled = payload.toml.isNotBlank(),
+                enabled = if (isZipExport) zipArchive.networkCount > 0 else payload.toml.isNotBlank(),
                 shape = RoundedCornerShape(12.dp),
                 contentPadding = PaddingValues(horizontal = 12.dp),
                 colors =
@@ -1019,6 +1292,138 @@ private fun ExportContent(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ZipExportPreviewCard(
+    archive: TomlZipCodec.ExportArchive,
+    palette: TomlPalette,
+) {
+    Column(
+        modifier =
+            Modifier
+                .fillMaxSize()
+                .padding(16.dp),
+    ) {
+        Row(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f, fill = false),
+            ) {
+                Icon(
+                    imageVector = AppIcons.FolderZip,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
+                )
+                Text(
+                    text = stringResource(R.string.toml_zip_contents_title),
+                    style =
+                        MaterialTheme.typography.titleSmall.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.sp,
+                        ),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = stringResource(R.string.toml_zip_excludes_instance_id),
+                style =
+                    MaterialTheme.typography.bodySmall.copy(
+                        fontSize = 12.sp,
+                        letterSpacing = 0.sp,
+                    ),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        Column(
+            modifier =
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+        ) {
+            archive.entries.forEachIndexed { index, entry ->
+                if (index > 0) {
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                        thickness = 1.dp,
+                    )
+                }
+                Row(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 56.dp)
+                            .padding(vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = entry.fileName,
+                            style =
+                                MonoCodeStyle.copy(
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        val subtitle =
+                            when {
+                                entry.isManifest -> stringResource(R.string.toml_zip_manifest_desc)
+                                entry.enabled == true -> stringResource(R.string.toml_zip_entry_enabled)
+                                else -> stringResource(R.string.toml_zip_entry_disabled)
+                            }
+                        val subtitleColor =
+                            if (!entry.isManifest && entry.enabled == false) {
+                                palette.codeMuted
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        Text(
+                            text = subtitle,
+                            style =
+                                MaterialTheme.typography.bodySmall.copy(
+                                    fontSize = 12.sp,
+                                    letterSpacing = 0.sp,
+                                ),
+                            color = subtitleColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        text = formatBytes(entry.byteSize),
+                        style =
+                            MonoCodeStyle.copy(
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            ),
+                        maxLines = 1,
+                    )
+                }
             }
         }
     }
@@ -1068,16 +1473,31 @@ private fun ScopeChip(
 }
 
 @Composable
-private fun ImportContent(
+internal fun ImportContent(
     value: TextFieldValue,
     validation: ImportValidation,
+    batchArchiveName: String,
+    batchItems: List<BatchImportItem>,
+    selectedBatchEntries: Set<String>,
     palette: TomlPalette,
     onValueChange: (TextFieldValue) -> Unit,
+    onToggleBatchEntry: (String) -> Unit,
+    onToggleAllBatchEntries: (Boolean) -> Unit,
     onScanQr: () -> Unit,
     onPickFile: () -> Unit,
     onPasteClipboard: () -> Unit,
     onConfirmImport: () -> Unit,
 ) {
+    val isBatchMode = batchItems.isNotEmpty()
+    val readyItems =
+        remember(batchItems) {
+            batchItems.filter { it.status is BatchImportItemStatus.Ready }
+        }
+    val selectedReadyCount =
+        remember(readyItems, selectedBatchEntries) {
+            readyItems.count { it.entryName in selectedBatchEntries }
+        }
+
     val cachedHighlight by produceState<CachedTomlHighlight?>(
         initialValue = null,
         key1 = value.text,
@@ -1144,126 +1564,144 @@ private fun ImportContent(
 
         Spacer(Modifier.height(12.dp))
 
-        // Full-height editable monospace TOML input area
-        Surface(
-            modifier =
-                Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
-            color = palette.codeBg,
-            tonalElevation = 0.dp,
-            shadowElevation = 0.dp,
-        ) {
-            Row(
+        if (isBatchMode) {
+            BatchImportReviewCard(
+                archiveName = batchArchiveName,
+                items = batchItems,
+                selectedEntries = selectedBatchEntries,
+                readyCount = readyItems.size,
+                selectedReadyCount = selectedReadyCount,
+                palette = palette,
+                onToggleEntry = onToggleBatchEntry,
+                onToggleAll = onToggleAllBatchEntries,
                 modifier =
                     Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(vertical = 14.dp),
+                        .weight(1f)
+                        .fillMaxWidth(),
+            )
+            Spacer(Modifier.height(12.dp))
+        } else {
+            // Full-height editable monospace TOML input area
+            Surface(
+                modifier =
+                    Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                color = palette.codeBg,
+                tonalElevation = 0.dp,
+                shadowElevation = 0.dp,
             ) {
-                Text(
-                    text = lineNumbers,
-                    style =
-                        MonoCodeStyle.copy(
-                            color = palette.lineNumberFg,
-                            textAlign = TextAlign.End,
-                        ),
+                Row(
                     modifier =
                         Modifier
-                            .widthIn(min = gutterWidth)
-                            .padding(start = 10.dp, end = 10.dp),
-                )
-                Box(
-                    modifier =
-                        Modifier
-                            .weight(1f)
-                            .horizontalScroll(rememberScrollState())
-                            .padding(end = 14.dp),
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(vertical = 14.dp),
                 ) {
-                    BasicTextField(
-                        value = value,
-                        onValueChange = onValueChange,
-                        textStyle = MonoCodeStyle.copy(color = palette.codeFg),
-                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                        visualTransformation = visualTransformation,
+                    Text(
+                        text = lineNumbers,
+                        style =
+                            MonoCodeStyle.copy(
+                                color = palette.lineNumberFg,
+                                textAlign = TextAlign.End,
+                            ),
                         modifier =
                             Modifier
-                                .fillMaxWidth()
-                                .widthIn(min = 240.dp),
-                        decorationBox = { innerTextField ->
-                            Box {
-                                if (value.text.isEmpty()) {
-                                    Text(
-                                        text = stringResource(R.string.toml_import_placeholder),
-                                        style = MonoCodeStyle.copy(color = palette.codeMuted),
-                                    )
-                                }
-                                innerTextField()
-                            }
-                        },
+                                .widthIn(min = gutterWidth)
+                                .padding(start = 10.dp, end = 10.dp),
                     )
-                }
-            }
-        }
-
-        Spacer(Modifier.height(12.dp))
-
-        // Inline validation status banner
-        AnimatedVisibility(
-            visible = validation !is ImportValidation.Empty,
-            enter = fadeIn(tween(150)),
-            exit = fadeOut(tween(120)),
-        ) {
-            when (validation) {
-                is ImportValidation.Valid -> {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ValidationBanner(
-                            dotColor = palette.validFg,
-                            bgColor = palette.validBg,
-                            textColor = palette.validFg,
-                            message = stringResource(R.string.toml_detected_network, validation.networkName),
+                    Box(
+                        modifier =
+                            Modifier
+                                .weight(1f)
+                                .horizontalScroll(rememberScrollState())
+                                .padding(end = 14.dp),
+                    ) {
+                        BasicTextField(
+                            value = value,
+                            onValueChange = onValueChange,
+                            textStyle = MonoCodeStyle.copy(color = palette.codeFg),
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            visualTransformation = visualTransformation,
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .widthIn(min = 240.dp),
+                            decorationBox = { innerTextField ->
+                                Box {
+                                    if (value.text.isEmpty()) {
+                                        Text(
+                                            text = stringResource(R.string.toml_import_placeholder),
+                                            style = MonoCodeStyle.copy(color = palette.codeMuted),
+                                        )
+                                    }
+                                    innerTextField()
+                                }
+                            },
                         )
-                        if (validation.warnings.isNotEmpty()) {
-                            ValidationBanner(
-                                dotColor = palette.warningFg,
-                                bgColor = palette.warningBg,
-                                textColor = palette.warningFg,
-                                message =
-                                    stringResource(
-                                        R.string.toml_import_warnings,
-                                        validation.warnings.size,
-                                        validation.warnings.joinToString("; "),
-                                    ),
-                                maxLines = 6,
-                            )
-                        }
                     }
                 }
+            }
 
-                is ImportValidation.Invalid -> {
-                    ValidationBanner(
-                        dotColor = palette.errorFg,
-                        bgColor = palette.errorBg,
-                        textColor = palette.errorFg,
-                        message = validation.message,
-                    )
-                }
+            Spacer(Modifier.height(12.dp))
 
-                ImportValidation.Empty -> {
-                    Unit
+            // Inline validation status banner
+            AnimatedVisibility(
+                visible = validation !is ImportValidation.Empty,
+                enter = fadeIn(tween(150)),
+                exit = fadeOut(tween(120)),
+            ) {
+                when (validation) {
+                    is ImportValidation.Valid -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ValidationBanner(
+                                dotColor = palette.validFg,
+                                bgColor = palette.validBg,
+                                textColor = palette.validFg,
+                                message = stringResource(R.string.toml_detected_network, validation.networkName),
+                            )
+                            if (validation.warnings.isNotEmpty()) {
+                                ValidationBanner(
+                                    dotColor = palette.warningFg,
+                                    bgColor = palette.warningBg,
+                                    textColor = palette.warningFg,
+                                    message =
+                                        stringResource(
+                                            R.string.toml_import_warnings,
+                                            validation.warnings.size,
+                                            validation.warnings.joinToString("; "),
+                                        ),
+                                    maxLines = 6,
+                                )
+                            }
+                        }
+                    }
+
+                    is ImportValidation.Invalid -> {
+                        ValidationBanner(
+                            dotColor = palette.errorFg,
+                            bgColor = palette.errorBg,
+                            textColor = palette.errorFg,
+                            message = validation.message,
+                        )
+                    }
+
+                    ImportValidation.Empty -> {
+                        Unit
+                    }
                 }
             }
-        }
 
-        if (validation !is ImportValidation.Empty) {
-            Spacer(Modifier.height(12.dp))
+            if (validation !is ImportValidation.Empty) {
+                Spacer(Modifier.height(12.dp))
+            }
         }
 
         // Bottom full-width primary button
         Button(
             onClick = onConfirmImport,
-            enabled = validation is ImportValidation.Valid,
+            enabled = if (isBatchMode) selectedReadyCount > 0 else validation is ImportValidation.Valid,
             shape = RoundedCornerShape(12.dp),
             colors =
                 ButtonDefaults.buttonColors(
@@ -1282,7 +1720,12 @@ private fun ImportContent(
                     .height(48.dp),
         ) {
             Text(
-                text = stringResource(R.string.common_import),
+                text =
+                    if (isBatchMode) {
+                        stringResource(R.string.toml_zip_import_action, selectedReadyCount)
+                    } else {
+                        stringResource(R.string.common_import)
+                    },
                 style =
                     MaterialTheme.typography.labelLarge.copy(
                         fontSize = 15.sp,
@@ -1290,6 +1733,214 @@ private fun ImportContent(
                         letterSpacing = 0.sp,
                     ),
             )
+        }
+    }
+}
+
+@Composable
+private fun BatchImportReviewCard(
+    archiveName: String,
+    items: List<BatchImportItem>,
+    selectedEntries: Set<String>,
+    readyCount: Int,
+    selectedReadyCount: Int,
+    palette: TomlPalette,
+    onToggleEntry: (String) -> Unit,
+    onToggleAll: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(16.dp),
+        color = palette.codeBg,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+    ) {
+        Column(
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .padding(16.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(
+                        imageVector = AppIcons.FolderZip,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = archiveName.ifBlank { TomlZipCodec.suggestedZipFileName() },
+                            style =
+                                MonoCodeStyle.copy(
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = stringResource(R.string.toml_zip_batch_summary, selectedReadyCount, readyCount),
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                if (readyCount > 1) {
+                    val allSelected = selectedReadyCount == readyCount
+                    TextButton(
+                        onClick = { onToggleAll(!allSelected) },
+                        modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+                    ) {
+                        Text(
+                            text =
+                                stringResource(
+                                    if (allSelected) R.string.toml_zip_deselect_all else R.string.toml_zip_select_all,
+                                ),
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            Column(
+                modifier =
+                    Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+            ) {
+                items.forEachIndexed { index, item ->
+                    if (index > 0) {
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                            thickness = 1.dp,
+                        )
+                    }
+                    val isReady = item.status is BatchImportItemStatus.Ready
+                    val isChecked = isReady && item.entryName in selectedEntries
+                    Row(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 56.dp)
+                                .clickable(enabled = isReady) { onToggleEntry(item.entryName) }
+                                .padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(
+                            checked = isChecked,
+                            onCheckedChange = if (isReady) ({ onToggleEntry(item.entryName) }) else null,
+                            enabled = isReady,
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = item.networkName,
+                                style =
+                                    MaterialTheme.typography.bodyMedium.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                        letterSpacing = 0.sp,
+                                    ),
+                                color =
+                                    if (isReady) {
+                                        MaterialTheme.colorScheme.onSurface
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = item.entryName,
+                                style =
+                                    MonoCodeStyle.copy(
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (item.status is BatchImportItemStatus.Error) {
+                                Text(
+                                    text = item.status.message,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                                    color = palette.errorFg,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            } else if (isReady && !item.enabled) {
+                                Text(
+                                    text = stringResource(R.string.toml_zip_entry_disabled),
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                                    color = palette.codeMuted,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        val (badgeText, badgeBg, badgeFg) =
+                            when (item.status) {
+                                BatchImportItemStatus.Ready -> {
+                                    Triple(
+                                        stringResource(R.string.toml_zip_status_ready),
+                                        palette.validBg,
+                                        palette.validFg,
+                                    )
+                                }
+
+                                BatchImportItemStatus.Duplicate -> {
+                                    Triple(
+                                        stringResource(R.string.toml_zip_status_duplicate),
+                                        palette.warningBg,
+                                        palette.warningFg,
+                                    )
+                                }
+
+                                is BatchImportItemStatus.Error -> {
+                                    Triple(
+                                        stringResource(R.string.toml_zip_status_error),
+                                        palette.errorBg,
+                                        palette.errorFg,
+                                    )
+                                }
+                            }
+                        Box(
+                            modifier =
+                                Modifier
+                                    .clip(CircleShape)
+                                    .background(badgeBg)
+                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                text = badgeText,
+                                style =
+                                    MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.Medium,
+                                        letterSpacing = 0.sp,
+                                    ),
+                                color = badgeFg,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -1443,6 +2094,161 @@ internal fun buildExportPayload(
         networkName = target.config.networkName.ifBlank { "default" },
     )
 }
+
+internal suspend fun writeBytesToStream(
+    bytes: ByteArray,
+    nullStreamErrorMessage: String,
+    dispatcher: CoroutineDispatcher = Dispatchers.IO,
+    openOutputStream: () -> OutputStream?,
+): Result<Unit> =
+    withContext(dispatcher) {
+        try {
+            openOutputStream()?.use { out ->
+                out.write(bytes)
+            } ?: throw IllegalStateException(nullStreamErrorMessage)
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+internal suspend fun writeZipBytesToCacheFile(
+    context: Context,
+    bytes: ByteArray,
+    fileName: String,
+    dispatcher: CoroutineDispatcher = Dispatchers.IO,
+): Result<File> =
+    withContext(dispatcher) {
+        try {
+            val dir = File(context.cacheDir, ZIP_EXPORT_CACHE_DIR).apply { mkdirs() }
+            val safeName =
+                fileName
+                    .substringAfterLast('/')
+                    .substringAfterLast('\\')
+                    .ifBlank { TomlZipCodec.suggestedZipFileName() }
+            val file = File(dir, safeName)
+            FileOutputStream(file).use { out ->
+                out.write(bytes)
+            }
+            Result.success(file)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+internal suspend fun readImportFileFromStream(
+    mimeType: String? = null,
+    fileName: String? = null,
+    maxTomlBytes: Int = MAX_IMPORT_TOML_BYTES,
+    dispatcher: CoroutineDispatcher = Dispatchers.IO,
+    openInputStream: () -> InputStream?,
+): Result<OpenedImportFile> {
+    require(maxTomlBytes >= 0) { "maxTomlBytes must be non-negative" }
+    return withContext(dispatcher) {
+        try {
+            val rawStream = openInputStream() ?: return@withContext Result.success(OpenedImportFile.SingleToml(null))
+            PushbackInputStream(rawStream, 4).use { pushback ->
+                val header = ByteArray(4)
+                var headerRead = 0
+                while (headerRead < header.size) {
+                    ensureActive()
+                    val r = pushback.read(header, headerRead, header.size - headerRead)
+                    if (r == -1) break
+                    headerRead += r
+                }
+                if (headerRead > 0) {
+                    pushback.unread(header, 0, headerRead)
+                }
+                val actualHeader = if (headerRead == header.size) header else header.copyOf(headerRead)
+                if (TomlZipCodec.isZipData(actualHeader, mimeType = mimeType, fileName = fileName)) {
+                    val decoded = TomlZipCodec.decode(pushback).getOrThrow()
+                    Result.success(OpenedImportFile.ZipArchive(decoded))
+                } else {
+                    val out = ByteArrayOutputStream()
+                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                    var totalRead = 0
+                    while (true) {
+                        ensureActive()
+                        val read = pushback.read(buffer)
+                        if (read == -1) break
+                        if (read > maxTomlBytes - totalRead) {
+                            throw IllegalStateException("File exceeds maximum size of $maxTomlBytes bytes")
+                        }
+                        out.write(buffer, 0, read)
+                        totalRead += read
+                    }
+                    Result.success(OpenedImportFile.SingleToml(out.toString(Charsets.UTF_8.name())))
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+}
+
+internal fun buildBatchImportItems(
+    archive: TomlZipCodec.ImportArchive,
+    existingNetworkNames: Set<String>,
+    fallbackError: String,
+): List<BatchImportItem> {
+    val seenBatchNames = HashSet<String>(archive.entries.size)
+    return archive.entries.map { entry ->
+        entry.parseResult.fold(
+            onSuccess = { output ->
+                val normalizedName =
+                    output.config.networkName
+                        .trim()
+                        .ifBlank { "default" }
+                val isDuplicate = normalizedName in existingNetworkNames || !seenBatchNames.add(normalizedName)
+                BatchImportItem(
+                    entryName = entry.entryName,
+                    networkName = normalizedName,
+                    enabled = entry.enabled,
+                    status = if (isDuplicate) BatchImportItemStatus.Duplicate else BatchImportItemStatus.Ready,
+                    config = output.config,
+                    warnings = output.warnings,
+                )
+            },
+            onFailure = { e ->
+                val fallbackName =
+                    entry.entryName
+                        .substringAfterLast('/')
+                        .removeSuffix(".toml")
+                        .ifBlank { entry.entryName }
+                BatchImportItem(
+                    entryName = entry.entryName,
+                    networkName = fallbackName,
+                    enabled = entry.enabled,
+                    status = BatchImportItemStatus.Error(e.message?.takeIf { it.isNotBlank() } ?: fallbackError),
+                    config = null,
+                )
+            },
+        )
+    }
+}
+
+private fun queryDisplayName(
+    context: Context,
+    uri: Uri,
+): String? =
+    runCatching {
+        context.contentResolver
+            .query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) cursor.getString(idx) else null
+                } else {
+                    null
+                }
+            }
+    }.getOrNull() ?: uri.lastPathSegment
 
 internal suspend fun writeTomlToStream(
     content: String,

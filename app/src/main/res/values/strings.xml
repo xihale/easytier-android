@@ -583,6 +583,25 @@
     <string name="toml_qr_share_failed">分享二维码失败：%1$s</string>
     <string name="toml_save_as">存为文件</string>
     <string name="toml_choose_file">选择文件</string>
+    <string name="toml_zip_export_meta">%1$d 个网络 · %2$s</string>
+    <string name="toml_zip_contents_title">ZIP 归档内容</string>
+    <string name="toml_zip_excludes_instance_id">不含本机 instance_id</string>
+    <string name="toml_zip_entry_enabled">已启用自启动</string>
+    <string name="toml_zip_entry_disabled">已停用</string>
+    <string name="toml_zip_manifest_desc">网络启用状态清单</string>
+    <string name="toml_zip_share_chooser">分享配置压缩包</string>
+    <string name="toml_zip_share_failed">分享压缩包失败：%1$s</string>
+    <string name="toml_zip_no_configs">压缩包内未找到 .toml 配置文件</string>
+    <string name="toml_zip_batch_summary">已选 %1$d / %2$d 个可导入网络</string>
+    <string name="toml_zip_select_all">全选</string>
+    <string name="toml_zip_deselect_all">取消全选</string>
+    <string name="toml_zip_status_ready">可导入</string>
+    <string name="toml_zip_status_duplicate">重名</string>
+    <string name="toml_zip_status_error">错误</string>
+    <string name="toml_zip_import_action">导入 %1$d 个网络</string>
+    <string name="networks_batch_import_total">已导入 %1$d 个网络</string>
+    <string name="networks_batch_import_partial">已导入 %1$d 个网络，跳过 %2$d 个重名网络</string>
+    <string name="networks_batch_import_none">未导入新网络，所有选中网络均已存在</string>
 
     <!-- VPN 前台服务通知 -->
     <string name="vpn_channel_name">EasyTier VPN</string>

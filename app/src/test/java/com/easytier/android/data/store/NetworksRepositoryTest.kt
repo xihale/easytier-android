@@ -428,4 +428,48 @@ class NetworksRepositoryTest {
                 repoScope.cancel()
             }
         }
+
+    @Test
+    fun `saveAll commits multiple networks in one DataStore transaction and populates cache`() =
+        runBlocking {
+            val updateCalls = AtomicInteger(0)
+            val delegate = InMemoryPreferencesDataStore()
+            val countingStore =
+                object : DataStore<Preferences> by delegate {
+                    override suspend fun updateData(transform: suspend (t: Preferences) -> Preferences): Preferences {
+                        updateCalls.incrementAndGet()
+                        return delegate.updateData(transform)
+                    }
+                }
+
+            val decodeCount = AtomicInteger(0)
+            val repoScope = CoroutineScope(SupervisorJob())
+            try {
+                val repo =
+                    NetworksRepository(
+                        dataStore = countingStore,
+                        scope = repoScope,
+                        decodeNetwork = { raw ->
+                            decodeCount.incrementAndGet()
+                            json.decodeFromString(raw)
+                        },
+                    )
+
+                val batch =
+                    listOf(
+                        sampleNetwork(1, createdAt = 100L, enabled = true),
+                        sampleNetwork(2, createdAt = 200L, enabled = false),
+                        sampleNetwork(3, createdAt = 300L, enabled = true),
+                    )
+                repo.saveAll(batch)
+
+                assertEquals("saveAll must commit in a single DataStore transaction", 1, updateCalls.get())
+                val persisted = repo.getAll()
+                assertEquals(batch, persisted)
+                assertEquals("saveAll must populate decodeCache so getAll does 0 decodes", 0, decodeCount.get())
+                assertEquals(false, persisted[1].enabled)
+            } finally {
+                repoScope.cancel()
+            }
+        }
 }
