@@ -134,6 +134,7 @@ class SettingsViewModel internal constructor(
         clearPending: Boolean,
     ) -> Unit,
     private val nowMillisProvider: () -> Long = System::currentTimeMillis,
+    private val resetDnsServersAction: (suspend () -> Unit)? = null,
 ) : ViewModel() {
     constructor() : this(
         repoProvider = { EasyTierApp.get().container.settingsRepository },
@@ -202,6 +203,8 @@ class SettingsViewModel internal constructor(
     ) = launchIO { repo.setSocks5(enabled, port) }
 
     fun setDnsServers(servers: List<String>) = launchIO { repo.setDnsServers(servers) }
+
+    fun resetDnsServers() = launchIO { resetDnsServersAction?.invoke() ?: repo.resetDnsServers() }
 
     fun setVpnEnabled(enabled: Boolean) = launchIO { repo.setVpnEnabled(enabled) }
 

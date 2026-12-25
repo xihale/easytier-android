@@ -33,9 +33,10 @@ class SettingsViewModelTest {
     }
 
     private fun createViewModel(
-        checkUpdateAction: suspend () -> UpdateCheckResult,
+        checkUpdateAction: suspend () -> UpdateCheckResult = { UpdateCheckResult.UpToDate },
         recordUpdateCheckAction: suspend (Long, ReleaseInfo?, Boolean) -> Unit = { _, _, _ -> },
         nowMillisProvider: () -> Long = { 123_456L },
+        resetDnsServersAction: (suspend () -> Unit)? = null,
     ): SettingsViewModel =
         SettingsViewModel(
             repoProvider = { error("repoProvider not used in test") },
@@ -43,6 +44,7 @@ class SettingsViewModelTest {
             checkUpdateAction = checkUpdateAction,
             recordUpdateCheckAction = recordUpdateCheckAction,
             nowMillisProvider = nowMillisProvider,
+            resetDnsServersAction = resetDnsServersAction,
         )
 
     @Test
@@ -123,5 +125,20 @@ class SettingsViewModelTest {
                 ),
                 recordedCalls,
             )
+        }
+
+    @Test
+    fun `resetDnsServers invokes repository reset action`() =
+        runTest(testDispatcher) {
+            val resetCount = AtomicInteger(0)
+            val vm =
+                createViewModel(
+                    resetDnsServersAction = { resetCount.incrementAndGet() },
+                )
+
+            vm.resetDnsServers()
+            advanceUntilIdle()
+
+            assertEquals(1, resetCount.get())
         }
 }
