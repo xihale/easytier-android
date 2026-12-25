@@ -163,4 +163,64 @@ class EasyTierEngineBatchTest {
                 engine.shutdown()
             }
         }
+
+    @Test
+    fun `start with resetIdleClock false preserves positive lastActiveTrafficAtMs and initializes when non-positive`() =
+        runBlocking {
+            val bridge = FakeNativeBridge()
+            var nowMs = 5_000L
+            val engine =
+                EasyTierEngine(
+                    appContext = null,
+                    nativeBridge = bridge,
+                    ioDispatcher = Dispatchers.Default,
+                    clockMs = { nowMs },
+                )
+            try {
+                // Initially 0L: starting with resetIdleClock = false must initialize it so idle sleep is not stuck.
+                assertEquals(0L, engine.lastActiveTrafficAtMs.value)
+                engine.start(
+                    network = savedNetwork("net-1"),
+                    toml = "instance_name = \"net-1\"",
+                    resetIdleClock = false,
+                    enableFastBootstrap = false,
+                )
+                assertEquals(5_000L, engine.lastActiveTrafficAtMs.value)
+
+                // Subsequent background recovery restart later must preserve the existing positive timestamp.
+                nowMs = 315_000L
+                engine.stop("net-1")
+                engine.start(
+                    network = savedNetwork("net-1"),
+                    toml = "instance_name = \"net-1\"",
+                    resetIdleClock = false,
+                    enableFastBootstrap = false,
+                )
+                assertEquals(5_000L, engine.lastActiveTrafficAtMs.value)
+
+                // Negative timestamp is also initialized when <= 0L.
+                engine.markTrafficActiveNow(-10L)
+                assertEquals(-10L, engine.lastActiveTrafficAtMs.value)
+                nowMs = 400_000L
+                engine.stop("net-1")
+                engine.start(
+                    network = savedNetwork("net-1"),
+                    toml = "instance_name = \"net-1\"",
+                    resetIdleClock = false,
+                    enableFastBootstrap = false,
+                )
+                assertEquals(400_000L, engine.lastActiveTrafficAtMs.value)
+
+                // Default resetIdleClock = true still refreshes lastActiveTrafficAtMs.
+                nowMs = 500_000L
+                engine.stop("net-1")
+                engine.start(
+                    network = savedNetwork("net-1"),
+                    toml = "instance_name = \"net-1\"",
+                )
+                assertEquals(500_000L, engine.lastActiveTrafficAtMs.value)
+            } finally {
+                engine.shutdown()
+            }
+        }
 }

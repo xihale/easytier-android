@@ -261,9 +261,15 @@ class VpnController internal constructor(
     dispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val globalNetReloadDebounceMs: Long = GLOBAL_NET_RELOAD_DEBOUNCE_MS,
     private val selfPackageName: String? = null,
-    private val startEngineInstance: suspend (SavedNetwork, String) -> Result<Unit> = { net, toml ->
-        engine.start(net, toml)
-    },
+    private val startEngineInstance: suspend (SavedNetwork, String, Boolean, Boolean) -> Result<Unit> =
+        { net, toml, resetIdleClock, enableFastBootstrap ->
+            engine.start(
+                network = net,
+                toml = toml,
+                resetIdleClock = resetIdleClock,
+                enableFastBootstrap = enableFastBootstrap,
+            )
+        },
     private val startEngineBatch: suspend (List<Pair<SavedNetwork, String>>) -> Map<String, Result<Unit>> = { entries ->
         engine.startBatch(entries)
     },
@@ -306,9 +312,7 @@ class VpnController internal constructor(
         sleepMonitorFactory: ((Context, (ScreenSleepSnapshot) -> Unit) -> ScreenSleepController) =
             { ctx, onChanged -> ScreenSleepMonitor(ctx, onChanged) },
         serviceActions: VpnServiceActions = DefaultVpnServiceActions,
-        startEngineInstance: suspend (SavedNetwork, String) -> Result<Unit> = { net, toml ->
-            engine.start(net, toml)
-        },
+        startEngineInstance: (suspend (SavedNetwork, String) -> Result<Unit>)? = null,
         stopEngineInstance: suspend (String) -> Unit = { name -> engine.stop(name) },
         stopAllEngineInstances: suspend () -> Unit = { engine.stopAll() },
         stringProvider: (Int) -> String = { resId -> context.getString(resId) },
@@ -400,10 +404,25 @@ class VpnController internal constructor(
         },
         dispatcher = ioDispatcher,
         selfPackageName = context.packageName,
-        startEngineInstance = startEngineInstance,
+        startEngineInstance = { net, toml, resetIdleClock, enableFastBootstrap ->
+            if (startEngineInstance != null) {
+                startEngineInstance(net, toml)
+            } else {
+                engine.start(
+                    network = net,
+                    toml = toml,
+                    resetIdleClock = resetIdleClock,
+                    enableFastBootstrap = enableFastBootstrap,
+                )
+            }
+        },
         startEngineBatch = { entries ->
-            entries.associate { (net, toml) ->
-                net.config.networkName to startEngineInstance(net, toml)
+            if (startEngineInstance != null) {
+                entries.associate { (net, toml) ->
+                    net.config.networkName to startEngineInstance(net, toml)
+                }
+            } else {
+                engine.startBatch(entries)
             }
         },
         stopEngineInstance = stopEngineInstance,
@@ -1173,7 +1192,10 @@ class VpnController internal constructor(
     }
 
     /** 单网络启动逻辑，调用方需持有 [startMutex]（供勾选单个网络与单实例恢复使用）。 */
-    private suspend fun startNetworkLocked(network: SavedNetwork) {
+    private suspend fun startNetworkLocked(
+        network: SavedNetwork,
+        isBackgroundRecovery: Boolean = false,
+    ) {
         val settings = settingsSource.settings.first()
         val resolved =
             resolveNetworkConfig(
@@ -1205,12 +1227,18 @@ class VpnController internal constructor(
         }
         runningNetworks[name] = network
         if (!alreadyRunning || configChanged) {
-            startEngineInstance(effective, TomlGenerator.generate(finalConfig))
-                .onFailure { err ->
-                    runningNetworks.remove(name)
-                    reportInstanceStartFailure(name, err)
-                    return
-                }
+            val resetIdleClock = !isBackgroundRecovery
+            val enableFastBootstrap = !isBackgroundRecovery || screenSleepMonitor.screenInteractive
+            startEngineInstance(
+                effective,
+                TomlGenerator.generate(finalConfig),
+                resetIdleClock,
+                enableFastBootstrap,
+            ).onFailure { err ->
+                runningNetworks.remove(name)
+                reportInstanceStartFailure(name, err)
+                return
+            }
             runningConfigs[name] = finalConfig
             establishedTunSpecs.remove(name)
             lastTunPlanInputs.remove(name)
@@ -1707,7 +1735,7 @@ class VpnController internal constructor(
                         clearInstanceLocked(name, keepRecoveryState = true)
                         stopEngineInstance(name)
                     }
-                    startNetworkLocked(latest)
+                    startNetworkLocked(latest, isBackgroundRecovery = true)
                     if (runningConfigs[name] == null) {
                         scheduleInstanceRecoveryLocked(latest, stopEngineFirst = false)
                     }
@@ -1756,6 +1784,8 @@ class VpnController internal constructor(
     internal fun sleepScheduleSnapshot(): Pair<Long, Pair<Int, Int>?> = sleepScheduleDeadlineMs to sleepScheduleKey
 
     internal fun idleSleepAlarmDeadlineSnapshot(): Long = idleSleepAlarmDeadlineMs
+
+    internal fun activeRecoveryJobsSnapshot(): Set<String> = recoveryJobs.keys.toSet()
 
     /** 收到系统休眠/时段边界闹钟后在调用方 `goAsync()` 保护下重评状态并等待切换完成。 */
     internal suspend fun onSleepAlarmTriggered(kind: SleepAlarmKind) {
