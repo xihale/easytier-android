@@ -2,9 +2,13 @@ package com.easytier.android.ui.screens.editor
 
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.SavedNetwork
+import com.easytier.android.data.model.SplitTunnelOverride
+import com.easytier.android.data.store.SplitTunnelMode
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
@@ -200,5 +204,83 @@ class EditorViewModelTest {
 
             assertEquals(1, loadCount)
             assertEquals(persisted, vm.network.value)
+        }
+
+    @Test
+    fun updateSplitTunnelOverrideMarksDraftDirtyAndPersistsNormalizedOverride() =
+        runTest(mainDispatcher) {
+            val persisted =
+                SavedNetwork(
+                    id = "work-net",
+                    config =
+                        NetworkConfig(
+                            instanceId = "work-net",
+                            networkName = "Work VPN",
+                            publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+                        ),
+                )
+            var savedNetwork: SavedNetwork? = null
+            val gateway =
+                object : EditorGateway {
+                    override val serviceRunning: StateFlow<Boolean> = MutableStateFlow(false)
+
+                    override suspend fun getNetwork(id: String): SavedNetwork? = if (id == persisted.id) persisted else null
+
+                    override suspend fun allNetworks(): List<SavedNetwork> = listOf(persisted)
+
+                    override suspend fun saveNetwork(network: SavedNetwork) {
+                        savedNetwork = network
+                    }
+
+                    override suspend fun onEnabledChanged(
+                        network: SavedNetwork,
+                        enabled: Boolean,
+                    ) = Unit
+
+                    override suspend fun startService(enabledNetworks: List<SavedNetwork>): Result<Unit> = Result.success(Unit)
+                }
+            val vm =
+                EditorViewModel(
+                    gateway = gateway,
+                    formatter =
+                        object : EditorErrorFormatter {
+                            override fun formatError(error: com.easytier.android.core.validation.ValidationError) = error.toString()
+
+                            override fun formatFieldLabel(fieldKey: String) = fieldKey
+
+                            override fun formatFieldSummary(
+                                fieldKey: String,
+                                errorMessage: String,
+                            ) = "$fieldKey: $errorMessage"
+
+                            override fun startFailedFallback() = "failed"
+                        },
+                )
+
+            vm.load(persisted.id)
+            advanceUntilIdle()
+            assertEquals(null, vm.network.value?.splitTunnelOverride)
+
+            vm.updateSplitTunnelOverride(
+                SplitTunnelOverride(
+                    mode = SplitTunnelMode.Include,
+                    apps = setOf("  com.slack  ", "", "com.github.android"),
+                ),
+            )
+            assertNotEquals(vm.original.value, vm.network.value)
+
+            var savedId: String? = null
+            vm.save(startEnabled = false) { savedId = it }
+            advanceUntilIdle()
+
+            assertEquals("work-net", savedId)
+            assertEquals(
+                SplitTunnelOverride(
+                    mode = SplitTunnelMode.Include,
+                    apps = setOf("com.slack", "com.github.android"),
+                ),
+                savedNetwork?.splitTunnelOverride,
+            )
+            assertEquals(vm.original.value, vm.network.value)
         }
 }

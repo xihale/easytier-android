@@ -2,6 +2,7 @@ package com.easytier.android.data.model
 
 import androidx.annotation.StringRes
 import com.easytier.android.R
+import com.easytier.android.data.store.SplitTunnelMode
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -128,7 +129,29 @@ data class PortForwardEntry(
     @SerialName("proto") val proto: String = "tcp",
 )
 
-/** 已保存的网络条目（配置 + 展示元数据）。enabled = 服务启动时加入该网络。 */
+/** Android 本地按网络覆盖的分应用代理规则（不写入 NetworkConfig / TOML）。 */
+@Serializable
+data class SplitTunnelOverride(
+    val mode: SplitTunnelMode = SplitTunnelMode.Off,
+    val apps: Set<String> = emptySet(),
+) {
+    fun normalized(): SplitTunnelOverride =
+        if (mode == SplitTunnelMode.Off) {
+            SplitTunnelOverride(mode = SplitTunnelMode.Off, apps = emptySet())
+        } else {
+            SplitTunnelOverride(
+                mode = mode,
+                apps =
+                    apps
+                        .asSequence()
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                        .toSet(),
+            )
+        }
+}
+
+/** 已保存的网络条目（配置 + 展示元数据）。enabled = 服务启动时加入该网络；splitTunnelOverride = null 表示继承全局分应用代理策略。 */
 @Serializable
 data class SavedNetwork(
     val id: String, // instance_id（UUID）
@@ -136,4 +159,5 @@ data class SavedNetwork(
     val enabled: Boolean = true,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
+    val splitTunnelOverride: SplitTunnelOverride? = null,
 )

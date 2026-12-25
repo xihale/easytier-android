@@ -527,6 +527,10 @@ class VpnController internal constructor(
     /** 已下发给系统 VPN 的 TUN 规格快照：用于无锁幂等比对，仅在 IP/路由/MTU 变化时热更新。 */
     private val establishedTunSpecs = ConcurrentHashMap<String, TunSpec>()
 
+    /** 当前持有系统唯一活动 TUN 接口的实例名（多网络并发时用于停止后接管）。 */
+    @Volatile
+    private var activeTunOwner: String? = null
+
     /** 上次规划 TUN 的拓扑输入快照：避免 2s 流量计数刷新时反复执行 [TunRoutePlanner.plan]。 */
     private val lastTunPlanInputs = ConcurrentHashMap<String, TunPlanInputSnapshot>()
 
@@ -659,6 +663,7 @@ class VpnController internal constructor(
                         if (_isSleeping.value) return@withLock
                         if (!enabled) {
                             establishedTunSpecs.clear()
+                            activeTunOwner = null
                             platform.stopVpnTun()
                             if (_serviceRunning.value) {
                                 platform.startForegroundService(noTunText(runningConfigs.keys))
@@ -691,23 +696,30 @@ class VpnController internal constructor(
                     splitTunnelOptions = splitTunnel
                     allowLanAccess = lanAccess
                     if (changedFromDefault) {
-                        lastTunPlanInputs.clear()
+                        invalidateInheritingTunPlanInputs()
                         if (_serviceRunning.value && !_isSleeping.value && vpnEnabled && establishedTunSpecs.isNotEmpty()) {
                             startMutex.withLock {
                                 if (_serviceRunning.value && !_isSleeping.value && vpnEnabled) {
                                     engine.states.value.forEach { (name, state) ->
-                                        (state as? InstanceState.Running)?.info?.let { reconcileTunLocked(name, it) }
+                                        if (runningNetworks[name]?.splitTunnelOverride == null) {
+                                            (state as? InstanceState.Running)?.info?.let { reconcileTunLocked(name, it) }
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                 } else if (splitTunnel != prevSplitTunnelOptions || lanAccess != prevAllowLanAccess) {
+                    val lanChanged = lanAccess != prevAllowLanAccess
                     prevSplitTunnelOptions = splitTunnel
                     prevAllowLanAccess = lanAccess
                     splitTunnelOptions = splitTunnel
                     allowLanAccess = lanAccess
-                    lastTunPlanInputs.clear()
+                    if (lanChanged) {
+                        lastTunPlanInputs.clear()
+                    } else {
+                        invalidateInheritingTunPlanInputs()
+                    }
                     tunPolicyReloadJob?.cancel()
                     tunPolicyReloadJob =
                         scope.launch {
@@ -716,7 +728,9 @@ class VpnController internal constructor(
                             startMutex.withLock {
                                 if (!_serviceRunning.value || _isSleeping.value || !vpnEnabled) return@withLock
                                 engine.states.value.forEach { (name, state) ->
-                                    (state as? InstanceState.Running)?.info?.let { reconcileTunLocked(name, it) }
+                                    if (lanChanged || runningNetworks[name]?.splitTunnelOverride == null) {
+                                        (state as? InstanceState.Running)?.info?.let { reconcileTunLocked(name, it) }
+                                    }
                                 }
                             }
                         }
@@ -768,6 +782,36 @@ class VpnController internal constructor(
                             }
                         }
                 }
+            }
+        }
+        scope.launch {
+            // 运行中网络的按网络分应用代理覆写变更时防抖热重建 TUN（不重启 Rust 核心实例）
+            var networkSplitTunnelReloadJob: Job? = null
+            networksSource.networks.collect { networks ->
+                if (!_serviceRunning.value || _isSleeping.value) return@collect
+                var anyOverrideChanged = false
+                for (net in networks) {
+                    val name = net.config.networkName
+                    val current = runningNetworks[name] ?: continue
+                    if (current.id == net.id && current.splitTunnelOverride != net.splitTunnelOverride) {
+                        runningNetworks[name] = current.copy(splitTunnelOverride = net.splitTunnelOverride)
+                        lastTunPlanInputs.remove(name)
+                        anyOverrideChanged = true
+                    }
+                }
+                if (!anyOverrideChanged || !vpnEnabled) return@collect
+                networkSplitTunnelReloadJob?.cancel()
+                networkSplitTunnelReloadJob =
+                    scope.launch {
+                        delay(globalNetReloadDebounceMs)
+                        if (!_serviceRunning.value || _isSleeping.value || !vpnEnabled) return@launch
+                        startMutex.withLock {
+                            if (!_serviceRunning.value || _isSleeping.value || !vpnEnabled) return@withLock
+                            engine.states.value.forEach { (name, state) ->
+                                (state as? InstanceState.Running)?.info?.let { reconcileTunLocked(name, it) }
+                            }
+                        }
+                    }
             }
         }
         scope.launch {
@@ -953,14 +997,35 @@ class VpnController internal constructor(
         val spec: TunSpec,
     )
 
+    internal fun resolveSplitTunnelOptions(
+        network: SavedNetwork?,
+        globalOptions: SplitTunnelOptions = splitTunnelOptions,
+    ): SplitTunnelOptions {
+        val override = network?.splitTunnelOverride ?: return globalOptions
+        return SplitTunnelOptions(
+            mode = override.mode,
+            apps = override.apps,
+        )
+    }
+
+    private fun invalidateInheritingTunPlanInputs() {
+        val keys = lastTunPlanInputs.keys.toList()
+        for (name in keys) {
+            if (runningNetworks[name]?.splitTunnelOverride == null) {
+                lastTunPlanInputs.remove(name)
+            }
+        }
+    }
+
     /** 无锁快路径：收集需要新建或更新的 [TunSpec]；拓扑输入未变或无变更时返回 null，避免额外分配与重算。 */
     private fun collectPendingTunUpdates(states: Map<String, InstanceState>): List<PendingTunUpdate>? {
         var pending: MutableList<PendingTunUpdate>? = null
-        val currentSplitTunnel = splitTunnelOptions
+        val globalSplitTunnel = splitTunnelOptions
         val currentAllowLanAccess = allowLanAccess
         for ((name, state) in states) {
             val info = (state as? InstanceState.Running)?.info ?: continue
             val config = runningConfigs[name] ?: continue
+            val currentSplitTunnel = resolveSplitTunnelOptions(runningNetworks[name], globalSplitTunnel)
             val cached = lastTunPlanInputs[name]
             val planned =
                 if (cached != null && cached.matches(config, info, currentSplitTunnel, currentAllowLanAccess)) {
@@ -1002,7 +1067,7 @@ class VpnController internal constructor(
     ) {
         if (!vpnEnabled) return
         val config = runningConfigs[name] ?: return
-        val currentSplitTunnel = splitTunnelOptions
+        val currentSplitTunnel = resolveSplitTunnelOptions(runningNetworks[name], splitTunnelOptions)
         val currentAllowLanAccess = allowLanAccess
         val planned =
             TunRoutePlanner.plan(
@@ -1034,9 +1099,13 @@ class VpnController internal constructor(
         establishedTunSpecs[name] = planned
         runCatching {
             platform.startVpnTun(planned)
+            activeTunOwner = name
             platform.stopForegroundService()
         }.onFailure { err ->
             establishedTunSpecs.remove(name)
+            if (activeTunOwner == name) {
+                activeTunOwner = null
+            }
             platform.logE(TAG, "VPN 服务启动失败", err)
             emitServiceError(
                 platform.getString(
@@ -1116,7 +1185,11 @@ class VpnController internal constructor(
         val finalConfig = resolved.finalConfig
         val name = finalConfig.networkName
         val prevConfig = runningConfigs[name]
+        val prevNetwork = runningNetworks[name]
         val configChanged = prevConfig != null && prevConfig != finalConfig
+        val splitTunnelChanged =
+            prevNetwork != null &&
+                prevNetwork.splitTunnelOverride != network.splitTunnelOverride
         val alreadyRunning = engine.states.value[name] is InstanceState.Running
         if (alreadyRunning && configChanged && isTunOnlyConfigChange(prevConfig, finalConfig)) {
             runningNetworks[name] = network
@@ -1140,12 +1213,20 @@ class VpnController internal constructor(
                 }
             runningConfigs[name] = finalConfig
             establishedTunSpecs.remove(name)
+            lastTunPlanInputs.remove(name)
             scheduleConnectWatchdog(name, finalConfig)
             connectivityMonitor.triggerDiscoveryBurst()
             if (!vpnEnabled && isServiceActive()) {
                 platform.startForegroundService(noTunText(runningConfigs.keys))
             }
             reconcileLifecycleStateLocked()
+        } else if (splitTunnelChanged) {
+            lastTunPlanInputs.remove(name)
+            if (vpnEnabled && !_isSleeping.value && _serviceRunning.value) {
+                (engine.states.value[name] as? InstanceState.Running)?.info?.let { info ->
+                    reconcileTunLocked(name, info)
+                }
+            }
         }
     }
 
@@ -1236,6 +1317,7 @@ class VpnController internal constructor(
 
         val stagedConfigs = LinkedHashMap<String, NetworkConfig>(runningConfigs)
         val changedNames = ArrayList<String>()
+        val splitTunnelChangedNames = ArrayList<String>()
         val entriesToStart = ArrayList<PlannedNetworkStart>(targetNetworks.size)
 
         for (network in targetNetworks) {
@@ -1276,7 +1358,12 @@ class VpnController internal constructor(
                         ),
                     )
                 } else {
+                    val prevNetwork = runningNetworks[name]
                     runningNetworks[name] = network
+                    if (prevNetwork != null && prevNetwork.splitTunnelOverride != network.splitTunnelOverride) {
+                        lastTunPlanInputs.remove(name)
+                        splitTunnelChangedNames.add(name)
+                    }
                 }
             }
         }
@@ -1304,6 +1391,14 @@ class VpnController internal constructor(
                     runningNetworks.remove(name)
                     runningConfigs.remove(name)
                     reportInstanceStartFailure(name, result?.exceptionOrNull())
+                }
+            }
+        }
+
+        if (splitTunnelChangedNames.isNotEmpty() && vpnEnabled && !_isSleeping.value && _serviceRunning.value) {
+            for (name in splitTunnelChangedNames) {
+                (engine.states.value[name] as? InstanceState.Running)?.info?.let { info ->
+                    reconcileTunLocked(name, info)
                 }
             }
         }
@@ -1373,6 +1468,7 @@ class VpnController internal constructor(
 
     private suspend fun stopNetworkLocked(network: SavedNetwork) {
         val name = network.config.networkName
+        val wasActiveTunOwner = activeTunOwner == name
         clearInstanceLocked(name)
         sleepingNetworks.remove(name)
         stopEngineInstance(name)
@@ -1384,6 +1480,17 @@ class VpnController internal constructor(
         ) {
             teardownServiceResourcesLocked(clearDesiredRunning = true)
             return
+        }
+        if (wasActiveTunOwner && vpnEnabled && !_isSleeping.value && runningConfigs.isNotEmpty()) {
+            val states = engine.states.value
+            val fallbackName = runningConfigs.keys.firstOrNull { states[it] is InstanceState.Running }
+            if (fallbackName != null) {
+                establishedTunSpecs.remove(fallbackName)
+                lastTunPlanInputs.remove(fallbackName)
+                (states[fallbackName] as? InstanceState.Running)?.info?.let { info ->
+                    reconcileTunLocked(fallbackName, info)
+                }
+            }
         }
         if (!vpnEnabled && runningConfigs.isNotEmpty()) {
             platform.startForegroundService(noTunText(runningConfigs.keys))
@@ -1403,6 +1510,9 @@ class VpnController internal constructor(
         runningNetworks.remove(name)
         runningConfigs.remove(name)
         establishedTunSpecs.remove(name)
+        if (activeTunOwner == name) {
+            activeTunOwner = null
+        }
         lastTunPlanInputs.remove(name)
     }
 
@@ -2206,6 +2316,7 @@ class VpnController internal constructor(
         runningNetworks.clear()
         runningConfigs.clear()
         establishedTunSpecs.clear()
+        activeTunOwner = null
         lastTunPlanInputs.clear()
     }
 

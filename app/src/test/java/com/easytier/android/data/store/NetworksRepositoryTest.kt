@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.PortForwardEntry
 import com.easytier.android.data.model.SavedNetwork
+import com.easytier.android.data.model.SplitTunnelOverride
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -468,6 +469,50 @@ class NetworksRepositoryTest {
                 assertEquals(batch, persisted)
                 assertEquals("saveAll must populate decodeCache so getAll does 0 decodes", 0, decodeCount.get())
                 assertEquals(false, persisted[1].enabled)
+            } finally {
+                repoScope.cancel()
+            }
+        }
+
+    @Test
+    fun `legacy SavedNetwork JSON without splitTunnelOverride deserializes as null and override round-trips`() =
+        runBlocking {
+            val dataStore = InMemoryPreferencesDataStore()
+            val legacyJson =
+                """
+                {
+                  "id": "legacy-net-1",
+                  "config": {
+                    "instance_id": "legacy-net-1",
+                    "network_name": "home-lab"
+                  },
+                  "enabled": true,
+                  "createdAt": 1000,
+                  "updatedAt": 1000
+                }
+                """.trimIndent()
+            dataStore.edit { prefs ->
+                prefs[stringPreferencesKey("legacy-net-1")] = legacyJson
+            }
+
+            val repoScope = CoroutineScope(SupervisorJob())
+            try {
+                val repo = NetworksRepository(dataStore = dataStore, scope = repoScope)
+                val legacy = repo.get("legacy-net-1")
+                assertEquals("home-lab", legacy?.config?.networkName)
+                assertNull("Missing splitTunnelOverride must deserialize as null", legacy?.splitTunnelOverride)
+
+                val withOverride =
+                    sampleNetwork(99).copy(
+                        splitTunnelOverride =
+                            SplitTunnelOverride(
+                                mode = SplitTunnelMode.Include,
+                                apps = setOf("com.slack", "com.github.android"),
+                            ),
+                    )
+                repo.save(withOverride)
+                val reloaded = repo.get(withOverride.id)
+                assertEquals(withOverride.splitTunnelOverride, reloaded?.splitTunnelOverride)
             } finally {
                 repoScope.cancel()
             }

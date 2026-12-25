@@ -375,6 +375,17 @@
     <string name="split_tunnel_empty_title">未找到匹配的应用</string>
     <string name="split_tunnel_empty_hint">试试换个关键词，或开启「系统应用」</string>
     <string name="split_tunnel_system_badge">系统</string>
+    <string name="split_tunnel_mode_global">跟随全局默认</string>
+    <string name="split_tunnel_mode_global_hint">此网络当前继承全局分应用代理策略（%1$s）。可在「设置 → 分应用代理」中修改全局默认规则。</string>
+    <string name="split_tunnel_mode_exclude_short_desc">所选应用绕过 VPN</string>
+    <string name="split_tunnel_mode_include_short_desc">只有所选应用走 VPN</string>
+    <string name="split_tunnel_selected_apps">已选应用</string>
+    <string name="split_tunnel_apps_count">%1$d 个应用</string>
+    <string name="split_tunnel_choose_apps">选择应用</string>
+    <string name="split_tunnel_more_apps">还有 %1$d 个应用</string>
+    <string name="split_tunnel_self_excluded_footnote">EasyTier 自身始终排除在 VPN 隧道之外。</string>
+    <string name="split_tunnel_multi_network_notice">Android VPN 同时只能应用一套分应用代理策略。其他已启用网络（%1$s）使用了不同策略，同时运行时将以当前接管 TUN 的网络策略为准。</string>
+    <string name="split_tunnel_summary_global">跟随全局默认（%1$s）</string>
     <string name="settings_socks5">SOCKS5 代理</string>
     <string name="settings_socks5_on_subtitle">本地监听 127.0.0.1:%1$d</string>
     <string name="settings_socks5_off_subtitle">为 Clash 等代理客户端提供本地入口</string>
