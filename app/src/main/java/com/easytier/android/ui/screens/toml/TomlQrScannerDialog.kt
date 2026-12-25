@@ -1,8 +1,14 @@
 package com.easytier.android.ui.screens.toml
 
 import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.SystemClock
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -46,6 +52,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,7 +67,11 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.easytier.android.R
 import com.easytier.android.core.toml.TomlImporter
@@ -74,10 +85,120 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicReference
 
 private const val LIVE_DECODE_MIN_INTERVAL_MS = 120L
 private const val THOROUGH_DECODE_EVERY_N_FRAMES = 4
+internal const val INVALID_ERROR_CLEAR_MIN_EMPTY_FRAMES = 4
+internal const val INVALID_ERROR_CLEAR_DEBOUNCE_MS = 600L
+
+internal sealed interface QrPayloadValidationResult {
+    data class Valid(
+        val toml: String,
+    ) : QrPayloadValidationResult
+
+    data object TooLarge : QrPayloadValidationResult
+
+    data object Invalid : QrPayloadValidationResult
+}
+
+internal fun validateQrTomlPayload(
+    rawPayload: String,
+    maxBytes: Int = MAX_IMPORT_TOML_BYTES,
+): QrPayloadValidationResult =
+    TomlQrCodec.decode(rawPayload, maxBytes = maxBytes).fold(
+        onSuccess = { decodedToml ->
+            if (TomlImporter.parse(decodedToml).isSuccess) {
+                QrPayloadValidationResult.Valid(decodedToml)
+            } else {
+                QrPayloadValidationResult.Invalid
+            }
+        },
+        onFailure = { err ->
+            when (err) {
+                is TomlQrCodec.PayloadTooLargeException -> QrPayloadValidationResult.TooLarge
+                else -> QrPayloadValidationResult.Invalid
+            }
+        },
+    )
+
+internal sealed interface LiveQrFrameAction {
+    data object None : LiveQrFrameAction
+
+    data class EmitPayload(
+        val raw: String,
+    ) : LiveQrFrameAction
+
+    data object ClearError : LiveQrFrameAction
+}
+
+internal class LiveQrScanTracker(
+    private val minEmptyFrames: Int = INVALID_ERROR_CLEAR_MIN_EMPTY_FRAMES,
+    private val clearDebounceMs: Long = INVALID_ERROR_CLEAR_DEBOUNCE_MS,
+) {
+    private var lastInvalidRaw: String? = null
+    private var consecutiveEmptyFrames: Int = 0
+    private var firstEmptyFrameMs: Long = 0L
+
+    fun onFrame(
+        raw: String?,
+        nowMs: Long,
+    ): LiveQrFrameAction {
+        if (raw != null) {
+            consecutiveEmptyFrames = 0
+            firstEmptyFrameMs = 0L
+            if (raw != lastInvalidRaw) {
+                lastInvalidRaw = raw
+                return LiveQrFrameAction.EmitPayload(raw)
+            }
+            return LiveQrFrameAction.None
+        }
+
+        if (lastInvalidRaw == null) {
+            consecutiveEmptyFrames = 0
+            firstEmptyFrameMs = 0L
+            return LiveQrFrameAction.None
+        }
+
+        if (consecutiveEmptyFrames == 0) {
+            firstEmptyFrameMs = nowMs
+        }
+        consecutiveEmptyFrames++
+        if (consecutiveEmptyFrames >= minEmptyFrames && nowMs - firstEmptyFrameMs >= clearDebounceMs) {
+            lastInvalidRaw = null
+            consecutiveEmptyFrames = 0
+            firstEmptyFrameMs = 0L
+            return LiveQrFrameAction.ClearError
+        }
+        return LiveQrFrameAction.None
+    }
+}
+
+private fun Context.findActivity(): Activity? {
+    var current: Context? = this
+    while (current is ContextWrapper) {
+        if (current is Activity) return current
+        current = current.baseContext
+    }
+    return current as? Activity
+}
+
+private fun isCameraPermanentlyDenied(context: Context): Boolean {
+    val activity = context.findActivity() ?: return false
+    return !ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.CAMERA)
+}
+
+private fun openAppSettings(context: Context) {
+    val intent =
+        Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.fromParts("package", context.packageName, null),
+        ).apply {
+            if (context !is Activity) {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        }
+    runCatching { context.startActivity(intent) }
+}
 
 internal sealed interface QrDecodeOutcome {
     data class Success(
@@ -147,6 +268,7 @@ internal suspend fun decodeLiveQrPayload(
 internal fun TomlQrScannerDialog(
     onDismiss: () -> Unit,
     onDecodedToml: (String) -> Unit,
+    hostLifecycleOwner: LifecycleOwner = LocalLifecycleOwner.current,
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -157,7 +279,8 @@ internal fun TomlQrScannerDialog(
                 PackageManager.PERMISSION_GRANTED,
         )
     }
-    var permissionRequested by remember { mutableStateOf(false) }
+    var permissionRequested by rememberSaveable { mutableStateOf(false) }
+    var permanentlyDenied by rememberSaveable { mutableStateOf(false) }
     var cameraError by remember { mutableStateOf<String?>(null) }
     var inlineError by remember { mutableStateOf<String?>(null) }
     var isDecodingImage by remember { mutableStateOf(false) }
@@ -170,12 +293,62 @@ internal fun TomlQrScannerDialog(
     val imageReadFailedMsg = stringResource(R.string.toml_qr_image_read_failed)
     val cameraUnavailableMsg = stringResource(R.string.toml_qr_camera_unavailable)
 
+    fun handleQrPayload(raw: String) {
+        when (val result = validateQrTomlPayload(raw)) {
+            is QrPayloadValidationResult.Valid -> {
+                inlineError = null
+                if (hasCompleted.compareAndSet(false, true)) {
+                    onDecodedToml(result.toml)
+                }
+            }
+
+            QrPayloadValidationResult.TooLarge -> {
+                inlineError = payloadTooLargeMsg
+            }
+
+            QrPayloadValidationResult.Invalid -> {
+                inlineError = invalidPayloadMsg
+            }
+        }
+    }
+
+    DisposableEffect(hostLifecycleOwner, context) {
+        val observer =
+            LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) {
+                    val wasGranted = hasCameraPermission
+                    val granted =
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                            PackageManager.PERMISSION_GRANTED
+                    hasCameraPermission = granted
+                    if (granted) {
+                        permanentlyDenied = false
+                        if (!wasGranted) {
+                            cameraError = null
+                        }
+                    } else if (permissionRequested) {
+                        permanentlyDenied = isCameraPermanentlyDenied(context)
+                    }
+                }
+            }
+        hostLifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            hostLifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
     val permissionLauncher =
         rememberLauncherForActivityResult(
             ActivityResultContracts.RequestPermission(),
         ) { granted ->
             hasCameraPermission = granted
             permissionRequested = true
+            if (granted) {
+                permanentlyDenied = false
+                cameraError = null
+            } else {
+                permanentlyDenied = isCameraPermanentlyDenied(context)
+            }
         }
 
     val pickImageLauncher =
@@ -292,6 +465,7 @@ internal fun TomlQrScannerDialog(
                                 }
                         }
                     },
+                    onClearInlineError = { inlineError = null },
                 )
 
                 // 取景框
@@ -360,14 +534,29 @@ internal fun TomlQrScannerDialog(
                     if (!hasCameraPermission) {
                         Spacer(Modifier.height(10.dp))
                         OutlinedButton(
-                            onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) },
+                            onClick = {
+                                if (permanentlyDenied) {
+                                    openAppSettings(context)
+                                } else {
+                                    permissionLauncher.launch(Manifest.permission.CAMERA)
+                                }
+                            },
                             shape = RoundedCornerShape(12.dp),
                             modifier =
                                 Modifier
                                     .fillMaxWidth()
                                     .height(48.dp),
                         ) {
-                            Text(text = stringResource(R.string.toml_qr_grant_camera))
+                            Text(
+                                text =
+                                    stringResource(
+                                        if (permanentlyDenied) {
+                                            R.string.toml_qr_open_settings
+                                        } else {
+                                            R.string.toml_qr_grant_camera
+                                        },
+                                    ),
+                            )
                         }
                     }
                 }
@@ -482,6 +671,7 @@ private fun CameraQrPreview(
     hasCompleted: AtomicBoolean,
     onCameraError: () -> Unit,
     onLiveQrPayload: (String) -> Unit,
+    onClearInlineError: () -> Unit,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -493,7 +683,6 @@ private fun CameraQrPreview(
         }
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
     val mainExecutor = remember(context) { ContextCompat.getMainExecutor(context) }
-    val lastInvalidRaw = remember { AtomicReference<String?>(null) }
 
     DisposableEffect(lifecycleOwner) {
         val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
@@ -515,6 +704,7 @@ private fun CameraQrPreview(
                             .build()
 
                     val decoderState = TomlQrImageHelper.YuvQrDecoderState()
+                    val scanTracker = LiveQrScanTracker()
                     var lastAnalyzeElapsedMs = 0L
                     var analyzedFrameCount = 0
 
@@ -535,11 +725,22 @@ private fun CameraQrPreview(
                                     tryHarder = useThoroughFallback,
                                     tryGlobalHistogram = useThoroughFallback,
                                 )
-                            if (raw != null && raw != lastInvalidRaw.get()) {
-                                lastInvalidRaw.set(raw)
-                                mainExecutor.execute {
-                                    if (!hasCompleted.get()) {
-                                        onLiveQrPayload(raw)
+                            when (val action = scanTracker.onFrame(raw, nowMs)) {
+                                LiveQrFrameAction.None -> {}
+
+                                is LiveQrFrameAction.EmitPayload -> {
+                                    mainExecutor.execute {
+                                        if (!hasCompleted.get()) {
+                                            onLiveQrPayload(action.raw)
+                                        }
+                                    }
+                                }
+
+                                LiveQrFrameAction.ClearError -> {
+                                    mainExecutor.execute {
+                                        if (!hasCompleted.get()) {
+                                            onClearInlineError()
+                                        }
                                     }
                                 }
                             }

@@ -602,6 +602,7 @@
     <string name="toml_qr_camera_permission_title">Camera permission required</string>
     <string name="toml_qr_camera_permission_desc">Grant camera access to scan a QR code, or pick a saved QR image from your gallery instead.</string>
     <string name="toml_qr_grant_camera">Grant camera access</string>
+    <string name="toml_qr_open_settings">Open App Settings</string>
     <string name="toml_qr_camera_unavailable">Camera unavailable. Pick a saved QR image from your gallery instead.</string>
     <string name="toml_qr_image_not_found">No QR code found in the selected image</string>
     <string name="toml_qr_image_read_failed">Failed to read QR image</string>
@@ -609,11 +610,13 @@
     <string name="toml_qr_payload_too_large">QR configuration exceeds maximum allowed size</string>
     <string name="toml_qr_export_action">QR Code</string>
     <string name="toml_qr_export_title">Export config QR code</string>
-    <string name="toml_qr_export_subtitle">Scan with EasyTier on another device to import (excludes local instance_id)</string>
-    <string name="toml_qr_export_compressed_note">Configuration is large; automatically encoded using compressed format (ETQR1)</string>
+    <string name="toml_qr_export_subtitle">Scan with EasyTier on another device to import (excludes this device\'s unique ID)</string>
+    <string name="toml_qr_export_compressed_note">Configuration is large; automatically compressed for QR scanning</string>
     <string name="toml_qr_export_single_only">QR export is only available for a single network</string>
     <string name="toml_qr_export_too_large_title">Configuration too large for QR code</string>
-    <string name="toml_qr_export_too_large_desc">This network configuration exceeds QR code capacity. Please go back and export it as a .toml file instead.</string>
+    <string name="toml_qr_export_too_large_desc">This network configuration exceeds QR code capacity. Save or share it as a .toml file instead.</string>
+    <string name="toml_qr_save_toml">Save .toml</string>
+    <string name="toml_qr_share_toml">Share .toml</string>
     <string name="toml_qr_export_render_failed">Failed to generate QR code</string>
     <string name="toml_qr_share_image">Share PNG</string>
     <string name="toml_qr_share_chooser">Share config QR code</string>

@@ -385,8 +385,8 @@ fun TomlIoScreen(
     val palette = if (isDark) DarkTomlPalette else LightTomlPalette
 
     var mode by rememberSaveable { mutableStateOf(initialMode) }
-    var showQrScanner by remember { mutableStateOf(false) }
-    var showQrExport by remember { mutableStateOf(false) }
+    var showQrScanner by rememberSaveable { mutableStateOf(false) }
+    var showQrExport by rememberSaveable { mutableStateOf(false) }
     // 单次页面会话内解锁状态；退到后台（ON_STOP）自动重新锁定
     var exportUnlocked by remember { mutableStateOf(false) }
 
@@ -888,6 +888,7 @@ fun TomlIoScreen(
                 selectedBatchEntries = emptySet()
                 importValue = TextFieldValue(decoded)
             },
+            hostLifecycleOwner = hostLifecycleOwner,
         )
     }
 
@@ -898,6 +899,14 @@ fun TomlIoScreen(
             suggestedPngFileName = exportPayload.fileName.removeSuffix(".toml") + ".png",
             palette = palette,
             onDismiss = { showQrExport = false },
+            onSaveToml = {
+                if (exportPayload.toml.isNotBlank()) {
+                    runWithExportUnlock {
+                        saveFileLauncher.launch(exportPayload.fileName)
+                    }
+                }
+            },
+            onShareToml = ::shareExport,
             hostLifecycleOwner = hostLifecycleOwner,
         )
     }
