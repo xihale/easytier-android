@@ -1,6 +1,7 @@
 package com.easytier.android.ui.screens.status
 
 import android.content.ClipData
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -670,6 +671,40 @@ internal fun filterStatusUiStateFlow(
             initialValue = StatusUiState(),
         )
 
+internal fun deriveSelectedPeerDetailFlow(
+    uiState: StateFlow<StatusUiState>,
+    selectedPeerKey: MutableStateFlow<Pair<String, Long>?>,
+    scope: CoroutineScope,
+    dispatcher: CoroutineDispatcher = Dispatchers.Default,
+): StateFlow<PeerDetailData?> =
+    combine(uiState, selectedPeerKey) { state, key ->
+        if (key == null) {
+            null
+        } else {
+            val detail = resolvePeerDetail(state.running, key.first, key.second, state.magicDnsZones)
+            if (detail == null) {
+                selectedPeerKey.compareAndSet(key, null)
+            }
+            detail
+        }
+    }.flowOn(dispatcher)
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = null,
+        )
+
+internal fun shouldEnableSharedPulse(
+    hasDirectPeer: Boolean,
+    selectedPeerDetail: PeerDetailData?,
+    showExitNodePicker: Boolean,
+    showSubnetRoutesSheet: Boolean,
+): Boolean =
+    hasDirectPeer &&
+        selectedPeerDetail == null &&
+        !showExitNodePicker &&
+        !showSubnetRoutesSheet
+
 /**
  * 流量速率采样器：直接复用后台投影好的 [StatusUiState.rxTotal] / [StatusUiState.txTotal]，
  * 在 O(1) 时间内计算 2 秒窗口速率与 60 拍滚动历史，避免在主线程重复遍历实例与节点连接。
@@ -776,13 +811,27 @@ class StatusViewModel(
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
 
+    private val _searchActive = MutableStateFlow(false)
+    val searchActive: StateFlow<Boolean> = _searchActive.asStateFlow()
+
     private val _selectedFilter = MutableStateFlow(PeerFilterType.ALL)
     val selectedFilter: StateFlow<PeerFilterType> = _selectedFilter.asStateFlow()
+
+    private val _selectedPeerKey = MutableStateFlow<Pair<String, Long>?>(null)
+    val selectedPeerKey: StateFlow<Pair<String, Long>?> = _selectedPeerKey.asStateFlow()
 
     private val baseUiState: StateFlow<StatusUiState> =
         projectStatusUiStateFlow(
             states = states,
             savedNetworks = container.networksRepository.networks,
+            scope = viewModelScope,
+            dispatcher = projectionDispatcher,
+        )
+
+    internal val selectedPeerDetail: StateFlow<PeerDetailData?> =
+        deriveSelectedPeerDetailFlow(
+            uiState = baseUiState,
+            selectedPeerKey = _selectedPeerKey,
             scope = viewModelScope,
             dispatcher = projectionDispatcher,
         )
@@ -878,6 +927,15 @@ class StatusViewModel(
             dispatcher = projectionDispatcher,
         )
 
+    fun openSearch() {
+        _searchActive.value = true
+    }
+
+    fun closeSearch() {
+        _searchActive.value = false
+        _searchQuery.value = ""
+    }
+
     fun setSearchQuery(query: String) {
         _searchQuery.value = query
     }
@@ -887,8 +945,20 @@ class StatusViewModel(
     }
 
     fun resetPeerFilters() {
+        _searchActive.value = false
         _searchQuery.value = ""
         _selectedFilter.value = PeerFilterType.ALL
+    }
+
+    fun selectPeer(
+        network: String,
+        peerId: Long,
+    ) {
+        _selectedPeerKey.value = network to peerId
+    }
+
+    fun clearSelectedPeer() {
+        _selectedPeerKey.value = null
     }
 
     /** 切换全局「允许局域网访问」开关并持久化到 DataStore，由 VpnController 自动防抖热重建 TUN。 */
@@ -941,8 +1011,10 @@ fun StatusScreen(
     val lifecycleState by vm.lifecycleState.collectAsStateWithLifecycle()
     val serviceRunning by vm.serviceRunning.collectAsStateWithLifecycle()
     val isNetworkAvailable by vm.isNetworkAvailable.collectAsStateWithLifecycle()
+    val searchActive by vm.searchActive.collectAsStateWithLifecycle()
     val searchQuery by vm.searchQuery.collectAsStateWithLifecycle()
     val selectedFilter by vm.selectedFilter.collectAsStateWithLifecycle()
+    val selectedPeerDetail by vm.selectedPeerDetail.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -1006,11 +1078,17 @@ fun StatusScreen(
         onToggleAcceptPeerSubnets = vm::setAcceptPeerSubnets,
         onToggleRemoteSubnet = vm::setRemoteSubnetIncluded,
         lifecycleState = lifecycleState,
+        searchActive = searchActive,
+        onOpenSearch = vm::openSearch,
+        onCloseSearch = vm::closeSearch,
         searchQuery = searchQuery,
         onSearchQueryChange = vm::setSearchQuery,
         selectedFilter = selectedFilter,
         onFilterChange = vm::setFilter,
         onResetFilters = vm::resetPeerFilters,
+        selectedPeerDetail = selectedPeerDetail,
+        onSelectPeer = vm::selectPeer,
+        onDismissPeerDetail = vm::clearSelectedPeer,
         onOpenLogs = onOpenLogs,
         onRetry = retryWithPermission,
         onOpenNetworks = onOpenNetworks,
@@ -1036,11 +1114,17 @@ internal fun StatusScreenContent(
         } else {
             ServiceLifecycleState.Stopped
         },
+    searchActive: Boolean? = null,
+    onOpenSearch: (() -> Unit)? = null,
+    onCloseSearch: (() -> Unit)? = null,
     searchQuery: String = "",
     onSearchQueryChange: (String) -> Unit = {},
     selectedFilter: PeerFilterType = PeerFilterType.ALL,
     onFilterChange: (PeerFilterType) -> Unit = {},
     onResetFilters: () -> Unit = {},
+    selectedPeerDetail: PeerDetailData? = null,
+    onSelectPeer: ((network: String, peerId: Long) -> Unit)? = null,
+    onDismissPeerDetail: (() -> Unit)? = null,
     onOpenLogs: () -> Unit = {},
     onRetry: () -> Unit = {},
     onOpenNetworks: () -> Unit = {},
@@ -1058,11 +1142,50 @@ internal fun StatusScreenContent(
             }
         }
 
-    var selectedPeerKey by remember { mutableStateOf<Pair<String, Long>?>(null) }
+    var localSelectedPeerKey by remember { mutableStateOf<Pair<String, Long>?>(null) }
+    val isPeerSelectionControlled = onSelectPeer != null || onDismissPeerDetail != null
+    val effectiveSelectedPeerDetail: PeerDetailData? =
+        if (isPeerSelectionControlled || selectedPeerDetail != null) {
+            selectedPeerDetail
+        } else {
+            localSelectedPeerKey?.let { (network, peerId) ->
+                remember(uiState.running, uiState.magicDnsZones, network, peerId) {
+                    resolvePeerDetail(uiState.running, network, peerId, uiState.magicDnsZones)
+                }
+            }
+        }
+    if (!isPeerSelectionControlled) {
+        LaunchedEffect(localSelectedPeerKey, effectiveSelectedPeerDetail) {
+            if (localSelectedPeerKey != null && effectiveSelectedPeerDetail == null) {
+                localSelectedPeerKey = null
+            }
+        }
+    }
+
     var showExitNodePicker by remember { mutableStateOf(false) }
     var showSubnetRoutesSheet by remember { mutableStateOf(false) }
-    var searchActive by remember { mutableStateOf(false) }
-    val showSearchBar = searchActive && uiState.peers.isNotEmpty()
+    var localSearchActive by remember { mutableStateOf(false) }
+    val effectiveSearchActive = searchActive ?: localSearchActive
+    val isSearchExpanded = effectiveSearchActive || searchQuery.isNotEmpty()
+    val openSearch: () -> Unit = {
+        if (onOpenSearch != null) {
+            onOpenSearch()
+        } else {
+            localSearchActive = true
+        }
+    }
+    val closeSearch: () -> Unit = {
+        if (onCloseSearch != null) {
+            onCloseSearch()
+        } else {
+            localSearchActive = false
+            onSearchQueryChange("")
+        }
+    }
+    BackHandler(enabled = isSearchExpanded) {
+        closeSearch()
+    }
+    val showSearchBar = isSearchExpanded && uiState.peers.isNotEmpty()
     val showFilterChips =
         uiState.peers.isNotEmpty() &&
             (showSearchBar || uiState.hasMultiplePeerTypes || selectedFilter != PeerFilterType.ALL)
@@ -1144,10 +1267,12 @@ internal fun StatusScreenContent(
         } else {
             SharedPulseProvider(
                 enabled =
-                    uiState.hasDirectPeer &&
-                        selectedPeerKey == null &&
-                        !showExitNodePicker &&
-                        !showSubnetRoutesSheet,
+                    shouldEnableSharedPulse(
+                        hasDirectPeer = uiState.hasDirectPeer,
+                        selectedPeerDetail = effectiveSelectedPeerDetail,
+                        showExitNodePicker = showExitNodePicker,
+                        showSubnetRoutesSheet = showSubnetRoutesSheet,
+                    ),
             ) {
                 LazyColumn(
                     Modifier.fillMaxSize(),
@@ -1228,25 +1353,24 @@ internal fun StatusScreenContent(
                                     {
                                         IconButton(
                                             onClick = {
-                                                if (searchActive) {
-                                                    searchActive = false
-                                                    onSearchQueryChange("")
+                                                if (isSearchExpanded) {
+                                                    closeSearch()
                                                 } else {
-                                                    searchActive = true
+                                                    openSearch()
                                                 }
                                             },
                                             modifier = Modifier.size(32.dp),
                                         ) {
                                             Icon(
-                                                imageVector = if (searchActive) AppIcons.Close else Icons.Filled.Search,
+                                                imageVector = if (isSearchExpanded) AppIcons.Close else Icons.Filled.Search,
                                                 contentDescription =
-                                                    if (searchActive) {
+                                                    if (isSearchExpanded) {
                                                         stringResource(R.string.common_close)
                                                     } else {
                                                         stringResource(R.string.common_search)
                                                     },
                                                 tint =
-                                                    if (searchActive) {
+                                                    if (isSearchExpanded) {
                                                         MaterialTheme.colorScheme.primary
                                                     } else {
                                                         MaterialTheme.colorScheme.onSurfaceVariant
@@ -1266,10 +1390,7 @@ internal fun StatusScreenContent(
                             InlineSearchBar(
                                 query = searchQuery,
                                 onQueryChange = onSearchQueryChange,
-                                onClose = {
-                                    searchActive = false
-                                    onSearchQueryChange("")
-                                },
+                                onClose = closeSearch,
                                 placeholder = stringResource(R.string.status_peers_search_placeholder),
                                 modifier = Modifier.padding(bottom = 8.dp),
                             )
@@ -1315,7 +1436,9 @@ internal fun StatusScreenContent(
                                     )
                                     TextButton(
                                         onClick = {
-                                            searchActive = false
+                                            if (searchActive == null) {
+                                                localSearchActive = false
+                                            }
                                             onResetFilters()
                                         },
                                     ) {
@@ -1334,8 +1457,14 @@ internal fun StatusScreenContent(
                             val isFirst = index == 0
                             val isLast = index == lastIndex
                             val onPeerClick =
-                                remember(peer.network, peer.peerId) {
-                                    { selectedPeerKey = peer.network to peer.peerId }
+                                remember(peer.network, peer.peerId, onSelectPeer) {
+                                    {
+                                        if (onSelectPeer != null) {
+                                            onSelectPeer(peer.network, peer.peerId)
+                                        } else {
+                                            localSelectedPeerKey = peer.network to peer.peerId
+                                        }
+                                    }
                                 }
                             val onPeerLongClick =
                                 remember(peer.ip, copyIpToClipboard) {
@@ -1365,23 +1494,21 @@ internal fun StatusScreenContent(
             modifier = Modifier.align(Alignment.BottomCenter),
         )
 
-        selectedPeerKey?.let { (network, peerId) ->
-            val detail =
-                remember(uiState.running, uiState.magicDnsZones, network, peerId) {
-                    resolvePeerDetail(uiState.running, network, peerId, uiState.magicDnsZones)
-                }
-            if (detail != null) {
-                PeerDetailDialog(
-                    network = detail.network,
-                    pair = detail.pair,
-                    hostnames = detail.hostnames,
-                    magicDnsFqdn = detail.magicDnsFqdn,
-                    onCopyIp = copyIpToClipboard,
-                    onDismiss = {
-                        selectedPeerKey = null
-                    },
-                )
-            }
+        effectiveSelectedPeerDetail?.let { detail ->
+            PeerDetailDialog(
+                network = detail.network,
+                pair = detail.pair,
+                hostnames = detail.hostnames,
+                magicDnsFqdn = detail.magicDnsFqdn,
+                onCopyIp = copyIpToClipboard,
+                onDismiss = {
+                    if (onDismissPeerDetail != null) {
+                        onDismissPeerDetail()
+                    } else {
+                        localSelectedPeerKey = null
+                    }
+                },
+            )
         }
 
         if (showExitNodePicker && uiState.exitNodes.isNotEmpty()) {
@@ -2129,14 +2256,14 @@ private fun PeerDetailDialog(
             else -> stringResource(R.string.status_conn_relay)
         }
 
-    val heroLatencyMs = stats?.latencyMs?.takeIf { it > 0 } ?: route.pathLatency.takeIf { it > 0 }
-    val heroLatencyText = if (heroLatencyMs != null) latencyFmt.format(heroLatencyMs) else "--"
+    val latencyBadge = peerLatencyBadge(stats?.latencyMs, route.pathLatency)
+    val heroLatencyText = latencyBadge.latencyMs?.let { latencyFmt.format(it) } ?: "--"
     val heroLatencyColor =
-        when {
-            heroLatencyMs == null -> MaterialTheme.colorScheme.onSurface
-            heroLatencyMs < 80 -> statusColors.success
-            heroLatencyMs < 200 -> statusColors.warning
-            else -> MaterialTheme.colorScheme.error
+        when (latencyBadge.tier) {
+            LatencyTier.GOOD -> statusColors.success
+            LatencyTier.FAIR -> statusColors.warning
+            LatencyTier.BAD -> MaterialTheme.colorScheme.error
+            LatencyTier.NEUTRAL -> MaterialTheme.colorScheme.onSurface
         }
     val heroLossText =
         if (conn != null) {
