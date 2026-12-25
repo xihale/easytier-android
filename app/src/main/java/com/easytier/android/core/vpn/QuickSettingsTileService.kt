@@ -53,6 +53,10 @@ class QuickSettingsTileService : TileService() {
 
     override fun onClick() {
         super.onClick()
+        unlockAndRun { handleToggleClick() }
+    }
+
+    private fun handleToggleClick() {
         val app = applicationContext as? EasyTierApp ?: return
         val controller = app.container.vpnController
         Log.d(TAG, "onClick: running=${controller.serviceRunning.value}")
