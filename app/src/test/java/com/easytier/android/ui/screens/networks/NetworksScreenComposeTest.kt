@@ -342,11 +342,11 @@ class NetworksScreenComposeTest {
             }
         }
 
-        val expectedError = context.getString(R.string.networks_import_dup, "office-mesh")
+        val expectedBanner = context.getString(R.string.toml_duplicate_banner, "office-mesh")
         composeRule.waitUntil(timeoutMillis = 5_000) {
-            composeRule.onAllNodesWithText(expectedError).fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithText(expectedBanner).fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithText(expectedError).assertIsDisplayed()
+        composeRule.onNodeWithText(expectedBanner).assertIsDisplayed()
     }
 
     @Test
