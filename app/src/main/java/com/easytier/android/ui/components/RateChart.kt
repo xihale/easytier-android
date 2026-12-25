@@ -86,7 +86,7 @@ fun RateChart(
             end = Offset(size.width, size.height),
             strokeWidth = 0.75.dp.toPx(),
         )
-        if (n < 2) return@Canvas
+        if (n == 0) return@Canvas
 
         val topPad = 6.dp.toPx()
         val usableHeight = (size.height - topPad).coerceAtLeast(1f)
@@ -111,10 +111,18 @@ private fun DrawScope.drawSeries(
     areaPath: Path,
     lineStroke: Stroke,
 ) {
-    if (series.size < 2) return
+    if (series.isEmpty()) return
     val startIdx = (series.size - maxPoints).coerceAtLeast(0)
     val count = series.size - startIdx
-    if (count < 2) return
+    if (count == 0) return
+    if (count == 1) {
+        val v = series[startIdx]
+        val ratio = (v.toFloat() / maxV).coerceIn(0f, 1f)
+        val center = Offset(size.width * 0.5f, size.height - ratio * usableHeight * 0.92f)
+        drawCircle(color.copy(alpha = 0.22f), radius = haloRadius, center = center)
+        drawCircle(color, radius = dotRadius, center = center)
+        return
+    }
     val step = size.width / (count - 1).coerceAtLeast(1)
     linePath.reset()
     var prevX = 0f

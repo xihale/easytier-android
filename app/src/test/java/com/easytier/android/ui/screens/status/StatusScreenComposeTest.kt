@@ -25,6 +25,7 @@ import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.Clipboard
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.NativeClipboard
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertCountEquals
@@ -40,11 +41,13 @@ import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.height
 import androidx.compose.ui.unit.width
 import androidx.test.core.app.ApplicationProvider
 import com.easytier.android.R
@@ -67,6 +70,7 @@ import com.easytier.android.data.model.TunnelInfo
 import com.easytier.android.data.model.peerLatencyBadge
 import com.easytier.android.data.model.peerRoutePairs
 import com.easytier.android.ui.components.GroupedSection
+import com.easytier.android.ui.components.RateChart
 import com.easytier.android.ui.components.ServiceHeroCard
 import com.easytier.android.ui.theme.EasyTierTheme
 import kotlinx.coroutines.Dispatchers
@@ -1849,6 +1853,50 @@ class StatusScreenComposeTest {
         composeRule
             .onNode(inExitCard and hasText("10.144.2.99, 10.144.2.100, 10.144.2.101"), useUnmergedTree = true)
             .assertIsDisplayed()
+    }
+
+    @Test
+    fun `RateChart renders cleanly and preserves 104dp height across 0, 1, and multiple points`() {
+        var rxHistory by mutableStateOf<List<Long>>(emptyList())
+        var txHistory by mutableStateOf<List<Long>>(emptyList())
+
+        composeRule.setContent {
+            EasyTierTheme {
+                androidx.compose.foundation.layout.Box(Modifier.size(width = 360.dp, height = 200.dp)) {
+                    RateChart(
+                        rxHistory = rxHistory,
+                        txHistory = txHistory,
+                        modifier = Modifier.testTag("rate_chart"),
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // 0 points: baseline only, 104.dp height reserved
+        composeRule.onNodeWithTag("rate_chart").assertIsDisplayed()
+        assertEquals(104.dp, composeRule.onNodeWithTag("rate_chart").getUnclippedBoundsInRoot().height)
+
+        // 1 point (baseline anchor dot): renders cleanly without layout shift
+        rxHistory = listOf(0L)
+        txHistory = listOf(0L)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("rate_chart").assertIsDisplayed()
+        assertEquals(104.dp, composeRule.onNodeWithTag("rate_chart").getUnclippedBoundsInRoot().height)
+
+        // Asymmetric 1 point (rx non-zero, tx empty): renders cleanly
+        rxHistory = listOf(2_048L)
+        txHistory = emptyList()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("rate_chart").assertIsDisplayed()
+        assertEquals(104.dp, composeRule.onNodeWithTag("rate_chart").getUnclippedBoundsInRoot().height)
+
+        // Multiple points: full dual-series area curve + anchor dots, same 104.dp height
+        rxHistory = listOf(0L, 1_024L, 4_096L, 2_048L)
+        txHistory = listOf(0L, 512L, 2_048L, 1_024L)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("rate_chart").assertIsDisplayed()
+        assertEquals(104.dp, composeRule.onNodeWithTag("rate_chart").getUnclippedBoundsInRoot().height)
     }
 }
 

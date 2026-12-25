@@ -1,6 +1,7 @@
 package com.easytier.android.ui.screens.status
 
 import android.content.ClipData
+import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -144,6 +145,7 @@ import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlin.math.roundToLong
 
 /** 不可变对等节点行展示模型：仅包含 PeerRow 渲染所需的稳定基础类型，便于 Compose 跳过未变化行的重组。 */
 @Immutable
@@ -234,6 +236,13 @@ enum class PeerFilterType {
     PUBLIC_SERVER,
 }
 
+/** 单个运行中网络的累计收发字节快照，供速率采样器按网络独立计算增量。 */
+@Immutable
+data class NetworkTrafficBytes(
+    val rxBytes: Long,
+    val txBytes: Long,
+)
+
 /** 状态页不可变聚合快照：在后台线程完成排序、投影、筛选与流量汇总，主线程零推导开销。 */
 @Immutable
 data class StatusUiState(
@@ -247,6 +256,7 @@ data class StatusUiState(
     val hasMultiplePeerTypes: Boolean = false,
     val rxTotal: Long = 0L,
     val txTotal: Long = 0L,
+    val networkTrafficTotals: Map<String, NetworkTrafficBytes> = emptyMap(),
     val isStarting: Boolean = false,
     val errorMessage: String? = null,
 )
@@ -284,6 +294,7 @@ internal fun projectStatusUiState(
     var hasDirectPeer = false
     var rxTotal = 0L
     var txTotal = 0L
+    val networkTrafficTotals = LinkedHashMap<String, NetworkTrafficBytes>(running.size)
     val magicDnsZones = LinkedHashMap<String, String>()
     val peers = ArrayList<PeerRowUiModel>()
     val exitNodes = ArrayList<NetworkExitNodeUiModel>(running.size)
@@ -312,15 +323,20 @@ internal fun projectStatusUiState(
         val otherCandidates = ArrayList<ExitNodeCandidateUiModel>()
         val advertisedByCidr = LinkedHashMap<ParsedCidr, LinkedHashSet<String>>()
 
+        var networkRx = 0L
+        var networkTx = 0L
         for (peer in info.peers) {
             for (conn in peer.conns) {
                 val stats = conn.stats
                 if (stats != null) {
-                    rxTotal += stats.rxBytesLong
-                    txTotal += stats.txBytesLong
+                    networkRx += stats.rxBytesLong
+                    networkTx += stats.txBytesLong
                 }
             }
         }
+        networkTrafficTotals[network] = NetworkTrafficBytes(rxBytes = networkRx, txBytes = networkTx)
+        rxTotal += networkRx
+        txTotal += networkTx
         for (pair in info.peerRoutePairs()) {
             val route = pair.route
             val isDirect = route.isDirect
@@ -432,6 +448,7 @@ internal fun projectStatusUiState(
         hasMultiplePeerTypes = hasMultiplePeerTypes(peers),
         rxTotal = rxTotal,
         txTotal = txTotal,
+        networkTrafficTotals = networkTrafficTotals,
     )
 }
 
@@ -711,12 +728,16 @@ internal fun shouldEnableSharedPulse(
         !showSubnetRoutesSheet
 
 /**
- * 流量速率采样器：直接复用后台投影好的 [StatusUiState.rxTotal] / [StatusUiState.txTotal]，
- * 在 O(1) 时间内计算 2 秒窗口速率与 60 拍滚动历史，避免在主线程重复遍历实例与节点连接。
+ * 流量速率采样器：直接复用后台投影好的 [StatusUiState.networkTrafficTotals]，
+ * 按网络独立计算增量并除以实际单调经过时间，维护 60 拍滚动历史，避免网络切换、计数器重置或后台恢复产生伪峰值。
  */
 internal class TrafficRateTracker(
     private val historyLen: Int = HISTORY_LEN,
-    private val tickSec: Long = TICK_SEC,
+    private val clockMs: () -> Long = {
+        runCatching { SystemClock.elapsedRealtime() }.getOrElse { System.nanoTime() / 1_000_000L }
+    },
+    private val minElapsedMs: Long = MIN_ELAPSED_MS,
+    private val maxElapsedMs: Long = MAX_ELAPSED_MS,
 ) {
     private val rxHistoryDeque = ArrayDeque<Long>(historyLen)
     private val txHistoryDeque = ArrayDeque<Long>(historyLen)
@@ -727,28 +748,65 @@ internal class TrafficRateTracker(
     private val _txRateHistory = MutableStateFlow<List<Long>>(emptyList())
     val txRateHistory: StateFlow<List<Long>> = _txRateHistory.asStateFlow()
 
-    private var lastRxTotal: Long = -1L
-    private var lastTxTotal: Long = -1L
+    private var lastSnapshots: Map<String, NetworkTrafficBytes> = emptyMap()
+    private var lastSampleTimeMs: Long? = null
 
-    /** 重置采样基线（例如服务停止或尚无运行中实例时），避免下次启动产生跳变峰值。 */
+    /** 重置采样基线并清空历史（服务停止或尚无运行中实例时调用），避免下次启动残留旧曲线或产生跳变峰值。 */
     fun resetBaseline() {
-        lastRxTotal = -1L
-        lastTxTotal = -1L
+        lastSnapshots = emptyMap()
+        lastSampleTimeMs = null
+        rxHistoryDeque.clear()
+        txHistoryDeque.clear()
+        _rxRateHistory.value = emptyList()
+        _txRateHistory.value = emptyList()
     }
 
-    /** 根据已投影的 [StatusUiState] 累加字节总数记录一拍速率样本。 */
+    /** 根据已投影的 [StatusUiState] 按网络计算增量与实际耗时速率并记录一拍样本。 */
     fun sample(state: StatusUiState) {
         if (state.running.isEmpty()) {
             resetBaseline()
             return
         }
-        val rx = state.rxTotal
-        val tx = state.txTotal
+        val currentSnapshots = extractSnapshots(state)
+        val nowMs = clockMs()
+        val prevTimeMs = lastSampleTimeMs
 
-        val rxRate = if (lastRxTotal in 0 until rx) (rx - lastRxTotal) / tickSec else 0L
-        val txRate = if (lastTxTotal in 0 until tx) (tx - lastTxTotal) / tickSec else 0L
-        lastRxTotal = rx
-        lastTxTotal = tx
+        val rxRate: Long
+        val txRate: Long
+        if (prevTimeMs == null || lastSnapshots.isEmpty()) {
+            rxRate = 0L
+            txRate = 0L
+            lastSnapshots = currentSnapshots
+            lastSampleTimeMs = nowMs
+        } else {
+            val elapsedMs = nowMs - prevTimeMs
+            if (elapsedMs < 0L || elapsedMs > maxElapsedMs) {
+                // 长时间后台切回或时钟回退：刷新基线并发射 0 B/s，避免把后台累计字节除以短间隔造成假峰值
+                rxRate = 0L
+                txRate = 0L
+                lastSnapshots = currentSnapshots
+                lastSampleTimeMs = nowMs
+            } else if (elapsedMs < minElapsedMs) {
+                // 极短时间内快速生命周期重入：跳过除法，保留上一拍基线与历史
+                return
+            } else {
+                var rxDelta = 0L
+                var txDelta = 0L
+                for ((network, current) in currentSnapshots) {
+                    val previous = lastSnapshots[network] ?: continue
+                    if (current.rxBytes > previous.rxBytes) {
+                        rxDelta += current.rxBytes - previous.rxBytes
+                    }
+                    if (current.txBytes > previous.txBytes) {
+                        txDelta += current.txBytes - previous.txBytes
+                    }
+                }
+                rxRate = (rxDelta * 1_000.0 / elapsedMs).roundToLong().coerceAtLeast(0L)
+                txRate = (txDelta * 1_000.0 / elapsedMs).roundToLong().coerceAtLeast(0L)
+                lastSnapshots = currentSnapshots
+                lastSampleTimeMs = nowMs
+            }
+        }
 
         val rxWasFullAndZero = rxRate == 0L && rxHistoryDeque.size >= historyLen && _rxRateHistory.value.all { it == 0L }
         if (rxHistoryDeque.size >= historyLen) rxHistoryDeque.removeFirst()
@@ -765,17 +823,27 @@ internal class TrafficRateTracker(
         }
     }
 
+    private fun extractSnapshots(state: StatusUiState): Map<String, NetworkTrafficBytes> {
+        if (state.networkTrafficTotals.isNotEmpty()) {
+            return state.networkTrafficTotals
+        }
+        val singleNetwork = state.running.singleOrNull()?.first ?: return emptyMap()
+        return mapOf(singleNetwork to NetworkTrafficBytes(rxBytes = state.rxTotal, txBytes = state.txTotal))
+    }
+
     companion object {
         internal const val HISTORY_LEN = 60
         internal const val TICK_SEC = 2L
         internal const val TICK_INTERVAL_MS = TICK_SEC * 1_000L
+        internal const val MIN_ELAPSED_MS = 500L
+        internal const val MAX_ELAPSED_MS = TICK_INTERVAL_MS * 3L
     }
 }
 
 /**
  * 根据 [serviceRunning] 与生命周期状态门控 2 秒流量速率轮询：
- * - 服务未运行时立即重置采样基线并返回，不启动周期性协程唤醒；
- * - 服务运行时仅在 [Lifecycle.State.RESUMED] 期间以 [intervalMs] 节拍调用 [onTick]。
+ * - 服务未运行时立即重置采样基线并清空历史，不启动周期性协程唤醒；
+ * - 服务运行时仅在 [Lifecycle.State.RESUMED] 期间立即采样首拍，随后按 [intervalMs] 节拍调用 [onTick]。
  */
 internal suspend fun runStatusRatePolling(
     lifecycle: Lifecycle,
@@ -790,8 +858,8 @@ internal suspend fun runStatusRatePolling(
     }
     lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
         while (true) {
-            delay(intervalMs)
             onTick()
+            delay(intervalMs)
         }
     }
 }
