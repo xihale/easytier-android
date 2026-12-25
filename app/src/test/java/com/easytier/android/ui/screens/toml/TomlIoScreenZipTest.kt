@@ -14,6 +14,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.text.input.TextFieldValue
@@ -73,9 +74,13 @@ class TomlIoScreenZipTest {
 
         val allNetworksLabel = context.getString(R.string.toml_export_all)
         composeRule.onNodeWithText(allNetworksLabel).assertIsDisplayed().performClick()
+        val zipContentsTitle = context.getString(R.string.toml_zip_contents_title)
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText(zipContentsTitle).fetchSemanticsNodes().isNotEmpty()
+        }
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithText(context.getString(R.string.toml_zip_contents_title)).assertIsDisplayed()
+        composeRule.onNodeWithText(zipContentsTitle).assertIsDisplayed()
         composeRule.onNodeWithText("office-mesh.toml").assertIsDisplayed()
         composeRule.onNodeWithText("home-nas.toml").assertIsDisplayed()
         composeRule.onNodeWithText("lab-cluster.toml").assertIsDisplayed()

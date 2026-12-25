@@ -1,0 +1,167 @@
+diff --git a/easytier-core/src/connectivity/hole_punch/udp/server.rs b/easytier-core/src/connectivity/hole_punch/udp/server.rs
+index 5da74fb..afa759f 100644
+--- a/easytier-core/src/connectivity/hole_punch/udp/server.rs
++++ b/easytier-core/src/connectivity/hole_punch/udp/server.rs
+@@ -348,6 +348,7 @@ where
+     listeners: UdpPunchListenerRecords<R::Socket>,
+     pending: UdpPunchListenerRecords<R::Socket>,
+     retiring: UdpPunchListenerRecords<R::Socket>,
++    cleanup_notify: Arc<tokio::sync::Notify>,
+     cleanup_task: Mutex<Option<AbortOnDropHandle<()>>>,
+ }
+ 
+@@ -366,6 +367,7 @@ where
+             listeners,
+             pending: Arc::new(Mutex::new(Vec::new())),
+             retiring: Arc::new(Mutex::new(Vec::new())),
++            cleanup_notify: Arc::new(tokio::sync::Notify::new()),
+             cleanup_task: Mutex::new(None),
+         }
+     }
+@@ -377,8 +379,28 @@ where
+         }
+         let listeners = self.listeners.clone();
+         let retiring = self.retiring.clone();
++        let cleanup_notify = self.cleanup_notify.clone();
+         task_slot.replace(AbortOnDropHandle::new(tokio::spawn(async move {
+             loop {
++                let waited = {
++                    let notified = cleanup_notify.notified();
++                    tokio::pin!(notified);
++                    notified.as_mut().enable();
++                    let empty = {
++                        let retiring = retiring.lock().await;
++                        let listeners = listeners.lock().await;
++                        retiring.is_empty() && listeners.is_empty()
++                    };
++                    if empty {
++                        notified.await;
++                        true
++                    } else {
++                        false
++                    }
++                };
++                if waited {
++                    continue;
++                }
+                 crate::foundation::time::sleep(Duration::from_secs(5)).await;
+                 {
+                     let mut retiring = retiring.lock().await;
+@@ -425,6 +447,8 @@ where
+             listener,
+             self.transport_sink.clone(),
+         )));
++        drop(listeners);
++        self.cleanup_notify.notify_one();
+     }
+ 
+     async fn track_pending_listener(
+@@ -441,25 +465,41 @@ where
+     }
+ 
+     async fn promote_pending_listener(&self, listener: Arc<UdpPunchListenerRecord<R::Socket>>) {
+-        let mut pending = self.pending.lock().await;
+-        let mut listeners = self.listeners.lock().await;
+-        if let Some(index) = pending
+-            .iter()
+-            .position(|candidate| Arc::ptr_eq(candidate, &listener))
+-        {
+-            pending.remove(index);
+-            listeners.push(listener);
++        let promoted = {
++            let mut pending = self.pending.lock().await;
++            let mut listeners = self.listeners.lock().await;
++            if let Some(index) = pending
++                .iter()
++                .position(|candidate| Arc::ptr_eq(candidate, &listener))
++            {
++                pending.remove(index);
++                listeners.push(listener);
++                true
++            } else {
++                false
++            }
++        };
++        if promoted {
++            self.cleanup_notify.notify_one();
+         }
+     }
+ 
+     async fn retire_pending_listener(&self, listener: Arc<UdpPunchListenerRecord<R::Socket>>) {
+-        let mut pending = self.pending.lock().await;
+-        let mut retiring = self.retiring.lock().await;
+-        if let Some(index) = pending
+-            .iter()
+-            .position(|candidate| Arc::ptr_eq(candidate, &listener))
+-        {
+-            retiring.push(pending.remove(index));
++        let retired = {
++            let mut pending = self.pending.lock().await;
++            let mut retiring = self.retiring.lock().await;
++            if let Some(index) = pending
++                .iter()
++                .position(|candidate| Arc::ptr_eq(candidate, &listener))
++            {
++                retiring.push(pending.remove(index));
++                true
++            } else {
++                false
++            }
++        };
++        if retired {
++            self.cleanup_notify.notify_one();
+         }
+     }
+ 
+@@ -1383,4 +1423,51 @@ mod tests {
+         assert!(busy_response.is_busy);
+         assert!(busy_response.base_mapped_addr.is_none());
+     }
++
++    #[tokio::test(flavor = "current_thread")]
++    async fn udp_hole_punch_server_parks_both_cleanup_loops_when_idle_and_wakes_on_listener() {
++        let domain = 9_220_001;
++        crate::wasi::time::clear_domain(domain);
++        let _guard = crate::wasi::time::enter_domain(domain);
++
++        let runtime = Arc::new(MockRuntime::new(vec![listener(10010, Vec::new())]));
++        let sink = Arc::new(MockSink::default());
++        let server = UdpHolePunchServer::new(runtime, mock_stun(), sink, UdpSymPunchLock::default());
++
++        server.start().await;
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        assert_eq!(
++            crate::wasi::time::next_deadline_millis(domain),
++            None,
++            "both UdpHolePunchServerCommon cleanup loops should park with no timers when idle"
++        );
++
++        let selected = server
++            .select_punch_listener(SelectPunchListener {
++                force_new: false,
++                prefer_port_mapping: false,
++            })
++            .await
++            .unwrap();
++        assert_eq!(
++            selected.listener_mapped_addr,
++            SocketAddr::from(([203, 0, 113, 1], 10010))
++        );
++
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        let deadline = crate::wasi::time::next_deadline_millis(domain)
++            .expect("cleanup task should wake and schedule a 5s timer when a listener is added");
++        assert!(
++            (4_000..=5_500).contains(&deadline),
++            "expected ~5000ms cleanup deadline, got {deadline}ms"
++        );
++
++        server.stop().await;
++        assert_eq!(crate::wasi::time::next_deadline_millis(domain), None);
++        crate::wasi::time::clear_domain(domain);
++    }
+ }

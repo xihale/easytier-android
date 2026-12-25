@@ -1,0 +1,208 @@
+diff --git a/easytier-core/src/peers/public_ipv6/mod.rs b/easytier-core/src/peers/public_ipv6/mod.rs
+index 7e9883f..eee8bf6 100644
+--- a/easytier-core/src/peers/public_ipv6/mod.rs
++++ b/easytier-core/src/peers/public_ipv6/mod.rs
+@@ -735,4 +735,96 @@ mod tests {
+                 if message.contains("detected prefix")
+         ));
+     }
++
++    #[tokio::test(flavor = "current_thread")]
++    async fn client_routine_parks_when_idle_and_schedules_exact_renewal() {
++        use std::time::{Duration, SystemTime};
++
++        let domain = 9_200_001;
++        crate::wasi::time::clear_domain(domain);
++        let _guard = crate::wasi::time::enter_domain(domain);
++
++        let runtime = Arc::new(TestRuntime::new(true));
++        let route_control = Arc::new(TestRouteControl {
++            my_peer_id: 1,
++            peers: Mutex::new(Vec::new()),
++        });
++        let service = Arc::new(PublicIpv6Service::new(
++            runtime,
++            std::sync::Weak::<PeerRpcManager>::new(),
++            route_control.clone(),
++            Arc::new(TestSyncTrigger),
++        ));
++
++        let task = tokio::spawn(service.clone().client_routine());
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        assert_eq!(
++            crate::wasi::time::next_deadline_millis(domain),
++            None,
++            "client_routine should park with no timers when no provider is present"
++        );
++
++        // Add a remote provider without an existing lease -> handle_route_change wakes
++        // client_routine immediately and schedules a 5s retry timer (peer_rpc is absent).
++        let provider_inst = uuid::Uuid::from_u128(2);
++        let prefix: Ipv6Cidr = "2001:db8::/64".parse().unwrap();
++        *route_control.peers.lock().unwrap() = vec![PublicIpv6PeerRouteInfo {
++            peer_id: 2,
++            inst_id: Some(provider_inst),
++            is_provider: true,
++            prefix: Some(prefix),
++            lease: None,
++            reachable: true,
++        }];
++        service.handle_route_change();
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        let retry_deadline = crate::wasi::time::next_deadline_millis(domain)
++            .expect("client_routine should schedule a 5s retry when remote provider is active");
++        assert!(
++            (4_000..=5_500).contains(&retry_deadline),
++            "expected ~5000ms retry deadline, got {retry_deadline}ms"
++        );
++
++        // Install a valid lease (120s TTL -> renew in ~80s) and notify route change ->
++        // client_routine should reschedule to the exact renewal deadline (~80s).
++        service.set_client_lease_for_test(
++            super::service::PublicIpv6Provider {
++                peer_id: 2,
++                inst_id: provider_inst,
++                prefix,
++            },
++            "2001:db8::1/128".parse().unwrap(),
++            SystemTime::now() + Duration::from_secs(120),
++        );
++        service.handle_route_change();
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        let renew_deadline = crate::wasi::time::next_deadline_millis(domain)
++            .expect("client_routine should schedule exact renewal deadline");
++        assert!(
++            (75_000..=82_000).contains(&renew_deadline),
++            "expected ~80000ms renewal deadline, got {renew_deadline}ms"
++        );
++
++        // Remove provider -> handle_route_change wakes client_routine and returns to idle parking.
++        route_control.peers.lock().unwrap().clear();
++        service.handle_route_change();
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        assert_eq!(
++            crate::wasi::time::next_deadline_millis(domain),
++            None,
++            "client_routine should return to idle parking once provider is gone"
++        );
++
++        task.abort();
++        let _ = task.await;
++        crate::wasi::time::clear_domain(domain);
++    }
+ }
+diff --git a/easytier-core/src/peers/public_ipv6/service.rs b/easytier-core/src/peers/public_ipv6/service.rs
+index 37cacb2..ee0abd4 100644
+--- a/easytier-core/src/peers/public_ipv6/service.rs
++++ b/easytier-core/src/peers/public_ipv6/service.rs
+@@ -76,6 +76,7 @@ pub(crate) struct PublicIpv6Service {
+     client_state: std::sync::Mutex<Option<PublicIpv6ClientState>>,
+     route_cache: std::sync::Mutex<BTreeSet<Ipv6Inet>>,
+     pub(super) my_addr_cache: std::sync::Mutex<Option<Ipv6Inet>>,
++    client_notify: tokio::sync::Notify,
+ }
+ 
+ impl PublicIpv6Service {
+@@ -94,6 +95,7 @@ impl PublicIpv6Service {
+             client_state: std::sync::Mutex::new(None),
+             route_cache: std::sync::Mutex::new(BTreeSet::new()),
+             my_addr_cache: std::sync::Mutex::new(None),
++            client_notify: tokio::sync::Notify::new(),
+         }
+     }
+ 
+@@ -255,6 +257,7 @@ impl PublicIpv6Service {
+         } else {
+             self.reconcile_runtime_from_snapshot(&peers);
+         }
++        self.client_notify.notify_one();
+         peer_info_changed
+     }
+ 
+@@ -591,15 +594,77 @@ impl PublicIpv6Service {
+         }
+     }
+ 
++    fn next_client_sync_delay(&self) -> Option<Duration> {
++        if !self.runtime.ipv6_public_addr_auto() {
++            return None;
++        }
++        let provider = self.selected_provider()?;
++        if provider.peer_id == self.my_peer_id() {
++            return None;
++        }
++
++        if let Some(state) = self
++            .current_client_state()
++            .filter(|state| state.provider == provider)
++        {
++            if let Some(renew_at) = state
++                .lease
++                .valid_until
++                .checked_sub(PUBLIC_IPV6_RENEW_INTERVAL)
++            {
++                if let Ok(delay) = renew_at.duration_since(SystemTime::now())
++                    && !delay.is_zero()
++                {
++                    return Some(delay);
++                }
++            }
++        }
++
++        Some(Duration::from_secs(5))
++    }
++
+     pub async fn client_routine(self: Arc<Self>) {
+         loop {
++            let notified = self.client_notify.notified();
++            tokio::pin!(notified);
++            notified.as_mut().enable();
++
+             if self.sync_client_state().await {
+                 self.sync_trigger.sync_now("sync_public_ipv6_client_state");
+             }
+-            crate::foundation::time::sleep(Duration::from_secs(5)).await;
++
++            match self.next_client_sync_delay() {
++                None => notified.await,
++                Some(delay) => {
++                    tokio::select! {
++                        _ = notified => {}
++                        _ = crate::foundation::time::sleep(delay) => {}
++                    }
++                }
++            }
+         }
+     }
+ 
++    #[cfg(test)]
++    pub(super) fn set_client_lease_for_test(
++        &self,
++        provider: PublicIpv6Provider,
++        addr: Ipv6Inet,
++        valid_until: SystemTime,
++    ) {
++        self.set_client_state(Some(PublicIpv6ClientState {
++            provider,
++            lease: PublicIpv6ProviderLease {
++                peer_id: self.my_peer_id(),
++                inst_id: self.runtime.instance_id(),
++                addr,
++                valid_until,
++                reused: false,
++            },
++            last_error: None,
++        }));
++    }
++
+     pub fn list_routes(&self) -> BTreeSet<Ipv6Inet> {
+         self.route_cache.lock().unwrap().clone()
+     }

@@ -83,11 +83,26 @@ private val DNS_QUICK_PREFIXES = listOf("tls://", "https://", "udp://", "tcp://"
  * - 极简无分割线：服务器列表与快捷操作分别收纳于 16dp 圆角扁平容器，无描边、无阴影、无行间分割线。
  * - 服务器行仅保留左侧拖拽排序手柄 + 中间等宽 DNS 地址 + 右侧轻量编辑/删除图标，不展示协议胶囊标签。
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DnsSettingsScreen(onBack: () -> Unit) {
     val vm: SettingsViewModel = viewModel()
     val settings by vm.settings.collectAsStateWithLifecycle()
+    DnsSettingsContent(
+        dnsServers = settings.dnsServers,
+        onSetDnsServers = vm::setDnsServers,
+        onResetDnsServers = vm::resetDnsServers,
+        onBack = onBack,
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun DnsSettingsContent(
+    dnsServers: List<String>,
+    onSetDnsServers: (List<String>) -> Unit,
+    onResetDnsServers: () -> Unit,
+    onBack: () -> Unit,
+) {
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -100,19 +115,19 @@ fun DnsSettingsScreen(onBack: () -> Unit) {
     var editingIndex by remember { mutableStateOf<Int?>(null) }
 
     // 拖拽本地快照：拖动期间即时换位，松手后再一次性持久化到 ViewModel
-    var localServers by remember { mutableStateOf(settings.dnsServers) }
+    var localServers by remember { mutableStateOf(dnsServers) }
     var draggingServer by remember { mutableStateOf<String?>(null) }
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
     val rowHeights = remember { mutableStateMapOf<String, Int>() }
 
-    LaunchedEffect(settings.dnsServers, draggingServer) {
+    LaunchedEffect(dnsServers, draggingServer) {
         if (draggingServer == null) {
-            localServers = settings.dnsServers
+            localServers = dnsServers
         }
     }
 
     val currentServersState = rememberUpdatedState(localServers)
-    val persistedServersState = rememberUpdatedState(settings.dnsServers)
+    val persistedServersState = rememberUpdatedState(dnsServers)
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -200,7 +215,7 @@ fun DnsSettingsScreen(onBack: () -> Unit) {
                                                 draggingServer = null
                                                 dragOffsetY = 0f
                                                 if (finalOrder != persistedServersState.value) {
-                                                    vm.setDnsServers(finalOrder)
+                                                    onSetDnsServers(finalOrder)
                                                 }
                                             },
                                             onDragCancel = {
@@ -208,7 +223,7 @@ fun DnsSettingsScreen(onBack: () -> Unit) {
                                                 draggingServer = null
                                                 dragOffsetY = 0f
                                                 if (finalOrder != persistedServersState.value) {
-                                                    vm.setDnsServers(finalOrder)
+                                                    onSetDnsServers(finalOrder)
                                                 }
                                             },
                                         )
@@ -222,9 +237,9 @@ fun DnsSettingsScreen(onBack: () -> Unit) {
                                 onMeasured = { height -> rowHeights[server] = height },
                                 onEdit = { editingIndex = index },
                                 onDelete = {
-                                    val next = settings.dnsServers - server
+                                    val next = dnsServers - server
                                     localServers = next
-                                    vm.setDnsServers(next)
+                                    onSetDnsServers(next)
                                 },
                             )
                         }
@@ -265,17 +280,17 @@ fun DnsSettingsScreen(onBack: () -> Unit) {
                     )
                 }
 
-                val hasCustomServers = settings.dnsServers.isNotEmpty()
+                val canResetToDefaults = dnsServers != DnsServers.DEFAULT_SERVERS
                 Row(
                     modifier =
                         Modifier
                             .fillMaxWidth()
                             .defaultMinSize(minHeight = 52.dp)
-                            .clickable(enabled = hasCustomServers) {
+                            .clickable(enabled = canResetToDefaults) {
                                 haptics.toggle(false)
-                                vm.setDnsServers(emptyList())
+                                onResetDnsServers()
                                 scope.launch {
-                                    snackbar.showSnackbar(context.getString(R.string.dns_empty))
+                                    snackbar.showSnackbar(context.getString(R.string.dns_reset_done))
                                 }
                             }.padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -288,7 +303,7 @@ fun DnsSettingsScreen(onBack: () -> Unit) {
                                 letterSpacing = 0.sp,
                             ),
                         color =
-                            if (hasCustomServers) {
+                            if (canResetToDefaults) {
                                 MaterialTheme.colorScheme.onSurfaceVariant
                             } else {
                                 MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
@@ -311,14 +326,14 @@ fun DnsSettingsScreen(onBack: () -> Unit) {
                 modifier = Modifier.padding(horizontal = 4.dp),
             ) {
                 DnsServers.PRESETS.forEach { (url, labelRes) ->
-                    val added = url in settings.dnsServers
+                    val added = url in dnsServers
                     val label = stringResource(labelRes)
                     InputChip(
                         selected = added,
                         onClick = {
                             haptics.toggle(!added)
-                            vm.setDnsServers(
-                                if (added) settings.dnsServers - url else settings.dnsServers + url,
+                            onSetDnsServers(
+                                if (added) dnsServers - url else dnsServers + url,
                             )
                         },
                         label = { Text(label) },
@@ -358,12 +373,12 @@ fun DnsSettingsScreen(onBack: () -> Unit) {
                 placeholder = DnsServers.DEFAULT_SERVER,
                 quickPrefixes = DNS_QUICK_PREFIXES,
                 monospace = true,
-                existingItems = settings.dnsServers,
+                existingItems = dnsServers,
                 editingIndex = -1,
                 validator = { value -> if (!DnsServers.isValid(value)) dnsInvalidMsg else null },
                 onDismiss = { showAddDialog = false },
                 onConfirm = { newUrl ->
-                    vm.setDnsServers(settings.dnsServers + newUrl)
+                    onSetDnsServers(dnsServers + newUrl)
                     showAddDialog = false
                 },
                 duplicateError = dnsDupMsg,
@@ -379,21 +394,21 @@ fun DnsSettingsScreen(onBack: () -> Unit) {
         }
 
         val activeIndex = editingIndex
-        if (activeIndex != null && activeIndex in settings.dnsServers.indices) {
+        if (activeIndex != null && activeIndex in dnsServers.indices) {
             ListItemEditDialog(
                 title = stringResource(R.string.dns_edit_title),
                 label = dnsFieldLabel,
-                initialValue = settings.dnsServers[activeIndex],
+                initialValue = dnsServers[activeIndex],
                 placeholder = DnsServers.DEFAULT_SERVER,
                 quickPrefixes = DNS_QUICK_PREFIXES,
                 monospace = true,
-                existingItems = settings.dnsServers,
+                existingItems = dnsServers,
                 editingIndex = activeIndex,
                 validator = { value -> if (!DnsServers.isValid(value)) dnsInvalidMsg else null },
                 onDismiss = { editingIndex = null },
                 onConfirm = { newUrl ->
-                    vm.setDnsServers(
-                        settings.dnsServers.toMutableList().apply { set(activeIndex, newUrl) },
+                    onSetDnsServers(
+                        dnsServers.toMutableList().apply { set(activeIndex, newUrl) },
                     )
                     editingIndex = null
                 },

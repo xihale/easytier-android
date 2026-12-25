@@ -374,7 +374,7 @@ class VpnControllerSplitTunnelTest {
                 awaitCondition { platform.tunSpecs.isNotEmpty() }
 
                 val initialSpec = platform.tunSpecs.last()
-                assertTrue("0.0.0.0/0" in initialSpec.routes)
+                assertTrue("0.0.0.0/0" in initialSpec.routes.map { it.format() })
 
                 nativeBridge.runCalls.set(0)
                 nativeBridge.retainCalls.set(0)
@@ -384,13 +384,20 @@ class VpnControllerSplitTunnelTest {
                 settingsSource.state.value = settingsSource.state.value.copy(allowLanAccess = true)
                 awaitCondition {
                     platform.tunSpecs.size > countBeforeToggle &&
-                        "0.0.0.0/0" !in platform.tunSpecs.last().routes
+                        platform.tunSpecs
+                            .last()
+                            .routes
+                            .none { it.format() == "0.0.0.0/0" }
                 }
-                val lanSpec = platform.tunSpecs.last()
-                assertFalse("0.0.0.0/0" in lanSpec.routes)
-                assertTrue("10.144.144.0/24" in lanSpec.routes)
-                assertTrue("192.168.50.0/24" in lanSpec.routes)
-                assertTrue("1.0.0.0/8" in lanSpec.routes)
+                val lanRoutes =
+                    platform.tunSpecs
+                        .last()
+                        .routes
+                        .map { it.format() }
+                assertFalse("0.0.0.0/0" in lanRoutes)
+                assertTrue("10.144.144.0/24" in lanRoutes)
+                assertTrue("192.168.50.0/24" in lanRoutes)
+                assertTrue("1.0.0.0/8" in lanRoutes)
                 assertEquals("Rust core must not restart on allowLanAccess toggle", 0, nativeBridge.runCalls.get())
                 assertEquals("Rust core must not stop on allowLanAccess toggle", 0, nativeBridge.retainCalls.get())
 
@@ -399,7 +406,10 @@ class VpnControllerSplitTunnelTest {
                 settingsSource.state.value = settingsSource.state.value.copy(allowLanAccess = false)
                 awaitCondition {
                     platform.tunSpecs.size > countAfterEnable &&
-                        "0.0.0.0/0" in platform.tunSpecs.last().routes
+                        platform.tunSpecs
+                            .last()
+                            .routes
+                            .any { it.format() == "0.0.0.0/0" }
                 }
                 assertEquals(0, nativeBridge.runCalls.get())
                 assertEquals(0, nativeBridge.retainCalls.get())

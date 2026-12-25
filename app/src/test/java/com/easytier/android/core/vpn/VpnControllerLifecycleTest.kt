@@ -11,9 +11,12 @@ import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.NetworkingMethod
 import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.data.store.AppSettings
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
@@ -759,6 +762,207 @@ class VpnControllerLifecycleTest {
                 assertTrue(harness.controller.serviceRunning.value)
             } finally {
                 harness.close()
+            }
+        }
+
+    @Test
+    fun `startNetwork uses atomic restartEngineInstance when alreadyRunning and configChanged and keeps lifecycle active`() =
+        runBlocking {
+            val net = sampleNetwork("mesh-atomic")
+            val restartCalls = Collections.synchronizedList(mutableListOf<Pair<String, String>>())
+            val stopCalls = AtomicInteger(0)
+            val startCalls = AtomicInteger(0)
+            val ioExecutor =
+                Executors.newSingleThreadExecutor { runnable ->
+                    Thread(runnable, "vpn-atomic-reload-io")
+                }
+            val ioDispatcher = ioExecutor.asCoroutineDispatcher()
+            val bridge =
+                object : NativeEngineBridge {
+                    override fun runNetworkInstance(config: String): Int = 0
+
+                    override fun retainNetworkInstance(instanceNames: Array<String>?): Int = 0
+
+                    override fun collectNetworkInfos(maxLength: Int): String? = null
+
+                    override fun getLastError(): String? = null
+                }
+            val engine = EasyTierEngine(appContext = null, nativeBridge = bridge, ioDispatcher = ioDispatcher)
+            val settingsFlow = MutableStateFlow(AppSettings(enableVpn = false))
+            val networksFlow = MutableStateFlow(listOf(net))
+            val connectivityMonitor =
+                object : ConnectivityMonitorPort {
+                    override val hasPhysicalNetwork = MutableStateFlow(true)
+
+                    override fun querySnapshot() =
+                        NetworkConnectivityMonitor.ConnectivitySnapshot(
+                            hasPhysicalNetwork = true,
+                            hasValidatedInternet = true,
+                        )
+
+                    override fun start() = Unit
+
+                    override fun stop() = Unit
+
+                    override fun triggerDiscoveryBurst() = Unit
+
+                    override fun cancelDiscoveryBurst() = Unit
+                }
+            val sleepMonitor =
+                object : ScreenSleepMonitorPort {
+                    override val isStarted: Boolean = false
+                    override val screenInteractive: Boolean = true
+
+                    override fun start() = Unit
+
+                    override fun stop() = Unit
+
+                    override fun currentSnapshot() =
+                        ScreenSleepSnapshot(
+                            screenInteractive = true,
+                            isCharging = false,
+                            isWirelessDebugging = false,
+                        )
+
+                    override fun refresh() = currentSnapshot()
+                }
+            val platform =
+                object : VpnPlatformBridge {
+                    override fun prepareVpn() = null
+
+                    override fun startVpnTun(spec: TunSpec) = Unit
+
+                    override fun stopVpnTun() = Unit
+
+                    override fun startForegroundService(text: String) = Unit
+
+                    override fun stopForegroundService() = Unit
+
+                    override fun showToast(message: String) = Unit
+
+                    override fun getString(
+                        resId: Int,
+                        vararg formatArgs: Any,
+                    ): String = "res_$resId"
+
+                    override fun currentElapsedRealtimeMs(): Long = 1_000L
+
+                    override fun currentTimeMillis(): Long = 1_000L
+
+                    override fun scheduleIdleSleepAlarm(triggerAtElapsedMs: Long) = Unit
+
+                    override fun cancelIdleSleepAlarm() = Unit
+
+                    override fun scheduleBoundaryAlarm(triggerAtWallClockMs: Long) = Unit
+
+                    override fun cancelBoundaryAlarm() = Unit
+
+                    override fun logD(
+                        tag: String,
+                        msg: String,
+                    ) = Unit
+
+                    override fun logI(
+                        tag: String,
+                        msg: String,
+                    ) = Unit
+
+                    override fun logW(
+                        tag: String,
+                        msg: String,
+                    ) = Unit
+
+                    override fun logE(
+                        tag: String,
+                        msg: String,
+                        throwable: Throwable?,
+                    ) = Unit
+                }
+            val controller =
+                VpnController(
+                    engine = engine,
+                    settingsSource =
+                        object : com.easytier.android.data.store.SettingsSource {
+                            override val settings = settingsFlow
+
+                            override suspend fun setServiceDesiredRunning(running: Boolean) {
+                                settingsFlow.value = settingsFlow.value.copy(serviceDesiredRunning = running)
+                            }
+                        },
+                    networksSource =
+                        object : com.easytier.android.data.store.NetworksSource {
+                            override val networks = networksFlow
+                        },
+                    platform = platform,
+                    connectivityMonitorFactory = { _, _ -> connectivityMonitor },
+                    screenSleepMonitorFactory = { _ -> sleepMonitor },
+                    dispatcher = ioDispatcher,
+                    startEngineInstance = { n, toml, resetIdleClock, enableFastBootstrap ->
+                        startCalls.incrementAndGet()
+                        engine.start(n, toml, resetIdleClock, enableFastBootstrap)
+                    },
+                    stopEngineInstance = { name ->
+                        stopCalls.incrementAndGet()
+                        engine.stop(name)
+                    },
+                    restartEngineInstance = { n, toml ->
+                        restartCalls.add(n.config.networkName to toml)
+                        engine.restart(n, toml)
+                    },
+                )
+            try {
+                assertTrue(controller.startService(listOf(net)).isSuccess)
+                withTimeout(3_000L) {
+                    while (controller.lifecycleState.value != ServiceLifecycleState.Running) {
+                        delay(10L)
+                    }
+                }
+                assertTrue(controller.serviceRunning.value)
+
+                val observedLifecycle = Collections.synchronizedList(mutableListOf<ServiceLifecycleState>())
+                val observedServiceRunning = Collections.synchronizedList(mutableListOf<Boolean>())
+                val observedInstanceStates = Collections.synchronizedList(mutableListOf<InstanceState?>())
+                val lifecycleJob =
+                    launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+                        controller.lifecycleState.collect { observedLifecycle.add(it) }
+                    }
+                val runningJob =
+                    launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+                        controller.serviceRunning.collect { observedServiceRunning.add(it) }
+                    }
+                val stateJob =
+                    launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+                        engine.states.collect { observedInstanceStates.add(it["mesh-atomic"]) }
+                    }
+
+                val startCountBefore = startCalls.get()
+                val updatedNet = net.copy(config = net.config.copy(exitNodes = listOf("10.144.144.5")))
+                controller.startNetwork(updatedNet)
+                withTimeout(3_000L) {
+                    while (controller.runningConfigsSnapshot()["mesh-atomic"]?.exitNodes != listOf("10.144.144.5")) {
+                        delay(10L)
+                    }
+                }
+
+                assertEquals(1, restartCalls.size)
+                assertEquals("mesh-atomic", restartCalls.single().first)
+                assertTrue(restartCalls.single().second.contains("exit_nodes = [\"10.144.144.5\"]"))
+                assertEquals(0, stopCalls.get())
+                assertEquals(startCountBefore, startCalls.get())
+                assertTrue(controller.serviceRunning.value)
+                assertEquals(ServiceLifecycleState.Running, controller.lifecycleState.value)
+                assertFalse(observedServiceRunning.any { !it })
+                assertFalse(observedLifecycle.any { it == ServiceLifecycleState.Stopped })
+                assertFalse(observedInstanceStates.any { it is InstanceState.Stopped })
+
+                lifecycleJob.cancel()
+                runningJob.cancel()
+                stateJob.cancel()
+            } finally {
+                controller.shutdown()
+                engine.shutdown()
+                runCatching { ioExecutor.submit {}.get(2, TimeUnit.SECONDS) }
+                ioExecutor.shutdownNow()
             }
         }
 }

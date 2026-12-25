@@ -1,0 +1,112 @@
+diff --git a/easytier-core/src/rpc/server.rs b/easytier-core/src/rpc/server.rs
+index c145b2d..ac85b30 100644
+--- a/easytier-core/src/rpc/server.rs
++++ b/easytier-core/src/rpc/server.rs
+@@ -134,6 +134,8 @@ impl Server {
+         let mpsc = self.mpsc.lock().unwrap().take().unwrap();
+ 
+         let packet_merges = self.packet_mergers.clone();
++        let packet_mergers_notify = Arc::new(tokio::sync::Notify::new());
++        let packet_mergers_notify_for_rx = packet_mergers_notify.clone();
+         let reg = self.registry.clone();
+         let tunnel_info = tunnel_info.or_else(|| mpsc.tunnel_info());
+         let metrics = self.metrics.clone();
+@@ -196,9 +198,12 @@ impl Server {
+                             ),
+                         );
+                     }
+-                    Ok(None) => {}
++                    Ok(None) => {
++                        packet_mergers_notify_for_rx.notify_one();
++                    }
+                     Err(err) => {
+                         tracing::error!("Failed to feed packet to merger, {}", err);
++                        packet_mergers_notify_for_rx.notify_one();
+                     }
+                 }
+             }
+@@ -207,6 +212,15 @@ impl Server {
+         let packet_mergers = self.packet_mergers.clone();
+         self.tasks.lock().unwrap().spawn(async move {
+             loop {
++                if packet_mergers.is_empty() {
++                    let notified = packet_mergers_notify.notified();
++                    tokio::pin!(notified);
++                    notified.as_mut().enable();
++                    if packet_mergers.is_empty() {
++                        notified.await;
++                        continue;
++                    }
++                }
+                 crate::foundation::time::sleep(crate::foundation::time::Duration::from_secs(5))
+                     .await;
+                 packet_mergers.retain(|_, v| v.last_updated().elapsed().as_secs() < 10);
+@@ -348,3 +362,68 @@ mod test_utils {
+         }
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::packet::ZCPacket;
++
++    #[tokio::test(flavor = "current_thread")]
++    async fn rpc_server_packet_merger_cleanup_parks_when_idle_and_wakes_on_fragment() {
++        let domain = 9_210_001;
++        crate::wasi::time::clear_domain(domain);
++        let _guard = crate::wasi::time::enter_domain(domain);
++
++        let server = Server::new();
++        server.run();
++
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        assert_eq!(server.inflight_count(), 0);
++        assert_eq!(
++            crate::wasi::time::next_deadline_millis(domain),
++            None,
++            "RPC server packet_mergers cleanup should park with no timers when idle"
++        );
++
++        // Send a partial fragmented RPC request packet (piece 0 of 2) to populate packet_mergers.
++        let fragment = common::RpcPacket {
++            from_peer: 1,
++            to_peer: 2,
++            transaction_id: 99,
++            descriptor: None,
++            body: vec![1, 2, 3, 4],
++            is_request: true,
++            total_pieces: 2,
++            piece_idx: 0,
++            trace_id: 0,
++            compression_info: None,
++        };
++        let sink = server.get_transport_sink();
++        sink.send(ZCPacket::new_with_payload(&fragment.encode_to_vec()))
++            .await
++            .unwrap();
++
++        for _ in 0..16 {
++            if server.inflight_count() == 1
++                && crate::wasi::time::next_deadline_millis(domain).is_some()
++            {
++                break;
++            }
++            tokio::task::yield_now().await;
++        }
++
++        assert_eq!(server.inflight_count(), 1);
++        let deadline = crate::wasi::time::next_deadline_millis(domain)
++            .expect("cleanup task should wake and schedule a 5s timer for pending fragments");
++        assert!(
++            (4_000..=5_500).contains(&deadline),
++            "expected ~5000ms cleanup deadline, got {deadline}ms"
++        );
++
++        server.stop().await;
++        assert_eq!(crate::wasi::time::next_deadline_millis(domain), None);
++        crate::wasi::time::clear_domain(domain);
++    }
++}

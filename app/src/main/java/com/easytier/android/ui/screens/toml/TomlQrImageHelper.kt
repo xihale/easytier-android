@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.net.Uri
 import androidx.camera.core.ImageProxy
+import androidx.core.graphics.createBitmap
 import com.easytier.android.core.toml.TomlQrCodec
 import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.RGBLuminanceSource
@@ -67,7 +68,7 @@ internal object TomlQrImageHelper {
                     pixels[offset + x] = if (matrix.get(x, y)) Color.BLACK else Color.WHITE
                 }
             }
-            Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).apply {
+            createBitmap(width, height).apply {
                 setPixels(pixels, 0, width, 0, 0, width, height)
             }
         }

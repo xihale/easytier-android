@@ -2,10 +2,13 @@ package com.easytier.android.util
 
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
+import androidx.core.net.toUri
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * 后台运行权限（电池优化白名单）。
@@ -18,6 +21,17 @@ object BackgroundPermission {
     fun isIgnoringBatteryOptimizations(context: Context): Boolean {
         val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return false
         return pm.isIgnoringBatteryOptimizations(context.packageName)
+    }
+
+    /** 在 IO 线程异步查询是否已加入电池优化白名单，避免在主线程触发 PowerManager Binder IPC。 */
+    suspend fun isIgnoringBatteryOptimizationsAsync(
+        context: Context,
+        dispatcher: CoroutineDispatcher = Dispatchers.IO,
+    ): Boolean {
+        val appContext = context.applicationContext
+        return withContext(dispatcher) {
+            isIgnoringBatteryOptimizations(appContext)
+        }
     }
 
     /**
@@ -43,7 +57,7 @@ object BackgroundPermission {
         runCatching {
             Intent(
                 Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                Uri.parse("package:${context.packageName}"),
+                "package:${context.packageName}".toUri(),
             )
         }.getOrNull()
 
@@ -51,6 +65,6 @@ object BackgroundPermission {
     fun appDetailsIntent(context: Context): Intent =
         Intent(
             Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-            Uri.parse("package:${context.packageName}"),
+            "package:${context.packageName}".toUri(),
         )
 }

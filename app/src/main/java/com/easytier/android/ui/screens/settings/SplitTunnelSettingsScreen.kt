@@ -33,7 +33,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Checkbox
@@ -44,6 +43,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -53,6 +55,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -76,6 +79,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.easytier.android.R
 import com.easytier.android.data.store.SplitTunnelMode
+import com.easytier.android.ui.components.AppSnackbarHost
+import com.easytier.android.ui.components.BackTopBar
 import com.easytier.android.ui.components.EmptyState
 import com.easytier.android.ui.components.GroupedSection
 import com.easytier.android.ui.components.PillBadge
@@ -83,6 +88,7 @@ import com.easytier.android.ui.components.SectionHeader
 import com.easytier.android.ui.components.rememberHaptics
 import com.easytier.android.ui.icons.AppIcons
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 internal data class InstalledAppItem(
@@ -128,6 +134,7 @@ internal fun formatSplitTunnelSummary(
 fun SplitTunnelSettingsScreen(onBack: () -> Unit) {
     val vm: SettingsViewModel = viewModel()
     val s by vm.settings.collectAsStateWithLifecycle()
+    val serviceRunning by vm.serviceRunning.collectAsStateWithLifecycle()
 
     SplitTunnelPicker(
         title = stringResource(R.string.settings_split_tunnel),
@@ -135,6 +142,8 @@ fun SplitTunnelSettingsScreen(onBack: () -> Unit) {
         selectedApps = s.splitTunnelApps,
         allowUseGlobalDefault = false,
         globalDefaultSummary = null,
+        vpnEnabled = s.enableVpn,
+        isVpnServiceRunning = serviceRunning,
         onSelectMode = { selectedMode ->
             if (selectedMode != null) {
                 vm.setSplitTunnelMode(selectedMode)
@@ -142,6 +151,7 @@ fun SplitTunnelSettingsScreen(onBack: () -> Unit) {
         },
         onToggleApp = vm::toggleSplitTunnelApp,
         onClearApps = { vm.setSplitTunnelApps(emptySet()) },
+        onRestoreApps = vm::setSplitTunnelApps,
         onBack = onBack,
     )
 }
@@ -157,60 +167,108 @@ internal fun SplitTunnelPicker(
     selectedApps: Set<String>,
     allowUseGlobalDefault: Boolean = false,
     globalDefaultSummary: String? = null,
+    vpnEnabled: Boolean = true,
+    isVpnServiceRunning: Boolean = false,
     onSelectMode: (SplitTunnelMode?) -> Unit,
     onToggleApp: (String) -> Unit,
     onClearApps: () -> Unit,
+    onRestoreApps: ((Set<String>) -> Unit)? = null,
     onBack: () -> Unit,
+    installedAppsLoader: suspend (Context) -> List<InstalledAppItem> = ::loadInstalledApps,
 ) {
     val context = LocalContext.current
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
 
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var showSystemApps by rememberSaveable { mutableStateOf(false) }
     var installedApps by remember { mutableStateOf<List<InstalledAppItem>?>(null) }
+    var sortPriorityPackages by remember { mutableStateOf(selectedApps) }
     val iconCache = remember { LruCache<String, ImageBitmap>(120) }
 
-    LaunchedEffect(context) {
-        installedApps = loadInstalledApps(context)
+    LaunchedEffect(mode) {
+        sortPriorityPackages = selectedApps
     }
 
+    LaunchedEffect(context, installedAppsLoader) {
+        installedApps = installedAppsLoader(context)
+    }
+
+    val displayedSelectedCount =
+        remember(selectedApps, installedApps) {
+            countInstalledSelectedApps(
+                selectedPackages = selectedApps,
+                installedApps = installedApps,
+            )
+        }
+
     val filteredApps =
-        remember(installedApps, searchQuery, showSystemApps, selectedApps) {
+        remember(installedApps, searchQuery, showSystemApps, sortPriorityPackages, selectedApps) {
             val all = installedApps ?: return@remember emptyList()
             filterAndSortInstalledApps(
                 apps = all,
                 query = searchQuery,
                 showSystemApps = showSystemApps,
-                selectedPackages = selectedApps,
+                selectedPackages = sortPriorityPackages,
                 presorted = true,
+                alwaysVisiblePackages = selectedApps + sortPriorityPackages,
             )
         }
 
+    fun maybeNotifyLiveRebuild() {
+        if (!vpnEnabled || !isVpnServiceRunning) return
+        if (snackbarHostState.currentSnackbarData != null) return
+        scope.launch {
+            snackbarHostState.showSnackbar(
+                message = context.getString(R.string.split_tunnel_live_rebuild_notice),
+                duration = SnackbarDuration.Short,
+            )
+        }
+    }
+
+    fun handleSelectMode(nextMode: SplitTunnelMode?) {
+        if (nextMode == mode) return
+        onSelectMode(nextMode)
+        maybeNotifyLiveRebuild()
+    }
+
+    fun handleToggleApp(packageName: String) {
+        onToggleApp(packageName)
+        maybeNotifyLiveRebuild()
+    }
+
+    fun handleClearApps() {
+        val previousApps = selectedApps
+        onClearApps()
+        scope.launch {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            val result =
+                snackbarHostState.showSnackbar(
+                    message = context.getString(R.string.split_tunnel_cleared_snackbar),
+                    actionLabel =
+                        if (onRestoreApps != null) {
+                            context.getString(R.string.common_undo)
+                        } else {
+                            null
+                        },
+                    duration = SnackbarDuration.Long,
+                )
+            if (result == SnackbarResult.ActionPerformed && onRestoreApps != null) {
+                onRestoreApps(previousApps)
+            }
+        }
+    }
+
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        snackbarHost = { AppSnackbarHost(snackbarHostState) },
         topBar = {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 4.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            BackTopBar(
+                title = title,
+                onBack = onBack,
             ) {
-                IconButton(onClick = onBack) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = stringResource(R.string.common_back),
-                        tint = MaterialTheme.colorScheme.onSurface,
-                    )
-                }
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
                 if (mode != null && mode != SplitTunnelMode.Off && selectedApps.isNotEmpty()) {
-                    TextButton(onClick = onClearApps) {
+                    TextButton(onClick = ::handleClearApps) {
                         Text(stringResource(R.string.split_tunnel_clear))
                     }
                 }
@@ -224,6 +282,30 @@ internal fun SplitTunnelPicker(
                     .padding(padding),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 32.dp),
         ) {
+            item(key = "vpn_off_banner") {
+                AnimatedVisibility(
+                    visible = !vpnEnabled,
+                    enter = expandVertically(tween(180, easing = FastOutSlowInEasing)) + fadeIn(tween(150)),
+                    exit = shrinkVertically(tween(150, easing = FastOutSlowInEasing)) + fadeOut(tween(120)),
+                ) {
+                    Surface(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp, bottom = 8.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.split_tunnel_vpn_off_banner),
+                            style = MaterialTheme.typography.bodySmall.copy(lineHeight = 19.sp),
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        )
+                    }
+                }
+            }
+
             item(key = "mode_header") {
                 SectionHeader(
                     title = stringResource(R.string.split_tunnel_mode_section),
@@ -241,7 +323,7 @@ internal fun SplitTunnelPicker(
                                     .fillMaxWidth()
                                     .selectable(
                                         selected = selected,
-                                        onClick = { onSelectMode(null) },
+                                        onClick = { handleSelectMode(null) },
                                         role = Role.RadioButton,
                                     ).padding(horizontal = 16.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -275,7 +357,7 @@ internal fun SplitTunnelPicker(
                                     .fillMaxWidth()
                                     .selectable(
                                         selected = selected,
-                                        onClick = { onSelectMode(optionMode) },
+                                        onClick = { handleSelectMode(optionMode) },
                                         role = Role.RadioButton,
                                     ).padding(horizontal = 16.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -373,7 +455,7 @@ internal fun SplitTunnelPicker(
                                 text =
                                     stringResource(
                                         R.string.split_tunnel_selected_count,
-                                        selectedApps.size,
+                                        displayedSelectedCount,
                                     ),
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -426,7 +508,14 @@ internal fun SplitTunnelPicker(
                                 EmptyState(
                                     icon = Icons.Filled.Search,
                                     title = stringResource(R.string.split_tunnel_empty_title),
-                                    hint = stringResource(R.string.split_tunnel_empty_hint),
+                                    hint =
+                                        stringResource(
+                                            if (showSystemApps) {
+                                                R.string.split_tunnel_empty_hint_with_system
+                                            } else {
+                                                R.string.split_tunnel_empty_hint
+                                            },
+                                        ),
                                 )
                             }
                         }
@@ -438,13 +527,15 @@ internal fun SplitTunnelPicker(
                             key = { it.packageName },
                         ) { app ->
                             val isSelected = app.packageName in selectedApps
-                            InstalledAppRow(
-                                app = app,
-                                selected = isSelected,
-                                iconCache = iconCache,
-                                onToggle = { onToggleApp(app.packageName) },
-                            )
-                            Spacer(Modifier.height(6.dp))
+                            Column(modifier = Modifier.animateItem()) {
+                                InstalledAppRow(
+                                    app = app,
+                                    selected = isSelected,
+                                    iconCache = iconCache,
+                                    onToggle = { handleToggleApp(app.packageName) },
+                                )
+                                Spacer(Modifier.height(6.dp))
+                            }
                         }
                     }
                 }
@@ -661,12 +752,23 @@ internal suspend fun loadInstalledApps(context: Context): List<InstalledAppItem>
     }
 }
 
+internal fun countInstalledSelectedApps(
+    selectedPackages: Set<String>,
+    installedApps: List<InstalledAppItem>?,
+): Int {
+    if (installedApps == null) return selectedPackages.size
+    if (selectedPackages.isEmpty() || installedApps.isEmpty()) return 0
+    val installedNames = installedApps.mapTo(HashSet(installedApps.size)) { it.packageName }
+    return selectedPackages.count { it in installedNames }
+}
+
 internal fun filterAndSortInstalledApps(
     apps: List<InstalledAppItem>,
     query: String,
     showSystemApps: Boolean,
     selectedPackages: Set<String>,
     presorted: Boolean = false,
+    alwaysVisiblePackages: Set<String> = selectedPackages,
 ): List<InstalledAppItem> {
     val needle = query.trim().lowercase()
     if (presorted) {
@@ -674,7 +776,8 @@ internal fun filterAndSortInstalledApps(
         val unselected = ArrayList<InstalledAppItem>(apps.size)
         for (app in apps) {
             val isSelected = app.packageName in selectedPackages
-            if (!showSystemApps && app.isSystemApp && !isSelected) continue
+            val isAlwaysVisible = isSelected || app.packageName in alwaysVisiblePackages
+            if (!showSystemApps && app.isSystemApp && !isAlwaysVisible) continue
             if (needle.isNotEmpty() && !app.labelLower.contains(needle) && !app.packageNameLower.contains(needle)) {
                 continue
             }
@@ -692,7 +795,10 @@ internal fun filterAndSortInstalledApps(
     return apps
         .asSequence()
         .filter { app ->
-            showSystemApps || !app.isSystemApp || app.packageName in selectedPackages
+            showSystemApps ||
+                !app.isSystemApp ||
+                app.packageName in selectedPackages ||
+                app.packageName in alwaysVisiblePackages
         }.filter { app ->
             needle.isEmpty() ||
                 app.labelLower.contains(needle) ||

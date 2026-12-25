@@ -2,6 +2,7 @@ package com.easytier.android.ui.screens.status
 
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -12,36 +13,47 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.Clipboard
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.NativeClipboard
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasProgressBarRangeInfo
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.height
+import androidx.compose.ui.unit.width
 import androidx.test.core.app.ApplicationProvider
 import com.easytier.android.R
+import com.easytier.android.core.engine.EasyTierEngine
 import com.easytier.android.core.engine.InstanceState
+import com.easytier.android.core.engine.NativeEngineBridge
 import com.easytier.android.core.vpn.ServiceLifecycleState
 import com.easytier.android.data.model.Ipv4Addr
 import com.easytier.android.data.model.Ipv4Inet
@@ -58,10 +70,15 @@ import com.easytier.android.data.model.TunnelInfo
 import com.easytier.android.data.model.peerLatencyBadge
 import com.easytier.android.data.model.peerRoutePairs
 import com.easytier.android.ui.components.GroupedSection
+import com.easytier.android.ui.components.RateChart
 import com.easytier.android.ui.components.ServiceHeroCard
 import com.easytier.android.ui.theme.EasyTierTheme
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -821,6 +838,74 @@ class StatusScreenComposeTest {
     }
 
     @Test
+    fun `exit node picker virtualizes off-screen candidates and skips unchanged visible rows on latency tick`() {
+        val rxHistory = MutableStateFlow(listOf(0L, 100L))
+        val txHistory = MutableStateFlow(listOf(0L, 50L))
+        val composedCounts = ConcurrentHashMap<String, AtomicInteger>()
+
+        var uiState by mutableStateOf(
+            projectStatusUiState(
+                buildSyntheticMeshState(peerCount = 200, changedPeerIndex = 0, changedLatencyMs = 20L, tick = 0),
+            ),
+        )
+
+        composeRule.setContent {
+            EasyTierTheme {
+                CompositionLocalProvider(
+                    LocalExitNodeOptionRowCompositionObserver provides { key ->
+                        composedCounts.computeIfAbsent(key) { AtomicInteger(0) }.incrementAndGet()
+                    },
+                ) {
+                    androidx.compose.foundation.layout.Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                        StatusScreenContent(
+                            uiState = uiState,
+                            serviceRunning = true,
+                            isNetworkAvailable = true,
+                            rxRateHistory = rxHistory,
+                            txRateHistory = txHistory,
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val exitNodeTitle = ctx.getString(R.string.status_exit_node)
+        val pickerTitle = ctx.getString(R.string.status_exit_node_picker_title)
+
+        // Open exit node picker sheet
+        composeRule.onNodeWithText(exitNodeTitle).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(pickerTitle).assertIsDisplayed()
+
+        // 1. Virtualization: only visible (plus LazyColumn prefetch) candidate rows are composed; far off-screen rows are not.
+        val initialComposedCandidates = composedCounts.keys.filter { !it.startsWith("none-") }.toSet()
+        assertTrue(
+            "Expected far fewer than 200 composed ExitNodeOptionRows, got ${initialComposedCandidates.size}",
+            initialComposedCandidates.size in 1..25,
+        )
+        composeRule.onNode(hasText("peer-node-000") and hasAnyAncestor(isDialog())).assertIsDisplayed()
+        composeRule.onNode(hasText("peer-node-199") and hasAnyAncestor(isDialog())).assertDoesNotExist()
+
+        // Reset counters after initial composition and emit a poll tick where ONLY peer 0 changes latency.
+        composedCounts.clear()
+        uiState =
+            projectStatusUiState(
+                buildSyntheticMeshState(peerCount = 200, changedPeerIndex = 0, changedLatencyMs = 45L, tick = 1),
+            )
+        composeRule.waitForIdle()
+
+        // 2. Recomposition skipping: only peer 0 ("mesh-1") should recompose; unchanged visible rows (including None) must skip.
+        assertEquals(1, composedCounts["mesh-1"]?.get() ?: 0)
+        val otherRecomposed = composedCounts.filterKeys { it != "mesh-1" }
+        assertTrue(
+            "Expected unchanged visible ExitNodeOptionRows to skip recomposition, but recomposed: $otherRecomposed",
+            otherRecomposed.isEmpty(),
+        )
+    }
+
+    @Test
     fun `PeerDetailDialog renders MagicDNS FQDN when enabled and copies it on tap`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val rxHistory = MutableStateFlow(listOf(0L))
@@ -1220,6 +1305,598 @@ class StatusScreenComposeTest {
         manualSwitches[1].assertIsNotEnabled()
         manualSwitches[2].assertIsNotEnabled()
         assertEquals(offLabel, ctx.getString(R.string.status_subnet_routes_off))
+    }
+
+    @Test
+    fun `active peer search stays visible across tab switch recomposition and clears on close, back, and filter reset`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val rxHistory = MutableStateFlow(listOf(0L))
+        val txHistory = MutableStateFlow(listOf(0L))
+        val baseState =
+            projectStatusUiState(
+                buildSyntheticMeshState(peerCount = 4, changedPeerIndex = 0, changedLatencyMs = 25L, tick = 0),
+            )
+
+        var showStatusTab by mutableStateOf(true)
+        var searchActive by mutableStateOf(false)
+        var searchQuery by mutableStateOf("")
+        var selectedFilter by mutableStateOf(PeerFilterType.ALL)
+        var backDispatcher: androidx.activity.OnBackPressedDispatcher? = null
+
+        composeRule.setContent {
+            EasyTierTheme {
+                backDispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+                if (showStatusTab) {
+                    val uiState =
+                        remember(baseState, searchQuery, selectedFilter) {
+                            baseState.copy(filteredPeers = filterPeers(baseState.peers, searchQuery, selectedFilter))
+                        }
+                    androidx.compose.foundation.layout.Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                        StatusScreenContent(
+                            uiState = uiState,
+                            serviceRunning = true,
+                            isNetworkAvailable = true,
+                            rxRateHistory = rxHistory,
+                            txRateHistory = txHistory,
+                            searchActive = searchActive,
+                            onOpenSearch = { searchActive = true },
+                            onCloseSearch = {
+                                searchActive = false
+                                searchQuery = ""
+                            },
+                            searchQuery = searchQuery,
+                            onSearchQueryChange = { searchQuery = it },
+                            selectedFilter = selectedFilter,
+                            onFilterChange = { selectedFilter = it },
+                            onResetFilters = {
+                                searchActive = false
+                                searchQuery = ""
+                                selectedFilter = PeerFilterType.ALL
+                            },
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // 1. Open search, type query, simulate tab switch (unmount + remount) -> InlineSearchBar stays visible
+        composeRule.onNodeWithContentDescription(context.getString(R.string.common_search)).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNode(hasSetTextAction()).performTextInput("002")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("peer-node-002").assertIsDisplayed()
+        composeRule.onNodeWithText("peer-node-000").assertDoesNotExist()
+
+        showStatusTab = false
+        composeRule.waitForIdle()
+        showStatusTab = true
+        composeRule.waitForIdle()
+
+        assertTrue(searchActive)
+        assertEquals("002", searchQuery)
+        composeRule.onNode(hasSetTextAction()).assertIsDisplayed()
+        composeRule.onNodeWithText("002").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription(context.getString(R.string.common_close)).assertIsDisplayed()
+        composeRule.onNodeWithText("peer-node-002").assertIsDisplayed()
+
+        // 2. Tapping close button collapses search and clears query
+        composeRule.onNodeWithContentDescription(context.getString(R.string.common_close)).performClick()
+        composeRule.waitForIdle()
+        assertFalse(searchActive)
+        assertEquals("", searchQuery)
+        composeRule.onNode(hasSetTextAction()).assertDoesNotExist()
+        composeRule.onNodeWithText("peer-node-000").assertIsDisplayed()
+
+        // 3. Pressing system Back collapses search and clears query
+        composeRule.onNodeWithContentDescription(context.getString(R.string.common_search)).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNode(hasSetTextAction()).performTextInput("001")
+        composeRule.waitForIdle()
+        composeRule.runOnIdle {
+            backDispatcher?.onBackPressed()
+        }
+        composeRule.waitForIdle()
+        assertFalse(searchActive)
+        assertEquals("", searchQuery)
+        composeRule.onNode(hasSetTextAction()).assertDoesNotExist()
+        composeRule.onNodeWithText("peer-node-000").assertIsDisplayed()
+
+        // 4. Filter reset button sets searchActive = false and clears searchQuery
+        composeRule.onNodeWithContentDescription(context.getString(R.string.common_search)).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNode(hasSetTextAction()).performTextInput("no-such-peer")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(context.getString(R.string.status_peers_filter_reset)).performClick()
+        composeRule.waitForIdle()
+        assertFalse(searchActive)
+        assertEquals("", searchQuery)
+        composeRule.onNode(hasSetTextAction()).assertDoesNotExist()
+        composeRule.onNodeWithText("peer-node-000").assertIsDisplayed()
+
+        // 5. Even when searchActive is false, non-empty searchQuery keeps InlineSearchBar displayed
+        searchQuery = "003"
+        composeRule.waitForIdle()
+        composeRule.onNode(hasSetTextAction()).assertIsDisplayed()
+        composeRule.onNodeWithText("peer-node-003").assertIsDisplayed()
+    }
+
+    @Test
+    fun `PeerDetailDialog falls back to pathLatency on sentinel latency and shows dash when both are unmeasured`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val rxHistory = MutableStateFlow(listOf(0L))
+        val txHistory = MutableStateFlow(listOf(0L))
+        val latencyFmt = context.getString(R.string.status_peer_latency)
+        val closeDesc = context.getString(R.string.common_close)
+
+        val info =
+            NetworkInstanceRunningInfo(
+                myNodeInfo =
+                    MyNodeInfo(
+                        virtualIpv4 = Ipv4Inet(address = Ipv4Addr(0x0A909001L), networkLength = 24),
+                        hostname = "local-android",
+                        peerId = 9999L,
+                    ),
+                routes =
+                    listOf(
+                        Route(
+                            peerId = 1L,
+                            ipv4Addr = Ipv4Inet(address = Ipv4Addr(0x0A909002L), networkLength = 24),
+                            hostname = "sentinel-with-path",
+                            pathLatency = 42L,
+                        ),
+                        Route(
+                            peerId = 2L,
+                            ipv4Addr = Ipv4Inet(address = Ipv4Addr(0x0A909003L), networkLength = 24),
+                            hostname = "sentinel-no-path",
+                            pathLatency = 0L,
+                        ),
+                    ),
+                peers =
+                    listOf(
+                        PeerInfo(
+                            peerId = 1L,
+                            conns =
+                                listOf(
+                                    PeerConnInfo(
+                                        connId = "c-1",
+                                        tunnel = TunnelInfo(tunnelType = "udp"),
+                                        stats = PeerConnStats(latencyUs = "1500000"), // 1500 ms sentinel
+                                    ),
+                                ),
+                        ),
+                        PeerInfo(
+                            peerId = 2L,
+                            conns =
+                                listOf(
+                                    PeerConnInfo(
+                                        connId = "c-2",
+                                        tunnel = TunnelInfo(tunnelType = "udp"),
+                                        stats = PeerConnStats(latencyUs = "1000000"), // 1000 ms sentinel
+                                    ),
+                                ),
+                        ),
+                    ),
+                running = true,
+            )
+        val uiState = projectStatusUiState(mapOf("mesh" to InstanceState.Running(info)))
+
+        composeRule.setContent {
+            EasyTierTheme {
+                androidx.compose.foundation.layout.Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    StatusScreenContent(
+                        uiState = uiState,
+                        serviceRunning = true,
+                        isNetworkAvailable = true,
+                        rxRateHistory = rxHistory,
+                        txRateHistory = txHistory,
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Peer 1: stats.latencyMs = 1500 (sentinel), route.pathLatency = 42 -> shows 42 ms, never 1500 ms
+        composeRule.onNodeWithText("sentinel-with-path").performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+        composeRule.onAllNodes(hasText(latencyFmt.format(42L)) and hasAnyAncestor(isDialog()))[0].assertIsDisplayed()
+        composeRule.onNode(hasText(latencyFmt.format(1500L)) and hasAnyAncestor(isDialog())).assertDoesNotExist()
+        composeRule
+            .onNode(
+                androidx.compose.ui.test
+                    .hasContentDescription(closeDesc) and hasAnyAncestor(isDialog()),
+            ).performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+
+        // Peer 2: stats.latencyMs = 1000 (sentinel), route.pathLatency = 0 -> shows "--", never 1000 ms
+        composeRule.onNodeWithText("sentinel-no-path").performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+        composeRule.onAllNodes(hasText("--") and hasAnyAncestor(isDialog()))[0].assertIsDisplayed()
+        composeRule.onNode(hasText(latencyFmt.format(1000L)) and hasAnyAncestor(isDialog())).assertDoesNotExist()
+    }
+
+    @Test
+    fun `selected peer dropping offline closes PeerDetailDialog, clears selection, and does not reopen on reconnect`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val rxHistory = MutableStateFlow(listOf(0L))
+        val txHistory = MutableStateFlow(listOf(0L))
+        val networkLabel = context.getString(R.string.status_network)
+
+        val stateWithTwoPeers =
+            projectStatusUiState(
+                buildSyntheticMeshState(peerCount = 2, changedPeerIndex = 0, changedLatencyMs = 25L, tick = 0),
+            )
+        val stateWithOnePeer =
+            projectStatusUiState(
+                buildSyntheticMeshState(peerCount = 1, changedPeerIndex = 0, changedLatencyMs = 25L, tick = 1),
+            )
+
+        val uiStateFlow = MutableStateFlow(stateWithTwoPeers)
+        val selectedPeerKeyFlow = MutableStateFlow<Pair<String, Long>?>(null)
+
+        composeRule.setContent {
+            EasyTierTheme {
+                val scope = rememberCoroutineScope()
+                val detailFlow =
+                    remember(uiStateFlow, selectedPeerKeyFlow, scope) {
+                        deriveSelectedPeerDetailFlow(
+                            uiState = uiStateFlow,
+                            selectedPeerKey = selectedPeerKeyFlow,
+                            scope = scope,
+                            dispatcher = Dispatchers.Unconfined,
+                        )
+                    }
+                val uiState by uiStateFlow.collectAsState()
+                val selectedPeerDetail by detailFlow.collectAsState()
+                androidx.compose.foundation.layout.Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    StatusScreenContent(
+                        uiState = uiState,
+                        serviceRunning = true,
+                        isNetworkAvailable = true,
+                        rxRateHistory = rxHistory,
+                        txRateHistory = txHistory,
+                        selectedPeerDetail = selectedPeerDetail,
+                        onSelectPeer = { network, peerId -> selectedPeerKeyFlow.value = network to peerId },
+                        onDismissPeerDetail = { selectedPeerKeyFlow.value = null },
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // 1. Tap peer-node-001 (peerId = 2) -> PeerDetailDialog opens
+        composeRule.onNodeWithText("peer-node-001").performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+        assertEquals("mesh" to 2L, selectedPeerKeyFlow.value)
+        composeRule.onNode(hasText(networkLabel) and hasAnyAncestor(isDialog())).assertIsDisplayed()
+
+        // 2. Peer 2 drops offline -> dialog closes and selectedPeerKey clears
+        uiStateFlow.value = stateWithOnePeer
+        composeRule.waitForIdle()
+        assertNull(selectedPeerKeyFlow.value)
+        composeRule.onNode(hasText(networkLabel) and hasAnyAncestor(isDialog())).assertDoesNotExist()
+
+        // 3. Peer 2 reconnects -> dialog stays closed and selection remains null
+        uiStateFlow.value = stateWithTwoPeers
+        composeRule.waitForIdle()
+        assertNull(selectedPeerKeyFlow.value)
+        composeRule.onNode(hasText(networkLabel) and hasAnyAncestor(isDialog())).assertDoesNotExist()
+        composeRule.onNodeWithText("peer-node-001").assertIsDisplayed()
+    }
+
+    @Test
+    fun `single-network exit node switch via atomic restart never flashes EmptyState`() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val emptyNoneTitle = ctx.getString(R.string.status_empty_none)
+        val startingTitle = ctx.getString(R.string.state_starting)
+        val rxHistory = MutableStateFlow(emptyList<Long>())
+        val txHistory = MutableStateFlow(emptyList<Long>())
+
+        val bridge =
+            object : NativeEngineBridge {
+                override fun runNetworkInstance(config: String): Int = 0
+
+                override fun retainNetworkInstance(instanceNames: Array<String>?): Int = 0
+
+                override fun collectNetworkInfos(maxLength: Int): String? = null
+
+                override fun getLastError(): String? = null
+            }
+        val engine = EasyTierEngine(appContext = null, nativeBridge = bridge, ioDispatcher = Dispatchers.Default)
+        try {
+            engine.setForeground(true)
+            engine.setLiveTelemetryActive(true)
+            val savedInitial =
+                SavedNetwork(
+                    id = "solo-1",
+                    config = NetworkConfig(networkName = "solo-mesh", exitNodes = listOf("10.144.0.5")),
+                )
+            val savedSwitched =
+                savedInitial.copy(
+                    config = savedInitial.config.copy(exitNodes = listOf("10.144.0.6")),
+                )
+            val runningInfo =
+                NetworkInstanceRunningInfo(
+                    myNodeInfo =
+                        MyNodeInfo(
+                            virtualIpv4 = Ipv4Inet(address = Ipv4Addr(0x0A900002L), networkLength = 24),
+                            hostname = "android-phone",
+                        ),
+                    routes =
+                        listOf(
+                            Route(
+                                peerId = 2L,
+                                ipv4Addr = Ipv4Inet(address = Ipv4Addr(0x0A900005L), networkLength = 24),
+                                hostname = "gw-tokyo",
+                                proxyCidrs = listOf("0.0.0.0/0"),
+                            ),
+                            Route(
+                                peerId = 3L,
+                                ipv4Addr = Ipv4Inet(address = Ipv4Addr(0x0A900006L), networkLength = 24),
+                                hostname = "gw-singapore",
+                                proxyCidrs = listOf("0.0.0.0/0"),
+                            ),
+                        ),
+                    running = true,
+                )
+
+            runBlocking {
+                assertTrue(engine.start(savedInitial, "instance_name = \"solo-mesh\"").isSuccess)
+            }
+            engine.applyPolledInfos(mapOf("solo-mesh" to runningInfo), nowElapsed = 2_000L)
+
+            var uiState by mutableStateOf(projectStatusUiState(engine.states.value, listOf(savedInitial)))
+            composeRule.setContent {
+                EasyTierTheme {
+                    androidx.compose.foundation.layout.Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                        StatusScreenContent(
+                            uiState = uiState,
+                            serviceRunning = true,
+                            lifecycleState = ServiceLifecycleState.Running,
+                            isNetworkAvailable = true,
+                            rxRateHistory = rxHistory,
+                            txRateHistory = txHistory,
+                        )
+                    }
+                }
+            }
+            val pickLabel = ctx.getString(R.string.status_a11y_pick_exit_node)
+            composeRule.waitForIdle()
+            composeRule
+                .onNode(
+                    androidx.compose.ui.test
+                        .hasContentDescription(pickLabel) and hasText("gw-tokyo"),
+                ).assertIsDisplayed()
+            composeRule.onNodeWithText(emptyNoneTitle).assertDoesNotExist()
+            composeRule.onNodeWithText(startingTitle).assertDoesNotExist()
+
+            // Atomic engine restart keeps running snapshot visible -> EmptyState never appears.
+            runBlocking {
+                assertTrue(
+                    engine.restart(savedSwitched, "instance_name = \"solo-mesh\"\nexit_nodes = [\"10.144.0.6\"]").isSuccess,
+                )
+            }
+            uiState = projectStatusUiState(engine.states.value, listOf(savedSwitched))
+            composeRule.waitForIdle()
+
+            assertTrue(uiState.running.isNotEmpty())
+            composeRule.onNodeWithText(emptyNoneTitle).assertDoesNotExist()
+            composeRule.onNodeWithText(startingTitle).assertDoesNotExist()
+            composeRule
+                .onNode(
+                    androidx.compose.ui.test
+                        .hasContentDescription(pickLabel) and hasText("gw-singapore"),
+                ).assertIsDisplayed()
+        } finally {
+            engine.shutdown()
+        }
+    }
+
+    @Test
+    fun `multi-network ExitNodeSummaryCard renders all status badges, warning hints, and unclipped network names`() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val activeBadge = ctx.getString(R.string.status_exit_node_status_active)
+        val waitingBadge = ctx.getString(R.string.status_exit_node_status_waiting)
+        val manualBadge = ctx.getString(R.string.status_exit_node_manual_routes_short)
+        val waitingHint = ctx.getString(R.string.status_exit_node_waiting_hint)
+        val offlineHint = ctx.getString(R.string.status_exit_node_offline_hint)
+        val rxHistory = MutableStateFlow(emptyList<Long>())
+        val txHistory = MutableStateFlow(emptyList<Long>())
+
+        val netActive =
+            SavedNetwork(
+                id = "n1",
+                config = NetworkConfig(networkName = "alpha-office-mesh", exitNodes = listOf("10.144.0.5")),
+            )
+        val netWaiting =
+            SavedNetwork(
+                id = "n2",
+                config = NetworkConfig(networkName = "beta-home-mesh", exitNodes = listOf("10.144.1.5")),
+            )
+        val netOffline =
+            SavedNetwork(
+                id = "n3",
+                config =
+                    NetworkConfig(
+                        networkName = "gamma-lab-mesh",
+                        exitNodes = listOf("10.144.2.99", "10.144.2.100", "10.144.2.101"),
+                    ),
+            )
+        val netManual =
+            SavedNetwork(
+                id = "n4",
+                config =
+                    NetworkConfig(
+                        networkName = "delta-corp-mesh",
+                        exitNodes = listOf("10.144.3.5"),
+                        enableManualRoutes = true,
+                        routes = listOf("10.0.0.0/8"),
+                    ),
+            )
+
+        val states =
+            mapOf(
+                "alpha-office-mesh" to
+                    InstanceState.Running(
+                        NetworkInstanceRunningInfo(
+                            myNodeInfo = MyNodeInfo(virtualIpv4 = Ipv4Inet(Ipv4Addr(0x0A900002L), 24)),
+                            routes =
+                                listOf(
+                                    Route(
+                                        peerId = 10L,
+                                        ipv4Addr = Ipv4Inet(Ipv4Addr(0x0A900005L), 24),
+                                        hostname = "very-long-tokyo-production-exit-gateway-node-01",
+                                        proxyCidrs = listOf("0.0.0.0/0"),
+                                    ),
+                                ),
+                            running = true,
+                        ),
+                    ),
+                "beta-home-mesh" to
+                    InstanceState.Running(
+                        NetworkInstanceRunningInfo(
+                            myNodeInfo = MyNodeInfo(virtualIpv4 = Ipv4Inet(Ipv4Addr(0x0A900102L), 24)),
+                            routes =
+                                listOf(
+                                    Route(
+                                        peerId = 20L,
+                                        ipv4Addr = Ipv4Inet(Ipv4Addr(0x0A900105L), 24),
+                                        hostname = "home-nas-without-default-route-advertisement",
+                                        proxyCidrs = emptyList(),
+                                    ),
+                                ),
+                            running = true,
+                        ),
+                    ),
+                "gamma-lab-mesh" to
+                    InstanceState.Running(
+                        NetworkInstanceRunningInfo(
+                            myNodeInfo = MyNodeInfo(virtualIpv4 = Ipv4Inet(Ipv4Addr(0x0A900202L), 24)),
+                            routes = emptyList(),
+                            running = true,
+                        ),
+                    ),
+                "delta-corp-mesh" to
+                    InstanceState.Running(
+                        NetworkInstanceRunningInfo(
+                            myNodeInfo = MyNodeInfo(virtualIpv4 = Ipv4Inet(Ipv4Addr(0x0A900302L), 24)),
+                            routes =
+                                listOf(
+                                    Route(
+                                        peerId = 40L,
+                                        ipv4Addr = Ipv4Inet(Ipv4Addr(0x0A900305L), 24),
+                                        hostname = "corp-exit-gw",
+                                        proxyCidrs = listOf("0.0.0.0/0"),
+                                    ),
+                                ),
+                            running = true,
+                        ),
+                    ),
+            )
+
+        val uiState = projectStatusUiState(states, listOf(netActive, netWaiting, netOffline, netManual))
+
+        composeRule.setContent {
+            EasyTierTheme {
+                androidx.compose.foundation.layout.Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    StatusScreenContent(
+                        uiState = uiState,
+                        serviceRunning = true,
+                        lifecycleState = ServiceLifecycleState.Running,
+                        isNetworkAvailable = true,
+                        rxRateHistory = rxHistory,
+                        txRateHistory = txHistory,
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // All 4 status badges appear in the unmerged tree: 1 ACTIVE, 2 WAITING/OFFLINE, 1 OVERRIDDEN_BY_MANUAL_ROUTES
+        composeRule.onAllNodesWithText(activeBadge, useUnmergedTree = true).assertCountEquals(1)
+        composeRule.onAllNodesWithText(waitingBadge, useUnmergedTree = true).assertCountEquals(2)
+        composeRule.onAllNodesWithText(manualBadge, useUnmergedTree = true).assertCountEquals(1)
+
+        // Warning hints appear for WAITING_ADVERTISE and OFFLINE entries
+        composeRule.onNodeWithText(waitingHint, useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText(offlineHint, useUnmergedTree = true).assertIsDisplayed()
+
+        // Network names remain visible and unclipped on their own top row above the long exit node summary
+        val exitNodeTitle = ctx.getString(R.string.status_exit_node)
+        val inExitCard =
+            hasAnyAncestor(
+                androidx.compose.ui.test
+                    .hasClickAction() and
+                    androidx.compose.ui.test
+                        .hasAnyDescendant(hasText(exitNodeTitle)),
+            )
+        val activeNameNode = composeRule.onNode(inExitCard and hasText("alpha-office-mesh"), useUnmergedTree = true)
+        val activeSummaryNode =
+            composeRule.onNode(
+                inExitCard and hasText("very-long-tokyo-production-exit-gateway-node-01 · 10.144.0.5"),
+                useUnmergedTree = true,
+            )
+        activeNameNode.assertIsDisplayed()
+        activeSummaryNode.assertIsDisplayed()
+        val nameBounds = activeNameNode.getUnclippedBoundsInRoot()
+        val summaryBounds = activeSummaryNode.getUnclippedBoundsInRoot()
+        assertTrue(
+            "Expected network name width (${nameBounds.width}) to remain generous rather than clipped by long summary",
+            nameBounds.width >= 100.dp,
+        )
+        assertTrue(
+            "Expected exit node summary (${summaryBounds.top}) to stack below network name (${nameBounds.bottom})",
+            summaryBounds.top >= nameBounds.bottom,
+        )
+
+        composeRule.onNode(inExitCard and hasText("gamma-lab-mesh"), useUnmergedTree = true).assertIsDisplayed()
+        composeRule
+            .onNode(inExitCard and hasText("10.144.2.99, 10.144.2.100, 10.144.2.101"), useUnmergedTree = true)
+            .assertIsDisplayed()
+    }
+
+    @Test
+    fun `RateChart renders cleanly and preserves 104dp height across 0, 1, and multiple points`() {
+        var rxHistory by mutableStateOf<List<Long>>(emptyList())
+        var txHistory by mutableStateOf<List<Long>>(emptyList())
+
+        composeRule.setContent {
+            EasyTierTheme {
+                androidx.compose.foundation.layout.Box(Modifier.size(width = 360.dp, height = 200.dp)) {
+                    RateChart(
+                        rxHistory = rxHistory,
+                        txHistory = txHistory,
+                        modifier = Modifier.testTag("rate_chart"),
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // 0 points: baseline only, 104.dp height reserved
+        composeRule.onNodeWithTag("rate_chart").assertIsDisplayed()
+        assertEquals(104.dp, composeRule.onNodeWithTag("rate_chart").getUnclippedBoundsInRoot().height)
+
+        // 1 point (baseline anchor dot): renders cleanly without layout shift
+        rxHistory = listOf(0L)
+        txHistory = listOf(0L)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("rate_chart").assertIsDisplayed()
+        assertEquals(104.dp, composeRule.onNodeWithTag("rate_chart").getUnclippedBoundsInRoot().height)
+
+        // Asymmetric 1 point (rx non-zero, tx empty): renders cleanly
+        rxHistory = listOf(2_048L)
+        txHistory = emptyList()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("rate_chart").assertIsDisplayed()
+        assertEquals(104.dp, composeRule.onNodeWithTag("rate_chart").getUnclippedBoundsInRoot().height)
+
+        // Multiple points: full dual-series area curve + anchor dots, same 104.dp height
+        rxHistory = listOf(0L, 1_024L, 4_096L, 2_048L)
+        txHistory = listOf(0L, 512L, 2_048L, 1_024L)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("rate_chart").assertIsDisplayed()
+        assertEquals(104.dp, composeRule.onNodeWithTag("rate_chart").getUnclippedBoundsInRoot().height)
     }
 }
 
