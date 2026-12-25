@@ -13,10 +13,12 @@ import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.util.Log
+import androidx.annotation.StringRes
 import androidx.core.app.NotificationCompat
 import com.easytier.android.EasyTierApp
 import com.easytier.android.R
 import com.easytier.android.core.clash.ClashRouteGenerator
+import com.easytier.android.core.clash.ParsedCidr
 import com.easytier.android.core.diagnostics.DiagnosticLogStore
 import com.easytier.android.data.store.SplitTunnelMode
 import com.easytier.jni.EasyTierJNI
@@ -47,6 +49,7 @@ import kotlinx.coroutines.sync.withLock
 class EasyTierVpnService : VpnService() {
     private var vpnInterface: ParcelFileDescriptor? = null
     private var appliedSpec: TunSpec? = null
+    private var appliedActiveNetworkNames: List<String> = emptyList()
     private val fdLock = Any()
     private val networkCallbackLock = Any()
     private var defaultNetworkCallback: ConnectivityManager.NetworkCallback? = null
@@ -106,8 +109,14 @@ class EasyTierVpnService : VpnService() {
         val displayName =
             intent?.getStringExtra(EXTRA_DISPLAY_NAME)?.takeIf { it.isNotBlank() }
                 ?: name
+        val activeNetworkNamesRaw = intent?.getStringArrayListExtra(EXTRA_ACTIVE_NETWORK_NAMES).orEmpty()
         val ipv4 = intent?.getStringExtra(EXTRA_IPV4)
-        val cidrs = intent?.getStringArrayListExtra(EXTRA_PROXY_CIDRS).orEmpty()
+        val routes =
+            extractRoutesFromIntent(intent) { invalidCidr ->
+                val msg = "跳过无效路由: $invalidCidr"
+                Log.w(TAG, msg)
+                logDiagnosticW(msg)
+            }
         val magicDns = intent?.getBooleanExtra(EXTRA_MAGIC_DNS, false) ?: false
         val dnsZone = intent?.getStringExtra(EXTRA_DNS_ZONE)
         val mtu =
@@ -132,9 +141,9 @@ class EasyTierVpnService : VpnService() {
                 stopSelf()
                 return START_NOT_STICKY
             }
-            val activeSpec =
+            val (activeSpec, activeNames) =
                 synchronized(fdLock) {
-                    if (vpnInterface != null) appliedSpec else null
+                    if (vpnInterface != null) appliedSpec to appliedActiveNetworkNames else null to emptyList()
                 }
             val alreadyRunning =
                 runCatching {
@@ -143,7 +152,12 @@ class EasyTierVpnService : VpnService() {
                         .container.vpnController.serviceRunning.value
                 }.getOrDefault(false)
             if (alreadyRunning && activeSpec != null) {
-                enterForeground(getString(R.string.vpn_state_running, activeSpec.displayName))
+                enterForeground(
+                    formatRunningNotificationText(
+                        activeNetworkNames = activeNames,
+                        fallbackInstanceName = activeSpec.displayName,
+                    ),
+                )
                 return START_STICKY
             }
             stopped = false
@@ -173,7 +187,7 @@ class EasyTierVpnService : VpnService() {
             TunSpec(
                 instanceName = name,
                 ipv4Cidr = ipv4,
-                routes = cidrs,
+                routes = routes,
                 magicDns = magicDns,
                 dnsZone = dnsZone,
                 mtu = mtu.coerceIn(TunRoutePlanner.MIN_MTU, TunRoutePlanner.MAX_MTU),
@@ -181,17 +195,44 @@ class EasyTierVpnService : VpnService() {
                 splitTunnelApps = splitApps,
                 displayName = displayName ?: name,
             )
-        // 服务已建立相同规格 TUN 且处于前台运行时，跳过重复重建与通知 IPC；冷启动仍立即调用 startForeground
+        val targetActiveNetworkNames =
+            normalizeActiveNetworkNames(
+                activeNetworkNames = activeNetworkNamesRaw,
+                fallbackInstanceName = targetSpec.displayName,
+            )
+        // 服务已建立相同规格 TUN 且处于前台运行时，仅在活跃网络名称列表变更时刷新通知，避免重建 TUN
+        var namesChanged = false
         val alreadyApplied =
             synchronized(fdLock) {
-                !stopped && vpnInterface != null && appliedSpec == targetSpec
+                if (!stopped && vpnInterface != null && appliedSpec == targetSpec) {
+                    if (appliedActiveNetworkNames != targetActiveNetworkNames) {
+                        appliedActiveNetworkNames = targetActiveNetworkNames
+                        namesChanged = true
+                    }
+                    true
+                } else {
+                    false
+                }
             }
         if (alreadyApplied) {
+            if (namesChanged) {
+                enterForeground(
+                    formatRunningNotificationText(
+                        activeNetworkNames = targetActiveNetworkNames,
+                        fallbackInstanceName = targetSpec.displayName,
+                    ),
+                )
+            }
             return START_STICKY
         }
 
         stopped = false
-        enterForeground(getString(R.string.vpn_state_running, targetSpec.displayName))
+        enterForeground(
+            formatRunningNotificationText(
+                activeNetworkNames = targetActiveNetworkNames,
+                fallbackInstanceName = targetSpec.displayName,
+            ),
+        )
 
         applyJob?.cancel()
         applyJob =
@@ -200,17 +241,20 @@ class EasyTierVpnService : VpnService() {
                     if (stopped || !isActive) return@withLock
                     val alreadyApplied =
                         synchronized(fdLock) {
-                            vpnInterface != null && appliedSpec == targetSpec
+                            if (vpnInterface != null && appliedSpec == targetSpec) {
+                                appliedActiveNetworkNames = targetActiveNetworkNames
+                                true
+                            } else {
+                                false
+                            }
                         }
                     if (alreadyApplied) {
                         return@withLock
                     }
-                    runCatching { establish(targetSpec) }
+                    runCatching { establish(targetSpec, targetActiveNetworkNames) }
                         .onFailure { err ->
                             if (err is CancellationException || stopped || !isActive) return@onFailure
-                            Log.e(TAG, "VPN 建立失败", err)
-                            logDiagnosticE("VPN 建立失败", err)
-                            onEstablishFailed(err)
+                            handleEstablishFailure(err)
                         }
                 }
             }
@@ -233,7 +277,18 @@ class EasyTierVpnService : VpnService() {
         )
     }
 
-    private suspend fun establish(spec: TunSpec) {
+    private fun formatRunningNotificationText(
+        activeNetworkNames: Collection<String>,
+        fallbackInstanceName: String,
+    ): String {
+        val names = normalizeActiveNetworkNames(activeNetworkNames, fallbackInstanceName)
+        return getString(R.string.vpn_state_running, names.joinToString(", "))
+    }
+
+    private suspend fun establish(
+        spec: TunSpec,
+        activeNetworkNames: List<String>,
+    ) {
         if (stopped || !currentCoroutineContext().isActive) return
         val (ip, prefix) = splitCidr(spec.ipv4Cidr, 24)
         val builder =
@@ -270,14 +325,7 @@ class EasyTierVpnService : VpnService() {
 
         val defaultNetworkCallbackActive = registerDefaultNetworkCallbackIfNeeded()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val cm = connectivityManager()
-            val activeNetwork = runCatching { cm?.activeNetwork }.getOrNull()
-            val activeCaps =
-                activeNetwork?.let { network ->
-                    runCatching {
-                        inspectNetworkCapabilities(cm?.getNetworkCapabilities(network))
-                    }.getOrNull()
-                }
+            val (cm, _, activeCaps) = queryActiveNetworkCapabilities()
             val fallbackMetered =
                 if (!defaultNetworkCallbackActive && activeCaps == null) {
                     runCatching { cm?.isActiveNetworkMetered }.getOrNull()
@@ -313,25 +361,17 @@ class EasyTierVpnService : VpnService() {
             },
         )
 
-        spec.routes.forEach { rawCidr ->
-            val normalized = ClashRouteGenerator.normalizeCidr(rawCidr)
-            if (normalized == null) {
-                val msg = "跳过无效路由: $rawCidr"
-                Log.w(TAG, msg)
-                logDiagnosticW(msg)
-                return@forEach
-            }
-            if (TunRoutePlanner.isReservedNonRoutableCidr(normalized)) {
-                val msg = "跳过保留或不可路由网段: $normalized"
+        spec.routes.forEach { route ->
+            if (TunRoutePlanner.isReservedNonRoutableCidr(route)) {
+                val msg = "跳过保留或不可路由网段: ${route.format()}"
                 Log.w(TAG, msg)
                 logDiagnosticW(msg)
                 return@forEach
             }
             runCatching {
-                val (routeIp, routePrefix) = splitCidr(normalized, 24)
-                builder.addRoute(routeIp, routePrefix)
+                builder.addRoute(route.formatNetworkAddress(), route.prefixLen)
             }.onFailure {
-                val msg = "无效路由 $rawCidr: ${it.message}"
+                val msg = "无效路由 ${route.format()}: ${it.message}"
                 Log.w(TAG, msg)
                 logDiagnosticW(msg)
             }
@@ -339,7 +379,10 @@ class EasyTierVpnService : VpnService() {
 
         val newTun =
             builder.establish()
-                ?: throw IllegalStateException(getString(R.string.vpn_err_establish_null))
+                ?: throw VpnSetupException(
+                    reason = VpnSetupFailureReason.PERMISSION_OR_CONFLICT,
+                    technicalMessage = "VpnService.Builder.establish() returned null",
+                )
 
         if (stopped || !currentCoroutineContext().isActive) {
             runCatching { newTun.close() }
@@ -352,9 +395,11 @@ class EasyTierVpnService : VpnService() {
             return
         }
         if (rc != 0) {
+            val nativeError = EasyTierJNI.getLastError()
             runCatching { newTun.close() }
-            throw IllegalStateException(
-                getString(R.string.vpn_err_set_tun_fd, EasyTierJNI.getLastError()),
+            throw VpnSetupException(
+                reason = VpnSetupFailureReason.ENGINE_ATTACH_FAILED,
+                technicalMessage = "EasyTierJNI.setTunFd failed (rc=$rc): ${nativeError ?: "unknown"}",
             )
         }
 
@@ -369,6 +414,7 @@ class EasyTierVpnService : VpnService() {
                     val prev = vpnInterface
                     vpnInterface = newTun
                     appliedSpec = spec
+                    appliedActiveNetworkNames = activeNetworkNames
                     prev
                 }
             }
@@ -391,6 +437,7 @@ class EasyTierVpnService : VpnService() {
             synchronized(fdLock) {
                 stopped = true
                 appliedSpec = null
+                appliedActiveNetworkNames = emptyList()
                 vpnInterface.also { vpnInterface = null }
             }
         synchronized(networkCallbackLock) {
@@ -405,6 +452,18 @@ class EasyTierVpnService : VpnService() {
     }
 
     private fun connectivityManager(): ConnectivityManager? = runCatching { getSystemService(ConnectivityManager::class.java) }.getOrNull()
+
+    private fun queryActiveNetworkCapabilities(): Triple<ConnectivityManager?, Network?, PhysicalNetworkCapabilities?> {
+        val cm = connectivityManager()
+        val activeNetwork = runCatching { cm?.activeNetwork }.getOrNull()
+        val activeCaps =
+            activeNetwork?.let { network ->
+                runCatching {
+                    inspectNetworkCapabilities(cm?.getNetworkCapabilities(network))
+                }.getOrNull()
+            }
+        return Triple(cm, activeNetwork, activeCaps)
+    }
 
     private fun hasActiveTun(): Boolean =
         synchronized(fdLock) {
@@ -473,45 +532,22 @@ class EasyTierVpnService : VpnService() {
                             connectivityManager()?.getNetworkCapabilities(network),
                         )
                     }.getOrNull()
-                if (resolveUnderlyingNetworkUpdate(caps) == UnderlyingNetworkAction.SET_NETWORK) {
-                    val epoch =
-                        synchronized(networkCallbackLock) {
-                            if (stopped || defaultNetworkCallback !== this) return
-                            activePhysicalNetwork = network
-                            if (!shouldApplyUnderlyingNetwork(appliedUnderlyingState, network)) return
-                            underlyingStateEpoch
-                        }
-                    if (hasActiveTun()) {
-                        applyUnderlyingNetworks(
-                            targetNetwork = network,
-                            expectedEpoch = epoch,
-                            expectedCallback = this,
-                        )
-                    }
-                }
+                handlePhysicalNetworkUpdate(
+                    network = network,
+                    capabilities = caps,
+                    callback = this,
+                )
             }
 
             override fun onCapabilitiesChanged(
                 network: Network,
                 networkCapabilities: NetworkCapabilities,
             ) {
-                val caps = inspectNetworkCapabilities(networkCapabilities)
-                if (resolveUnderlyingNetworkUpdate(caps) == UnderlyingNetworkAction.SET_NETWORK) {
-                    val epoch =
-                        synchronized(networkCallbackLock) {
-                            if (stopped || defaultNetworkCallback !== this) return
-                            activePhysicalNetwork = network
-                            if (!shouldApplyUnderlyingNetwork(appliedUnderlyingState, network)) return
-                            underlyingStateEpoch
-                        }
-                    if (hasActiveTun()) {
-                        applyUnderlyingNetworks(
-                            targetNetwork = network,
-                            expectedEpoch = epoch,
-                            expectedCallback = this,
-                        )
-                    }
-                }
+                handlePhysicalNetworkUpdate(
+                    network = network,
+                    capabilities = inspectNetworkCapabilities(networkCapabilities),
+                    callback = this,
+                )
             }
 
             override fun onLost(network: Network) {
@@ -534,16 +570,31 @@ class EasyTierVpnService : VpnService() {
             }
         }
 
+    private fun handlePhysicalNetworkUpdate(
+        network: Network,
+        capabilities: PhysicalNetworkCapabilities?,
+        callback: ConnectivityManager.NetworkCallback,
+    ) {
+        if (resolveUnderlyingNetworkUpdate(capabilities) != UnderlyingNetworkAction.SET_NETWORK) return
+        val epoch =
+            synchronized(networkCallbackLock) {
+                if (stopped || defaultNetworkCallback !== callback) return
+                activePhysicalNetwork = network
+                if (!shouldApplyUnderlyingNetwork(appliedUnderlyingState, network)) return
+                underlyingStateEpoch
+            }
+        if (hasActiveTun()) {
+            applyUnderlyingNetworks(
+                targetNetwork = network,
+                expectedEpoch = epoch,
+                expectedCallback = callback,
+            )
+        }
+    }
+
     internal fun syncUnderlyingNetworks() {
         if (!hasActiveTun()) return
-        val cm = connectivityManager()
-        val activeNetwork = runCatching { cm?.activeNetwork }.getOrNull()
-        val activeCaps =
-            activeNetwork?.let { network ->
-                runCatching {
-                    inspectNetworkCapabilities(cm?.getNetworkCapabilities(network))
-                }.getOrNull()
-            }
+        val (_, activeNetwork, activeCaps) = queryActiveNetworkCapabilities()
         val physicalNetwork =
             if (activeNetwork != null && isPhysicalNetwork(activeCaps)) {
                 activeNetwork
@@ -613,6 +664,12 @@ class EasyTierVpnService : VpnService() {
         diagnosticLogStore()?.e(TAG, message, throwable)
     }
 
+    internal fun handleEstablishFailure(err: Throwable) {
+        Log.e(TAG, "VPN 建立失败", err)
+        logDiagnosticE("VPN 建立失败", err)
+        onEstablishFailed(err)
+    }
+
     /**
      * TUN 建立失败（VPN 授权被收回 / 被其他 VPN 占用等）。重置服务状态（磁贴/首页回到
      * 未运行），停掉全部核心实例让进程尽快退场，并发一条可点击授权重试的通知。
@@ -649,7 +706,7 @@ class EasyTierVpnService : VpnService() {
     // --- 通知 ---
 
     /** 失败通知：点按打开应用申请授权并自动重试。无通知权限时静默放弃。 */
-    private fun postFailureNotification(cause: Throwable) {
+    internal fun postFailureNotification(cause: Throwable) {
         runCatching {
             val manager = getSystemService(NotificationManager::class.java) ?: return
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
@@ -670,21 +727,16 @@ class EasyTierVpnService : VpnService() {
                     VpnGrantTrampolineActivity.createIntent(this),
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
                 )
+            val reasonMessage = getString(failureMessageRes(classifySetupFailure(cause)))
             manager.notify(
                 ALERT_NOTIFICATION_ID,
                 NotificationCompat
                     .Builder(this, CHANNEL_ALERT_ID)
                     .setSmallIcon(R.drawable.ic_stat_vpn)
                     .setContentTitle(getString(R.string.vpn_alert_title))
-                    .setContentText(getString(R.string.vpn_alert_text))
-                    .setStyle(
-                        NotificationCompat.BigTextStyle().bigText(
-                            getString(
-                                R.string.vpn_alert_big_text,
-                                cause.message ?: getString(R.string.vpn_alert_unknown),
-                            ),
-                        ),
-                    ).setContentIntent(retryIntent)
+                    .setContentText(reasonMessage)
+                    .setStyle(NotificationCompat.BigTextStyle().bigText(reasonMessage))
+                    .setContentIntent(retryIntent)
                     .setAutoCancel(true)
                     .build(),
             )
@@ -699,8 +751,10 @@ class EasyTierVpnService : VpnService() {
         private const val ALERT_NOTIFICATION_ID = 2
 
         const val EXTRA_INSTANCE_NAME = "instance_name"
+        const val EXTRA_ACTIVE_NETWORK_NAMES = "active_network_names"
         const val EXTRA_IPV4 = "ipv4_address"
         const val EXTRA_PROXY_CIDRS = "proxy_cidrs"
+        const val EXTRA_PACKED_ROUTES = "packed_routes"
         const val EXTRA_MAGIC_DNS = "magic_dns"
         const val EXTRA_DNS_ZONE = "dns_zone"
         const val EXTRA_MTU = "mtu"
@@ -717,23 +771,104 @@ class EasyTierVpnService : VpnService() {
 
         private val startGate = ForegroundStartGate()
 
-        /** 按 [TunSpec] 启动或平滑热更新系统 TUN。 */
+        internal enum class VpnSetupFailureReason {
+            PERMISSION_OR_CONFLICT,
+            ENGINE_ATTACH_FAILED,
+            UNKNOWN,
+        }
+
+        internal class VpnSetupException(
+            val reason: VpnSetupFailureReason,
+            technicalMessage: String,
+            cause: Throwable? = null,
+        ) : IllegalStateException(technicalMessage, cause)
+
+        internal fun classifySetupFailure(cause: Throwable): VpnSetupFailureReason =
+            when (cause) {
+                is VpnSetupException -> cause.reason
+                is SecurityException -> VpnSetupFailureReason.PERMISSION_OR_CONFLICT
+                else -> VpnSetupFailureReason.UNKNOWN
+            }
+
+        @StringRes
+        internal fun failureMessageRes(reason: VpnSetupFailureReason): Int =
+            when (reason) {
+                VpnSetupFailureReason.PERMISSION_OR_CONFLICT -> R.string.vpn_alert_reason_permission_or_conflict
+                VpnSetupFailureReason.ENGINE_ATTACH_FAILED -> R.string.vpn_alert_reason_engine_attach_failed
+                VpnSetupFailureReason.UNKNOWN -> R.string.vpn_alert_reason_unknown
+            }
+
+        internal fun normalizeActiveNetworkNames(
+            activeNetworkNames: Collection<String>,
+            fallbackInstanceName: String,
+        ): List<String> {
+            val normalized =
+                activeNetworkNames
+                    .asSequence()
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .distinct()
+                    .toList()
+            return normalized.ifEmpty { listOf(fallbackInstanceName) }
+        }
+
+        /** 按 [TunSpec] 启动或平滑热更新系统 TUN（通过压缩原始数组透传 [ParsedCidr]）。 */
         internal fun start(
             context: Context,
             spec: TunSpec,
+            activeNetworkNames: List<String> = listOf(spec.displayName),
         ) {
-            start(
-                context = context,
-                instanceName = spec.instanceName,
-                ipv4Cidr = spec.ipv4Cidr,
-                proxyCidrs = spec.routes,
-                magicDns = spec.magicDns,
-                dnsZone = spec.dnsZone,
-                mtu = spec.mtu,
-                splitTunnelMode = spec.splitTunnelMode,
-                splitTunnelApps = spec.splitTunnelApps,
-                displayName = spec.displayName,
-            )
+            val intent =
+                Intent(context, EasyTierVpnService::class.java)
+                    .putExtra(EXTRA_INSTANCE_NAME, spec.instanceName)
+                    .putExtra(EXTRA_DISPLAY_NAME, spec.displayName)
+                    .putStringArrayListExtra(
+                        EXTRA_ACTIVE_NETWORK_NAMES,
+                        ArrayList(normalizeActiveNetworkNames(activeNetworkNames, spec.displayName)),
+                    ).putExtra(EXTRA_IPV4, spec.ipv4Cidr)
+                    .putExtra(EXTRA_MAGIC_DNS, spec.magicDns)
+                    .putExtra(EXTRA_DNS_ZONE, spec.dnsZone)
+                    .putExtra(EXTRA_MTU, spec.mtu)
+                    .putExtra(EXTRA_SPLIT_TUNNEL_MODE, spec.splitTunnelMode.wireValue)
+                    .putStringArrayListExtra(EXTRA_SPLIT_TUNNEL_APPS, ArrayList(spec.splitTunnelApps))
+                    .putExtra(EXTRA_PACKED_ROUTES, packRoutes(spec.routes))
+            startGate.startForegroundService(context, intent) {
+                Log.e(TAG, "启动 EasyTierVpnService 失败: ${it.message}", it)
+            }
+        }
+
+        internal fun packRoutes(routes: List<ParsedCidr>): LongArray = LongArray(routes.size) { routes[it].pack() }
+
+        internal fun unpackRoutes(packed: LongArray): List<ParsedCidr> {
+            if (packed.isEmpty()) return emptyList()
+            val out = ArrayList<ParsedCidr>(packed.size)
+            for (entry in packed) {
+                ParsedCidr.unpack(entry)?.let(out::add)
+            }
+            return out
+        }
+
+        internal fun extractRoutesFromIntent(
+            intent: Intent?,
+            onInvalidLegacyCidr: (String) -> Unit = {},
+        ): List<ParsedCidr> {
+            if (intent == null) return emptyList()
+            val packed = intent.getLongArrayExtra(EXTRA_PACKED_ROUTES)
+            if (packed != null) {
+                return unpackRoutes(packed)
+            }
+            val legacyCidrs = intent.getStringArrayListExtra(EXTRA_PROXY_CIDRS) ?: return emptyList()
+            if (legacyCidrs.isEmpty()) return emptyList()
+            val out = ArrayList<ParsedCidr>(legacyCidrs.size)
+            for (rawCidr in legacyCidrs) {
+                val parsed = ClashRouteGenerator.parseNormalizedCidr(rawCidr)
+                if (parsed == null) {
+                    onInvalidLegacyCidr(rawCidr)
+                } else {
+                    out.add(parsed)
+                }
+            }
+            return out
         }
 
         /** 便捷启动。 */
@@ -748,11 +883,18 @@ class EasyTierVpnService : VpnService() {
             splitTunnelMode: SplitTunnelMode = SplitTunnelMode.Off,
             splitTunnelApps: List<String> = emptyList(),
             displayName: String = instanceName,
+            activeNetworkNames: List<String> = listOf(displayName),
         ) {
+            val normalizedActiveNames =
+                normalizeActiveNetworkNames(
+                    activeNetworkNames = activeNetworkNames,
+                    fallbackInstanceName = displayName,
+                )
             val intent =
                 Intent(context, EasyTierVpnService::class.java)
                     .putExtra(EXTRA_INSTANCE_NAME, instanceName)
                     .putExtra(EXTRA_DISPLAY_NAME, displayName)
+                    .putStringArrayListExtra(EXTRA_ACTIVE_NETWORK_NAMES, ArrayList(normalizedActiveNames))
                     .putExtra(EXTRA_IPV4, ipv4Cidr)
                     .putExtra(EXTRA_MAGIC_DNS, magicDns)
                     .putExtra(EXTRA_DNS_ZONE, dnsZone)
@@ -794,42 +936,16 @@ class EasyTierVpnService : VpnService() {
                     .onFailure(onSelfRuleError)
             }
 
-            when (mode) {
-                SplitTunnelMode.Off -> {
-                    disallowSelf()
-                }
-
-                SplitTunnelMode.Exclude -> {
-                    disallowSelf()
-                    val uniqueApps =
-                        apps
-                            .asSequence()
-                            .map { it.trim() }
-                            .filter { it.isNotEmpty() && it != selfPackageName }
-                            .distinct()
-                    for (pkg in uniqueApps) {
+            fun applyPackages(applyRule: (String) -> Unit): Int {
+                var appliedCount = 0
+                apps
+                    .asSequence()
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() && it != selfPackageName }
+                    .distinct()
+                    .forEach { pkg ->
                         try {
-                            addDisallowed(pkg)
-                        } catch (e: PackageManager.NameNotFoundException) {
-                            onPackageNotFound(pkg, e)
-                        } catch (t: Throwable) {
-                            onRuleError(pkg, t)
-                        }
-                    }
-                }
-
-                SplitTunnelMode.Include -> {
-                    val uniqueApps =
-                        apps
-                            .asSequence()
-                            .map { it.trim() }
-                            .filter { it.isNotEmpty() && it != selfPackageName }
-                            .distinct()
-                            .toList()
-                    var appliedCount = 0
-                    for (pkg in uniqueApps) {
-                        try {
-                            addAllowed(pkg)
+                            applyRule(pkg)
                             appliedCount++
                         } catch (e: PackageManager.NameNotFoundException) {
                             onPackageNotFound(pkg, e)
@@ -837,7 +953,21 @@ class EasyTierVpnService : VpnService() {
                             onRuleError(pkg, t)
                         }
                     }
-                    if (appliedCount == 0) {
+                return appliedCount
+            }
+
+            when (mode) {
+                SplitTunnelMode.Off -> {
+                    disallowSelf()
+                }
+
+                SplitTunnelMode.Exclude -> {
+                    disallowSelf()
+                    applyPackages(addDisallowed)
+                }
+
+                SplitTunnelMode.Include -> {
+                    if (applyPackages(addAllowed) == 0) {
                         // 白名单为空或所选应用均已卸载：尚未成功调用 addAllowed，安全回退为仅排除自身
                         disallowSelf()
                     }

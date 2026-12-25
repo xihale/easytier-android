@@ -158,6 +158,13 @@ object AppIcons {
         )
     }
 
+    val DashboardCustomize: ImageVector by lazy {
+        icon(
+            "DashboardCustomize",
+            "M3 11h8V3H3v8zm2-6h4v4H5V5zm8-2v8h8V3h-8zm6 6h-4V5h4v4zM3 21h8v-8H3v8zm2-6h4v4H5v-4zm13-2h-2v3h-3v2h3v3h2v-3h3v-2h-3v-3z",
+        )
+    }
+
     val Description: ImageVector by lazy {
         icon(
             "Description",
@@ -197,6 +204,14 @@ object AppIcons {
         icon(
             "FolderZip",
             "M20 6h-8l-2-2H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm-2 6h-2v2h2v2h-2v2h-2v-2h2v-2h-2v-2h2v-2h-2V8h2v2h2v2z",
+        )
+    }
+
+    val GppMaybe: ImageVector by lazy {
+        icon(
+            "GppMaybe",
+            "M12 2L4 5v6.09c0 5.05 3.41 9.76 8 10.91 4.59-1.15 8-5.86 8-10.91V5l-8-3zm6 9.09c0 4-2.55 7.7-6 8.83-3.45-1.13-6-4.82-6-8.83v-4.7l6-2.25 6 2.25v4.7z",
+            "M11 14h2v2h-2zm0-7h2v5h-2z",
         )
     }
 

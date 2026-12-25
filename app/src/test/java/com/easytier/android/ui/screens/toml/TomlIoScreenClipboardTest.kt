@@ -14,6 +14,7 @@ import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.NativeClipboard
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
@@ -87,6 +88,9 @@ class TomlIoScreenClipboardTest {
                     }
                 }
             }
+        }
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("office-mesh.toml").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.waitForIdle()
 

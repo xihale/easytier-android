@@ -508,19 +508,6 @@ class TomlRoundTripTest {
     }
 
     @Test
-    fun `diffFromDefaults reports only changed flags`() {
-        val diff =
-            TomlGenerator.diffFromDefaults(
-                NetworkConfig(networkName = "n", latencyFirst = true, enableSocks5 = true),
-            )
-        assertEquals(true, diff["latency_first"]?.second)
-        assertEquals(true, diff["enable_socks5"]?.second)
-        assertEquals(true, diff["lazy_p2p"]?.second)
-        assertEquals(true, diff["disable_upnp"]?.second)
-        assertNull(diff["no_tun"])
-    }
-
-    @Test
     fun `disable upnp defaults to true on android and respects explicit false`() {
         val defaultToml = TomlGenerator.generate(NetworkConfig(networkName = "n"))
         assertTrue(defaultToml.contains("disable_upnp = true"))
@@ -796,11 +783,6 @@ class TomlRoundTripTest {
         assertEquals(true, imported.enablePrivateMode)
         assertEquals(true, imported.enableQuicProxy)
         assertEquals(true, imported.disableQuicInput)
-
-        val diff = TomlGenerator.diffFromDefaults(original)
-        assertEquals(false to true, diff["private_mode"])
-        assertEquals(false to true, diff["enable_quic_proxy"])
-        assertEquals(false to true, diff["disable_quic_input"])
     }
 
     @Test
@@ -812,7 +794,6 @@ class TomlRoundTripTest {
                 relayNetworkWhitelist = listOf("172.16.0.0/12", "net-a"),
             )
         assertFalse(TomlGenerator.generate(disabledWithEntries).contains("relay_network_whitelist"))
-        assertNull(TomlGenerator.diffFromDefaults(disabledWithEntries)["relay_network_whitelist"])
 
         val nullToggleWithEntries =
             NetworkConfig(
@@ -838,7 +819,6 @@ class TomlRoundTripTest {
             )
         val toml = TomlGenerator.generate(enabled, includeInstanceId = false)
         assertTrue(toml.contains("relay_network_whitelist = \"172.16.0.0/12,office-net\""))
-        assertEquals("*" to "172.16.0.0/12,office-net", TomlGenerator.diffFromDefaults(enabled)["relay_network_whitelist"])
 
         val imported = TomlImporter.parse(toml).getOrThrow()
         assertEquals(true, imported.enableRelayNetworkWhitelist)
@@ -846,7 +826,7 @@ class TomlRoundTripTest {
     }
 
     @Test
-    fun `disable upnp android default is aligned across descriptor generator diff and round-trip`() {
+    fun `disable upnp android default is aligned across descriptor generator and round-trip`() {
         assertEquals(true, TomlFlagDescriptors.DISABLE_UPNP.uiDefault)
         assertEquals(false, TomlFlagDescriptors.DISABLE_UPNP.coreDefault)
         assertEquals(true, TomlFlagDescriptors.DISABLE_UPNP.androidDefault)
@@ -854,13 +834,11 @@ class TomlRoundTripTest {
         val defaultConfig = NetworkConfig(networkName = "n", disableUpnp = null)
         val defaultToml = TomlGenerator.generate(defaultConfig, includeInstanceId = false)
         assertTrue(defaultToml.contains("disable_upnp = true"))
-        assertEquals(false to true, TomlGenerator.diffFromDefaults(defaultConfig)["disable_upnp"])
         assertEquals(true, TomlImporter.parse(defaultToml).getOrThrow().disableUpnp)
 
         val explicitFalse = NetworkConfig(networkName = "n", disableUpnp = false)
         val falseToml = TomlGenerator.generate(explicitFalse, includeInstanceId = false)
         assertTrue(falseToml.contains("disable_upnp = false"))
-        assertNull(TomlGenerator.diffFromDefaults(explicitFalse)["disable_upnp"])
         assertEquals(false, TomlImporter.parse(falseToml).getOrThrow().disableUpnp)
     }
 
@@ -900,7 +878,7 @@ class TomlRoundTripTest {
     }
 
     @Test
-    fun `inverted flags preserve semantics across generate diff and import`() {
+    fun `inverted flags preserve semantics across generate and import`() {
         val config =
             NetworkConfig(
                 networkName = "n",
@@ -910,10 +888,6 @@ class TomlRoundTripTest {
         val toml = TomlGenerator.generate(config, includeInstanceId = false)
         assertTrue(toml.contains("enable_encryption = false"))
         assertTrue(toml.contains("enable_ipv6 = false"))
-
-        val diff = TomlGenerator.diffFromDefaults(config)
-        assertEquals(true to false, diff["enable_encryption"])
-        assertEquals(true to false, diff["enable_ipv6"])
 
         val imported = TomlImporter.parse(toml).getOrThrow()
         assertEquals(true, imported.disableEncryption)

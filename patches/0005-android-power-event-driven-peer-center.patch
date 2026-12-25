@@ -20,7 +20,7 @@ index a259730..4ba1a24 100644
  /// Normalized product and host inputs used to derive one peer runtime version.
  ///
 diff --git a/easytier-core/src/peers/peer_center/instance.rs b/easytier-core/src/peers/peer_center/instance.rs
-index 2e8525d..fcbc36d 100644
+index 2e8525d..6e36f66 100644
 --- a/easytier-core/src/peers/peer_center/instance.rs
 +++ b/easytier-core/src/peers/peer_center/instance.rs
 @@ -1,19 +1,26 @@
@@ -54,7 +54,7 @@ index 2e8525d..fcbc36d 100644
          peer_rpc::PeerRpcManager,
          route::{RouteCostCalculator, RouteCostCalculatorInterface},
      },
-@@ -30,6 +37,62 @@ use crate::{
+@@ -30,6 +37,83 @@ use crate::{
  
  use super::{Digest, Error, server::PeerCenterServer};
  
@@ -65,10 +65,14 @@ index 2e8525d..fcbc36d 100644
 +    global_info_base_interval: Duration,
 +    global_info_max_interval: Duration,
 +    global_info_error_retry: Duration,
++    global_info_error_retry_max: Duration,
 +    digest_reset_threshold: Duration,
 +    report_heartbeat_interval: Duration,
 +    report_poll_interval: Duration,
 +    report_error_retry: Duration,
++    report_error_retry_max: Duration,
++    periodic_job_error_retry: Duration,
++    periodic_job_error_retry_max: Duration,
 +}
 +
 +impl PeerCenterTimingConfig {
@@ -80,10 +84,14 @@ index 2e8525d..fcbc36d 100644
 +            global_info_base_interval: Duration::from_secs(15),
 +            global_info_max_interval: Duration::from_secs(120),
 +            global_info_error_retry: Duration::from_secs(10),
++            global_info_error_retry_max: Duration::from_secs(120),
 +            digest_reset_threshold: Duration::from_secs(300),
 +            report_heartbeat_interval: Duration::from_secs(120),
 +            report_poll_interval: Duration::from_secs(120),
 +            report_error_retry: Duration::from_secs(5),
++            report_error_retry_max: Duration::from_secs(120),
++            periodic_job_error_retry: Duration::from_secs(3),
++            periodic_job_error_retry_max: Duration::from_secs(120),
 +        }
 +    }
 +
@@ -95,10 +103,14 @@ index 2e8525d..fcbc36d 100644
 +            global_info_base_interval: Duration::from_secs(15),
 +            global_info_max_interval: Duration::from_secs(15),
 +            global_info_error_retry: Duration::from_secs(10),
++            global_info_error_retry_max: Duration::from_secs(10),
 +            digest_reset_threshold: Duration::from_secs(120),
 +            report_heartbeat_interval: Duration::from_secs(60),
 +            report_poll_interval: Duration::from_secs(5),
 +            report_error_retry: Duration::from_secs(5),
++            report_error_retry_max: Duration::from_secs(5),
++            periodic_job_error_retry: Duration::from_secs(3),
++            periodic_job_error_retry_max: Duration::from_secs(3),
 +        }
 +    }
 +
@@ -114,10 +126,19 @@ index 2e8525d..fcbc36d 100644
 +    }
 +}
 +
++fn next_error_backoff_ms(current_ms: u32, base_ms: u32, max_ms: u32, reset: bool) -> u32 {
++    let effective_max = max_ms.max(base_ms);
++    if reset || current_ms == 0 {
++        base_ms
++    } else {
++        current_ms.saturating_mul(2).min(effective_max)
++    }
++}
++
  #[async_trait::async_trait]
  #[auto_impl::auto_impl(&, Arc, Box)]
  pub trait PeerCenterPeerManagerTrait: Send + Sync + 'static {
-@@ -38,6 +101,9 @@ pub trait PeerCenterPeerManagerTrait: Send + Sync + 'static {
+@@ -38,6 +122,9 @@ pub trait PeerCenterPeerManagerTrait: Send + Sync + 'static {
      fn network_name(&self) -> String;
      fn get_rpc_mgr(&self) -> Weak<PeerRpcManager>;
      async fn list_routes(&self) -> Vec<CoreRoute>;
@@ -127,7 +148,7 @@ index 2e8525d..fcbc36d 100644
  }
  
  struct PeerCenterBase {
-@@ -45,14 +111,61 @@ struct PeerCenterBase {
+@@ -45,14 +132,61 @@ struct PeerCenterBase {
      my_peer_id: PeerId,
      tasks: Mutex<JoinSet<()>>,
      lock: Arc<Mutex<()>>,
@@ -189,7 +210,7 @@ index 2e8525d..fcbc36d 100644
  impl PeerCenterBase {
      pub async fn init(&self) -> Result<(), Error> {
          let Some(rpc_mgr) = self.peer_mgr.get_rpc_mgr().upgrade() else {
-@@ -101,17 +214,29 @@ impl PeerCenterBase {
+@@ -101,17 +235,33 @@ impl PeerCenterBase {
          let my_peer_id = self.my_peer_id;
          let peer_mgr = self.peer_mgr.clone();
          let lock = self.lock.clone();
@@ -207,11 +228,15 @@ index 2e8525d..fcbc36d 100644
 +                } else {
 +                    None
 +                };
++                let mut error_retry_ms: u32 = 0;
++                let mut last_error_center_peer: Option<PeerId> = None;
                  loop {
 +                    drain_queued_peer_events(&mut peer_event_receiver);
                      let Some(center_peer) = Self::select_center_peer(&peer_mgr).await else {
 -                        tracing::trace!("no center peer found, sleep 1 second");
 -                        crate::foundation::time::sleep(Duration::from_secs(1)).await;
++                        error_retry_ms = 0;
++                        last_error_center_peer = None;
 +                        tracing::trace!(
 +                            sleep_secs = timing.no_center_peer_sleep.as_secs(),
 +                            "no center peer found, waiting for peer event or fallback timer"
@@ -221,9 +246,35 @@ index 2e8525d..fcbc36d 100644
                          continue;
                      };
                      let Some(rpc_mgr) = peer_mgr.get_rpc_mgr().upgrade() else {
-@@ -139,8 +264,12 @@ impl PeerCenterBase {
+@@ -134,13 +284,37 @@ impl PeerCenterBase {
+ 
+                     let Ok(sleep_time_ms) = ret else {
+                         tracing::error!("periodic job to center server rpc failed: {:?}", ret);
+-                        crate::foundation::time::sleep(Duration::from_secs(3)).await;
++                        let base_ms = timing.periodic_job_error_retry.as_millis() as u32;
++                        let max_ms = timing.periodic_job_error_retry_max.as_millis() as u32;
++                        let center_peer_changed = last_error_center_peer != Some(center_peer);
++                        last_error_center_peer = Some(center_peer);
++                        error_retry_ms = next_error_backoff_ms(
++                            error_retry_ms,
++                            base_ms,
++                            max_ms,
++                            center_peer_changed,
++                        );
++                        let woken = sleep_or_peer_event(
++                            Duration::from_millis(error_retry_ms as u64),
++                            &mut peer_event_receiver,
++                        )
++                        .await;
++                        ctx.woken_by_peer_event.store(woken, Ordering::Release);
++                        if woken {
++                            error_retry_ms = 0;
++                        }
+                         continue;
                      };
  
++                    error_retry_ms = 0;
++                    last_error_center_peer = None;
                      if sleep_time_ms > 0 {
 -                        crate::foundation::time::sleep(Duration::from_millis(sleep_time_ms as u64))
 -                            .await;
@@ -236,7 +287,7 @@ index 2e8525d..fcbc36d 100644
                      }
                  }
              }
-@@ -148,13 +277,17 @@ impl PeerCenterBase {
+@@ -148,13 +322,17 @@ impl PeerCenterBase {
          );
      }
  
@@ -255,7 +306,7 @@ index 2e8525d..fcbc36d 100644
          }
      }
  
-@@ -203,16 +336,25 @@ pub struct PeerCenterInstance {
+@@ -203,16 +381,25 @@ pub struct PeerCenterInstance {
      global_peer_map: Arc<RwLock<GlobalPeerMap>>,
      global_peer_map_digest: Arc<AtomicCell<Digest>>,
      global_peer_map_update_time: Arc<AtomicCell<Instant>>,
@@ -282,11 +333,12 @@ index 2e8525d..fcbc36d 100644
          }
      }
  
-@@ -238,32 +380,44 @@ impl PeerCenterInstance {
+@@ -238,32 +425,46 @@ impl PeerCenterInstance {
              global_peer_map: Arc<RwLock<GlobalPeerMap>>,
              global_peer_map_digest: Arc<AtomicCell<Digest>>,
              global_peer_map_update_time: Arc<AtomicCell<Instant>>,
 +            current_poll_interval_ms: AtomicU32,
++            current_error_retry_ms: AtomicU32,
 +            last_center_peer: AtomicCell<PeerId>,
 +            timing: PeerCenterTimingConfig,
          }
@@ -297,6 +349,7 @@ index 2e8525d..fcbc36d 100644
              global_peer_map_digest: self.global_peer_map_digest.clone(),
              global_peer_map_update_time: self.global_peer_map_update_time.clone(),
 +            current_poll_interval_ms: AtomicU32::new(base_interval_ms),
++            current_error_retry_ms: AtomicU32::new(0),
 +            last_center_peer: AtomicCell::new(PeerId::default()),
 +            timing: self.timing,
          });
@@ -336,13 +389,25 @@ index 2e8525d..fcbc36d 100644
                          },
                      )
                      .await;
-@@ -273,12 +427,28 @@ impl PeerCenterInstance {
+@@ -273,12 +474,40 @@ impl PeerCenterInstance {
                          "get global info from center server got error result: {:?}",
                          ret
                      );
 -                    return Ok(10000);
-+                    return Ok(timing.global_info_error_retry.as_millis() as u32);
++                    let base_error_ms = timing.global_info_error_retry.as_millis() as u32;
++                    let max_error_ms = timing.global_info_error_retry_max.as_millis() as u32;
++                    let cur = job_ctx.current_error_retry_ms.load(Ordering::Acquire);
++                    let next = next_error_backoff_ms(
++                        cur,
++                        base_error_ms,
++                        max_error_ms,
++                        woken_by_event || center_peer_changed,
++                    );
++                    job_ctx.current_error_retry_ms.store(next, Ordering::Release);
++                    return Ok(next);
 +                };
++
++                job_ctx.current_error_retry_ms.store(0, Ordering::Release);
 +
 +                let next_unchanged_interval = || {
 +                    if woken_by_event || center_peer_changed {
@@ -367,7 +432,7 @@ index 2e8525d..fcbc36d 100644
                  }
  
                  tracing::info!(
-@@ -287,17 +457,21 @@ impl PeerCenterInstance {
+@@ -287,17 +516,21 @@ impl PeerCenterInstance {
                      resp.digest
                  );
  
@@ -382,11 +447,10 @@ index 2e8525d..fcbc36d 100644
 -                ctx.job_ctx
 -                    .global_peer_map_update_time
 -                    .store(Instant::now());
--
--                Ok(15000)
 +                job_ctx.global_peer_map_digest.store(new_digest);
 +                job_ctx.global_peer_map_update_time.store(Instant::now());
-+
+ 
+-                Ok(15000)
 +                if previous_digest != Digest::default() && new_digest == previous_digest {
 +                    return Ok(next_unchanged_interval());
 +                }
@@ -398,27 +462,33 @@ index 2e8525d..fcbc36d 100644
              })
              .await;
      }
-@@ -309,12 +483,14 @@ impl PeerCenterInstance {
+@@ -308,13 +541,19 @@ impl PeerCenterInstance {
+             last_report_peers: Mutex<BTreeSet<PeerId>>,
  
              last_center_peer: AtomicCell<PeerId>,
++            last_attempt_center_peer: AtomicCell<PeerId>,
              last_report_time: AtomicCell<Instant>,
++            current_error_retry_ms: AtomicU32,
 +            timing: PeerCenterTimingConfig,
          }
          let ctx = Arc::new(Ctx {
              peer_mgr: self.peer_mgr.clone(),
              last_report_peers: Mutex::new(BTreeSet::new()),
              last_center_peer: AtomicCell::new(PeerId::default()),
++            last_attempt_center_peer: AtomicCell::new(PeerId::default()),
              last_report_time: AtomicCell::new(Instant::now()),
++            current_error_retry_ms: AtomicU32::new(0),
 +            timing: self.timing,
          });
  
          self.client
-@@ -323,16 +499,24 @@ impl PeerCenterInstance {
+@@ -323,18 +562,32 @@ impl PeerCenterInstance {
                  let peers = ctx.job_ctx.peer_mgr.list_peers().await;
                  let peer_list = peers.direct_peers.keys().copied().collect();
                  let job_ctx = &ctx.job_ctx;
 +                let timing = job_ctx.timing;
-+                ctx.woken_by_peer_event.store(false, Ordering::Release);
++                let woken_by_event = ctx.woken_by_peer_event.swap(false, Ordering::AcqRel);
++                let center_peer = ctx.center_peer.load();
  
                  // only report when:
                  // 1. center peer changed
@@ -428,11 +498,12 @@ index 2e8525d..fcbc36d 100644
 -                if ctx.center_peer.load() == ctx.job_ctx.last_center_peer.load()
 -                    && job_ctx.last_report_time.load().elapsed().as_secs() < 60
 +                let elapsed = job_ctx.last_report_time.load().elapsed();
-+                if ctx.center_peer.load() == job_ctx.last_center_peer.load()
++                if center_peer == job_ctx.last_center_peer.load()
 +                    && elapsed < timing.report_heartbeat_interval
                      && *job_ctx.last_report_peers.lock().await == peer_list
                  {
 -                    return Ok(5000);
++                    job_ctx.current_error_retry_ms.store(0, Ordering::Release);
 +                    if timing.wake_on_peer_events {
 +                        let remaining = timing.report_heartbeat_interval.saturating_sub(elapsed);
 +                        let sleep_ms = remaining.as_millis().clamp(1, u32::MAX as u128) as u32;
@@ -441,28 +512,45 @@ index 2e8525d..fcbc36d 100644
 +                    return Ok(timing.report_poll_interval.as_millis() as u32);
                  }
  
++                let attempt_center_peer_changed =
++                    center_peer != job_ctx.last_attempt_center_peer.load();
++                job_ctx.last_attempt_center_peer.store(center_peer);
++
                  let ret = client
-@@ -346,14 +530,14 @@ impl PeerCenterInstance {
+                     .report_peers(
+                         BaseController::default(),
+@@ -346,14 +599,25 @@ impl PeerCenterInstance {
                      .await;
  
                  if ret.is_ok() {
 -                    ctx.job_ctx.last_center_peer.store(ctx.center_peer.load());
 -                    *ctx.job_ctx.last_report_peers.lock().await = peer_list;
 -                    ctx.job_ctx.last_report_time.store(Instant::now());
-+                    job_ctx.last_center_peer.store(ctx.center_peer.load());
++                    job_ctx.last_center_peer.store(center_peer);
 +                    *job_ctx.last_report_peers.lock().await = peer_list;
 +                    job_ctx.last_report_time.store(Instant::now());
++                    job_ctx.current_error_retry_ms.store(0, Ordering::Release);
 +                    Ok(timing.report_poll_interval.as_millis() as u32)
                  } else {
                      tracing::error!("report peers to center server got error result: {:?}", ret);
-+                    Ok(timing.report_error_retry.as_millis() as u32)
++                    let base_error_ms = timing.report_error_retry.as_millis() as u32;
++                    let max_error_ms = timing.report_error_retry_max.as_millis() as u32;
++                    let cur = job_ctx.current_error_retry_ms.load(Ordering::Acquire);
++                    let next = next_error_backoff_ms(
++                        cur,
++                        base_error_ms,
++                        max_error_ms,
++                        woken_by_event || attempt_center_peer_changed,
++                    );
++                    job_ctx.current_error_retry_ms.store(next, Ordering::Release);
++                    Ok(next)
                  }
 -
 -                Ok(5000)
              })
              .await;
      }
-@@ -412,9 +596,575 @@ impl PeerCenterInstance {
+@@ -412,9 +676,1167 @@ impl PeerCenterInstance {
              global_peer_map: self.global_peer_map.clone(),
              global_peer_map_clone: GlobalPeerMap::default(),
              last_update_time: AtomicCell::new(
@@ -519,6 +607,8 @@ index 2e8525d..fcbc36d 100644
 +        inner: PeerCenterServer,
 +        get_global_map_calls: Arc<std::sync::Mutex<Vec<(Instant, Digest)>>>,
 +        report_peers_calls: Arc<std::sync::Mutex<Vec<(Instant, ReportPeersRequest)>>>,
++        fail_get_global_map: Arc<AtomicBool>,
++        fail_report_peers: Arc<AtomicBool>,
 +    }
 +
 +    impl RecordingPeerCenterServer {
@@ -527,7 +617,17 @@ index 2e8525d..fcbc36d 100644
 +                inner: PeerCenterServer::new(),
 +                get_global_map_calls: Arc::new(std::sync::Mutex::new(Vec::new())),
 +                report_peers_calls: Arc::new(std::sync::Mutex::new(Vec::new())),
++                fail_get_global_map: Arc::new(AtomicBool::new(false)),
++                fail_report_peers: Arc::new(AtomicBool::new(false)),
 +            }
++        }
++
++        fn set_fail_get_global_map(&self, fail: bool) {
++            self.fail_get_global_map.store(fail, Ordering::Release);
++        }
++
++        fn set_fail_report_peers(&self, fail: bool) {
++            self.fail_report_peers.store(fail, Ordering::Release);
 +        }
 +
 +        fn get_global_map_count(&self) -> usize {
@@ -568,6 +668,9 @@ index 2e8525d..fcbc36d 100644
 +                .lock()
 +                .unwrap()
 +                .push((Instant::now(), req.clone()));
++            if self.fail_report_peers.load(Ordering::Acquire) {
++                return Err(anyhow::anyhow!("injected report_peers error").into());
++            }
 +            self.inner.report_peers(ctrl, req).await
 +        }
 +
@@ -580,6 +683,9 @@ index 2e8525d..fcbc36d 100644
 +                .lock()
 +                .unwrap()
 +                .push((Instant::now(), req.digest));
++            if self.fail_get_global_map.load(Ordering::Acquire) {
++                return Err(anyhow::anyhow!("injected get_global_peer_map error").into());
++            }
 +            self.inner.get_global_peer_map(ctrl, req).await
 +        }
 +    }
@@ -739,13 +845,29 @@ index 2e8525d..fcbc36d 100644
 +        assert!(android.wake_on_peer_events);
 +        assert_eq!(android.global_info_base_interval, Duration::from_secs(15));
 +        assert_eq!(android.global_info_max_interval, Duration::from_secs(120));
++        assert_eq!(android.global_info_error_retry, Duration::from_secs(10));
++        assert_eq!(
++            android.global_info_error_retry_max,
++            Duration::from_secs(120)
++        );
 +        assert_eq!(android.digest_reset_threshold, Duration::from_secs(300));
 +        assert!(android.digest_reset_threshold > android.global_info_max_interval);
 +        assert_eq!(android.report_heartbeat_interval, Duration::from_secs(120));
 +        assert_eq!(android.report_poll_interval, Duration::from_secs(120));
++        assert_eq!(android.report_error_retry, Duration::from_secs(5));
++        assert_eq!(android.report_error_retry_max, Duration::from_secs(120));
++        assert_eq!(android.periodic_job_error_retry, Duration::from_secs(3));
++        assert_eq!(
++            android.periodic_job_error_retry_max,
++            Duration::from_secs(120)
++        );
 +        assert!(
 +            android.report_heartbeat_interval < Duration::from_secs(180),
 +            "Android report heartbeat must stay strictly below PeerCenterServer's 180s eviction TTL"
++        );
++        assert!(
++            android.report_error_retry_max < Duration::from_secs(180),
++            "Android report error retry cap must stay strictly below PeerCenterServer's 180s eviction TTL"
 +        );
 +
 +        let standard = PeerCenterTimingConfig::standard();
@@ -753,9 +875,21 @@ index 2e8525d..fcbc36d 100644
 +        assert!(!standard.wake_on_peer_events);
 +        assert_eq!(standard.global_info_base_interval, Duration::from_secs(15));
 +        assert_eq!(standard.global_info_max_interval, Duration::from_secs(15));
++        assert_eq!(standard.global_info_error_retry, Duration::from_secs(10));
++        assert_eq!(
++            standard.global_info_error_retry_max,
++            Duration::from_secs(10)
++        );
 +        assert_eq!(standard.digest_reset_threshold, Duration::from_secs(120));
 +        assert_eq!(standard.report_heartbeat_interval, Duration::from_secs(60));
 +        assert_eq!(standard.report_poll_interval, Duration::from_secs(5));
++        assert_eq!(standard.report_error_retry, Duration::from_secs(5));
++        assert_eq!(standard.report_error_retry_max, Duration::from_secs(5));
++        assert_eq!(standard.periodic_job_error_retry, Duration::from_secs(3));
++        assert_eq!(
++            standard.periodic_job_error_retry_max,
++            Duration::from_secs(3)
++        );
 +    }
 +
 +    #[tokio::test]
@@ -767,10 +901,14 @@ index 2e8525d..fcbc36d 100644
 +            global_info_base_interval: Duration::from_millis(40),
 +            global_info_max_interval: Duration::from_millis(320),
 +            global_info_error_retry: Duration::from_millis(40),
++            global_info_error_retry_max: Duration::from_millis(320),
 +            digest_reset_threshold: Duration::from_millis(800),
 +            report_heartbeat_interval: Duration::from_secs(60),
 +            report_poll_interval: Duration::from_secs(60),
 +            report_error_retry: Duration::from_millis(40),
++            report_error_retry_max: Duration::from_millis(320),
++            periodic_job_error_retry: Duration::from_millis(30),
++            periodic_job_error_retry_max: Duration::from_millis(320),
 +        };
 +        let env = TestPeerCenterEnv::new(vec![center_route(1)], timing).await;
 +
@@ -905,10 +1043,14 @@ index 2e8525d..fcbc36d 100644
 +            global_info_base_interval: Duration::from_secs(60),
 +            global_info_max_interval: Duration::from_secs(60),
 +            global_info_error_retry: Duration::from_secs(60),
++            global_info_error_retry_max: Duration::from_secs(60),
 +            digest_reset_threshold: Duration::from_secs(300),
 +            report_heartbeat_interval: Duration::from_millis(250),
 +            report_poll_interval: Duration::from_millis(250),
 +            report_error_retry: Duration::from_millis(40),
++            report_error_retry_max: Duration::from_millis(320),
++            periodic_job_error_retry: Duration::from_millis(30),
++            periodic_job_error_retry_max: Duration::from_millis(320),
 +        };
 +        let env = TestPeerCenterEnv::new(vec![center_route(1)], timing).await;
 +        env.instance.init().await;
@@ -984,10 +1126,14 @@ index 2e8525d..fcbc36d 100644
 +            global_info_base_interval: Duration::from_secs(60),
 +            global_info_max_interval: Duration::from_secs(60),
 +            global_info_error_retry: Duration::from_secs(60),
++            global_info_error_retry_max: Duration::from_secs(60),
 +            digest_reset_threshold: Duration::from_secs(300),
 +            report_heartbeat_interval: Duration::from_secs(60),
 +            report_poll_interval: Duration::from_secs(60),
 +            report_error_retry: Duration::from_millis(40),
++            report_error_retry_max: Duration::from_millis(320),
++            periodic_job_error_retry: Duration::from_millis(30),
++            periodic_job_error_retry_max: Duration::from_millis(320),
 +        };
 +        let env = TestPeerCenterEnv::new(Vec::new(), timing).await;
 +        env.instance.init().await;
@@ -1035,6 +1181,540 @@ index 2e8525d..fcbc36d 100644
 +        )
 +        .await;
 +        assert!(event_time.elapsed() < Duration::from_millis(120));
++
++        env.stop().await;
++    }
++
++    #[test]
++    fn next_error_backoff_ms_doubles_caps_and_resets() {
++        // Android global_info: 10s -> 20s -> 40s -> 80s -> 120s -> 120s
++        let base = 10_000;
++        let max = 120_000;
++        let d1 = next_error_backoff_ms(0, base, max, false);
++        let d2 = next_error_backoff_ms(d1, base, max, false);
++        let d3 = next_error_backoff_ms(d2, base, max, false);
++        let d4 = next_error_backoff_ms(d3, base, max, false);
++        let d5 = next_error_backoff_ms(d4, base, max, false);
++        let d6 = next_error_backoff_ms(d5, base, max, false);
++        assert_eq!((d1, d2, d3, d4, d5, d6), (10_000, 20_000, 40_000, 80_000, 120_000, 120_000));
++        assert_eq!(next_error_backoff_ms(d6, base, max, true), base);
++
++        // Standard (base == max): stays fixed
++        assert_eq!(next_error_backoff_ms(0, 5_000, 5_000, false), 5_000);
++        assert_eq!(next_error_backoff_ms(5_000, 5_000, 5_000, false), 5_000);
++    }
++
++    #[tokio::test]
++    async fn android_global_info_error_backoff_caps_and_resets() {
++        let timing = PeerCenterTimingConfig {
++            no_center_peer_sleep: Duration::from_millis(100),
++            wake_on_peer_events: true,
++            global_info_base_interval: Duration::from_millis(40),
++            global_info_max_interval: Duration::from_millis(320),
++            global_info_error_retry: Duration::from_millis(30),
++            global_info_error_retry_max: Duration::from_millis(120),
++            digest_reset_threshold: Duration::from_secs(300),
++            report_heartbeat_interval: Duration::from_secs(60),
++            report_poll_interval: Duration::from_secs(60),
++            report_error_retry: Duration::from_millis(30),
++            report_error_retry_max: Duration::from_millis(120),
++            periodic_job_error_retry: Duration::from_millis(30),
++            periodic_job_error_retry_max: Duration::from_millis(120),
++        };
++        let env = TestPeerCenterEnv::new(vec![center_route(1)], timing).await;
++        env.server.set_fail_get_global_map(true);
++
++        env.instance.client.init().await.unwrap();
++        env.instance.init_get_global_info_job().await;
++
++        // Error backoff progression: 30ms (call 2), +60ms (call 3), +120ms (call 4), +120ms (call 5, capped).
++        wait_for_count(
++            || env.server.get_global_map_count(),
++            5,
++            Duration::from_secs(2),
++        )
++        .await;
++
++        let calls = env.server.get_global_map_calls.lock().unwrap().clone();
++        let gap_1 = calls[1].0.duration_since(calls[0].0);
++        let gap_2 = calls[2].0.duration_since(calls[1].0);
++        let gap_3 = calls[3].0.duration_since(calls[2].0);
++        let gap_4 = calls[4].0.duration_since(calls[3].0);
++        assert!(gap_2 > gap_1, "expected error backoff gap_2 ({gap_2:?}) > gap_1 ({gap_1:?})");
++        assert!(gap_3 > gap_2, "expected error backoff gap_3 ({gap_3:?}) > gap_2 ({gap_2:?})");
++        assert!(
++            gap_3 >= Duration::from_millis(90) && gap_4 >= Duration::from_millis(90),
++            "expected capped error backoff near 120ms, got gap_3={gap_3:?}, gap_4={gap_4:?}"
++        );
++        assert!(
++            gap_4 < Duration::from_millis(210),
++            "expected error backoff to stay capped at 120ms, got {gap_4:?}"
++        );
++
++        // Event wakeup while sleeping at the 120ms cap -> wakes immediately and resets backoff to 30ms.
++        let count_before_event = env.server.get_global_map_count();
++        let event_time = Instant::now();
++        env.peer_mgr.emit_event(PeerContextEvent::PeerAdded(3));
++        wait_for_count(
++            || env.server.get_global_map_count(),
++            count_before_event + 1,
++            Duration::from_millis(90),
++        )
++        .await;
++        assert!(
++            event_time.elapsed() < Duration::from_millis(90),
++            "PeerContextEvent must wake get_global_peer_map error sleep immediately"
++        );
++        let after_event = Instant::now();
++        wait_for_count(
++            || env.server.get_global_map_count(),
++            count_before_event + 2,
++            Duration::from_millis(90),
++        )
++        .await;
++        assert!(
++            after_event.elapsed() < Duration::from_millis(90),
++            "event wakeup must reset get_global_peer_map error backoff to base 30ms"
++        );
++
++        // Let backoff climb back to the 120ms cap, then change center peer without emitting an event.
++        let count_before_climb = env.server.get_global_map_count();
++        wait_for_count(
++            || env.server.get_global_map_count(),
++            count_before_climb + 2,
++            Duration::from_secs(1),
++        )
++        .await;
++        let count_before_center_change = env.server.get_global_map_count();
++        env.peer_mgr.set_routes(vec![center_route(0)]);
++        // Wait for the current capped sleep to finish and run once against center peer 0.
++        wait_for_count(
++            || env.server.get_global_map_count(),
++            count_before_center_change + 1,
++            Duration::from_secs(1),
++        )
++        .await;
++        let after_center_change = Instant::now();
++        wait_for_count(
++            || env.server.get_global_map_count(),
++            count_before_center_change + 2,
++            Duration::from_millis(90),
++        )
++        .await;
++        assert!(
++            after_center_change.elapsed() < Duration::from_millis(90),
++            "center peer change must reset get_global_peer_map error backoff to base 30ms"
++        );
++
++        // Recover with a successful RPC, then fail again -> error backoff must restart at base 30ms.
++        env.server.set_fail_get_global_map(false);
++        let count_before_recovery = env.server.get_global_map_count();
++        wait_for_count(
++            || env.server.get_global_map_count(),
++            count_before_recovery + 1,
++            Duration::from_secs(1),
++        )
++        .await;
++        env.server.set_fail_get_global_map(true);
++        let count_before_reerror = env.server.get_global_map_count();
++        wait_for_count(
++            || env.server.get_global_map_count(),
++            count_before_reerror + 1,
++            Duration::from_secs(1),
++        )
++        .await;
++        let after_reerror = Instant::now();
++        wait_for_count(
++            || env.server.get_global_map_count(),
++            count_before_reerror + 2,
++            Duration::from_millis(90),
++        )
++        .await;
++        assert!(
++            after_reerror.elapsed() < Duration::from_millis(90),
++            "successful RPC must reset get_global_peer_map error backoff to base 30ms"
++        );
++
++        env.stop().await;
++    }
++
++    #[tokio::test]
++    async fn android_report_peers_error_backoff_caps_and_resets() {
++        let timing = PeerCenterTimingConfig {
++            no_center_peer_sleep: Duration::from_millis(100),
++            wake_on_peer_events: true,
++            global_info_base_interval: Duration::from_secs(60),
++            global_info_max_interval: Duration::from_secs(60),
++            global_info_error_retry: Duration::from_secs(60),
++            global_info_error_retry_max: Duration::from_secs(60),
++            digest_reset_threshold: Duration::from_secs(300),
++            report_heartbeat_interval: Duration::from_millis(300),
++            report_poll_interval: Duration::from_millis(300),
++            report_error_retry: Duration::from_millis(30),
++            report_error_retry_max: Duration::from_millis(120),
++            periodic_job_error_retry: Duration::from_millis(30),
++            periodic_job_error_retry_max: Duration::from_millis(120),
++        };
++        let env = TestPeerCenterEnv::new(vec![center_route(1)], timing).await;
++        env.server.set_fail_report_peers(true);
++
++        env.instance.client.init().await.unwrap();
++        env.instance.init_report_peers_job().await;
++
++        // Error backoff progression: 30ms (call 2), +60ms (call 3), +120ms (call 4), +120ms (call 5, capped).
++        // Because last_attempt_center_peer is tracked separately from last_center_peer, repeated
++        // failures against center peer 1 must back off rather than resetting every retry.
++        wait_for_count(
++            || env.server.report_peers_count(),
++            5,
++            Duration::from_secs(2),
++        )
++        .await;
++
++        let calls = env.server.report_peers_calls.lock().unwrap().clone();
++        let gap_1 = calls[1].0.duration_since(calls[0].0);
++        let gap_2 = calls[2].0.duration_since(calls[1].0);
++        let gap_3 = calls[3].0.duration_since(calls[2].0);
++        let gap_4 = calls[4].0.duration_since(calls[3].0);
++        assert!(gap_2 > gap_1, "expected error backoff gap_2 ({gap_2:?}) > gap_1 ({gap_1:?})");
++        assert!(gap_3 > gap_2, "expected error backoff gap_3 ({gap_3:?}) > gap_2 ({gap_2:?})");
++        assert!(
++            gap_3 >= Duration::from_millis(90) && gap_4 >= Duration::from_millis(90),
++            "expected capped error backoff near 120ms, got gap_3={gap_3:?}, gap_4={gap_4:?}"
++        );
++        assert!(
++            gap_4 < Duration::from_millis(210),
++            "expected error backoff to stay capped at 120ms, got {gap_4:?}"
++        );
++
++        // Event wakeup while sleeping at the 120ms cap -> wakes immediately and resets backoff to 30ms.
++        let count_before_event = env.server.report_peers_count();
++        let event_time = Instant::now();
++        env.peer_mgr.emit_event(PeerContextEvent::PeerAdded(3));
++        wait_for_count(
++            || env.server.report_peers_count(),
++            count_before_event + 1,
++            Duration::from_millis(90),
++        )
++        .await;
++        assert!(
++            event_time.elapsed() < Duration::from_millis(90),
++            "PeerContextEvent must wake report_peers error sleep immediately"
++        );
++        let after_event = Instant::now();
++        wait_for_count(
++            || env.server.report_peers_count(),
++            count_before_event + 2,
++            Duration::from_millis(90),
++        )
++        .await;
++        assert!(
++            after_event.elapsed() < Duration::from_millis(90),
++            "event wakeup must reset report_peers error backoff to base 30ms"
++        );
++
++        // Let backoff climb back to the 120ms cap, then change center peer without emitting an event.
++        let count_before_climb = env.server.report_peers_count();
++        wait_for_count(
++            || env.server.report_peers_count(),
++            count_before_climb + 2,
++            Duration::from_secs(1),
++        )
++        .await;
++        let count_before_center_change = env.server.report_peers_count();
++        env.peer_mgr.set_routes(vec![center_route(0)]);
++        wait_for_count(
++            || env.server.report_peers_count(),
++            count_before_center_change + 1,
++            Duration::from_secs(1),
++        )
++        .await;
++        let after_center_change = Instant::now();
++        wait_for_count(
++            || env.server.report_peers_count(),
++            count_before_center_change + 2,
++            Duration::from_millis(90),
++        )
++        .await;
++        assert!(
++            after_center_change.elapsed() < Duration::from_millis(90),
++            "center peer change must reset report_peers error backoff to base 30ms"
++        );
++
++        // Recover with a successful RPC, then trigger a new failing report -> restarts at base 30ms.
++        env.server.set_fail_report_peers(false);
++        let count_before_recovery = env.server.report_peers_count();
++        wait_for_count(
++            || env.server.report_peers_count(),
++            count_before_recovery + 1,
++            Duration::from_secs(1),
++        )
++        .await;
++        env.server.set_fail_report_peers(true);
++        env.peer_mgr.set_direct_peer(4, 20);
++        let count_before_reerror = env.server.report_peers_count();
++        env.peer_mgr.emit_event(PeerContextEvent::PeerAdded(4));
++        wait_for_count(
++            || env.server.report_peers_count(),
++            count_before_reerror + 1,
++            Duration::from_millis(90),
++        )
++        .await;
++        let after_reerror = Instant::now();
++        wait_for_count(
++            || env.server.report_peers_count(),
++            count_before_reerror + 2,
++            Duration::from_millis(90),
++        )
++        .await;
++        assert!(
++            after_reerror.elapsed() < Duration::from_millis(90),
++            "successful RPC must reset report_peers error backoff to base 30ms"
++        );
++
++        env.stop().await;
++    }
++
++    #[tokio::test]
++    async fn android_periodic_job_err_branch_backs_off_and_resets() {
++        let timing = PeerCenterTimingConfig {
++            no_center_peer_sleep: Duration::from_millis(30),
++            wake_on_peer_events: true,
++            global_info_base_interval: Duration::from_secs(60),
++            global_info_max_interval: Duration::from_secs(60),
++            global_info_error_retry: Duration::from_secs(60),
++            global_info_error_retry_max: Duration::from_secs(60),
++            digest_reset_threshold: Duration::from_secs(300),
++            report_heartbeat_interval: Duration::from_secs(60),
++            report_poll_interval: Duration::from_secs(60),
++            report_error_retry: Duration::from_secs(60),
++            report_error_retry_max: Duration::from_secs(60),
++            periodic_job_error_retry: Duration::from_millis(30),
++            periodic_job_error_retry_max: Duration::from_millis(120),
++        };
++        let env = TestPeerCenterEnv::new(vec![center_route(1)], timing).await;
++        env.instance.client.init().await.unwrap();
++
++        #[derive(Clone)]
++        struct JobState {
++            should_fail: Arc<AtomicBool>,
++            calls: Arc<std::sync::Mutex<Vec<(Instant, bool)>>>,
++        }
++        let state = JobState {
++            should_fail: Arc::new(AtomicBool::new(true)),
++            calls: Arc::new(std::sync::Mutex::new(Vec::new())),
++        };
++
++        env.instance
++            .client
++            .init_periodic_job(state.clone(), |_client, ctx| async move {
++                let woken = ctx.woken_by_peer_event.swap(false, Ordering::AcqRel);
++                ctx.job_ctx
++                    .calls
++                    .lock()
++                    .unwrap()
++                    .push((Instant::now(), woken));
++                if ctx.job_ctx.should_fail.load(Ordering::Acquire) {
++                    Err(anyhow::anyhow!("injected periodic job error").into())
++                } else {
++                    Ok(30)
++                }
++            })
++            .await;
++
++        // Error backoff progression: 30ms (call 2), +60ms (call 3), +120ms (call 4), +120ms (call 5, capped).
++        wait_for_count(
++            || state.calls.lock().unwrap().len(),
++            5,
++            Duration::from_secs(2),
++        )
++        .await;
++
++        let calls = state.calls.lock().unwrap().clone();
++        let gap_1 = calls[1].0.duration_since(calls[0].0);
++        let gap_2 = calls[2].0.duration_since(calls[1].0);
++        let gap_3 = calls[3].0.duration_since(calls[2].0);
++        let gap_4 = calls[4].0.duration_since(calls[3].0);
++        assert!(gap_2 > gap_1, "expected periodic_job backoff gap_2 ({gap_2:?}) > gap_1 ({gap_1:?})");
++        assert!(gap_3 > gap_2, "expected periodic_job backoff gap_3 ({gap_3:?}) > gap_2 ({gap_2:?})");
++        assert!(
++            gap_3 >= Duration::from_millis(90) && gap_4 >= Duration::from_millis(90),
++            "expected capped periodic_job backoff near 120ms, got gap_3={gap_3:?}, gap_4={gap_4:?}"
++        );
++
++        // Event wakeup while sleeping at 120ms cap -> wakes immediately, sets woken_by_peer_event, resets backoff.
++        let count_before_event = state.calls.lock().unwrap().len();
++        let event_time = Instant::now();
++        env.peer_mgr.emit_event(PeerContextEvent::PeerAdded(3));
++        wait_for_count(
++            || state.calls.lock().unwrap().len(),
++            count_before_event + 1,
++            Duration::from_millis(90),
++        )
++        .await;
++        assert!(
++            event_time.elapsed() < Duration::from_millis(90),
++            "PeerContextEvent must wake init_periodic_job Err sleep immediately"
++        );
++        assert!(
++            state.calls.lock().unwrap()[count_before_event].1,
++            "woken_by_peer_event must be true after waking from init_periodic_job Err sleep"
++        );
++        let after_event = Instant::now();
++        wait_for_count(
++            || state.calls.lock().unwrap().len(),
++            count_before_event + 2,
++            Duration::from_millis(90),
++        )
++        .await;
++        assert!(
++            after_event.elapsed() < Duration::from_millis(90),
++            "event wakeup must reset init_periodic_job Err backoff to base 30ms"
++        );
++
++        // Climb back to cap, then change center peer -> resets backoff to 30ms.
++        let count_before_climb = state.calls.lock().unwrap().len();
++        wait_for_count(
++            || state.calls.lock().unwrap().len(),
++            count_before_climb + 2,
++            Duration::from_secs(1),
++        )
++        .await;
++        let count_before_center_change = state.calls.lock().unwrap().len();
++        env.peer_mgr.set_routes(vec![center_route(0)]);
++        wait_for_count(
++            || state.calls.lock().unwrap().len(),
++            count_before_center_change + 1,
++            Duration::from_secs(1),
++        )
++        .await;
++        let after_center_change = Instant::now();
++        wait_for_count(
++            || state.calls.lock().unwrap().len(),
++            count_before_center_change + 2,
++            Duration::from_millis(90),
++        )
++        .await;
++        assert!(
++            after_center_change.elapsed() < Duration::from_millis(90),
++            "center peer change must reset init_periodic_job Err backoff to base 30ms"
++        );
++
++        // Climb back to cap, then succeed with Ok -> resets backoff to 30ms on next Err.
++        let count_before_ok_climb = state.calls.lock().unwrap().len();
++        wait_for_count(
++            || state.calls.lock().unwrap().len(),
++            count_before_ok_climb + 2,
++            Duration::from_secs(1),
++        )
++        .await;
++        state.should_fail.store(false, Ordering::Release);
++        let count_before_ok = state.calls.lock().unwrap().len();
++        wait_for_count(
++            || state.calls.lock().unwrap().len(),
++            count_before_ok + 1,
++            Duration::from_secs(1),
++        )
++        .await;
++        state.should_fail.store(true, Ordering::Release);
++        let count_before_reerr = state.calls.lock().unwrap().len();
++        wait_for_count(
++            || state.calls.lock().unwrap().len(),
++            count_before_reerr + 1,
++            Duration::from_secs(1),
++        )
++        .await;
++        let after_reerr = Instant::now();
++        wait_for_count(
++            || state.calls.lock().unwrap().len(),
++            count_before_reerr + 2,
++            Duration::from_millis(90),
++        )
++        .await;
++        assert!(
++            after_reerr.elapsed() < Duration::from_millis(90),
++            "Ok result must reset init_periodic_job Err backoff to base 30ms"
++        );
++
++        // Climb back to cap, then lose center peer and restore the same peer -> resets backoff to 30ms.
++        let count_before_missing_climb = state.calls.lock().unwrap().len();
++        wait_for_count(
++            || state.calls.lock().unwrap().len(),
++            count_before_missing_climb + 2,
++            Duration::from_secs(1),
++        )
++        .await;
++        let routes_before_missing = env.peer_mgr.list_routes_calls.load(Ordering::Relaxed) as usize;
++        env.peer_mgr.set_routes(Vec::new());
++        wait_for_count(
++            || env.peer_mgr.list_routes_calls.load(Ordering::Relaxed) as usize,
++            routes_before_missing + 1,
++            Duration::from_secs(1),
++        )
++        .await;
++        let count_before_restore = state.calls.lock().unwrap().len();
++        env.peer_mgr.set_routes(vec![center_route(0)]);
++        wait_for_count(
++            || state.calls.lock().unwrap().len(),
++            count_before_restore + 1,
++            Duration::from_secs(1),
++        )
++        .await;
++        let after_restore = Instant::now();
++        wait_for_count(
++            || state.calls.lock().unwrap().len(),
++            count_before_restore + 2,
++            Duration::from_millis(90),
++        )
++        .await;
++        assert!(
++            after_restore.elapsed() < Duration::from_millis(90),
++            "missing center peer must reset init_periodic_job Err backoff to base 30ms"
++        );
++
++        env.stop().await;
++    }
++
++    #[tokio::test]
++    async fn standard_error_retry_remains_fixed() {
++        let timing = PeerCenterTimingConfig {
++            no_center_peer_sleep: Duration::from_millis(50),
++            wake_on_peer_events: false,
++            global_info_base_interval: Duration::from_millis(40),
++            global_info_max_interval: Duration::from_millis(40),
++            global_info_error_retry: Duration::from_millis(35),
++            global_info_error_retry_max: Duration::from_millis(35),
++            digest_reset_threshold: Duration::from_secs(120),
++            report_heartbeat_interval: Duration::from_secs(60),
++            report_poll_interval: Duration::from_millis(40),
++            report_error_retry: Duration::from_millis(35),
++            report_error_retry_max: Duration::from_millis(35),
++            periodic_job_error_retry: Duration::from_millis(35),
++            periodic_job_error_retry_max: Duration::from_millis(35),
++        };
++        let env = TestPeerCenterEnv::new(vec![center_route(1)], timing).await;
++        env.server.set_fail_get_global_map(true);
++
++        env.instance.client.init().await.unwrap();
++        env.instance.init_get_global_info_job().await;
++
++        wait_for_count(
++            || env.server.get_global_map_count(),
++            4,
++            Duration::from_secs(2),
++        )
++        .await;
++
++        let calls = env.server.get_global_map_calls.lock().unwrap().clone();
++        let gap_1 = calls[1].0.duration_since(calls[0].0);
++        let gap_2 = calls[2].0.duration_since(calls[1].0);
++        let gap_3 = calls[3].0.duration_since(calls[2].0);
++        assert!(
++            gap_1 < Duration::from_millis(90)
++                && gap_2 < Duration::from_millis(90)
++                && gap_3 < Duration::from_millis(90),
++            "standard config must keep fixed retry delay without exponential growth: {gap_1:?}, {gap_2:?}, {gap_3:?}"
++        );
 +
 +        env.stop().await;
 +    }

@@ -1,0 +1,205 @@
+diff --git a/easytier-core/src/peers/conn/peer_map.rs b/easytier-core/src/peers/conn/peer_map.rs
+index a544973..db4d51c 100644
+--- a/easytier-core/src/peers/conn/peer_map.rs
++++ b/easytier-core/src/peers/conn/peer_map.rs
+@@ -429,6 +429,12 @@ impl PeerMap {
+     pub fn my_peer_id(&self) -> PeerId {
+         self.my_peer_id
+     }
++
++    pub(crate) fn subscribe_peer_events(
++        &self,
++    ) -> Option<crate::peers::context::PeerContextEventSubscriber> {
++        self.context.subscribe_peer_events()
++    }
+ }
+ 
+ impl Drop for PeerMap {
+diff --git a/easytier-core/src/peers/foreign_network/client.rs b/easytier-core/src/peers/foreign_network/client.rs
+index e5238c9..8596ebb 100644
+--- a/easytier-core/src/peers/foreign_network/client.rs
++++ b/easytier-core/src/peers/foreign_network/client.rs
+@@ -81,14 +81,32 @@ impl ForeignNetworkClient {
+ 
+     pub async fn run(&self) {
+         let peer_map = Arc::downgrade(&self.peer_map);
++        let mut peer_events = self.peer_map.subscribe_peer_events();
+         *self.task.lock().unwrap() = Some(AbortOnDropHandle::new(tokio::spawn(async move {
+-            loop {
+-                crate::foundation::time::sleep(crate::foundation::time::Duration::from_secs(1))
+-                    .await;
+-                let Some(peer_map) = peer_map.upgrade() else {
+-                    break;
+-                };
++            if let Some(peer_map) = peer_map.upgrade() {
+                 peer_map.clean_peer_without_conn().await;
++            } else {
++                return;
++            }
++            let Some(mut rx) = peer_events.take() else {
++                return;
++            };
++            loop {
++                match rx.recv().await {
++                    Ok(crate::peers::context::PeerContextEvent::PeerConnRemoved)
++                    | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
++                        while matches!(
++                            rx.try_recv(),
++                            Ok(_) | Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_))
++                        ) {}
++                        let Some(peer_map) = peer_map.upgrade() else {
++                            break;
++                        };
++                        peer_map.clean_peer_without_conn().await;
++                    }
++                    Ok(_) => {}
++                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
++                }
+             }
+         })));
+     }
+@@ -101,3 +119,61 @@ impl ForeignNetworkClient {
+         self.peer_map.clone()
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::peers::context::{PeerContext, PeerContextEvent, PeerContextEventSubscriber};
++    use crate::peers::test_support::NoopPeerContext;
++
++    struct EventPeerContext {
++        inner: NoopPeerContext,
++        tx: tokio::sync::broadcast::Sender<PeerContextEvent>,
++    }
++
++    impl PeerContext for EventPeerContext {
++        fn subscribe_peer_events(&self) -> Option<PeerContextEventSubscriber> {
++            Some(self.tx.subscribe())
++        }
++
++        fn network_identity(&self) -> crate::config::NetworkIdentity {
++            self.inner.network_identity()
++        }
++    }
++
++    #[tokio::test(flavor = "current_thread")]
++    async fn foreign_network_client_parks_when_idle_and_wakes_on_conn_removed() {
++        let domain = 42_005;
++        let _domain = crate::wasi::time::enter_domain(domain);
++
++        let (event_tx, _) = tokio::sync::broadcast::channel(16);
++        let context: ArcPeerContext = Arc::new(EventPeerContext {
++            inner: NoopPeerContext::default(),
++            tx: event_tx.clone(),
++        });
++        let (pkt_tx, _pkt_rx) = tokio::sync::mpsc::channel(1);
++        let client = ForeignNetworkClient::new(context, PacketRecvChan(pkt_tx), 1);
++        client.run().await;
++
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        assert_eq!(
++            crate::wasi::time::next_deadline_millis(domain),
++            None,
++            "idle ForeignNetworkClient::run must schedule zero timers"
++        );
++
++        let _ = event_tx.send(PeerContextEvent::PeerConnRemoved);
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        assert_eq!(
++            crate::wasi::time::next_deadline_millis(domain),
++            None,
++            "ForeignNetworkClient::run must return to zero timers after PeerConnRemoved cleanup"
++        );
++
++        client.stop();
++    }
++}
+diff --git a/easytier-core/src/peers/peer_manager.rs b/easytier-core/src/peers/peer_manager.rs
+index 664908d..105d9f5 100644
+--- a/easytier-core/src/peers/peer_manager.rs
++++ b/easytier-core/src/peers/peer_manager.rs
+@@ -2341,10 +2341,25 @@ impl PeerMaintenanceTasks {
+ 
+     async fn spawn_clean_peer_without_conn_routine(&self, tasks: &Mutex<JoinSet<()>>) {
+         let peer_map = self.peer_map.clone();
++        let mut event_receiver = self.context.subscribe_peer_events();
+         tasks.lock().await.spawn(async move {
++            peer_map.clean_peer_without_conn().await;
++            let Some(mut rx) = event_receiver.take() else {
++                return;
++            };
+             loop {
+-                peer_map.clean_peer_without_conn().await;
+-                crate::foundation::time::sleep(std::time::Duration::from_secs(3)).await;
++                match rx.recv().await {
++                    Ok(super::context::PeerContextEvent::PeerConnRemoved)
++                    | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
++                        while matches!(
++                            rx.try_recv(),
++                            Ok(_) | Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_))
++                        ) {}
++                        peer_map.clean_peer_without_conn().await;
++                    }
++                    Ok(_) => {}
++                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
++                }
+             }
+         });
+     }
+@@ -4684,4 +4699,50 @@ mod tests {
+ 
+         tasks.lock().await.abort_all();
+     }
++
++    #[tokio::test(flavor = "current_thread")]
++    async fn clean_peer_without_conn_routine_parks_when_idle_and_wakes_on_conn_removed() {
++        let manager = build_portable_for_test(portable_runtime_config("clean-peer-net")).unwrap();
++        let context = manager.context.clone();
++        let maintenance = PeerMaintenanceTasks::new(
++            manager.peers.clone(),
++            manager.relay_peer_map.clone(),
++            manager.recent_traffic.clone(),
++            manager.foreign_network_client.clone(),
++            manager.peer_session_store.clone(),
++            manager.context.clone(),
++            manager.traffic_metrics.clone(),
++        );
++        manager.clear_resources().await;
++        drop(manager);
++        tokio::task::yield_now().await;
++
++        let domain = 42_006;
++        let _domain = crate::wasi::time::enter_domain(domain);
++        let tasks = Mutex::new(JoinSet::new());
++        maintenance
++            .spawn_clean_peer_without_conn_routine(&tasks)
++            .await;
++
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        assert_eq!(
++            crate::wasi::time::next_deadline_millis(domain),
++            None,
++            "idle clean_peer_without_conn routine must schedule zero timers"
++        );
++
++        context.notify_client_url_removed();
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        assert_eq!(
++            crate::wasi::time::next_deadline_millis(domain),
++            None,
++            "clean_peer_without_conn routine must return to zero timers after handling PeerConnRemoved"
++        );
++
++        tasks.lock().await.abort_all();
++    }
+ }

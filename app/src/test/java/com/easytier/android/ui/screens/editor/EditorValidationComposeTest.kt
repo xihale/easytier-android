@@ -1,6 +1,7 @@
 package com.easytier.android.ui.screens.editor
 
 import android.content.Context
+import android.content.res.Configuration
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.size
@@ -12,25 +13,37 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
+import com.easytier.android.EasyTierApp
 import com.easytier.android.R
 import com.easytier.android.core.validation.ConfigValidator
 import com.easytier.android.data.model.NetworkConfig
+import com.easytier.android.data.model.NetworkingMethod
 import com.easytier.android.data.model.PortForwardEntry
+import com.easytier.android.data.store.NetworksRepository
 import com.easytier.android.ui.components.IntField
 import com.easytier.android.ui.components.LongField
+import com.easytier.android.ui.components.StringListEditor
 import com.easytier.android.ui.theme.EasyTierTheme
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.util.Locale
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w411dp-h891dp-xhdpi")
@@ -193,5 +206,270 @@ class EditorValidationComposeTest {
 
         composeRule.onNodeWithText(dstIpErr).assertIsDisplayed()
         composeRule.onNodeWithText(portErr).assertIsDisplayed()
+    }
+
+    @Test
+    fun `NetworkEditorScreen shows discard dialog on Back after typing invalid text in IntField`() {
+        val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
+        val saved =
+            NetworksRepository.newNetwork(
+                NetworkConfig(
+                    networkName = "mtu-test",
+                    publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+                    mtu = 1300,
+                ),
+            )
+        runBlocking {
+            app.container.networksRepository
+                .getAll()
+                .forEach { app.container.networksRepository.delete(it.id) }
+            app.container.networksRepository.save(saved)
+        }
+
+        var exited = false
+        composeRule.setContent {
+            EasyTierTheme {
+                NetworkEditorScreen(
+                    container = app.container,
+                    networkId = saved.id,
+                    onBack = { exited = true },
+                )
+            }
+        }
+
+        val advancedTab = app.getString(R.string.editor_tab_advanced)
+        composeRule.waitUntil(timeoutMillis = 3_000L) {
+            composeRule.onAllNodesWithText(advancedTab).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText(advancedTab).performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("1300").performScrollTo().performTextReplacement("9999")
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithContentDescription(app.getString(R.string.common_back)).performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(false, exited)
+        composeRule.onNodeWithText(app.getString(R.string.editor_discard_title)).assertIsDisplayed()
+    }
+
+    @Test
+    fun `NetworkEditorScreen shows discard dialog on Back after typing invalid text in LongField`() {
+        val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
+        val saved =
+            NetworksRepository.newNetwork(
+                NetworkConfig(
+                    networkName = "bps-test",
+                    publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+                    instanceRecvBpsLimit = 1_000_000L,
+                ),
+            )
+        runBlocking {
+            app.container.networksRepository
+                .getAll()
+                .forEach { app.container.networksRepository.delete(it.id) }
+            app.container.networksRepository.save(saved)
+        }
+
+        var exited = false
+        composeRule.setContent {
+            EasyTierTheme {
+                NetworkEditorScreen(
+                    container = app.container,
+                    networkId = saved.id,
+                    onBack = { exited = true },
+                )
+            }
+        }
+
+        val advancedTab = app.getString(R.string.editor_tab_advanced)
+        composeRule.waitUntil(timeoutMillis = 3_000L) {
+            composeRule.onAllNodesWithText(advancedTab).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText(advancedTab).performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("1000000").performScrollTo().performTextReplacement("abc")
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithContentDescription(app.getString(R.string.common_back)).performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(false, exited)
+        composeRule.onNodeWithText(app.getString(R.string.editor_discard_title)).assertIsDisplayed()
+    }
+
+    @Test
+    fun `RelayWhitelistControl displays unified labels and placeholder copy across locales`() {
+        val base = ApplicationProvider.getApplicationContext<Context>()
+        val enCtx = base.createConfigurationContext(Configuration(base.resources.configuration).apply { setLocale(Locale.ENGLISH) })
+        val zhCtx =
+            base.createConfigurationContext(
+                Configuration(base.resources.configuration).apply { setLocale(Locale.SIMPLIFIED_CHINESE) },
+            )
+
+        // Verify English & Chinese copy consistently describe network names, wildcards, and CIDRs
+        assertFalse(enCtx.getString(R.string.editor_whitelist_cidrs).contains("CIDR"))
+        assertFalse(enCtx.getString(R.string.editor_whitelist_empty).contains("CIDR"))
+        assertFalse(enCtx.getString(R.string.editor_whitelist_add).contains("CIDR"))
+        assertTrue(enCtx.getString(R.string.editor_whitelist_placeholder).contains("my-network"))
+        assertTrue(enCtx.getString(R.string.editor_whitelist_placeholder).contains("my-net-*"))
+        assertTrue(enCtx.getString(R.string.editor_whitelist_placeholder).contains("172.16.0.0/12"))
+
+        assertFalse(zhCtx.getString(R.string.editor_whitelist_cidrs).contains("网段"))
+        assertFalse(zhCtx.getString(R.string.editor_whitelist_empty).contains("网段"))
+        assertFalse(zhCtx.getString(R.string.editor_whitelist_add).contains("网段"))
+        assertTrue(zhCtx.getString(R.string.editor_whitelist_placeholder).contains("my-network"))
+        assertTrue(zhCtx.getString(R.string.editor_whitelist_placeholder).contains("my-net-*"))
+        assertTrue(zhCtx.getString(R.string.editor_whitelist_placeholder).contains("172.16.0.0/12"))
+
+        composeRule.setContent {
+            EasyTierTheme {
+                RelayWhitelistControl(
+                    enableRelayNetworkWhitelist = true,
+                    relayNetworkWhitelist = emptyList(),
+                    update = {},
+                    validation = EditorValidationCallbacks(),
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText(base.getString(R.string.editor_whitelist_cidrs)).assertIsDisplayed()
+        composeRule.onNodeWithText(base.getString(R.string.editor_whitelist_empty)).assertIsDisplayed()
+        composeRule.onNodeWithText(base.getString(R.string.editor_whitelist_add)).assertIsDisplayed()
+    }
+
+    @Test
+    fun `StringListEditor renders list-level error only when non-null`() {
+        var error by mutableStateOf<String?>(null)
+
+        composeRule.setContent {
+            EasyTierTheme {
+                StringListEditor(
+                    label = "Peers",
+                    items = emptyList(),
+                    onChange = {},
+                    embedded = true,
+                    error = error,
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Invalid peer URL").assertDoesNotExist()
+
+        error = "Invalid peer URL"
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Invalid peer URL").assertIsDisplayed()
+
+        error = null
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Invalid peer URL").assertDoesNotExist()
+    }
+
+    @Test
+    fun `BasicTab displays peerUrls list-level validation error via StringListEditor`() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val peerErr = ctx.getString(R.string.editor_err_peer_url_invalid)
+        val config =
+            NetworkConfig(
+                networkName = "mesh",
+                networkingMethod = NetworkingMethod.Manual,
+                peerUrls = listOf("bad-url"),
+            )
+        val validation =
+            EditorValidationCallbacks(
+                fieldErrors = mapOf(ConfigValidator.PEER_URLS to peerErr),
+            )
+
+        composeRule.setContent {
+            EasyTierTheme {
+                Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        BasicTab(
+                            config = config,
+                            update = {},
+                            validation = validation,
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText(peerErr).performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun `AdvancedTab toggleable list controls reveal list editor and error when enabled`() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val manualRoutesTitle = ctx.getString(R.string.flag_manual_routes)
+        val manualRoutesAdd = ctx.getString(R.string.editor_routes_add)
+        val manualRoutesErr = ctx.getString(R.string.editor_err_cidr_invalid)
+        val whitelistTitle = ctx.getString(R.string.flag_relay_whitelist)
+        val whitelistAdd = ctx.getString(R.string.editor_whitelist_add)
+        val whitelistErr = ctx.getString(R.string.editor_err_whitelist_invalid)
+
+        var config by mutableStateOf(
+            NetworkConfig(
+                networkName = "mesh",
+                enableManualRoutes = false,
+                enableRelayNetworkWhitelist = false,
+            ),
+        )
+        val validation =
+            EditorValidationCallbacks(
+                fieldErrors =
+                    mapOf(
+                        ConfigValidator.ROUTES to manualRoutesErr,
+                        ConfigValidator.RELAY_WHITELIST to whitelistErr,
+                    ),
+            )
+
+        composeRule.setContent {
+            EasyTierTheme {
+                Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        AdvancedTab(
+                            config = config,
+                            update = { transform -> config = transform(config) },
+                            validation = validation,
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Initially collapsed: neither list editor nor its error is shown
+        composeRule.onNodeWithText(manualRoutesAdd).assertDoesNotExist()
+        composeRule.onNodeWithText(manualRoutesErr).assertDoesNotExist()
+        composeRule.onNodeWithText(whitelistAdd).assertDoesNotExist()
+        composeRule.onNodeWithText(whitelistErr).assertDoesNotExist()
+
+        // Enable manual routes -> reveals StringListEditor and list-level error
+        composeRule.onNodeWithText(manualRoutesTitle).performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText(manualRoutesAdd).performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText(manualRoutesErr).performScrollTo().assertIsDisplayed()
+
+        // Enable relay whitelist -> reveals StringListEditor and list-level error
+        composeRule.onNodeWithText(whitelistTitle).performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText(whitelistAdd).performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText(whitelistErr).performScrollTo().assertIsDisplayed()
+
+        // Disable manual routes -> hides list editor and error again
+        composeRule.onNodeWithText(manualRoutesTitle).performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText(manualRoutesAdd).assertDoesNotExist()
+        composeRule.onNodeWithText(manualRoutesErr).assertDoesNotExist()
     }
 }

@@ -386,7 +386,11 @@ class VpnControllerNetworkIdKeyingTest {
                 controller.stopNetwork(renamed)
                 networksSource.state.value = emptyList()
 
-                awaitCondition { !controller.serviceRunning.value }
+                awaitCondition {
+                    !controller.serviceRunning.value &&
+                        platform.stopVpnTunCalls.get() >= 1 &&
+                        platform.stopForegroundCalls.get() >= 1
+                }
                 assertTrue(platform.stopVpnTunCalls.get() >= 1)
                 assertTrue(platform.stopForegroundCalls.get() >= 1)
                 assertFalse(engine.states.value[netId] is InstanceState.Running)

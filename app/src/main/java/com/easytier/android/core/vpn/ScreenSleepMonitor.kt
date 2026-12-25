@@ -128,7 +128,7 @@ internal fun computeSleepDecision(
     userUnlocked: Boolean = screenInteractive,
     keepAwakeWhileCharging: Boolean,
     isCharging: Boolean,
-    keepAwakeOnWirelessDebugging: Boolean = true,
+    keepAwakeOnWirelessDebugging: Boolean = false,
     isWirelessDebugging: Boolean = false,
     idleSleepMinutes: Int,
     lastActiveTrafficAtMs: Long,

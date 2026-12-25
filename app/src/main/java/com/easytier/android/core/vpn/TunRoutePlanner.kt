@@ -1,6 +1,7 @@
 package com.easytier.android.core.vpn
 
 import com.easytier.android.core.clash.ClashRouteGenerator
+import com.easytier.android.core.clash.ParsedCidr
 import com.easytier.android.core.toml.TomlGenerator
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.NetworkInstanceRunningInfo
@@ -17,7 +18,7 @@ import com.easytier.android.data.store.SplitTunnelMode
 internal data class TunSpec(
     val instanceName: String,
     val ipv4Cidr: String,
-    val routes: List<String>,
+    val routes: List<ParsedCidr>,
     val magicDns: Boolean,
     val dnsZone: String?,
     val mtu: Int,
@@ -34,6 +35,68 @@ internal object TunRoutePlanner {
     const val MIN_MTU = 1280
     const val MAX_MTU = 1500
 
+    /**
+     * 规范化后的出口节点 O(1) 哈希索引：按单网络构建一次，避免每节点 O(E) 线性扫描与字符串分配。
+     * 同时支持纯 IPv4（如 `"10.144.144.5"`）与带主机位的 CIDR（如 `"10.144.144.5/24"`）条目。
+     */
+    internal class ExitNodeIndex private constructor(
+        private val ipAddrs: Set<Long>,
+        private val hostCidrs: Set<Long>,
+    ) {
+        fun isEmpty(): Boolean = ipAddrs.isEmpty() && hostCidrs.isEmpty()
+
+        fun containsIp(addr: Long): Boolean = ipAddrs.isNotEmpty() && addr in ipAddrs
+
+        fun containsHostCidr(
+            addr: Long,
+            networkLength: Long,
+        ): Boolean {
+            if (hostCidrs.isEmpty() || networkLength !in 0L..32L) return false
+            return packHostCidr(addr, networkLength.toInt()) in hostCidrs
+        }
+
+        companion object {
+            val EMPTY = ExitNodeIndex(emptySet(), emptySet())
+
+            private fun packHostCidr(
+                addr: Long,
+                networkLength: Int,
+            ): Long = ((addr and 0xFFFFFFFFL) shl 8) or (networkLength.toLong() and 0xFFL)
+
+            fun from(exitNodes: Collection<String>): ExitNodeIndex {
+                if (exitNodes.isEmpty()) return EMPTY
+                var ips: HashSet<Long>? = null
+                var cidrs: HashSet<Long>? = null
+                for (raw in exitNodes) {
+                    val trimmed = raw.trim()
+                    if (trimmed.isEmpty()) continue
+                    val slash = trimmed.indexOf('/')
+                    if (slash < 0) {
+                        val addr = ClashRouteGenerator.parseIpv4(trimmed) ?: continue
+                        if (ClashRouteGenerator.formatIpv4(addr) == trimmed) {
+                            (ips ?: HashSet<Long>().also { ips = it }).add(addr)
+                        }
+                    } else if (slash > 0) {
+                        val ipPart = trimmed.substring(0, slash)
+                        val lenPart = trimmed.substring(slash + 1)
+                        val addr = ClashRouteGenerator.parseIpv4(ipPart) ?: continue
+                        val len = lenPart.toIntOrNull()?.takeIf { it in 0..32 } ?: continue
+                        if (ClashRouteGenerator.formatIpv4(addr) == ipPart && len.toString() == lenPart) {
+                            (cidrs ?: HashSet<Long>().also { cidrs = it }).add(packHostCidr(addr, len))
+                        }
+                    }
+                }
+                val resolvedIps = ips
+                val resolvedCidrs = cidrs
+                if (resolvedIps == null && resolvedCidrs == null) return EMPTY
+                return ExitNodeIndex(
+                    ipAddrs = resolvedIps ?: emptySet(),
+                    hostCidrs = resolvedCidrs ?: emptySet(),
+                )
+            }
+        }
+    }
+
     fun plan(
         instanceName: String,
         config: NetworkConfig,
@@ -45,60 +108,54 @@ internal object TunRoutePlanner {
         displayName: String = config.networkName,
     ): TunSpec? {
         if (config.noTun == true) return null
-        val ipv4Cidr = info.myNodeInfo?.virtualIpv4?.toCidrString() ?: return null
+        val virtualIpv4 = info.myNodeInfo?.virtualIpv4 ?: return null
+        val ipv4Cidr = virtualIpv4.toCidrString() ?: return null
 
-        val rawRoutes = ArrayList<String>(8 + info.routes.size * 2)
+        val routeSet = HashSet<ParsedCidr>(8 + info.routes.size * 2)
         // 显式加入本机虚拟网段路由：部分定制 ROM 仅靠 addAddress 不会自动下发完整子网路由
-        rawRoutes.add(ipv4Cidr)
+        ClashRouteGenerator.normalizeInet(virtualIpv4)?.let(routeSet::add)
 
         // 手动路由表开启时按显式路由表下发；否则自动收敛远端对等网段与子网代理
         if (config.enableManualRoutes == true && !config.routes.isNullOrEmpty()) {
-            rawRoutes.addAll(config.routes)
+            for (manualRoute in config.routes) {
+                ClashRouteGenerator.parseNormalizedCidr(manualRoute)?.let(routeSet::add)
+            }
         } else {
-            val exitNodes =
-                config.exitNodes
-                    .orEmpty()
-                    .map { it.trim() }
-                    .filterTo(HashSet()) { it.isNotEmpty() }
+            val exitNodeIndex = ExitNodeIndex.from(config.exitNodes.orEmpty())
             val acceptPeerSubnets = config.acceptPeerSubnets
             val excludedSubnets =
                 if (acceptPeerSubnets && config.excludedPeerSubnets.isNotEmpty()) {
-                    config.excludedPeerSubnets.mapNotNullTo(HashSet()) { normalizeTargetCidr(it) }
+                    config.excludedPeerSubnets.mapNotNullTo(HashSet()) { parseTargetCidr(it) }
                 } else {
                     emptySet()
                 }
             for (route in info.routes) {
                 // 跨网段静态 IP 对等节点也能直走 TUN，不会漏向物理默认网关
-                route.ipv4Addr?.toCidrString()?.let { peerCidr ->
-                    val normalizedPeer = ClashRouteGenerator.normalizeCidr(peerCidr)
-                    if (normalizedPeer != null && isSafePeerProxyCidr(normalizedPeer, allowDefaultRoute = false)) {
-                        rawRoutes.add(normalizedPeer)
+                ClashRouteGenerator.normalizeInet(route.ipv4Addr)?.let { peerCidr ->
+                    if (isSafePeerProxyCidr(peerCidr, allowDefaultRoute = false)) {
+                        routeSet.add(peerCidr)
                     }
                 }
-                val allowDefaultRoute = matchesExitNode(route, exitNodes)
+                val allowDefaultRoute = matchesExitNode(route, exitNodeIndex)
                 for (proxy in route.proxyCidrs) {
-                    val normalized = normalizeTargetCidr(proxy) ?: continue
-                    val isDefault = isDefaultRouteCidr(normalized)
+                    val parsed = parseTargetCidr(proxy) ?: continue
+                    val isDefault = isDefaultRouteCidr(parsed)
                     if (!isDefault) {
                         if (!acceptPeerSubnets) continue
-                        if (normalized in excludedSubnets) continue
+                        if (parsed in excludedSubnets) continue
                     }
-                    if (isSafePeerProxyCidr(normalized, allowDefaultRoute = allowDefaultRoute)) {
-                        if (allowLanAccess && isDefaultRoute(normalized)) {
-                            rawRoutes.addAll(subtractLanRanges(normalized))
+                    if (isSafePeerProxyCidr(parsed, allowDefaultRoute = allowDefaultRoute)) {
+                        if (allowLanAccess && isDefault) {
+                            subtractLanRangesInto(parsed, routeSet)
                         } else {
-                            rawRoutes.add(normalized)
+                            routeSet.add(parsed)
                         }
                     }
                 }
             }
         }
 
-        val normalizedRoutes =
-            rawRoutes
-                .mapNotNull(ClashRouteGenerator::normalizeCidr)
-                .distinct()
-                .sorted()
+        val normalizedRoutes = routeSet.sorted()
 
         val magicDns = config.enableMagicDns
         val dnsZone = if (magicDns) TomlGenerator.effectiveDnsZone(config) else null
@@ -184,27 +241,37 @@ internal object TunRoutePlanner {
             Ipv4Range(0xF0000000L, 0xFFFFFFFFL), // 240.0.0.0/4 (reserved & 255.255.255.255/32 broadcast)
         )
 
-    private fun isDefaultRoute(normalizedCidr: String): Boolean =
-        normalizedCidr == "0.0.0.0/0" || normalizedCidr == "0.0.0.0/1" || normalizedCidr == "128.0.0.0/1"
-
     /**
      * 将默认路由（`0.0.0.0/0`、`0.0.0.0/1` 或 `128.0.0.0/1`）扣除局域网与保留网段，
      * 拆分为最小不重叠的 IPv4 CIDR 列表（纯 JVM，兼容 Android API 24+）。
      */
     internal fun subtractLanRanges(defaultCidr: String): List<String> {
-        val parsed = parseNormalizedCidr(defaultCidr) ?: return emptyList()
-        val (baseStart, prefixLen) = parsed
+        val parsed = ClashRouteGenerator.parseNormalizedCidr(defaultCidr) ?: return emptyList()
+        return subtractLanRanges(parsed).map { it.format() }
+    }
+
+    internal fun subtractLanRanges(defaultCidr: ParsedCidr): List<ParsedCidr> {
+        val result = ArrayList<ParsedCidr>(48)
+        subtractLanRangesInto(defaultCidr, result)
+        return result
+    }
+
+    private fun subtractLanRangesInto(
+        defaultCidr: ParsedCidr,
+        out: MutableCollection<ParsedCidr>,
+    ) {
+        val baseStart = defaultCidr.networkAddr
+        val prefixLen = defaultCidr.prefixLen
         val hostMask = if (prefixLen == 32) 0L else (1L shl (32 - prefixLen)) - 1L
         val baseEnd = baseStart or hostMask
 
-        val result = ArrayList<String>(48)
         var cursor = baseStart
         for (excluded in LAN_BYPASS_EXCLUDED_RANGES) {
             if (excluded.end < baseStart || excluded.start > baseEnd) continue
             val exStart = maxOf(excluded.start, baseStart)
             val exEnd = minOf(excluded.end, baseEnd)
             if (exStart > cursor) {
-                appendMinimalCidrs(cursor, exStart - 1L, result)
+                appendMinimalCidrs(cursor, exStart - 1L, out)
             }
             val nextCursor = exEnd + 1L
             if (nextCursor > cursor) {
@@ -212,15 +279,14 @@ internal object TunRoutePlanner {
             }
         }
         if (cursor <= baseEnd) {
-            appendMinimalCidrs(cursor, baseEnd, result)
+            appendMinimalCidrs(cursor, baseEnd, out)
         }
-        return result
     }
 
     private fun appendMinimalCidrs(
         rangeStart: Long,
         rangeEnd: Long,
-        out: MutableList<String>,
+        out: MutableCollection<ParsedCidr>,
     ) {
         var current = rangeStart
         while (current <= rangeEnd) {
@@ -237,55 +303,57 @@ internal object TunRoutePlanner {
             }
             val hostBits = java.lang.Long.numberOfTrailingZeros(blockSize)
             val prefixLen = 32 - hostBits
-            out.add("${formatIpv4(current)}/$prefixLen")
+            out.add(ParsedCidr(current, prefixLen))
             current += blockSize
         }
     }
 
-    private fun formatIpv4(addr: Long): String =
-        "${(addr ushr 24) and 0xFF}.${(addr ushr 16) and 0xFF}.${(addr ushr 8) and 0xFF}.${addr and 0xFF}"
-
     private const val MIN_PEER_PREFIX_LENGTH = 8
 
     /**
-     * 校验远端对等节点通告的 CIDR 是否安全可下发：
-     * - 拒绝非法 CIDR；
+     * 校验远端对等节点通告的二进制 [ParsedCidr] 是否安全可下发：
      * - 拒绝前缀长度 < 8 的默认/拆分默认或过宽路由（如 0.0.0.0/0、0.0.0.0/1、128.0.0.0/1），
      *   仅当 [allowDefaultRoute] 为 true 时放行默认（/0）与拆分默认（/1）路由；
      * - 拒绝与保留/不可路由网段重叠的前缀（0.0.0.0/8、127.0.0.0/8、169.254.0.0/16、224.0.0.0/4、240.0.0.0/4）。
      */
     internal fun isSafePeerProxyCidr(
-        cidr: String,
+        cidr: ParsedCidr,
         allowDefaultRoute: Boolean = false,
     ): Boolean {
-        val parsed = parseNormalizedCidr(cidr) ?: return false
-        val (network, prefixLen) = parsed
-        if (prefixLen < MIN_PEER_PREFIX_LENGTH) {
-            return allowDefaultRoute && (prefixLen == 0 || prefixLen == 1)
+        if (cidr.prefixLen < MIN_PEER_PREFIX_LENGTH) {
+            return allowDefaultRoute && isDefaultRouteCidr(cidr)
         }
-        return !overlapsReservedNonRoutable(network, prefixLen)
+        return !overlapsReservedNonRoutable(cidr.networkAddr, cidr.prefixLen)
     }
 
     /**
-     * 判断规范化 CIDR 是否属于非法的或保留不可路由 IPv4 网段
+     * 校验远端对等节点通告的 CIDR 字符串是否安全可下发（文本入口，解析一次后委托给二进制校验）。
+     */
+    internal fun isSafePeerProxyCidr(
+        cidr: String,
+        allowDefaultRoute: Boolean = false,
+    ): Boolean {
+        val parsed = ClashRouteGenerator.parseNormalizedCidr(cidr) ?: return false
+        return isSafePeerProxyCidr(parsed, allowDefaultRoute)
+    }
+
+    /**
+     * 判断二进制 [ParsedCidr] 是否属于保留不可路由 IPv4 网段
      *（0.0.0.0/8、127.0.0.0/8、169.254.0.0/16、224.0.0.0/4、240.0.0.0/4）。
      * 默认路由（0.0.0.0/0）与拆分默认路由（0.0.0.0/1、128.0.0.0/1）返回 false，
      * 以便已授权的出口节点或手动路由正常下发至 TUN。
      */
-    internal fun isReservedNonRoutableCidr(cidr: String): Boolean {
-        val parsed = parseNormalizedCidr(cidr) ?: return true
-        val (network, prefixLen) = parsed
-        if (prefixLen == 0 || prefixLen == 1) return false
-        return overlapsReservedNonRoutable(network, prefixLen)
+    internal fun isReservedNonRoutableCidr(cidr: ParsedCidr): Boolean {
+        if (isDefaultRouteCidr(cidr)) return false
+        return overlapsReservedNonRoutable(cidr.networkAddr, cidr.prefixLen)
     }
 
-    private fun parseNormalizedCidr(cidr: String): Pair<Long, Int>? {
-        val normalized = ClashRouteGenerator.normalizeCidr(cidr) ?: return null
-        val slash = normalized.indexOf('/')
-        if (slash <= 0) return null
-        val addr = ClashRouteGenerator.parseIpv4(normalized.take(slash)) ?: return null
-        val prefixLen = normalized.substring(slash + 1).toIntOrNull()?.takeIf { it in 0..32 } ?: return null
-        return addr to prefixLen
+    /**
+     * 判断规范化 CIDR 字符串是否属于非法的或保留不可路由 IPv4 网段。
+     */
+    internal fun isReservedNonRoutableCidr(cidr: String): Boolean {
+        val parsed = ClashRouteGenerator.parseNormalizedCidr(cidr) ?: return true
+        return isReservedNonRoutableCidr(parsed)
     }
 
     private fun overlapsReservedNonRoutable(
@@ -301,37 +369,47 @@ internal object TunRoutePlanner {
 
     internal fun matchesExitNode(
         route: Route,
-        exitNodes: Set<String>,
+        exitNodeIndex: ExitNodeIndex,
     ): Boolean {
-        if (exitNodes.isEmpty()) return false
-        val peerIp = route.ipv4Addr?.toIpString()
-        if (peerIp != null && exitNodes.any { it.equals(peerIp, ignoreCase = true) }) {
-            return true
-        }
-        val peerCidr = route.ipv4Addr?.toCidrString()
-        if (peerCidr != null && exitNodes.any { it.equals(peerCidr, ignoreCase = true) }) {
-            return true
-        }
-        return false
+        if (exitNodeIndex.isEmpty()) return false
+        val inet = route.ipv4Addr ?: return false
+        val rawAddr = inet.address?.addr ?: return false
+        val addr = rawAddr and 0xFFFFFFFFL
+        if (exitNodeIndex.containsIp(addr)) return true
+        return exitNodeIndex.containsHostCidr(addr, inet.networkLength)
     }
+
+    internal fun matchesExitNode(
+        route: Route,
+        exitNodes: Set<String>,
+    ): Boolean = matchesExitNode(route, ExitNodeIndex.from(exitNodes))
+
+    internal fun isDefaultRouteCidr(cidr: ParsedCidr): Boolean = cidr.prefixLen == 0 || cidr.prefixLen == 1
 
     internal fun isDefaultRouteCidr(normalizedCidr: String): Boolean =
         normalizedCidr == "0.0.0.0/0" || normalizedCidr == "0.0.0.0/1" || normalizedCidr == "128.0.0.0/1"
 
-    internal fun normalizeTargetCidr(raw: String): String? = ClashRouteGenerator.normalizeCidr(extractTargetCidr(raw))
+    internal fun parseTargetCidr(raw: String): ParsedCidr? = ClashRouteGenerator.parseNormalizedCidr(extractTargetCidr(raw))
 
-    internal fun isSafeRemoteSubnetCidr(normalizedCidr: String): Boolean =
-        !isDefaultRouteCidr(normalizedCidr) &&
-            isSafePeerProxyCidr(normalizedCidr, allowDefaultRoute = false)
+    internal fun normalizeTargetCidr(raw: String): String? = parseTargetCidr(raw)?.format()
+
+    internal fun isSafeRemoteSubnetCidr(cidr: ParsedCidr): Boolean =
+        !isDefaultRouteCidr(cidr) &&
+            isSafePeerProxyCidr(cidr, allowDefaultRoute = false)
+
+    internal fun isSafeRemoteSubnetCidr(normalizedCidr: String): Boolean {
+        val parsed = ClashRouteGenerator.parseNormalizedCidr(normalizedCidr) ?: return false
+        return isSafeRemoteSubnetCidr(parsed)
+    }
 
     /**
      * 判断远端对等节点是否通告了默认路由（`0.0.0.0/0`）或拆分默认路由（`0.0.0.0/1`、`128.0.0.0/1`），
-     * 复用与 [plan] 一致的 `extractTargetCidr` 与 CIDR 归一化规则。
+     * 复用与 [plan] 一致的 `extractTargetCidr` 与二进制前缀长度校验（`0` 或 `1`）。
      */
     internal fun isExitCapableRoute(route: Route): Boolean =
         route.proxyCidrs.any { proxy ->
-            val normalized = normalizeTargetCidr(proxy) ?: return@any false
-            isDefaultRouteCidr(normalized)
+            val parsed = parseTargetCidr(proxy) ?: return@any false
+            isDefaultRouteCidr(parsed)
         }
 
     /**

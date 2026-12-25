@@ -204,15 +204,6 @@ object TomlGenerator {
     private val INVALID_DNS_CHARS = Regex("[^A-Za-z0-9.-]")
     private const val DEFAULT_DNS_ZONE = "et.net"
 
-    /** 仅输出与默认值不同的 flags（用于差异展示）。 */
-    fun diffFromDefaults(config: NetworkConfig): Map<String, Pair<Any, Any>> =
-        buildMap {
-            for (descriptor in TomlFlagDescriptors.ALL) {
-                descriptor.writeDiff(config, this)
-            }
-            config.enableSocks5?.let { put("enable_socks5", false to it) }
-        }
-
     private val BARE_KEY_REGEX = Regex("^[A-Za-z0-9_-]+$")
 
     // 避免直接引用 API 26 的 java.time.* 类（minSdk=24 无脱糖会在低版本类校验/触发 NewApi 报错）；
