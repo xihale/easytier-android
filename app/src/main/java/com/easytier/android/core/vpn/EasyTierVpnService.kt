@@ -321,14 +321,7 @@ class EasyTierVpnService : VpnService() {
 
         val defaultNetworkCallbackActive = registerDefaultNetworkCallbackIfNeeded()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val cm = connectivityManager()
-            val activeNetwork = runCatching { cm?.activeNetwork }.getOrNull()
-            val activeCaps =
-                activeNetwork?.let { network ->
-                    runCatching {
-                        inspectNetworkCapabilities(cm?.getNetworkCapabilities(network))
-                    }.getOrNull()
-                }
+            val (cm, _, activeCaps) = queryActiveNetworkCapabilities()
             val fallbackMetered =
                 if (!defaultNetworkCallbackActive && activeCaps == null) {
                     runCatching { cm?.isActiveNetworkMetered }.getOrNull()
@@ -456,6 +449,18 @@ class EasyTierVpnService : VpnService() {
 
     private fun connectivityManager(): ConnectivityManager? = runCatching { getSystemService(ConnectivityManager::class.java) }.getOrNull()
 
+    private fun queryActiveNetworkCapabilities(): Triple<ConnectivityManager?, Network?, PhysicalNetworkCapabilities?> {
+        val cm = connectivityManager()
+        val activeNetwork = runCatching { cm?.activeNetwork }.getOrNull()
+        val activeCaps =
+            activeNetwork?.let { network ->
+                runCatching {
+                    inspectNetworkCapabilities(cm?.getNetworkCapabilities(network))
+                }.getOrNull()
+            }
+        return Triple(cm, activeNetwork, activeCaps)
+    }
+
     private fun hasActiveTun(): Boolean =
         synchronized(fdLock) {
             !stopped && vpnInterface != null
@@ -523,45 +528,22 @@ class EasyTierVpnService : VpnService() {
                             connectivityManager()?.getNetworkCapabilities(network),
                         )
                     }.getOrNull()
-                if (resolveUnderlyingNetworkUpdate(caps) == UnderlyingNetworkAction.SET_NETWORK) {
-                    val epoch =
-                        synchronized(networkCallbackLock) {
-                            if (stopped || defaultNetworkCallback !== this) return
-                            activePhysicalNetwork = network
-                            if (!shouldApplyUnderlyingNetwork(appliedUnderlyingState, network)) return
-                            underlyingStateEpoch
-                        }
-                    if (hasActiveTun()) {
-                        applyUnderlyingNetworks(
-                            targetNetwork = network,
-                            expectedEpoch = epoch,
-                            expectedCallback = this,
-                        )
-                    }
-                }
+                handlePhysicalNetworkUpdate(
+                    network = network,
+                    capabilities = caps,
+                    callback = this,
+                )
             }
 
             override fun onCapabilitiesChanged(
                 network: Network,
                 networkCapabilities: NetworkCapabilities,
             ) {
-                val caps = inspectNetworkCapabilities(networkCapabilities)
-                if (resolveUnderlyingNetworkUpdate(caps) == UnderlyingNetworkAction.SET_NETWORK) {
-                    val epoch =
-                        synchronized(networkCallbackLock) {
-                            if (stopped || defaultNetworkCallback !== this) return
-                            activePhysicalNetwork = network
-                            if (!shouldApplyUnderlyingNetwork(appliedUnderlyingState, network)) return
-                            underlyingStateEpoch
-                        }
-                    if (hasActiveTun()) {
-                        applyUnderlyingNetworks(
-                            targetNetwork = network,
-                            expectedEpoch = epoch,
-                            expectedCallback = this,
-                        )
-                    }
-                }
+                handlePhysicalNetworkUpdate(
+                    network = network,
+                    capabilities = inspectNetworkCapabilities(networkCapabilities),
+                    callback = this,
+                )
             }
 
             override fun onLost(network: Network) {
@@ -584,16 +566,31 @@ class EasyTierVpnService : VpnService() {
             }
         }
 
+    private fun handlePhysicalNetworkUpdate(
+        network: Network,
+        capabilities: PhysicalNetworkCapabilities?,
+        callback: ConnectivityManager.NetworkCallback,
+    ) {
+        if (resolveUnderlyingNetworkUpdate(capabilities) != UnderlyingNetworkAction.SET_NETWORK) return
+        val epoch =
+            synchronized(networkCallbackLock) {
+                if (stopped || defaultNetworkCallback !== callback) return
+                activePhysicalNetwork = network
+                if (!shouldApplyUnderlyingNetwork(appliedUnderlyingState, network)) return
+                underlyingStateEpoch
+            }
+        if (hasActiveTun()) {
+            applyUnderlyingNetworks(
+                targetNetwork = network,
+                expectedEpoch = epoch,
+                expectedCallback = callback,
+            )
+        }
+    }
+
     internal fun syncUnderlyingNetworks() {
         if (!hasActiveTun()) return
-        val cm = connectivityManager()
-        val activeNetwork = runCatching { cm?.activeNetwork }.getOrNull()
-        val activeCaps =
-            activeNetwork?.let { network ->
-                runCatching {
-                    inspectNetworkCapabilities(cm?.getNetworkCapabilities(network))
-                }.getOrNull()
-            }
+        val (_, activeNetwork, activeCaps) = queryActiveNetworkCapabilities()
         val physicalNetwork =
             if (activeNetwork != null && isPhysicalNetwork(activeCaps)) {
                 activeNetwork
@@ -931,42 +928,16 @@ class EasyTierVpnService : VpnService() {
                     .onFailure(onSelfRuleError)
             }
 
-            when (mode) {
-                SplitTunnelMode.Off -> {
-                    disallowSelf()
-                }
-
-                SplitTunnelMode.Exclude -> {
-                    disallowSelf()
-                    val uniqueApps =
-                        apps
-                            .asSequence()
-                            .map { it.trim() }
-                            .filter { it.isNotEmpty() && it != selfPackageName }
-                            .distinct()
-                    for (pkg in uniqueApps) {
+            fun applyPackages(applyRule: (String) -> Unit): Int {
+                var appliedCount = 0
+                apps
+                    .asSequence()
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() && it != selfPackageName }
+                    .distinct()
+                    .forEach { pkg ->
                         try {
-                            addDisallowed(pkg)
-                        } catch (e: PackageManager.NameNotFoundException) {
-                            onPackageNotFound(pkg, e)
-                        } catch (t: Throwable) {
-                            onRuleError(pkg, t)
-                        }
-                    }
-                }
-
-                SplitTunnelMode.Include -> {
-                    val uniqueApps =
-                        apps
-                            .asSequence()
-                            .map { it.trim() }
-                            .filter { it.isNotEmpty() && it != selfPackageName }
-                            .distinct()
-                            .toList()
-                    var appliedCount = 0
-                    for (pkg in uniqueApps) {
-                        try {
-                            addAllowed(pkg)
+                            applyRule(pkg)
                             appliedCount++
                         } catch (e: PackageManager.NameNotFoundException) {
                             onPackageNotFound(pkg, e)
@@ -974,7 +945,21 @@ class EasyTierVpnService : VpnService() {
                             onRuleError(pkg, t)
                         }
                     }
-                    if (appliedCount == 0) {
+                return appliedCount
+            }
+
+            when (mode) {
+                SplitTunnelMode.Off -> {
+                    disallowSelf()
+                }
+
+                SplitTunnelMode.Exclude -> {
+                    disallowSelf()
+                    applyPackages(addDisallowed)
+                }
+
+                SplitTunnelMode.Include -> {
+                    if (applyPackages(addAllowed) == 0) {
                         // 白名单为空或所选应用均已卸载：尚未成功调用 addAllowed，安全回退为仅排除自身
                         disallowSelf()
                     }
