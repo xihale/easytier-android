@@ -270,6 +270,7 @@ private fun EasyTierAppNavHost(container: AppContainer) {
                         }
                         navController.navigate("toml_io?mode=import&locked=true")
                     },
+                    onOpenClashHelp = { navController.navigate("settings/clash") },
                     onRequestNotificationPermission = requestNotificationPermission,
                 )
             }
@@ -278,6 +279,7 @@ private fun EasyTierAppNavHost(container: AppContainer) {
                     container = container,
                     onOpenLogs = { navController.navigate("settings/logs") },
                     onOpenNetworks = { navController.navigateTopLevel("networks") },
+                    onOpenClashHelp = { navController.navigate("settings/clash") },
                 )
             }
             composable("settings") {
@@ -470,6 +472,7 @@ private fun EasyTierAppNavHost(container: AppContainer) {
                         exportDraftHolder.setPendingDraft(draft)
                         navController.navigate("toml_io?mode=export&networkId=${draft.id}&locked=true")
                     },
+                    onOpenClashHelp = { navController.navigate("settings/clash") },
                     onRequestNotificationPermission = requestNotificationPermission,
                 )
             }

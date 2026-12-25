@@ -107,13 +107,15 @@ fun ClashHelpScreen(onBack: () -> Unit) {
 
     var batteryWhitelisted by rememberSaveable { mutableStateOf(true) }
     LaunchedEffect(Unit) {
-        batteryWhitelisted = BackgroundPermission.isIgnoringBatteryOptimizations(context)
+        batteryWhitelisted = BackgroundPermission.isIgnoringBatteryOptimizationsAsync(context)
     }
     val batteryLauncher =
         rememberLauncherForActivityResult(
             ActivityResultContracts.StartActivityForResult(),
         ) {
-            batteryWhitelisted = BackgroundPermission.isIgnoringBatteryOptimizations(context)
+            scope.launch {
+                batteryWhitelisted = BackgroundPermission.isIgnoringBatteryOptimizationsAsync(context)
+            }
         }
 
     var snippet by remember { mutableStateOf("") }

@@ -1,0 +1,454 @@
+diff --git a/easytier-core/src/connectivity/manual/mod.rs b/easytier-core/src/connectivity/manual/mod.rs
+index 09daa8d..29c2195 100644
+--- a/easytier-core/src/connectivity/manual/mod.rs
++++ b/easytier-core/src/connectivity/manual/mod.rs
+@@ -525,102 +525,169 @@ where
+     }
+ 
+     async fn run(data: Arc<ManualConnectorData<H>>, cancel: CancellationToken) {
+-        let mut reconnect_tasks = JoinSet::new();
+-        let mut backoff_state: HashMap<Url, (u32, crate::foundation::time::Instant)> =
+-            HashMap::new();
++        let peer_events = data
++            .peer_manager
++            .upgrade()
++            .and_then(|peer_manager| peer_manager.subscribe_peer_events());
++        let data_for_scan = data.clone();
++        let data_for_reconnect = data.clone();
++        run_manual_connector_loop(
++            data.state.clone(),
++            data.options.reconnect_interval,
++            peer_events,
++            cancel,
++            move |backoff_state, now| {
++                take_dead_connectors_for_reconnect(&data_for_scan, backoff_state, now)
++            },
++            move |url| {
++                let task_data = data_for_reconnect.clone();
++                async move { reconnect(task_data, url).await }
++            },
++        )
++        .await;
++    }
++}
+ 
+-        loop {
+-            if cancel.is_cancelled() {
+-                break;
+-            }
++async fn run_manual_connector_loop<ScanFn, ReconnectFn, ReconnectFut>(
++    state: Arc<ManualConnectorState>,
++    reconnect_interval: Duration,
++    mut peer_events: Option<crate::peers::context::PeerContextEventSubscriber>,
++    cancel: CancellationToken,
++    mut scan_fn: ScanFn,
++    mut reconnect_fn: ReconnectFn,
++) where
++    ScanFn: FnMut(
++        &mut HashMap<Url, (u32, crate::foundation::time::Instant)>,
++        crate::foundation::time::Instant,
++    ) -> ReconnectScan,
++    ReconnectFn: FnMut(Url) -> ReconnectFut,
++    ReconnectFut: Future<Output = anyhow::Result<()>> + Send + 'static,
++{
++    let mut reconnect_tasks = JoinSet::new();
++    let mut backoff_state: HashMap<Url, (u32, crate::foundation::time::Instant)> = HashMap::new();
+ 
+-            let now = crate::foundation::time::Instant::now();
+-            let scan = take_dead_connectors_for_reconnect(&data, &mut backoff_state, now);
+-            let sleep_duration =
+-                next_reconnect_sleep_duration(&scan, data.options.reconnect_interval, now);
+-            for url in scan.due_urls {
+-                let task_data = data.clone();
+-                let reservation = ReconnectReservation::new(data.state.clone(), url.clone());
+-                reconnect_tasks.spawn(async move {
+-                    let result = reconnect(task_data, url.clone()).await;
+-                    drop(reservation);
+-                    (url, result)
+-                });
+-            }
++    loop {
++        if cancel.is_cancelled() {
++            break;
++        }
+ 
+-            let sleep_fut = sleep_duration.map(crate::foundation::time::sleep);
+-            tokio::pin!(sleep_fut);
+-            #[cfg(test)]
+-            {
+-                *data.state.last_sleep_duration.lock().unwrap() = sleep_duration;
+-            }
++        // Arm wake notification BEFORE scanning connectors so concurrent
++        // add/remove/clear calls can never be lost.
++        let wake_notified = state.notify.notified();
++        tokio::pin!(wake_notified);
++        wake_notified.as_mut().enable();
+ 
+-            tokio::select! {
+-                _ = cancel.cancelled() => break,
+-                _ = data.state.notify.notified() => {},
+-                _ = async {
+-                    if let Some(sleep) = sleep_fut.as_mut().as_pin_mut() {
+-                        sleep.await;
+-                    }
+-                }, if sleep_duration.is_some() => {
+-                    #[cfg(test)]
+-                    data.state
+-                        .timer_wakeups
+-                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
++        let now = crate::foundation::time::Instant::now();
++        let scan = scan_fn(&mut backoff_state, now);
++        let sleep_duration = if peer_events.is_some() {
++            scan.earliest_backoff_deadline
++                .map(|deadline| deadline.saturating_duration_since(now))
++        } else {
++            next_reconnect_sleep_duration(&scan, reconnect_interval, now)
++        };
++        for url in scan.due_urls {
++            let reservation = ReconnectReservation::new(state.clone(), url.clone());
++            let fut = reconnect_fn(url.clone());
++            reconnect_tasks.spawn(async move {
++                let result = fut.await;
++                drop(reservation);
++                (url, result)
++            });
++        }
++
++        let sleep_fut = sleep_duration.map(crate::foundation::time::sleep);
++        tokio::pin!(sleep_fut);
++        #[cfg(test)]
++        {
++            *state.last_sleep_duration.lock().unwrap() = sleep_duration;
++        }
++
++        tokio::select! {
++            _ = cancel.cancelled() => break,
++            _ = &mut wake_notified => {},
++            _ = async {
++                if let Some(sleep) = sleep_fut.as_mut().as_pin_mut() {
++                    sleep.await;
+                 }
+-                result = reconnect_tasks.join_next(), if !reconnect_tasks.is_empty() => {
+-                    let Some(result) = result else {
+-                        continue;
+-                    };
+-                    match result {
+-                        Ok((url, Ok(()))) => {
+-                            backoff_state.remove(&url);
+-                            tracing::info!(?url, "manual reconnect succeeded");
+-                        }
+-                        Ok((url, Err(error))) => {
+-                            let attempts = backoff_state
+-                                .get(&url)
+-                                .map(|(count, _)| count.saturating_add(1).min(6))
+-                                .unwrap_or(1);
+-                            let delay = manual_reconnect_backoff_delay(
+-                                data.options.reconnect_interval,
++            }, if sleep_duration.is_some() => {
++                #[cfg(test)]
++                state
++                    .timer_wakeups
++                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
++            }
++            result = reconnect_tasks.join_next(), if !reconnect_tasks.is_empty() => {
++                let Some(result) = result else {
++                    continue;
++                };
++                match result {
++                    Ok((url, Ok(()))) => {
++                        backoff_state.remove(&url);
++                        tracing::info!(?url, "manual reconnect succeeded");
++                    }
++                    Ok((url, Err(error))) => {
++                        let attempts = backoff_state
++                            .get(&url)
++                            .map(|(count, _)| count.saturating_add(1).min(6))
++                            .unwrap_or(1);
++                        let delay = manual_reconnect_backoff_delay(reconnect_interval, attempts);
++                        backoff_state.insert(
++                            url.clone(),
++                            (attempts, crate::foundation::time::Instant::now() + delay),
++                        );
++                        if attempts <= 2 {
++                            tracing::warn!(
++                                ?url,
++                                ?error,
++                                backoff_secs = delay.as_secs(),
+                                 attempts,
++                                "manual reconnect task done"
+                             );
+-                            backoff_state.insert(
+-                                url.clone(),
+-                                (attempts, crate::foundation::time::Instant::now() + delay),
++                        } else {
++                            tracing::debug!(
++                                ?url,
++                                ?error,
++                                backoff_secs = delay.as_secs(),
++                                attempts,
++                                "manual reconnect task done"
+                             );
+-                            if attempts <= 2 {
+-                                tracing::warn!(
+-                                    ?url,
+-                                    ?error,
+-                                    backoff_secs = delay.as_secs(),
+-                                    attempts,
+-                                    "manual reconnect task done"
+-                                );
+-                            } else {
+-                                tracing::debug!(
+-                                    ?url,
+-                                    ?error,
+-                                    backoff_secs = delay.as_secs(),
+-                                    attempts,
+-                                    "manual reconnect task done"
+-                                );
+-                            }
+-                        }
+-                        Err(error) => {
+-                            tracing::error!(?error, "manual reconnect task failed");
+                         }
+                     }
++                    Err(error) => {
++                        tracing::error!(?error, "manual reconnect task failed");
++                    }
++                }
++            }
++            event = recv_peer_disconnect_event(&mut peer_events), if peer_events.is_some() => {
++                if !event {
++                    peer_events = None;
+                 }
+             }
+         }
++    }
+ 
+-        reconnect_tasks.abort_all();
+-        while reconnect_tasks.join_next().await.is_some() {}
++    reconnect_tasks.abort_all();
++    while reconnect_tasks.join_next().await.is_some() {}
+ 
+-        let _state_guard = data.state.state_lock.lock().unwrap();
+-        restore_interrupted_connectors(&data.state);
++    let _state_guard = state.state_lock.lock().unwrap();
++    restore_interrupted_connectors(&state);
++}
++
++async fn recv_peer_disconnect_event(
++    peer_events: &mut Option<crate::peers::context::PeerContextEventSubscriber>,
++) -> bool {
++    let Some(rx) = peer_events.as_mut() else {
++        return false;
++    };
++    loop {
++        match rx.recv().await {
++            Ok(
++                crate::peers::context::PeerContextEvent::PeerConnRemoved
++                | crate::peers::context::PeerContextEvent::PeerRemoved(_),
++            )
++            | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => return true,
++            Ok(_) => continue,
++            Err(tokio::sync::broadcast::error::RecvError::Closed) => return false,
++        }
+     }
+ }
+ 
+@@ -1979,4 +2046,124 @@ mod tests {
+         manager.stop().await;
+         crate::wasi::time::clear_domain(domain);
+     }
++
++    #[tokio::test(flavor = "current_thread")]
++    async fn manual_connector_loop_parks_when_alive_and_wakes_on_add_and_disconnect() {
++        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
++
++        let domain = 42_003;
++        let _domain = crate::wasi::time::enter_domain(domain);
++
++        let state = Arc::new(ManualConnectorState::default());
++        let cancel = CancellationToken::new();
++        let (event_tx, event_rx) = tokio::sync::broadcast::channel(16);
++        let alive = Arc::new(AtomicBool::new(false));
++        let attempts = Arc::new(AtomicUsize::new(0));
++        let fail_next = Arc::new(AtomicBool::new(false));
++
++        let state_for_scan = state.clone();
++        let alive_for_scan = alive.clone();
++        let alive_for_reconnect = alive.clone();
++        let attempts_for_reconnect = attempts.clone();
++        let fail_next_for_reconnect = fail_next.clone();
++
++        let runner = tokio::spawn(run_manual_connector_loop(
++            state.clone(),
++            Duration::from_secs(1),
++            Some(event_rx),
++            cancel.clone(),
++            move |backoff_state, now| {
++                let _state_guard = state_for_scan.state_lock.lock().unwrap();
++                backoff_state.retain(|url, _| {
++                    state_for_scan.connectors.contains(url)
++                        || state_for_scan.reconnecting.contains(url)
++                });
++                let mut scan = ReconnectScan::default();
++                for entry in state_for_scan.connectors.iter() {
++                    let url = entry.key();
++                    if alive_for_scan.load(Ordering::Acquire) {
++                        scan.has_alive_connector = true;
++                        backoff_state.remove(url);
++                        continue;
++                    }
++                    if let Some((_, next_allowed)) = backoff_state.get(url)
++                        && now < *next_allowed
++                    {
++                        scan.earliest_backoff_deadline = Some(match scan.earliest_backoff_deadline {
++                            Some(current) => current.min(*next_allowed),
++                            None => *next_allowed,
++                        });
++                        continue;
++                    }
++                    scan.due_urls.insert(url.clone());
++                }
++                for url in &scan.due_urls {
++                    let removed = state_for_scan.connectors.remove(url);
++                    debug_assert!(removed.is_some());
++                    let inserted = state_for_scan.reconnecting.insert(url.clone());
++                    debug_assert!(inserted);
++                }
++                scan
++            },
++            move |_url| {
++                let alive = alive_for_reconnect.clone();
++                let attempts = attempts_for_reconnect.clone();
++                let fail_next = fail_next_for_reconnect.clone();
++                async move {
++                    attempts.fetch_add(1, Ordering::SeqCst);
++                    if fail_next.swap(false, Ordering::AcqRel) {
++                        anyhow::bail!("simulated reconnect failure");
++                    }
++                    alive.store(true, Ordering::Release);
++                    Ok(())
++                }
++            },
++        ));
++
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        assert_eq!(attempts.load(Ordering::SeqCst), 0);
++        assert_eq!(
++            crate::wasi::time::next_deadline_millis(domain),
++            None,
++            "idle ManualConnectorManager with no connectors must schedule zero timers"
++        );
++
++        // Add connector: wakes immediately, connects, and returns to zero timers even while alive.
++        let url: Url = "tcp://127.0.0.1:11010".parse().unwrap();
++        state.connectors.insert(url.clone());
++        state.notify.notify_one();
++
++        for _ in 0..12 {
++            tokio::task::yield_now().await;
++        }
++        assert_eq!(attempts.load(Ordering::SeqCst), 1);
++        assert!(alive.load(Ordering::Acquire));
++        assert_eq!(
++            crate::wasi::time::next_deadline_millis(domain),
++            None,
++            "ManualConnectorManager with all connectors alive must schedule zero timers"
++        );
++
++        // Simulate disconnect with next reconnect failing -> wakes immediately and schedules backoff timer.
++        alive.store(false, Ordering::Release);
++        fail_next.store(true, Ordering::Release);
++        let _ = event_tx.send(crate::peers::context::PeerContextEvent::PeerConnRemoved);
++
++        for _ in 0..12 {
++            tokio::task::yield_now().await;
++        }
++        assert_eq!(attempts.load(Ordering::SeqCst), 2);
++        let backoff_ms = crate::wasi::time::next_deadline_millis(domain)
++            .expect("failed reconnect must schedule backoff timer");
++        assert!(
++            (500..=1_100).contains(&backoff_ms),
++            "expected ~1s initial backoff timer, got {backoff_ms}ms"
++        );
++
++        cancel.cancel();
++        runner.await.unwrap();
++        crate::wasi::time::clear_domain(domain);
++    }
+ }
+diff --git a/easytier-core/src/peers/conn/peer_map.rs b/easytier-core/src/peers/conn/peer_map.rs
+index 00a6432..a544973 100644
+--- a/easytier-core/src/peers/conn/peer_map.rs
++++ b/easytier-core/src/peers/conn/peer_map.rs
+@@ -89,6 +89,7 @@ impl PeerMap {
+ 
+         let close_notifier = peer_conn.get_close_notifier();
+         let alive_conns_weak = Arc::downgrade(&self.alive_client_urls);
++        let context_weak = Arc::downgrade(&self.context);
+         let conn_id = close_notifier.get_conn_id();
+         let alive_client_url: url::Url = conn_info.tunnel?.remote_addr?.into();
+         self.alive_client_urls
+@@ -104,15 +105,20 @@ impl PeerMap {
+             let Some(alive_conns) = alive_conns_weak.upgrade() else {
+                 return;
+             };
++            let mut url_removed = false;
+             let mut guard = alive_conns.lock();
+             if let Some(conn_ids) = guard.get_mut(&alive_client_url) {
+                 conn_ids.retain(|id| id != &conn_id);
+                 if conn_ids.is_empty() {
+                     guard.remove(&alive_client_url);
++                    url_removed = true;
+                 }
+             }
+             let alive_conn_count = guard.len();
+             drop(guard);
++            if url_removed && let Some(context) = context_weak.upgrade() {
++                context.notify_client_url_removed();
++            }
+             tracing::debug!(
+                 ?conn_id,
+                 "peer conn is closed, current alive conns: {}",
+diff --git a/easytier-core/src/peers/context.rs b/easytier-core/src/peers/context.rs
+index 4ba1a24..d1a67b1 100644
+--- a/easytier-core/src/peers/context.rs
++++ b/easytier-core/src/peers/context.rs
+@@ -720,6 +720,8 @@ pub(crate) trait PeerContext: Send + Sync {
+ 
+     fn issue_event(&self, _event: PeerEvent) {}
+ 
++    fn notify_client_url_removed(&self) {}
++
+     fn subscribe_peer_events(&self) -> Option<PeerContextEventSubscriber> {
+         None
+     }
+@@ -1024,6 +1026,10 @@ impl PeerContext for CorePeerContext {
+         self.events.emit(event);
+     }
+ 
++    fn notify_client_url_removed(&self) {
++        let _ = self.peer_events.send(PeerContextEvent::PeerConnRemoved);
++    }
++
+     fn subscribe_peer_events(&self) -> Option<PeerContextEventSubscriber> {
+         Some(self.peer_events.subscribe())
+     }
+diff --git a/easytier-core/src/peers/peer_manager.rs b/easytier-core/src/peers/peer_manager.rs
+index 6d1f1ed..316a912 100644
+--- a/easytier-core/src/peers/peer_manager.rs
++++ b/easytier-core/src/peers/peer_manager.rs
+@@ -1500,6 +1500,12 @@ impl PeerManagerCore {
+         self.foreign_network_client.clone()
+     }
+ 
++    pub(crate) fn subscribe_peer_events(
++        &self,
++    ) -> Option<crate::peers::context::PeerContextEventSubscriber> {
++        self.context.subscribe_peer_events()
++    }
++
+     pub async fn is_easytier_managed_ipv6(&self, ip: &std::net::Ipv6Addr) -> bool {
+         if self.context.is_ip_local_ipv6(ip) {
+             return true;

@@ -1,12 +1,6 @@
 package com.easytier.android.ui.screens.editor
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -76,8 +70,8 @@ import com.easytier.android.data.store.SplitTunnelMode
 import com.easytier.android.ui.components.AppSnackbarHost
 import com.easytier.android.ui.components.ConfirmDialog
 import com.easytier.android.ui.components.EmptyState
-import com.easytier.android.ui.components.InlineSearchBar
 import com.easytier.android.ui.components.PillBadge
+import com.easytier.android.ui.components.SearchableTopBar
 import com.easytier.android.ui.components.rememberFirstStartNotificationRequester
 import com.easytier.android.ui.components.rememberHaptics
 import com.easytier.android.ui.components.rememberWithVpnPermission
@@ -152,6 +146,13 @@ private class AppContainerEditorGateway(
         container.vpnController.startService(enabledNetworks)
 }
 
+/** 是否存在未保存的草稿变更（含尚未提交到模型的非法数值输入框暂存文本）。 */
+internal fun hasUnsavedChanges(
+    network: SavedNetwork?,
+    original: SavedNetwork?,
+    rawFieldTexts: Map<String, String>,
+): Boolean = network != null && (network != original || rawFieldTexts.isNotEmpty())
+
 /** 校验错误与字段名本地化格式化接口（生产用 Android Context，单测可注入纯 Kotlin 实现）。 */
 internal interface EditorErrorFormatter {
     fun formatError(error: ValidationError): String
@@ -164,6 +165,8 @@ internal interface EditorErrorFormatter {
     ): String
 
     fun startFailedFallback(): String
+
+    fun invalidNumberFallback(): String = "Invalid number"
 }
 
 private class AndroidEditorErrorFormatter(
@@ -181,6 +184,10 @@ private class AndroidEditorErrorFormatter(
 
             ValidationError.EmptyVirtualIpv4 -> {
                 context.getString(R.string.editor_err_virtual_ipv4_empty)
+            }
+
+            ValidationError.StandaloneDhcpNotAllowed -> {
+                context.getString(R.string.editor_standalone_dhcp_warn)
             }
 
             ValidationError.InvalidIpv4 -> {
@@ -263,6 +270,7 @@ private class AndroidEditorErrorFormatter(
         }
         return when (fieldKey) {
             ConfigValidator.NETWORK_NAME -> context.getString(R.string.editor_name)
+            ConfigValidator.DHCP -> context.getString(R.string.editor_dhcp)
             ConfigValidator.VIRTUAL_IPV4 -> context.getString(R.string.editor_virtual_ipv4)
             ConfigValidator.NETWORK_LENGTH -> context.getString(R.string.editor_prefix_len)
             ConfigValidator.PUBLIC_SERVER_URL -> context.getString(R.string.editor_public_server_url)
@@ -284,6 +292,8 @@ private class AndroidEditorErrorFormatter(
     ): String = context.getString(R.string.editor_err_field_summary, formatFieldLabel(fieldKey), errorMessage)
 
     override fun startFailedFallback(): String = context.getString(R.string.editor_err_start_failed)
+
+    override fun invalidNumberFallback(): String = context.getString(R.string.number_err_nan)
 }
 
 /** 编辑页 ViewModel。 */
@@ -368,10 +378,6 @@ class EditorViewModel internal constructor(
     private val _fieldErrors = MutableStateFlow<Map<String, String>>(emptyMap())
     val fieldErrors: StateFlow<Map<String, String>> = _fieldErrors.asStateFlow()
 
-    /** 公共服务器模式 URL 行内校验提示（与 fieldErrors[PUBLIC_SERVER_URL] 保持同步）。 */
-    private val _publicServerError = MutableStateFlow<String?>(null)
-    val publicServerError = _publicServerError.asStateFlow()
-
     /** 暂存非法数值输入框的原始文本，确保跨 Tab 销毁重建时不丢失用户正在修正的输入。 */
     private val _rawFieldTexts = MutableStateFlow<Map<String, String>>(emptyMap())
     val rawFieldTexts: StateFlow<Map<String, String>> = _rawFieldTexts.asStateFlow()
@@ -381,6 +387,10 @@ class EditorViewModel internal constructor(
     val pfRevision: StateFlow<Int> = _pfRevision.asStateFlow()
 
     val serviceRunning = gateway.serviceRunning
+
+    /** 是否存在未保存变更（模型修改或数值输入框仍有未修正的非法文本）。 */
+    val hasUnsavedChanges: Boolean
+        get() = hasUnsavedChanges(_network.value, _original.value, _rawFieldTexts.value)
 
     private var hasLoaded = false
     private var loadedKey: String? = null
@@ -406,7 +416,6 @@ class EditorViewModel internal constructor(
                 liveFieldErrors.clear()
                 modelFieldErrors.clear()
                 _fieldErrors.value = emptyMap()
-                _publicServerError.value = null
                 _rawFieldTexts.value = emptyMap()
                 if (id == null) {
                     val created =
@@ -560,13 +569,46 @@ class EditorViewModel internal constructor(
         val merged = LinkedHashMap<String, String>()
         merged.putAll(modelFieldErrors)
         merged.putAll(liveFieldErrors)
+        for (fieldKey in _rawFieldTexts.value.keys) {
+            if (fieldKey !in merged) {
+                merged[fieldKey] = formatter.invalidNumberFallback()
+            }
+        }
         val sorted =
             merged.entries
                 .sortedWith(compareBy({ ConfigValidator.fieldSortOrder(it.key).first }, { ConfigValidator.fieldSortOrder(it.key).second }))
                 .associateTo(LinkedHashMap()) { it.key to it.value }
         _fieldErrors.value = sorted
-        _publicServerError.value = sorted[ConfigValidator.PUBLIC_SERVER_URL]
         return sorted
+    }
+
+    /**
+     * 保存前统一校验：执行 [ConfigValidator.validate]（含重名检查）并合并 `rawFieldTexts` / 实时字段错误，
+     * 不合法时更新 [_saveError] 与 [_focusTab] 并返回 false。
+     */
+    fun validateForSave(existingNetworkNames: Set<String> = emptySet()): Boolean {
+        val current = _network.value ?: return false
+        return validateConfigForSave(current, existingNetworkNames)
+    }
+
+    private fun validateConfigForSave(
+        current: SavedNetwork,
+        existingNetworkNames: Set<String>,
+    ): Boolean {
+        val validationErrors = ConfigValidator.validate(current.config, existingNetworkNames)
+        modelFieldErrors.clear()
+        validationErrors.forEach { (key, err) ->
+            modelFieldErrors[key] = formatter.formatError(err)
+        }
+        val merged = publishFieldErrors()
+        if (merged.isNotEmpty()) {
+            val (firstKey, firstMsg) = merged.entries.first()
+            _saveError.value = formatter.formatFieldSummary(firstKey, firstMsg)
+            _focusTab.value = ConfigValidator.tabIndexForField(firstKey)
+            return false
+        }
+        _saveError.value = null
+        return true
     }
 
     /**
@@ -586,17 +628,7 @@ class EditorViewModel internal constructor(
                     .filter { it.id != current.id }
                     .map { it.config.networkName }
                     .toSet()
-
-            val validationErrors = ConfigValidator.validate(current.config, existingNames)
-            modelFieldErrors.clear()
-            validationErrors.forEach { (key, err) ->
-                modelFieldErrors[key] = formatter.formatError(err)
-            }
-            val merged = publishFieldErrors()
-            if (merged.isNotEmpty()) {
-                val (firstKey, firstMsg) = merged.entries.first()
-                _saveError.value = formatter.formatFieldSummary(firstKey, firstMsg)
-                _focusTab.value = ConfigValidator.tabIndexForField(firstKey)
+            if (!validateConfigForSave(current, existingNames)) {
                 return@launch
             }
 
@@ -619,7 +651,6 @@ class EditorViewModel internal constructor(
                     updatedAt = System.currentTimeMillis(),
                     splitTunnelOverride = current.splitTunnelOverride?.normalized(),
                 )
-            _publicServerError.value = null
             _saveError.value = null
             gateway.saveNetwork(updated)
             _network.value = updated
@@ -654,6 +685,7 @@ fun NetworkEditorScreen(
     onBack: () -> Unit,
     onSaved: (String) -> Unit = { _ -> onBack() },
     onOpenExportToml: ((SavedNetwork) -> Unit)? = null,
+    onOpenClashHelp: (() -> Unit)? = null,
     onRequestNotificationPermission: (() -> Unit)? = null,
 ) {
     val vm: EditorViewModel = viewModel { EditorViewModel(container) }
@@ -715,7 +747,7 @@ fun NetworkEditorScreen(
             )
         }
 
-    val dirty = network != null && network != original
+    val dirty = hasUnsavedChanges(network = network, original = original, rawFieldTexts = rawFieldTexts)
 
     fun attemptBack() {
         if (dirty) {
@@ -798,6 +830,11 @@ fun NetworkEditorScreen(
         vm.updateSplitTunnelOverride(current.copy(apps = emptySet()))
     }
 
+    fun restoreSplitTunnelApps(apps: Set<String>) {
+        val current = network?.splitTunnelOverride ?: return
+        vm.updateSplitTunnelOverride(current.copy(apps = apps))
+    }
+
     val splitTunnelState =
         remember(
             network?.splitTunnelOverride,
@@ -824,9 +861,11 @@ fun NetworkEditorScreen(
             selectedApps = network?.splitTunnelOverride?.apps.orEmpty(),
             allowUseGlobalDefault = true,
             globalDefaultSummary = globalSummary,
+            vpnEnabled = enableVpn,
             onSelectMode = ::selectSplitTunnelMode,
             onToggleApp = ::toggleSplitTunnelApp,
             onClearApps = ::clearSplitTunnelApps,
+            onRestoreApps = ::restoreSplitTunnelApps,
             onBack = { showSplitTunnelPicker = false },
         )
         return
@@ -834,14 +873,21 @@ fun NetworkEditorScreen(
 
     val defaultRequestNotification = rememberFirstStartNotificationRequester(container.settingsRepository)
     val requestNotificationPermission = onRequestNotificationPermission ?: defaultRequestNotification
-    val vpnDeniedMessage = stringResource(R.string.error_vpn_permission_denied)
+    val proxyModeEnabledMessage = stringResource(R.string.vpn_recovery_proxy_mode_enabled)
 
     val saveAndEnableWithPermission =
         rememberWithVpnPermission(
             enabled = enableVpn,
-            onDenied = {
-                haptics.reject()
-                scope.launch { snackbar.showSnackbar(vpnDeniedMessage) }
+            onDenied = { haptics.reject() },
+            onUseProxyMode = {
+                scope.launch {
+                    container.settingsRepository.disableVpnWithSocks5()
+                    if (onOpenClashHelp != null) {
+                        onOpenClashHelp()
+                    } else {
+                        snackbar.showSnackbar(proxyModeEnabledMessage)
+                    }
+                }
             },
         ) {
             vm.save(true) { id ->
@@ -849,6 +895,19 @@ fun NetworkEditorScreen(
                 onSaved(id)
             }
         }
+
+    fun saveAndEnable() {
+        val currentId = network?.id
+        val existingNames =
+            allNetworks
+                .asSequence()
+                .filter { it.id != currentId }
+                .map { it.config.networkName }
+                .toSet()
+        if (vm.validateForSave(existingNames)) {
+            saveAndEnableWithPermission()
+        }
+    }
 
     fun saveOnly() {
         vm.save(false) { id -> onSaved(id) }
@@ -858,95 +917,83 @@ fun NetworkEditorScreen(
         snackbarHost = { AppSnackbarHost(snackbar) },
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
-            AnimatedContent(
-                targetState = searchActive,
-                transitionSpec = {
-                    fadeIn(tween(160, easing = FastOutSlowInEasing)) togetherWith
-                        fadeOut(tween(120))
-                },
+            SearchableTopBar(
+                searchActive = searchActive,
+                query = searchQuery,
+                onQueryChange = { searchQuery = it },
+                onCloseSearch = { searchActive = false },
+                placeholder = stringResource(R.string.editor_search_placeholder),
                 label = "editorTopBarMode",
-            ) { searching ->
-                if (searching) {
-                    InlineSearchBar(
-                        query = searchQuery,
-                        onQueryChange = { searchQuery = it },
-                        onClose = {
-                            searchActive = false
-                            searchQuery = ""
-                        },
-                        placeholder = stringResource(R.string.editor_search_placeholder),
-                    )
-                } else {
-                    Row(
+            ) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = ::attemptBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.common_back))
+                    }
+                    Column(
                         Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 4.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                            .weight(1f)
+                            .padding(end = 4.dp),
                     ) {
-                        IconButton(onClick = ::attemptBack) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.common_back))
-                        }
-                        Column(
-                            Modifier
-                                .weight(1f)
-                                .padding(end = 4.dp),
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Text(
-                                    text =
-                                        if (networkId == null) {
-                                            stringResource(R.string.editor_new)
-                                        } else {
-                                            stringResource(R.string.editor_edit)
-                                        },
-                                    style = MaterialTheme.typography.titleLarge,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                if (dirty) {
-                                    PillBadge(
-                                        text = stringResource(R.string.editor_unsaved_badge),
-                                        containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                                        labelColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                                    )
-                                }
-                            }
-                            network?.config?.networkName?.takeIf { it.isNotBlank() }?.let { name ->
-                                Text(
-                                    text = name,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                            Text(
+                                text =
+                                    if (networkId == null) {
+                                        stringResource(R.string.editor_new)
+                                    } else {
+                                        stringResource(R.string.editor_edit)
+                                    },
+                                style = MaterialTheme.typography.titleLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (dirty) {
+                                PillBadge(
+                                    text = stringResource(R.string.editor_unsaved_badge),
+                                    containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                    labelColor = MaterialTheme.colorScheme.onTertiaryContainer,
                                 )
                             }
                         }
-                        if (network != null && !notFound) {
-                            IconButton(onClick = { searchActive = true }) {
-                                Icon(
-                                    Icons.Filled.Search,
-                                    stringResource(R.string.common_search),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            IconButton(
-                                onClick = {
-                                    val currentDraft = network
-                                    if (onOpenExportToml != null && currentDraft != null) {
-                                        onOpenExportToml(currentDraft)
-                                    }
-                                },
-                            ) {
-                                Icon(
-                                    AppIcons.Download,
-                                    stringResource(R.string.editor_export_toml),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            }
+                        network?.config?.networkName?.takeIf { it.isNotBlank() }?.let { name ->
+                            Text(
+                                text = name,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    if (network != null && !notFound) {
+                        IconButton(onClick = { searchActive = true }) {
+                            Icon(
+                                Icons.Filled.Search,
+                                stringResource(R.string.common_search),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                val currentDraft = network
+                                if (onOpenExportToml != null && currentDraft != null) {
+                                    onOpenExportToml(currentDraft)
+                                }
+                            },
+                        ) {
+                            Icon(
+                                AppIcons.Download,
+                                stringResource(R.string.editor_export_toml),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp),
+                            )
                         }
                     }
                 }
@@ -1121,7 +1168,7 @@ fun NetworkEditorScreen(
                                 Text(stringResource(R.string.editor_save), Modifier.padding(start = 6.dp))
                             }
                             Button(
-                                onClick = saveAndEnableWithPermission,
+                                onClick = ::saveAndEnable,
                                 modifier = Modifier.weight(1f),
                             ) {
                                 Icon(Icons.Filled.PlayArrow, null, Modifier.size(18.dp))

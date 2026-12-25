@@ -2,10 +2,12 @@ package com.easytier.android
 
 import android.content.Context
 import android.content.res.Configuration
+import android.os.Build
 import androidx.test.core.app.ApplicationProvider
 import com.easytier.android.ui.screens.settings.AppSettingId
 import com.easytier.android.ui.screens.settings.buildAppSettingHaystacks
 import com.easytier.android.ui.screens.settings.filterAppSettings
+import com.easytier.android.ui.screens.settings.shouldShowQuickSettingsTilePrompt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -200,6 +202,56 @@ class LocalizationVerificationTest {
         assertTrue(
             filterAppSettings("休眠", enableSocks5 = true, staticHaystacks = zhHaystacks)
                 .any { it.id == AppSettingId.Sleep },
+        )
+        assertTrue(
+            filterAppSettings(
+                "tile",
+                enableSocks5 = true,
+                staticHaystacks = enHaystacks,
+                showQuickSettingsTile = true,
+            ).any { it.id == AppSettingId.QuickSettingsTile },
+        )
+        assertTrue(
+            filterAppSettings(
+                "磁贴",
+                enableSocks5 = true,
+                staticHaystacks = zhHaystacks,
+                showQuickSettingsTile = true,
+            ).any { it.id == AppSettingId.QuickSettingsTile },
+        )
+        assertFalse(
+            filterAppSettings(
+                "tile",
+                enableSocks5 = true,
+                staticHaystacks = enHaystacks,
+                showQuickSettingsTile = false,
+            ).any { it.id == AppSettingId.QuickSettingsTile },
+        )
+        assertFalse(
+            filterAppSettings(
+                "",
+                enableSocks5 = true,
+                staticHaystacks = enHaystacks,
+                showQuickSettingsTile = false,
+            ).any { it.id == AppSettingId.QuickSettingsTile },
+        )
+        assertFalse(
+            shouldShowQuickSettingsTilePrompt(
+                sdkInt = Build.VERSION_CODES.S_V2,
+                quickTileAdded = false,
+            ),
+        )
+        assertTrue(
+            shouldShowQuickSettingsTilePrompt(
+                sdkInt = Build.VERSION_CODES.TIRAMISU,
+                quickTileAdded = false,
+            ),
+        )
+        assertFalse(
+            shouldShowQuickSettingsTilePrompt(
+                sdkInt = Build.VERSION_CODES.TIRAMISU,
+                quickTileAdded = true,
+            ),
         )
         // English haystacks should not contain hardcoded Chinese keywords
         assertTrue(

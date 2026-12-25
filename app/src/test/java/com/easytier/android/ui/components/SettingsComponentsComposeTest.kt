@@ -2,6 +2,7 @@ package com.easytier.android.ui.components
 
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -12,10 +13,12 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
 import com.easytier.android.R
 import com.easytier.android.ui.theme.EasyTierTheme
@@ -81,6 +84,87 @@ class SettingsComponentsComposeTest {
         composeRule.onNodeWithText("DNS 设置").assertIsDisplayed()
         composeRule.onNodeWithContentDescription(backDesc).performClick()
         assertTrue(backClicked)
+    }
+
+    @Test
+    fun backTopBar_rendersTrailingActionsAndInvokesCallbacks() {
+        var backClicked = false
+        var clearClicked = false
+        var backDesc = ""
+        composeRule.setContent {
+            backDesc =
+                androidx.compose.ui.res
+                    .stringResource(R.string.common_back)
+            EasyTierTheme {
+                BackTopBar(
+                    title = "分应用代理",
+                    onBack = { backClicked = true },
+                ) {
+                    TextButton(onClick = { clearClicked = true }) {
+                        Text("清除")
+                    }
+                }
+            }
+        }
+
+        composeRule.onNodeWithText("分应用代理").assertIsDisplayed()
+        composeRule.onNodeWithText("清除").assertIsDisplayed().performClick()
+        assertTrue(clearClicked)
+
+        composeRule.onNodeWithContentDescription(backDesc).performClick()
+        assertTrue(backClicked)
+    }
+
+    @Test
+    fun searchableTopBar_togglesBetweenNormalAndSearchModesAndResetsOnClose() {
+        var searchActive by mutableStateOf(false)
+        var query by mutableStateOf("")
+        val events = mutableListOf<String>()
+        var backDesc = ""
+
+        composeRule.setContent {
+            backDesc =
+                androidx.compose.ui.res
+                    .stringResource(R.string.common_back)
+            EasyTierTheme {
+                SearchableTopBar(
+                    searchActive = searchActive,
+                    query = query,
+                    onQueryChange = {
+                        events.add("query:$it")
+                        query = it
+                    },
+                    onCloseSearch = {
+                        events.add("close")
+                        searchActive = false
+                    },
+                    placeholder = "搜索配置",
+                ) {
+                    TextButton(onClick = { searchActive = true }) {
+                        Text("打开搜索")
+                    }
+                }
+            }
+        }
+
+        composeRule.onNodeWithText("打开搜索").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("搜索配置").assertIsDisplayed()
+        composeRule.onNodeWithText("打开搜索").assertDoesNotExist()
+
+        composeRule.onNode(hasSetTextAction()).performTextInput("dns")
+        composeRule.waitForIdle()
+        assertEquals("dns", query)
+
+        events.clear()
+        composeRule.onNodeWithContentDescription(backDesc).performClick()
+        composeRule.waitForIdle()
+
+        assertFalse(searchActive)
+        assertEquals("", query)
+        assertEquals(listOf("close", "query:"), events)
+        composeRule.onNodeWithText("打开搜索").assertIsDisplayed()
     }
 
     @Test

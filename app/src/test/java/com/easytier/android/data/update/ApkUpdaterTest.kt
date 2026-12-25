@@ -728,6 +728,343 @@ class ApkUpdaterTest {
             }
         }
 
+    @Test
+    fun `cancel during blocked responseCode disconnects connection promptly without emitting Failed`() =
+        runBlocking {
+            val responseCodeEntered = CountDownLatch(1)
+            val responseCodeExited = CountDownLatch(1)
+            val disconnected = CountDownLatch(1)
+            val disconnectCalls = AtomicInteger(0)
+            val observedStates = Collections.synchronizedList(mutableListOf<ApkDownloadState>())
+
+            val updater =
+                ApkUpdater(
+                    cacheDirProvider = { tempDir.root },
+                    scope = testScope,
+                    connectionFactory = { url ->
+                        BlockingHttpURLConnection(
+                            url = url,
+                            onResponseCode = {
+                                responseCodeEntered.countDown()
+                                try {
+                                    if (!disconnected.await(5, TimeUnit.SECONDS)) {
+                                        throw AssertionError("disconnect() was not called on cancellation")
+                                    }
+                                    throw IOException("Socket closed")
+                                } finally {
+                                    responseCodeExited.countDown()
+                                }
+                            },
+                            onDisconnect = {
+                                val count = disconnectCalls.incrementAndGet()
+                                disconnected.countDown()
+                                if (count > 1) {
+                                    throw RuntimeException("Simulated double disconnect failure")
+                                }
+                            },
+                        )
+                    },
+                    apkVerifier = { _, _ -> },
+                )
+
+            val collectorJob =
+                launch(Dispatchers.Default) {
+                    updater.state.collect { observedStates += it }
+                }
+            try {
+                updater.startDownload(testReleaseInfo())
+                assertTrue(responseCodeEntered.await(3, TimeUnit.SECONDS))
+
+                updater.cancel()
+
+                assertTrue(disconnected.await(2, TimeUnit.SECONDS))
+                assertTrue(responseCodeExited.await(2, TimeUnit.SECONDS))
+                waitForCondition { updater.state.value == ApkDownloadState.Idle }
+                // Give any stray state emissions a moment to settle.
+                Thread.sleep(50)
+                assertEquals(ApkDownloadState.Idle, updater.state.value)
+                assertTrue(
+                    "Expected no Failed state on cancellation, observed=$observedStates",
+                    observedStates.none { it is ApkDownloadState.Failed },
+                )
+            } finally {
+                collectorJob.cancel()
+            }
+        }
+
+    @Test
+    fun `cancel during blocked body read disconnects connection promptly and cleans part file`() =
+        runBlocking {
+            val readBlocked = CountDownLatch(1)
+            val readExited = CountDownLatch(1)
+            val disconnected = CountDownLatch(1)
+            val observedStates = Collections.synchronizedList(mutableListOf<ApkDownloadState>())
+
+            val updater =
+                ApkUpdater(
+                    cacheDirProvider = { tempDir.root },
+                    scope = testScope,
+                    connectionFactory = { url ->
+                        BlockingHttpURLConnection(
+                            url = url,
+                            statusCode = 200,
+                            contentLengthValue = 1024L,
+                            inputStreamProvider = {
+                                object : InputStream() {
+                                    private var firstChunkSent = false
+
+                                    override fun read(): Int = throw UnsupportedOperationException()
+
+                                    override fun read(
+                                        b: ByteArray,
+                                        off: Int,
+                                        len: Int,
+                                    ): Int {
+                                        if (!firstChunkSent) {
+                                            firstChunkSent = true
+                                            val chunk = "partial-apk".toByteArray()
+                                            System.arraycopy(chunk, 0, b, off, chunk.size)
+                                            return chunk.size
+                                        }
+                                        readBlocked.countDown()
+                                        try {
+                                            if (!disconnected.await(5, TimeUnit.SECONDS)) {
+                                                throw AssertionError("disconnect() was not called on cancellation")
+                                            }
+                                            throw IOException("Stream closed on disconnect")
+                                        } finally {
+                                            readExited.countDown()
+                                        }
+                                    }
+                                }
+                            },
+                            onDisconnect = { disconnected.countDown() },
+                        )
+                    },
+                    apkVerifier = { _, _ -> },
+                )
+
+            val collectorJob =
+                launch(Dispatchers.Default) {
+                    updater.state.collect { observedStates += it }
+                }
+            try {
+                updater.startDownload(testReleaseInfo(version = "0.4.0"))
+                assertTrue(readBlocked.await(3, TimeUnit.SECONDS))
+
+                val partFile = File(File(tempDir.root, "updates"), "easytier-v0.4.0.apk.part")
+                assertTrue("Expected .part file to exist while downloading", partFile.isFile)
+
+                updater.cancel()
+
+                assertTrue(disconnected.await(2, TimeUnit.SECONDS))
+                assertTrue(readExited.await(2, TimeUnit.SECONDS))
+                waitForCondition { !partFile.exists() }
+                assertEquals(ApkDownloadState.Idle, updater.state.value)
+                assertTrue(
+                    "Expected no Failed state on cancellation, observed=$observedStates",
+                    observedStates.none { it is ApkDownloadState.Failed },
+                )
+            } finally {
+                collectorJob.cancel()
+            }
+        }
+
+    @Test
+    fun `cancel during blocked checksum download disconnects connection promptly without emitting Failed`() =
+        runBlocking {
+            val readBlocked = CountDownLatch(1)
+            val readExited = CountDownLatch(1)
+            val disconnected = CountDownLatch(1)
+            val checksumUrl = "https://github.com/xihale/easytier-android/releases/download/v0.4.1/SHA256SUMS"
+
+            val updater =
+                ApkUpdater(
+                    cacheDirProvider = { tempDir.root },
+                    scope = testScope,
+                    connectionFactory = { url ->
+                        BlockingHttpURLConnection(
+                            url = url,
+                            statusCode = 200,
+                            inputStreamProvider = {
+                                object : InputStream() {
+                                    override fun read(): Int = throw UnsupportedOperationException()
+
+                                    override fun read(
+                                        b: ByteArray,
+                                        off: Int,
+                                        len: Int,
+                                    ): Int {
+                                        readBlocked.countDown()
+                                        try {
+                                            if (!disconnected.await(5, TimeUnit.SECONDS)) {
+                                                throw AssertionError("disconnect() was not called on cancellation")
+                                            }
+                                            throw IOException("Checksum stream closed")
+                                        } finally {
+                                            readExited.countDown()
+                                        }
+                                    }
+                                }
+                            },
+                            onDisconnect = { disconnected.countDown() },
+                        )
+                    },
+                    apkVerifier = { _, _ -> },
+                )
+
+            updater.startDownload(
+                testReleaseInfo(
+                    version = "0.4.1",
+                    apkSha256 = null,
+                    apkChecksumUrl = checksumUrl,
+                ),
+            )
+            assertTrue(readBlocked.await(3, TimeUnit.SECONDS))
+
+            updater.cancel()
+
+            assertTrue(disconnected.await(2, TimeUnit.SECONDS))
+            assertTrue(readExited.await(2, TimeUnit.SECONDS))
+            Thread.sleep(50)
+            assertEquals(ApkDownloadState.Idle, updater.state.value)
+        }
+
+    @Test
+    fun `cancel followed immediately by startDownload serializes cleanup and preserves retry part file`() =
+        runBlocking {
+            val payload = "retry-valid-apk-payload".toByteArray()
+            val payloadSha256 = sha256Hex(payload)
+            val attempt = AtomicInteger(0)
+            val firstReadBlocked = CountDownLatch(1)
+            val firstDisconnected = CountDownLatch(1)
+            val retryPartExistedDuringDownload = AtomicBoolean(false)
+
+            val updater =
+                ApkUpdater(
+                    cacheDirProvider = { tempDir.root },
+                    scope = testScope,
+                    connectionFactory = { url ->
+                        val currentAttempt = attempt.incrementAndGet()
+                        if (currentAttempt == 1) {
+                            BlockingHttpURLConnection(
+                                url = url,
+                                statusCode = 200,
+                                contentLengthValue = payload.size.toLong(),
+                                inputStreamProvider = {
+                                    object : InputStream() {
+                                        private var sentFirst = false
+
+                                        override fun read(): Int = throw UnsupportedOperationException()
+
+                                        override fun read(
+                                            b: ByteArray,
+                                            off: Int,
+                                            len: Int,
+                                        ): Int {
+                                            if (!sentFirst) {
+                                                sentFirst = true
+                                                b[off] = 1
+                                                return 1
+                                            }
+                                            firstReadBlocked.countDown()
+                                            if (!firstDisconnected.await(5, TimeUnit.SECONDS)) {
+                                                throw AssertionError("First download was not disconnected")
+                                            }
+                                            // Simulate slow unwind before throwing so an unserialized cleanup would race.
+                                            Thread.sleep(50)
+                                            throw IOException("First download disconnected")
+                                        }
+                                    }
+                                },
+                                onDisconnect = { firstDisconnected.countDown() },
+                            )
+                        } else {
+                            BlockingHttpURLConnection(
+                                url = url,
+                                statusCode = 200,
+                                contentLengthValue = payload.size.toLong(),
+                                inputStreamProvider = {
+                                    object : InputStream() {
+                                        private var offset = 0
+
+                                        override fun read(): Int = throw UnsupportedOperationException()
+
+                                        override fun read(
+                                            b: ByteArray,
+                                            off: Int,
+                                            len: Int,
+                                        ): Int {
+                                            if (offset >= payload.size) {
+                                                val partFile =
+                                                    File(File(tempDir.root, "updates"), "easytier-v0.4.2.apk.part")
+                                                retryPartExistedDuringDownload.set(partFile.isFile)
+                                                return -1
+                                            }
+                                            val chunk = minOf(8, payload.size - offset, len)
+                                            System.arraycopy(payload, offset, b, off, chunk)
+                                            offset += chunk
+                                            Thread.sleep(20)
+                                            return chunk
+                                        }
+                                    }
+                                },
+                            )
+                        }
+                    },
+                    apkVerifier = { _, _ -> },
+                )
+
+            val info =
+                testReleaseInfo(
+                    version = "0.4.2",
+                    apkSize = payload.size.toLong(),
+                    apkSha256 = payloadSha256,
+                )
+
+            updater.startDownload(info)
+            assertTrue(firstReadBlocked.await(3, TimeUnit.SECONDS))
+
+            // Immediately cancel and retry the same version.
+            updater.cancel()
+            updater.startDownload(info)
+
+            val ready =
+                withTimeout(5_000L) {
+                    updater.state.first { it is ApkDownloadState.Ready } as ApkDownloadState.Ready
+                }
+            assertTrue(firstDisconnected.await(2, TimeUnit.SECONDS))
+            assertTrue("Expected retry .part file to remain intact", retryPartExistedDuringDownload.get())
+            assertEquals("0.4.2", ready.version)
+            assertTrue(ready.file.isFile)
+            assertEquals(payload.decodeToString(), ready.file.readBytes().decodeToString())
+        }
+
+    private class BlockingHttpURLConnection(
+        url: URL,
+        private val statusCode: Int = 200,
+        private val contentLengthValue: Long = -1L,
+        private val onResponseCode: (() -> Int)? = null,
+        private val inputStreamProvider: (() -> InputStream)? = null,
+        private val onDisconnect: () -> Unit = {},
+    ) : HttpURLConnection(url) {
+        override fun connect() = Unit
+
+        override fun disconnect() {
+            onDisconnect()
+        }
+
+        override fun usingProxy(): Boolean = false
+
+        override fun getResponseCode(): Int = onResponseCode?.invoke() ?: statusCode
+
+        override fun getContentLength(): Int = contentLengthValue.toInt()
+
+        override fun getContentLengthLong(): Long = contentLengthValue
+
+        override fun getInputStream(): InputStream = inputStreamProvider?.invoke() ?: ByteArrayInputStream(ByteArray(0))
+    }
+
     private class StubHttpURLConnection(
         url: URL,
         private val statusCode: Int,

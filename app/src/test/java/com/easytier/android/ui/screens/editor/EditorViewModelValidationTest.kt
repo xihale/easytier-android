@@ -338,4 +338,63 @@ class EditorViewModelValidationTest {
             assertFalse("onSaved must not fire when startService fails", onSavedCalled)
             assertEquals("vpn busy", vm.saveError.value)
         }
+
+    @Test
+    fun `validateForSave rejects standalone with dhcp enabled and preserves dhcp toggle when switching modes`() =
+        runTest(testDispatcher) {
+            val gateway = FakeEditorGateway()
+            val vm = EditorViewModel(gateway, TestErrorFormatter)
+            vm.load(null)
+            advanceUntilIdle()
+
+            // Switching to Standalone preserves dhcp = true
+            vm.update { it.copy(networkingMethod = com.easytier.android.data.model.NetworkingMethod.Standalone) }
+            assertTrue(
+                vm.network.value!!
+                    .config.dhcp,
+            )
+
+            assertFalse(vm.validateForSave())
+            assertEquals(0, vm.focusTab.value)
+            assertTrue(
+                vm.saveError.value
+                    .orEmpty()
+                    .contains(ConfigValidator.DHCP),
+            )
+            assertNotNull(vm.fieldErrors.value[ConfigValidator.DHCP])
+
+            // Fixing by disabling DHCP and providing static IPv4 clears error and passes validateForSave
+            vm.update { it.copy(dhcp = false, virtualIpv4 = "10.126.126.1") }
+            assertNull(vm.fieldErrors.value[ConfigValidator.DHCP])
+            assertTrue(vm.validateForSave())
+            assertNull(vm.saveError.value)
+        }
+
+    @Test
+    fun `validateForSave merges rawFieldTexts errors and hasUnsavedChanges tracks raw numeric edits`() =
+        runTest(testDispatcher) {
+            val gateway = FakeEditorGateway()
+            val vm = EditorViewModel(gateway, TestErrorFormatter)
+            vm.load(null)
+            advanceUntilIdle()
+
+            assertFalse(vm.hasUnsavedChanges)
+
+            // Typing invalid raw text without changing the committed model still marks draft dirty and blocks save
+            vm.onRawFieldTextChange(ConfigValidator.MTU, "not-a-number")
+            assertTrue(vm.hasUnsavedChanges)
+            assertFalse(vm.validateForSave())
+            assertEquals(1, vm.focusTab.value)
+            assertTrue(
+                vm.saveError.value
+                    .orEmpty()
+                    .contains(ConfigValidator.MTU),
+            )
+
+            // Clearing raw text restores clean state and allows validation to pass
+            vm.onRawFieldTextChange(ConfigValidator.MTU, null)
+            assertFalse(vm.hasUnsavedChanges)
+            assertTrue(vm.validateForSave())
+            assertNull(vm.saveError.value)
+        }
 }

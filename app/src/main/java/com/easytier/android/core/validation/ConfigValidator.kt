@@ -13,6 +13,7 @@ import com.easytier.android.data.model.NetworkingMethod
  */
 object ConfigValidator {
     const val NETWORK_NAME = "network_name"
+    const val DHCP = "dhcp"
     const val VIRTUAL_IPV4 = "virtual_ipv4"
     const val NETWORK_LENGTH = "network_length"
     const val PUBLIC_SERVER_URL = "public_server_url"
@@ -36,7 +37,7 @@ object ConfigValidator {
     private val PF_KEY_REGEX = Regex("^pf\\.(\\d+)\\.(bind_ip|bind_port|dst_ip|dst_port)$")
     private val SCHEME_REGEX = Regex("^[A-Za-z][A-Za-z0-9+.-]*$")
     private val DOMAIN_LABEL_REGEX = Regex("^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
-    private val WILDCARD_ENTRY_REGEX = Regex("^[A-Za-z0-9._*?:-]+$")
+    private val RELAY_WHITELIST_ENTRY_REGEX = Regex("^[A-Za-z0-9._*?:-]+$")
 
     fun pfBindIp(index: Int): String = "pf.$index.bind_ip"
 
@@ -57,6 +58,7 @@ object ConfigValidator {
     fun tabIndexForField(fieldKey: String): Int =
         when {
             fieldKey == NETWORK_NAME ||
+                fieldKey == DHCP ||
                 fieldKey == VIRTUAL_IPV4 ||
                 fieldKey == NETWORK_LENGTH ||
                 fieldKey == PUBLIC_SERVER_URL ||
@@ -84,20 +86,24 @@ object ConfigValidator {
                     0
                 }
 
-                VIRTUAL_IPV4 -> {
+                DHCP -> {
                     1
                 }
 
-                NETWORK_LENGTH -> {
+                VIRTUAL_IPV4 -> {
                     2
                 }
 
-                PUBLIC_SERVER_URL -> {
+                NETWORK_LENGTH -> {
                     3
                 }
 
-                PEER_URLS -> {
+                PUBLIC_SERVER_URL -> {
                     4
+                }
+
+                PEER_URLS -> {
+                    5
                 }
 
                 MTU -> {
@@ -171,7 +177,11 @@ object ConfigValidator {
             }
         }
 
-        if (!config.dhcp) {
+        if (config.dhcp) {
+            if (config.networkingMethod == NetworkingMethod.Standalone) {
+                errors[DHCP] = ValidationError.StandaloneDhcpNotAllowed
+            }
+        } else {
             val ip = config.virtualIpv4?.trim().orEmpty()
             when {
                 ip.isEmpty() -> errors[VIRTUAL_IPV4] = ValidationError.EmptyVirtualIpv4
@@ -427,15 +437,12 @@ object ConfigValidator {
         return true
     }
 
-    /** 中继白名单条目校验：合法 CIDR 或通配符模式（如 `*`、`my-net-*`、`10.0.*`）。 */
+    /** 中继白名单条目校验：精确网络名称、通配符模式（如 `*`、`my-net-*`）或合法 CIDR（如 `172.16.0.0/12`）。 */
     fun isValidRelayWhitelistEntry(raw: String): Boolean {
         val s = raw.trim()
         if (s.isEmpty() || s.any { it.isWhitespace() } || s.contains(',')) return false
         if (s.contains('/')) return isValidCidr(s)
-        if (s == "*" || s.contains('*') || s.contains('?')) {
-            return WILDCARD_ENTRY_REGEX.matches(s)
-        }
-        return false
+        return RELAY_WHITELIST_ENTRY_REGEX.matches(s)
     }
 
     private fun isValidHostOrIpv4(host: String): Boolean {
@@ -461,6 +468,8 @@ sealed class ValidationError {
     ) : ValidationError()
 
     data object EmptyVirtualIpv4 : ValidationError()
+
+    data object StandaloneDhcpNotAllowed : ValidationError()
 
     data object InvalidIpv4 : ValidationError()
 
