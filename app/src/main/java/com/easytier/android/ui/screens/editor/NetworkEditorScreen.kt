@@ -384,10 +384,6 @@ class EditorViewModel internal constructor(
     private val _fieldErrors = MutableStateFlow<Map<String, String>>(emptyMap())
     val fieldErrors: StateFlow<Map<String, String>> = _fieldErrors.asStateFlow()
 
-    /** 公共服务器模式 URL 行内校验提示（与 fieldErrors[PUBLIC_SERVER_URL] 保持同步）。 */
-    private val _publicServerError = MutableStateFlow<String?>(null)
-    val publicServerError = _publicServerError.asStateFlow()
-
     /** 暂存非法数值输入框的原始文本，确保跨 Tab 销毁重建时不丢失用户正在修正的输入。 */
     private val _rawFieldTexts = MutableStateFlow<Map<String, String>>(emptyMap())
     val rawFieldTexts: StateFlow<Map<String, String>> = _rawFieldTexts.asStateFlow()
@@ -426,7 +422,6 @@ class EditorViewModel internal constructor(
                 liveFieldErrors.clear()
                 modelFieldErrors.clear()
                 _fieldErrors.value = emptyMap()
-                _publicServerError.value = null
                 _rawFieldTexts.value = emptyMap()
                 if (id == null) {
                     val created =
@@ -590,7 +585,6 @@ class EditorViewModel internal constructor(
                 .sortedWith(compareBy({ ConfigValidator.fieldSortOrder(it.key).first }, { ConfigValidator.fieldSortOrder(it.key).second }))
                 .associateTo(LinkedHashMap()) { it.key to it.value }
         _fieldErrors.value = sorted
-        _publicServerError.value = sorted[ConfigValidator.PUBLIC_SERVER_URL]
         return sorted
     }
 
@@ -663,7 +657,6 @@ class EditorViewModel internal constructor(
                     updatedAt = System.currentTimeMillis(),
                     splitTunnelOverride = current.splitTunnelOverride?.normalized(),
                 )
-            _publicServerError.value = null
             _saveError.value = null
             gateway.saveNetwork(updated)
             _network.value = updated
