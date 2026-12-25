@@ -1,22 +1,36 @@
 package com.easytier.android.ui.screens.toml
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.os.Looper
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
 import com.easytier.android.R
+import com.easytier.android.core.toml.TomlImporter
+import com.easytier.android.core.toml.TomlQrCodec
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.NetworkingMethod
 import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.ui.theme.EasyTierTheme
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.util.Random
+import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w411dp-h891dp")
@@ -92,7 +106,12 @@ class TomlIoScreenQrComposeTest {
             .assertIsDisplayed()
             .performClick()
         composeRule.onNodeWithText(context.getString(R.string.toml_qr_export_title)).assertIsDisplayed()
-        composeRule.onNodeWithText(context.getString(R.string.toml_qr_share_image)).assertIsDisplayed()
+
+        val shareLabel = context.getString(R.string.toml_qr_share_image)
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText(shareLabel).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText(shareLabel).assertIsDisplayed()
         composeRule.onNodeWithText(context.getString(R.string.toml_qr_save_image)).assertIsDisplayed()
     }
 
@@ -132,8 +151,175 @@ class TomlIoScreenQrComposeTest {
             .onNodeWithText(context.getString(R.string.toml_qr_export_action))
             .assertIsDisplayed()
             .performClick()
-        composeRule
-            .onNodeWithText(context.getString(R.string.toml_qr_export_too_large_title))
-            .assertIsDisplayed()
+
+        val tooLargeTitle = context.getString(R.string.toml_qr_export_too_large_title)
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText(tooLargeTitle).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText(tooLargeTitle).assertIsDisplayed()
+    }
+
+    @Test
+    fun buildQrExportUiStateRunsEncodeAndRenderOffMainThread() {
+        runBlocking {
+            val mainThread = Looper.getMainLooper().thread
+            val encodeThread = AtomicReference<Thread?>()
+            val renderThread = AtomicReference<Thread?>()
+
+            val toml =
+                """
+                instance_name = "office-mesh"
+                [network_identity]
+                network_name = "office-mesh"
+                network_secret = "secret"
+                """.trimIndent()
+
+            val state =
+                buildQrExportUiState(
+                    toml = toml,
+                    encode = { input ->
+                        encodeThread.set(Thread.currentThread())
+                        TomlQrCodec.encode(input)
+                    },
+                    renderBitmap = { payload ->
+                        renderThread.set(Thread.currentThread())
+                        TomlQrImageHelper.renderQrBitmap(payload, sizePx = 64)
+                    },
+                )
+
+            assertNotNull(encodeThread.get())
+            assertNotNull(renderThread.get())
+            assertNotEquals(mainThread, encodeThread.get())
+            assertNotEquals(mainThread, renderThread.get())
+            assertTrue(state is QrExportUiState.Success)
+            val bitmap = (state as QrExportUiState.Success).bitmapResult.getOrNull()
+            assertNotNull(bitmap)
+            bitmap?.recycle()
+        }
+    }
+
+    @Test
+    fun buildQrExportUiStateRecyclesBitmapWhenCancelledBeforeDelivery() {
+        runBlocking {
+            val bitmapCreated = CompletableDeferred<Bitmap>()
+            val allowReturn = CompletableDeferred<Unit>()
+            val job =
+                launch {
+                    try {
+                        buildQrExportUiState(
+                            toml = "instance_name = \"cancel-test\"",
+                            renderBitmap = {
+                                val bmp = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
+                                bitmapCreated.complete(bmp)
+                                runBlocking { allowReturn.await() }
+                                Result.success(bmp)
+                            },
+                        )
+                    } catch (_: CancellationException) {
+                        // Expected on cancellation
+                    }
+                }
+
+            val created = bitmapCreated.await()
+            job.cancel()
+            allowReturn.complete(Unit)
+            job.join()
+
+            assertTrue(created.isRecycled)
+        }
+    }
+
+    @Test
+    fun decodeGalleryQrPayloadRunsOffMainThreadAndPreservesErrorOutcomes() {
+        runBlocking {
+            val mainThread = Looper.getMainLooper().thread
+            val decodeThread = AtomicReference<Thread?>()
+            val sampleToml = "instance_name = \"gallery-mesh\""
+
+            val successOutcome =
+                decodeGalleryQrPayload(
+                    raw = sampleToml,
+                    maxBytes = MAX_IMPORT_TOML_BYTES,
+                    decodePayload = { payload, limit ->
+                        decodeThread.set(Thread.currentThread())
+                        TomlQrCodec.decode(payload, maxBytes = limit)
+                    },
+                )
+            assertNotNull(decodeThread.get())
+            assertNotEquals(mainThread, decodeThread.get())
+            assertEquals(QrDecodeOutcome.Success(sampleToml), successOutcome)
+
+            val tooLargeOutcome =
+                decodeGalleryQrPayload(
+                    raw = "a".repeat(64),
+                    maxBytes = 16,
+                )
+            assertEquals(QrDecodeOutcome.PayloadTooLarge, tooLargeOutcome)
+
+            val invalidOutcome =
+                decodeGalleryQrPayload(
+                    raw = "ETQR1:!!!not-base64!!!",
+                    maxBytes = MAX_IMPORT_TOML_BYTES,
+                )
+            assertEquals(QrDecodeOutcome.InvalidPayload, invalidOutcome)
+
+            assertTrue(context.getString(R.string.toml_qr_payload_too_large).isNotBlank())
+            assertTrue(context.getString(R.string.toml_qr_invalid_payload).isNotBlank())
+        }
+    }
+
+    @Test
+    fun decodeLiveQrPayloadRunsDecodeAndParseOffMainThreadAndPreservesErrorOutcomes() {
+        runBlocking {
+            val mainThread = Looper.getMainLooper().thread
+            val decodeThread = AtomicReference<Thread?>()
+            val parseThread = AtomicReference<Thread?>()
+            val validToml =
+                """
+                instance_name = "live-mesh"
+                [network_identity]
+                network_name = "live-mesh"
+                """.trimIndent()
+
+            val successOutcome =
+                decodeLiveQrPayload(
+                    raw = validToml,
+                    maxBytes = MAX_IMPORT_TOML_BYTES,
+                    decodePayload = { payload, limit ->
+                        decodeThread.set(Thread.currentThread())
+                        TomlQrCodec.decode(payload, maxBytes = limit)
+                    },
+                    parseToml = { decoded ->
+                        parseThread.set(Thread.currentThread())
+                        TomlImporter.parse(decoded)
+                    },
+                )
+            assertNotNull(decodeThread.get())
+            assertNotNull(parseThread.get())
+            assertNotEquals(mainThread, decodeThread.get())
+            assertNotEquals(mainThread, parseThread.get())
+            assertEquals(QrDecodeOutcome.Success(validToml), successOutcome)
+
+            val invalidTomlOutcome =
+                decodeLiveQrPayload(
+                    raw = "not = [valid toml",
+                    maxBytes = MAX_IMPORT_TOML_BYTES,
+                )
+            assertEquals(QrDecodeOutcome.InvalidPayload, invalidTomlOutcome)
+
+            val tooLargeOutcome =
+                decodeLiveQrPayload(
+                    raw = "a".repeat(64),
+                    maxBytes = 16,
+                )
+            assertEquals(QrDecodeOutcome.PayloadTooLarge, tooLargeOutcome)
+
+            val invalidQrOutcome =
+                decodeLiveQrPayload(
+                    raw = "ETQR99:unsupported",
+                    maxBytes = MAX_IMPORT_TOML_BYTES,
+                )
+            assertEquals(QrDecodeOutcome.InvalidPayload, invalidQrOutcome)
+        }
     }
 }
