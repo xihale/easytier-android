@@ -275,4 +275,62 @@ if [ "$RC" -eq 0 ] || ! grep -q "Commit message rejected" "$TMP_ROOT/c6b.log"; t
 fi
 echo "PASS [push_initial_invalid]: rejected invalid AFTER_SHA on initial branch push (exit=$RC)"
 
+# Case 7a: pull_request with Dependabot body containing Markdown table rows and URLs over 100 chars must pass
+REPO7="$TMP_ROOT/repo_body_url_exemption"
+init_repo "$REPO7"
+B7_BASE="$(make_commit "$REPO7" "README.md" "base" "chore: initial commit")"
+git -C "$REPO7" checkout -q -b dependabot/github-actions
+DEPENDABOT_MSG="$(cat <<'EOF'
+chore(deps): bump the github-actions group with 2 updates
+
+Bumps the github-actions group with 2 updates: actions/checkout and gradle/actions.
+
+Updates `actions/checkout` from 6.0.0 to 7.0.1
+- [Release notes](https://github.com/actions/checkout/releases/tag/v7.0.1)
+- [Commits](https://github.com/actions/checkout/compare/v6.0.0...v7.0.1)
+
+| Package | From | To | Compare |
+| --- | --- | --- | --- |
+| actions/checkout | 6.0.0 | 7.0.1 | https://github.com/actions/checkout/compare/11bd71901bbe5b1630ceea73d27597364c9af683...3d3c42e5aac5ba805825da76410c181273ba90b1 |
+| gradle/actions | 6.4.0 | 6.5.0 | http://example.com/gradle/actions/compare/0000000000000000000000000000000000000000...e8fca55a592a1b6a1217db26eec54c8faaf5aceb |
+EOF
+)"
+B7_URL_OK="$(make_commit "$REPO7" "ci.yml" "updated" "$DEPENDABOT_MSG")"
+
+run_check "$REPO7" \
+  EVENT_NAME="pull_request" \
+  PR_BASE_SHA="$B7_BASE" \
+  PR_HEAD_SHA="$B7_URL_OK" \
+  >"$TMP_ROOT/c7a.log" 2>&1
+if ! grep -q "$B7_URL_OK" "$TMP_ROOT/c7a.log"; then
+  echo "FAIL [body_url_exempt]: expected Dependabot commit with long URL lines to be checked and pass"
+  cat "$TMP_ROOT/c7a.log"
+  exit 1
+fi
+echo "PASS [body_url_exempt]: allowed Dependabot body lines over 100 chars containing URLs"
+
+# Case 7b: pull_request with a plain prose body line over 100 chars and no URL must still fail
+PROSE_TOO_LONG_MSG="$(cat <<'EOF'
+docs: explain long prose body rejection
+
+This plain prose body line intentionally exceeds one hundred characters without containing any link or address so the hook rejects it.
+EOF
+)"
+B7_PROSE_BAD="$(make_commit "$REPO7" "notes.txt" "long prose" "$PROSE_TOO_LONG_MSG")"
+
+set +e
+run_check "$REPO7" \
+  EVENT_NAME="pull_request" \
+  PR_BASE_SHA="$B7_URL_OK" \
+  PR_HEAD_SHA="$B7_PROSE_BAD" \
+  >"$TMP_ROOT/c7b.log" 2>&1
+RC=$?
+set -e
+if [ "$RC" -eq 0 ] || ! grep -q "$B7_PROSE_BAD" "$TMP_ROOT/c7b.log" || ! grep -q "Commit message rejected" "$TMP_ROOT/c7b.log" || ! grep -q "must be 100 characters or fewer" "$TMP_ROOT/c7b.log"; then
+  echo "FAIL [body_prose_too_long]: expected non-zero exit rejecting plain prose body line over 100 chars"
+  cat "$TMP_ROOT/c7b.log"
+  exit 1
+fi
+echo "PASS [body_prose_too_long]: rejected plain prose body line over 100 chars without URL (exit=$RC)"
+
 echo "ALL check_commit_messages VERIFICATION CHECKS PASSED"

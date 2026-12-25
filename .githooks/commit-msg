@@ -14,7 +14,7 @@ fail() {
     echo "Rules (AGENTS.md):" >&2
     echo "  - type: feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert (lowercase)" >&2
     echo "  - subject: lowercase imperative, no trailing period, max 70 characters" >&2
-    echo "  - body: blank line after subject, max 100 characters per line" >&2
+    echo "  - body: blank line after subject, max 100 characters per line (lines containing URLs are exempt)" >&2
     exit 1
 }
 
@@ -104,8 +104,15 @@ while IFS= read -r raw_line || [ -n "$raw_line" ]; do
             continue
         fi
 
-        if [ "$body_started" -eq 1 ] && [ "${#line}" -gt 100 ]; then
-            fail "Body line $line_num is ${#line} characters (must be 100 characters or fewer)."
+        if [ "$body_started" -eq 1 ]; then
+            case "$line" in
+                *http://* | *https://*)
+                    continue
+                    ;;
+            esac
+            if [ "${#line}" -gt 100 ]; then
+                fail "Body line $line_num is ${#line} characters (must be 100 characters or fewer)."
+            fi
         fi
     fi
 done < "$msg_file"

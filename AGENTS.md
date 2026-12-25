@@ -3,7 +3,7 @@
 ## Commit
 
 - Follow Conventional Commits: `<type>(<scope>): <subject>` (e.g. `feat(ui): ...`, `fix(vpn): ...`, `ci(release): ...`, `refactor(core): ...`, `docs: ...`).
-- Keep the subject imperative, lowercase, without a trailing period, and under 70 characters; keep body lines under 100 characters.
+- Keep the subject imperative, lowercase, without a trailing period, and under 70 characters; keep body lines under 100 characters (body lines containing `http://` or `https://` URLs are exempt).
 
 ## Code Style & Local Setup
 
