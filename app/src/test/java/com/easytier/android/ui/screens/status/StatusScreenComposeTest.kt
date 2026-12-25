@@ -819,6 +819,154 @@ class StatusScreenComposeTest {
         composeRule.onNode(hasText(noneSubtitle) and hasAnyAncestor(isDialog())).assertIsNotEnabled()
         assertEquals(2, selections.size)
     }
+
+    @Test
+    fun `PeerDetailDialog renders MagicDNS FQDN when enabled and copies it on tap`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val rxHistory = MutableStateFlow(listOf(0L))
+        val txHistory = MutableStateFlow(listOf(0L))
+        val info =
+            NetworkInstanceRunningInfo(
+                myNodeInfo =
+                    MyNodeInfo(
+                        virtualIpv4 = Ipv4Inet(address = Ipv4Addr(0x0A909001L), networkLength = 24),
+                        hostname = "local-android",
+                        peerId = 9999L,
+                    ),
+                routes =
+                    listOf(
+                        Route(
+                            peerId = 1L,
+                            ipv4Addr = Ipv4Inet(address = Ipv4Addr(0x0A909002L), networkLength = 24),
+                            hostname = "home-nas",
+                        ),
+                    ),
+                running = true,
+            )
+        val saved =
+            SavedNetwork(
+                id = "n1",
+                config =
+                    NetworkConfig(
+                        networkName = "homelab",
+                        enableMagicDns = true,
+                    ),
+            )
+        val uiState =
+            projectStatusUiState(
+                states = mapOf("homelab" to InstanceState.Running(info)),
+                savedNetworks = listOf(saved),
+            )
+        var writtenEntry: ClipEntry? = null
+        val fakeClipboard =
+            object : Clipboard {
+                override suspend fun getClipEntry(): ClipEntry? = writtenEntry
+
+                override suspend fun setClipEntry(clipEntry: ClipEntry?) {
+                    writtenEntry = clipEntry
+                }
+
+                override val nativeClipboard: NativeClipboard
+                    get() = context.getSystemService(ClipboardManager::class.java)
+            }
+
+        composeRule.setContent {
+            EasyTierTheme {
+                CompositionLocalProvider(LocalClipboard provides fakeClipboard) {
+                    androidx.compose.foundation.layout.Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                        StatusScreenContent(
+                            uiState = uiState,
+                            serviceRunning = true,
+                            isNetworkAvailable = true,
+                            rxRateHistory = rxHistory,
+                            txRateHistory = txHistory,
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("home-nas").performClick()
+        composeRule.waitForIdle()
+
+        composeRule
+            .onNode(hasText("home-nas.homelab.et.net") and hasAnyAncestor(isDialog()))
+            .assertIsDisplayed()
+            .performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+
+        val copiedText =
+            writtenEntry
+                ?.clipData
+                ?.takeIf { it.itemCount > 0 }
+                ?.getItemAt(0)
+                ?.text
+                ?.toString()
+        assertEquals("home-nas.homelab.et.net", copiedText)
+        composeRule.onNodeWithText(context.getString(R.string.common_copied)).assertIsDisplayed()
+    }
+
+    @Test
+    fun `PeerDetailDialog hides MagicDNS FQDN row when MagicDNS is disabled`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val rxHistory = MutableStateFlow(listOf(0L))
+        val txHistory = MutableStateFlow(listOf(0L))
+        val info =
+            NetworkInstanceRunningInfo(
+                myNodeInfo =
+                    MyNodeInfo(
+                        virtualIpv4 = Ipv4Inet(address = Ipv4Addr(0x0A909001L), networkLength = 24),
+                        hostname = "local-android",
+                        peerId = 9999L,
+                    ),
+                routes =
+                    listOf(
+                        Route(
+                            peerId = 1L,
+                            ipv4Addr = Ipv4Inet(address = Ipv4Addr(0x0A909002L), networkLength = 24),
+                            hostname = "home-nas",
+                        ),
+                    ),
+                running = true,
+            )
+        val saved =
+            SavedNetwork(
+                id = "n1",
+                config =
+                    NetworkConfig(
+                        networkName = "homelab",
+                        enableMagicDns = false,
+                    ),
+            )
+        val uiState =
+            projectStatusUiState(
+                states = mapOf("homelab" to InstanceState.Running(info)),
+                savedNetworks = listOf(saved),
+            )
+
+        composeRule.setContent {
+            EasyTierTheme {
+                androidx.compose.foundation.layout.Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    StatusScreenContent(
+                        uiState = uiState,
+                        serviceRunning = true,
+                        isNetworkAvailable = true,
+                        rxRateHistory = rxHistory,
+                        txRateHistory = txHistory,
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("home-nas").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNode(hasText("10.144.144.2") and hasAnyAncestor(isDialog())).assertIsDisplayed()
+        composeRule.onNodeWithText("home-nas.homelab.et.net").assertDoesNotExist()
+        composeRule.onNodeWithContentDescription(context.getString(R.string.common_copy_magic_dns)).assertDoesNotExist()
+    }
 }
 
 /** Reproduces pre-fix eager GroupedSection + unstable PeerRoutePair rendering for benchmark comparison. */
