@@ -27,24 +27,30 @@ import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.NativeClipboard
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasProgressBarRangeInfo
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.width
 import androidx.test.core.app.ApplicationProvider
 import com.easytier.android.R
+import com.easytier.android.core.engine.EasyTierEngine
 import com.easytier.android.core.engine.InstanceState
+import com.easytier.android.core.engine.NativeEngineBridge
 import com.easytier.android.core.vpn.ServiceLifecycleState
 import com.easytier.android.data.model.Ipv4Addr
 import com.easytier.android.data.model.Ipv4Inet
@@ -65,6 +71,7 @@ import com.easytier.android.ui.components.ServiceHeroCard
 import com.easytier.android.ui.theme.EasyTierTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -1572,58 +1579,6 @@ class StatusScreenComposeTest {
         composeRule.onNode(hasText(networkLabel) and hasAnyAncestor(isDialog())).assertDoesNotExist()
         composeRule.onNodeWithText("peer-node-001").assertIsDisplayed()
     }
-}
-
-/** Reproduces pre-fix eager GroupedSection + unstable PeerRoutePair rendering for benchmark comparison. */
-@Composable
-private fun LegacyEagerPeerList(
-    states: Map<String, InstanceState>,
-    onRowComposed: (String) -> Unit,
-) {
-    val running =
-        remember(states) {
-            states.entries
-                .mapNotNull { (name, state) -> (state as? InstanceState.Running)?.let { name to it.info } }
-                .sortedBy { it.first }
-        }
-    val taggedPeers =
-        remember(running) {
-            running.flatMap { (name, info) -> info.peerRoutePairs().map { name to it } }
-        }
-    LazyColumn(
-        Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 28.dp),
-    ) {
-        item(key = "peers_section") {
-            Column(Modifier.fillMaxWidth()) {
-                GroupedSection(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest) {
-                    taggedPeers.forEach { (network, pair) ->
-                        val rowKey = "$network-${pair.route.peerId}"
-                        key(rowKey) {
-                            LegacyUnstablePeerRow(
-                                pair = pair,
-                                onRowComposed = { onRowComposed(rowKey) },
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun LegacyUnstablePeerRow(
-    pair: PeerRoutePair,
-    onRowComposed: () -> Unit,
-) {
-    onRowComposed()
-    val route = pair.route
-    val badge = peerLatencyBadge(pair.defaultConn?.stats?.latencyMs, route.pathLatency)
-    androidx.compose.material3.Text(
-        text = "${route.hostname} ${badge.latencyMs ?: 0}ms",
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
-    )
 
     @Test
     fun `single-network exit node switch via atomic restart never flashes EmptyState`() {

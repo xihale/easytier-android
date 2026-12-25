@@ -822,8 +822,7 @@ class EasyTierVpnService : VpnService() {
                     .putStringArrayListExtra(
                         EXTRA_ACTIVE_NETWORK_NAMES,
                         ArrayList(normalizeActiveNetworkNames(activeNetworkNames, spec.instanceName)),
-                    )
-                    .putExtra(EXTRA_IPV4, spec.ipv4Cidr)
+                    ).putExtra(EXTRA_IPV4, spec.ipv4Cidr)
                     .putExtra(EXTRA_MAGIC_DNS, spec.magicDns)
                     .putExtra(EXTRA_DNS_ZONE, spec.dnsZone)
                     .putExtra(EXTRA_MTU, spec.mtu)

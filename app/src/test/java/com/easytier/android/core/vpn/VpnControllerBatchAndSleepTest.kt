@@ -153,6 +153,11 @@ class VpnControllerBatchAndSleepTest {
             isCharging = charging
             onStateChanged?.invoke(currentSnapshot())
         }
+
+        fun emitWirelessDebuggingChanged(enabled: Boolean) {
+            isWirelessDebugging = enabled
+            onStateChanged?.invoke(currentSnapshot())
+        }
     }
 
     private class FakePlatformBridge(

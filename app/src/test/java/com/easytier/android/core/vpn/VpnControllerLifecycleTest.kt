@@ -897,9 +897,9 @@ class VpnControllerLifecycleTest {
                     connectivityMonitorFactory = { _, _ -> connectivityMonitor },
                     screenSleepMonitorFactory = { _ -> sleepMonitor },
                     dispatcher = ioDispatcher,
-                    startEngineInstance = { n, toml ->
+                    startEngineInstance = { n, toml, resetIdleClock, enableFastBootstrap ->
                         startCalls.incrementAndGet()
-                        engine.start(n, toml)
+                        engine.start(n, toml, resetIdleClock, enableFastBootstrap)
                     },
                     stopEngineInstance = { name ->
                         stopCalls.incrementAndGet()
