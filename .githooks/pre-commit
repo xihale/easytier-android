@@ -4,16 +4,49 @@ set -eu
 repo_root="$(git rev-parse --show-toplevel)"
 cd "$repo_root"
 
-staged_kotlin_files="$(git diff --cached --name-only --diff-filter=ACMR | grep -E '\.(kt|kts)$' || true)"
+staged_patch_files="$(git diff --cached --name-only --diff-filter=ACMRD -- patches/ || true)"
 
-if [ -z "$staged_kotlin_files" ]; then
-    exit 0
+if [ -n "$staged_patch_files" ]; then
+    unstaged_patch_files="$(git status --porcelain -- patches/ | awk 'substr($0, 2, 1) != " " { print }' || true)"
+    if [ -n "$unstaged_patch_files" ]; then
+        echo "Warning: unstaged or untracked changes detected under patches/:" >&2
+        printf '%s\n' "$unstaged_patch_files" >&2
+        echo "Validating staged patch filenames from the Git index..." >&2
+        staged_patches_dir="$(mktemp -d)"
+        trap 'rm -rf "$staged_patches_dir"' EXIT HUP INT TERM
+        git ls-files --cached -- 'patches/*.patch' | while IFS= read -r patch_path; do
+            case "$patch_path" in
+                patches/*/*) continue ;;
+            esac
+            : > "$staged_patches_dir/$(basename "$patch_path")"
+        done
+        if ! bash .github/scripts/verify-patches.sh --names-only "$staged_patches_dir"; then
+            echo "" >&2
+            echo "Commit rejected: staged patch filename/prefix violations detected." >&2
+            echo "Fix the colliding or invalid filenames under patches/, re-stage your changes, and commit again." >&2
+            exit 1
+        fi
+        rm -rf "$staged_patches_dir"
+        trap - EXIT HUP INT TERM
+    elif [ -d patches ]; then
+        echo "Running verify-patches.sh --names-only for staged patches/ changes..."
+        if ! bash .github/scripts/verify-patches.sh --names-only patches; then
+            echo "" >&2
+            echo "Commit rejected: patch filename/prefix violations detected." >&2
+            echo "Fix the colliding or invalid filenames under patches/, re-stage your changes, and commit again." >&2
+            exit 1
+        fi
+    fi
 fi
 
-echo "Running ./gradlew spotlessCheck for staged Kotlin/Gradle files..."
-if ! ./gradlew spotlessCheck; then
-    echo "" >&2
-    echo "Commit rejected: Kotlin/Gradle formatting violations detected by Spotless." >&2
-    echo "Run './gradlew spotlessApply', re-stage your changes, and commit again." >&2
-    exit 1
+staged_kotlin_files="$(git diff --cached --name-only --diff-filter=ACMR | grep -E '\.(kt|kts)$' || true)"
+
+if [ -n "$staged_kotlin_files" ]; then
+    echo "Running ./gradlew spotlessCheck for staged Kotlin/Gradle files..."
+    if ! ./gradlew spotlessCheck; then
+        echo "" >&2
+        echo "Commit rejected: Kotlin/Gradle formatting violations detected by Spotless." >&2
+        echo "Run './gradlew spotlessApply', re-stage your changes, and commit again." >&2
+        exit 1
+    fi
 fi
