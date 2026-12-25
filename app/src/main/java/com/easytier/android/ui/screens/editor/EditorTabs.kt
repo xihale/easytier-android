@@ -1660,7 +1660,7 @@ private fun ManualRoutesControl(
 }
 
 @Composable
-private fun RelayWhitelistControl(
+internal fun RelayWhitelistControl(
     enableRelayNetworkWhitelist: Boolean?,
     relayNetworkWhitelist: List<String>?,
     update: ((NetworkConfig) -> NetworkConfig) -> Unit,
@@ -1684,7 +1684,7 @@ private fun RelayWhitelistControl(
                     label = stringResource(R.string.editor_whitelist_cidrs),
                     items = relayNetworkWhitelist ?: emptyList(),
                     onChange = { list -> update { it.copy(relayNetworkWhitelist = list) } },
-                    placeholder = "172.16.0.0/12",
+                    placeholder = stringResource(R.string.editor_whitelist_placeholder),
                     emptyHint = stringResource(R.string.editor_whitelist_empty),
                     addButtonText = stringResource(R.string.editor_whitelist_add),
                     validator = { raw -> if (ConfigValidator.isValidRelayWhitelistEntry(raw)) null else invalidWhitelistMsg },

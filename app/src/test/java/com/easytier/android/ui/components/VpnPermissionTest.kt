@@ -355,4 +355,47 @@ class VpnPermissionTest {
             .onNodeWithText(app.getString(R.string.error_vpn_permission_denied))
             .assertIsDisplayed()
     }
+
+    @Test
+    fun `NetworkEditorScreen Save and enable on invalid form blocks save without launching VPN permission`() {
+        val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
+        val invalidStandalone =
+            NetworksRepository.newNetwork(
+                NetworkConfig(
+                    networkName = "solo-dhcp",
+                    networkingMethod = NetworkingMethod.Standalone,
+                    dhcp = true,
+                ),
+            )
+        runBlocking { app.container.networksRepository.save(invalidStandalone) }
+
+        ShadowVpnService.setPrepareResult(Intent("com.easytier.test.VPN_PREPARE"))
+        val registry =
+            FakeActivityResultRegistry { _, _ ->
+                ActivityResult(Activity.RESULT_OK, null)
+            }
+
+        composeRule.setContent {
+            EasyTierTheme {
+                CompositionLocalProvider(LocalActivityResultRegistryOwner provides registryOwner(registry)) {
+                    NetworkEditorScreen(
+                        container = app.container,
+                        networkId = invalidStandalone.id,
+                        onBack = {},
+                    )
+                }
+            }
+        }
+
+        val saveAndEnableLabel = app.getString(R.string.editor_save_and_enable)
+        waitForText(saveAndEnableLabel)
+        composeRule.onNodeWithText(saveAndEnableLabel).performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(
+            "VpnService.prepare must not launch when form validation fails",
+            0,
+            registry.launchedInputs.size,
+        )
+    }
 }

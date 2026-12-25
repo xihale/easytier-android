@@ -217,7 +217,7 @@
     <string name="editor_err_listener_url_invalid">格式应为 协议://地址:端口（如 tcp://0.0.0.0:11010）</string>
     <string name="editor_err_proxy_cidr_invalid">请输入 CIDR（如 10.0.0.0/24）或映射（如 10.0.0.0/24-&gt;192.168.1.0/24）</string>
     <string name="editor_err_cidr_invalid">请输入有效的 CIDR 网段（如 10.147.0.0/16）</string>
-    <string name="editor_err_whitelist_invalid">请输入有效的 CIDR 网段或通配符（如 * 或 corp-*）</string>
+    <string name="editor_err_whitelist_invalid">请输入网络名称、通配符（如 * 或 my-net-*）或 CIDR 网段（如 172.16.0.0/12）</string>
     <string name="editor_err_ip_invalid">请输入有效的 IPv4 或 IPv6 地址</string>
     <string name="editor_err_pf_bind_ip_empty">绑定 IP 不能为空</string>
     <string name="editor_err_pf_dst_ip_empty">目标 IP 不能为空</string>
@@ -324,10 +324,11 @@
     <string name="editor_routes_empty">尚未添加手动路由</string>
     <string name="editor_routes_add">添加路由网段</string>
     <string name="flag_relay_whitelist">中继网络白名单</string>
-    <string name="flag_relay_whitelist_subtitle">仅替白名单内的网络名称提供中继服务</string>
-    <string name="editor_whitelist_cidrs">白名单网段</string>
-    <string name="editor_whitelist_empty">尚未添加白名单网段</string>
-    <string name="editor_whitelist_add">添加白名单网段</string>
+    <string name="flag_relay_whitelist_subtitle">仅替匹配白名单的网络名称、通配符或 CIDR 网段提供中继服务</string>
+    <string name="editor_whitelist_cidrs">白名单条目</string>
+    <string name="editor_whitelist_empty">尚未添加白名单条目</string>
+    <string name="editor_whitelist_add">添加白名单条目</string>
+    <string name="editor_whitelist_placeholder">my-network、my-net-* 或 172.16.0.0/12</string>
     <string name="editor_recv_bps_limit">接收带宽限制（bit/s）</string>
     <string name="editor_bps_support_empty">留空表示不限速</string>
     <string name="editor_bps_support_preview">约 %1$s</string>

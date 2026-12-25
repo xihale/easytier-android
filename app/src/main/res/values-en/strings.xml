@@ -216,7 +216,7 @@
     <string name="editor_err_listener_url_invalid">Use scheme://host:port (e.g. tcp://0.0.0.0:11010)</string>
     <string name="editor_err_proxy_cidr_invalid">Enter a CIDR (e.g. 10.0.0.0/24) or mapping (e.g. 10.0.0.0/24-&gt;192.168.1.0/24)</string>
     <string name="editor_err_cidr_invalid">Enter a valid CIDR subnet (e.g. 10.147.0.0/16)</string>
-    <string name="editor_err_whitelist_invalid">Enter a valid CIDR subnet or wildcard (e.g. * or corp-*)</string>
+    <string name="editor_err_whitelist_invalid">Enter a network name, wildcard (e.g. * or my-net-*), or CIDR (e.g. 172.16.0.0/12)</string>
     <string name="editor_err_ip_invalid">Enter a valid IPv4 or IPv6 address</string>
     <string name="editor_err_pf_bind_ip_empty">Bind IP cannot be empty</string>
     <string name="editor_err_pf_dst_ip_empty">Target IP cannot be empty</string>
@@ -323,10 +323,11 @@
     <string name="editor_routes_empty">No manual routes</string>
     <string name="editor_routes_add">Add route</string>
     <string name="flag_relay_whitelist">Relay network whitelist</string>
-    <string name="flag_relay_whitelist_subtitle">Relay traffic only for network names in the whitelist</string>
-    <string name="editor_whitelist_cidrs">Whitelist CIDRs</string>
-    <string name="editor_whitelist_empty">No whitelist CIDRs</string>
-    <string name="editor_whitelist_add">Add CIDR</string>
+    <string name="flag_relay_whitelist_subtitle">Relay traffic only for matching network names, wildcards, or CIDRs</string>
+    <string name="editor_whitelist_cidrs">Whitelist entries</string>
+    <string name="editor_whitelist_empty">No whitelist entries</string>
+    <string name="editor_whitelist_add">Add entry</string>
+    <string name="editor_whitelist_placeholder">my-network, my-net-*, or 172.16.0.0/12</string>
     <string name="editor_recv_bps_limit">Receive rate limit (bit/s)</string>
     <string name="editor_bps_support_empty">Leave empty for unlimited</string>
     <string name="editor_bps_support_preview">≈ %1$s</string>
