@@ -66,13 +66,75 @@ import com.easytier.android.R
 import com.easytier.android.core.toml.TomlImporter
 import com.easytier.android.core.toml.TomlQrCodec
 import com.easytier.android.ui.icons.AppIcons
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 private const val LIVE_DECODE_MIN_INTERVAL_MS = 120L
 private const val THOROUGH_DECODE_EVERY_N_FRAMES = 4
+
+internal sealed interface QrDecodeOutcome {
+    data class Success(
+        val decodedToml: String,
+    ) : QrDecodeOutcome
+
+    data object PayloadTooLarge : QrDecodeOutcome
+
+    data object InvalidPayload : QrDecodeOutcome
+}
+
+internal suspend fun decodeGalleryQrPayload(
+    raw: String,
+    maxBytes: Int = MAX_IMPORT_TOML_BYTES,
+    dispatcher: CoroutineDispatcher = Dispatchers.Default,
+    decodePayload: (String, Int) -> Result<String> = { payload, limit ->
+        TomlQrCodec.decode(payload, maxBytes = limit)
+    },
+): QrDecodeOutcome =
+    withContext(dispatcher) {
+        decodePayload(raw, maxBytes).fold(
+            onSuccess = { decodedToml -> QrDecodeOutcome.Success(decodedToml) },
+            onFailure = { err ->
+                when (err) {
+                    is TomlQrCodec.PayloadTooLargeException -> QrDecodeOutcome.PayloadTooLarge
+                    else -> QrDecodeOutcome.InvalidPayload
+                }
+            },
+        )
+    }
+
+internal suspend fun decodeLiveQrPayload(
+    raw: String,
+    maxBytes: Int = MAX_IMPORT_TOML_BYTES,
+    dispatcher: CoroutineDispatcher = Dispatchers.Default,
+    decodePayload: (String, Int) -> Result<String> = { payload, limit ->
+        TomlQrCodec.decode(payload, maxBytes = limit)
+    },
+    parseToml: (String) -> Result<*> = TomlImporter::parse,
+): QrDecodeOutcome =
+    withContext(dispatcher) {
+        decodePayload(raw, maxBytes).fold(
+            onSuccess = { decodedToml ->
+                if (parseToml(decodedToml).isSuccess) {
+                    QrDecodeOutcome.Success(decodedToml)
+                } else {
+                    QrDecodeOutcome.InvalidPayload
+                }
+            },
+            onFailure = { err ->
+                when (err) {
+                    is TomlQrCodec.PayloadTooLargeException -> QrDecodeOutcome.PayloadTooLarge
+                    else -> QrDecodeOutcome.InvalidPayload
+                }
+            },
+        )
+    }
 
 /**
  * 全屏二维码扫描器弹窗。
@@ -99,6 +161,7 @@ internal fun TomlQrScannerDialog(
     var cameraError by remember { mutableStateOf<String?>(null) }
     var inlineError by remember { mutableStateOf<String?>(null) }
     var isDecodingImage by remember { mutableStateOf(false) }
+    var liveDecodeJob by remember { mutableStateOf<Job?>(null) }
     val hasCompleted = remember { AtomicBoolean(false) }
 
     val invalidPayloadMsg = stringResource(R.string.toml_qr_invalid_payload)
@@ -123,33 +186,49 @@ internal fun TomlQrScannerDialog(
             inlineError = null
             isDecodingImage = true
             coroutineScope.launch {
-                val rawResult = TomlQrImageHelper.decodeQrFromUri(context, uri)
-                isDecodingImage = false
-                rawResult.fold(
-                    onSuccess = { raw ->
-                        if (raw.isNullOrBlank()) {
-                            inlineError = imageNotFoundMsg
-                            return@fold
-                        }
-                        TomlQrCodec.decode(raw, maxBytes = MAX_IMPORT_TOML_BYTES).fold(
-                            onSuccess = { decodedToml ->
-                                if (hasCompleted.compareAndSet(false, true)) {
-                                    onDecodedToml(decodedToml)
+                try {
+                    val rawResult = TomlQrImageHelper.decodeQrFromUri(context, uri)
+                    if (!isActive || hasCompleted.get()) return@launch
+                    rawResult.fold(
+                        onSuccess = { raw ->
+                            if (raw.isNullOrBlank()) {
+                                if (!hasCompleted.get()) {
+                                    inlineError = imageNotFoundMsg
                                 }
-                            },
-                            onFailure = { err ->
-                                inlineError =
-                                    when (err) {
-                                        is TomlQrCodec.PayloadTooLargeException -> payloadTooLargeMsg
-                                        else -> invalidPayloadMsg
+                                return@fold
+                            }
+                            val outcome =
+                                decodeGalleryQrPayload(
+                                    raw = raw,
+                                    maxBytes = MAX_IMPORT_TOML_BYTES,
+                                )
+                            if (!isActive || hasCompleted.get()) return@fold
+                            when (outcome) {
+                                is QrDecodeOutcome.Success -> {
+                                    if (hasCompleted.compareAndSet(false, true)) {
+                                        liveDecodeJob?.cancel()
+                                        onDecodedToml(outcome.decodedToml)
                                     }
-                            },
-                        )
-                    },
-                    onFailure = {
-                        inlineError = imageReadFailedMsg
-                    },
-                )
+                                }
+
+                                QrDecodeOutcome.PayloadTooLarge -> {
+                                    inlineError = payloadTooLargeMsg
+                                }
+
+                                QrDecodeOutcome.InvalidPayload -> {
+                                    inlineError = invalidPayloadMsg
+                                }
+                            }
+                        },
+                        onFailure = {
+                            if (!hasCompleted.get()) {
+                                inlineError = imageReadFailedMsg
+                            }
+                        },
+                    )
+                } finally {
+                    isDecodingImage = false
+                }
             }
         }
 
@@ -185,24 +264,33 @@ internal fun TomlQrScannerDialog(
                     hasCompleted = hasCompleted,
                     onCameraError = { cameraError = cameraUnavailableMsg },
                     onLiveQrPayload = { raw ->
-                        TomlQrCodec.decode(raw, maxBytes = MAX_IMPORT_TOML_BYTES).fold(
-                            onSuccess = { decodedToml ->
-                                if (TomlImporter.parse(decodedToml).isSuccess) {
-                                    if (hasCompleted.compareAndSet(false, true)) {
-                                        onDecodedToml(decodedToml)
+                        if (!hasCompleted.get()) {
+                            liveDecodeJob?.cancel()
+                            liveDecodeJob =
+                                coroutineScope.launch {
+                                    val outcome =
+                                        decodeLiveQrPayload(
+                                            raw = raw,
+                                            maxBytes = MAX_IMPORT_TOML_BYTES,
+                                        )
+                                    if (!isActive || hasCompleted.get()) return@launch
+                                    when (outcome) {
+                                        is QrDecodeOutcome.Success -> {
+                                            if (hasCompleted.compareAndSet(false, true)) {
+                                                onDecodedToml(outcome.decodedToml)
+                                            }
+                                        }
+
+                                        QrDecodeOutcome.PayloadTooLarge -> {
+                                            inlineError = payloadTooLargeMsg
+                                        }
+
+                                        QrDecodeOutcome.InvalidPayload -> {
+                                            inlineError = invalidPayloadMsg
+                                        }
                                     }
-                                } else {
-                                    inlineError = invalidPayloadMsg
                                 }
-                            },
-                            onFailure = { err ->
-                                inlineError =
-                                    when (err) {
-                                        is TomlQrCodec.PayloadTooLargeException -> payloadTooLargeMsg
-                                        else -> invalidPayloadMsg
-                                    }
-                            },
-                        )
+                        }
                     },
                 )
 
