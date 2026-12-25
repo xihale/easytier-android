@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import androidx.core.content.edit
 
 /**
  * 桌面图标刷新触发组件：自身无任何逻辑，仅作为可安全翻转启用状态的空 receiver 存在。
@@ -42,7 +43,7 @@ class LauncherIconRefresher : BroadcastReceiver() {
             val prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             if (!prefs.contains(KEY_LAST_NIGHT)) {
                 // 首次只记录当前模式；此时图标刚由桌面按当前配置渲染，无需翻转
-                prefs.edit().putBoolean(KEY_LAST_NIGHT, night).apply()
+                prefs.edit { putBoolean(KEY_LAST_NIGHT, night) }
                 cachedNightMode = currentNightMode
                 return
             }
@@ -64,7 +65,7 @@ class LauncherIconRefresher : BroadcastReceiver() {
                 },
                 PackageManager.DONT_KILL_APP,
             )
-            prefs.edit().putBoolean(KEY_LAST_NIGHT, night).apply()
+            prefs.edit { putBoolean(KEY_LAST_NIGHT, night) }
             cachedNightMode = currentNightMode
         }
     }

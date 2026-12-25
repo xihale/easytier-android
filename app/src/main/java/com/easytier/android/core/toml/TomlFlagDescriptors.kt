@@ -5,24 +5,15 @@ import org.tomlj.TomlArray
 import org.tomlj.TomlTable
 
 /**
- * `[flags]` 单项描述符：统一维护 TOML 键名、EasyTier 核心默认值、Android 生效默认值，
- * 以及 [NetworkConfig] 与 TOML `[flags]` 之间的双向读写映射。
+ * `[flags]` 单项描述符：统一维护 TOML 键名以及 [NetworkConfig] 与 TOML `[flags]` 之间的双向读写映射。
  */
 sealed interface TomlFlagDescriptor {
     val tomlKey: String
-    val coreDefault: Any?
-    val androidDefault: Any?
 
     /** 按描述符规则向 `[flags]` 写入 TOML 值。 */
     fun writeToToml(
         config: NetworkConfig,
         flags: MutableMap<String, Any>,
-    )
-
-    /** 按描述符规则记录与核心默认值的差异（coreDefault -> effectiveValue）。 */
-    fun writeDiff(
-        config: NetworkConfig,
-        diffs: MutableMap<String, Pair<Any, Any>>,
     )
 
     /** 从 `[flags]` 表读取并回填到 [NetworkConfig]。 */
@@ -35,8 +26,8 @@ sealed interface TomlFlagDescriptor {
 /** 布尔型 `[flags]` 描述符（支持如 `disableEncryption <-> enable_encryption` 的反义映射）。 */
 data class BooleanFlagDescriptor(
     override val tomlKey: String,
-    override val coreDefault: Boolean,
-    override val androidDefault: Boolean = coreDefault,
+    val coreDefault: Boolean,
+    val androidDefault: Boolean = coreDefault,
     val inverted: Boolean = false,
     val read: (NetworkConfig) -> Boolean?,
     val write: (NetworkConfig, Boolean?) -> NetworkConfig,
@@ -64,22 +55,6 @@ data class BooleanFlagDescriptor(
         }
     }
 
-    override fun writeDiff(
-        config: NetworkConfig,
-        diffs: MutableMap<String, Pair<Any, Any>>,
-    ) {
-        val raw = read(config)
-        if (androidDefault != coreDefault) {
-            val effective = if (raw != null) (if (inverted) !raw else raw) else androidDefault
-            if (effective != coreDefault) {
-                diffs[tomlKey] = coreDefault to effective
-            }
-        } else if (raw != null) {
-            val tomlValue = if (inverted) !raw else raw
-            diffs[tomlKey] = coreDefault to tomlValue
-        }
-    }
-
     override fun readFromToml(
         flags: TomlTable,
         config: NetworkConfig,
@@ -93,8 +68,6 @@ data class BooleanFlagDescriptor(
 /** 32 位整型 `[flags]` 描述符（如 `mtu`）。 */
 data class IntFlagDescriptor(
     override val tomlKey: String,
-    override val coreDefault: Int,
-    override val androidDefault: Int = coreDefault,
     val read: (NetworkConfig) -> Int?,
     val write: (NetworkConfig, Int?) -> NetworkConfig,
 ) : TomlFlagDescriptor {
@@ -103,13 +76,6 @@ data class IntFlagDescriptor(
         flags: MutableMap<String, Any>,
     ) {
         read(config)?.let { flags[tomlKey] = it }
-    }
-
-    override fun writeDiff(
-        config: NetworkConfig,
-        diffs: MutableMap<String, Pair<Any, Any>>,
-    ) {
-        read(config)?.let { diffs[tomlKey] = coreDefault to it }
     }
 
     override fun readFromToml(
@@ -124,8 +90,6 @@ data class IntFlagDescriptor(
 /** 64 位整型 `[flags]` 描述符（如 `instance_recv_bps_limit`，可选兼容旧版字符串写法）。 */
 data class LongFlagDescriptor(
     override val tomlKey: String,
-    override val coreDefault: Long? = null,
-    override val androidDefault: Long? = coreDefault,
     val acceptLegacyString: Boolean = false,
     val read: (NetworkConfig) -> Long?,
     val write: (NetworkConfig, Long?) -> NetworkConfig,
@@ -135,14 +99,6 @@ data class LongFlagDescriptor(
         flags: MutableMap<String, Any>,
     ) {
         read(config)?.let { flags[tomlKey] = it }
-    }
-
-    override fun writeDiff(
-        config: NetworkConfig,
-        diffs: MutableMap<String, Pair<Any, Any>>,
-    ) {
-        val value = read(config) ?: return
-        coreDefault?.let { diffs[tomlKey] = it to value }
     }
 
     override fun readFromToml(
@@ -163,8 +119,6 @@ data class LongFlagDescriptor(
 /** 字符串型 `[flags]` 描述符。 */
 data class StringFlagDescriptor(
     override val tomlKey: String,
-    override val coreDefault: String? = null,
-    override val androidDefault: String? = coreDefault,
     val ignoreBlank: Boolean = false,
     val read: (NetworkConfig) -> String?,
     val write: (NetworkConfig, String?) -> NetworkConfig,
@@ -177,14 +131,6 @@ data class StringFlagDescriptor(
         if (value != null) {
             flags[tomlKey] = value
         }
-    }
-
-    override fun writeDiff(
-        config: NetworkConfig,
-        diffs: MutableMap<String, Pair<Any, Any>>,
-    ) {
-        val value = read(config)?.let { if (ignoreBlank) it.takeIf(String::isNotBlank) else it } ?: return
-        coreDefault?.let { diffs[tomlKey] = it to value }
     }
 
     override fun readFromToml(
@@ -205,8 +151,6 @@ enum class FlagListEncoding {
 /** 字符串列表型 `[flags]` 描述符（支持开关门控，如 `relay_network_whitelist`）。 */
 data class StringListFlagDescriptor(
     override val tomlKey: String,
-    override val coreDefault: Any? = null,
-    override val androidDefault: Any? = coreDefault,
     val encoding: FlagListEncoding,
     val isEnabled: (NetworkConfig) -> Boolean = { true },
     val read: (NetworkConfig) -> List<String>?,
@@ -224,21 +168,6 @@ data class StringListFlagDescriptor(
                 FlagListEncoding.TomlArray -> items
                 FlagListEncoding.CommaSeparatedString -> items.joinToString(",")
             }
-    }
-
-    override fun writeDiff(
-        config: NetworkConfig,
-        diffs: MutableMap<String, Pair<Any, Any>>,
-    ) {
-        if (!isEnabled(config)) return
-        val items = read(config)?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
-        if (items.isEmpty()) return
-        val tomlValue: Any =
-            when (encoding) {
-                FlagListEncoding.TomlArray -> items
-                FlagListEncoding.CommaSeparatedString -> items.joinToString(",")
-            }
-        coreDefault?.let { diffs[tomlKey] = it to tomlValue }
     }
 
     override fun readFromToml(
@@ -277,7 +206,7 @@ data class StringListFlagDescriptor(
 /**
  * 共享 `[flags]` 描述符注册表。
  *
- * `TomlGenerator.generate()`、`TomlGenerator.diffFromDefaults()`、`TomlImporter.parse()`、
+ * `TomlGenerator.generate()`、`TomlImporter.parse()`、
  * 以及编辑器开关默认值/变更计数均以此表为单一事实来源。
  */
 object TomlFlagDescriptors {
@@ -411,7 +340,6 @@ object TomlFlagDescriptors {
     val MTU =
         IntFlagDescriptor(
             tomlKey = "mtu",
-            coreDefault = 1380,
             read = { it.mtu },
             write = { c, v -> c.copy(mtu = v) },
         )
@@ -495,7 +423,6 @@ object TomlFlagDescriptors {
     val INSTANCE_RECV_BPS_LIMIT =
         LongFlagDescriptor(
             tomlKey = "instance_recv_bps_limit",
-            coreDefault = 0L,
             acceptLegacyString = true,
             read = { it.instanceRecvBpsLimit },
             write = { c, v -> c.copy(instanceRecvBpsLimit = v) },
@@ -503,7 +430,6 @@ object TomlFlagDescriptors {
     val RELAY_NETWORK_WHITELIST =
         StringListFlagDescriptor(
             tomlKey = "relay_network_whitelist",
-            coreDefault = "*",
             encoding = FlagListEncoding.CommaSeparatedString,
             isEnabled = { it.enableRelayNetworkWhitelist == true },
             read = { it.relayNetworkWhitelist },

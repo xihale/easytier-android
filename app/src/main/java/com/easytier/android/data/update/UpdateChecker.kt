@@ -3,8 +3,15 @@ package com.easytier.android.data.update
 import com.easytier.android.BuildConfig
 import com.easytier.android.data.store.AppSettings
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -16,6 +23,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 从 GitHub Releases 检查最新版本。
@@ -24,18 +32,32 @@ import java.util.concurrent.TimeUnit
  * - 自动检查在应用冷启动时静默运行，失败不上报。
  * - 更新源为本仓库的 GitHub 发布页：xihale/easytier-android。
  */
-class UpdateChecker(
-    private val settingsRepository: com.easytier.android.data.store.SettingsRepository,
+class UpdateChecker internal constructor(
+    private val settingsRepository: com.easytier.android.data.store.SettingsRepository?,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val connectionFactory: (URL) -> HttpURLConnection = { it.openConnection() as HttpURLConnection },
+    private val currentVersionProvider: () -> String = {
+        BuildConfig.VERSION_NAME.removePrefix("v").removePrefix("V")
+    },
 ) {
+    constructor(
+        settingsRepository: com.easytier.android.data.store.SettingsRepository,
+    ) : this(
+        settingsRepository = settingsRepository,
+        ioDispatcher = Dispatchers.IO,
+        connectionFactory = { it.openConnection() as HttpURLConnection },
+    )
+
     /** 应用冷启动时调用：根据频率决定是否执行一次安静检查。 */
     suspend fun maybeAutoCheck() =
-        withContext(Dispatchers.IO) {
-            val s: AppSettings = settingsRepository.settings.first()
+        withContext(ioDispatcher) {
+            val repo = requireNotNull(settingsRepository) { "SettingsRepository is required for maybeAutoCheck" }
+            val s: AppSettings = repo.settings.first()
 
             // 覆盖安装不会清 DataStore，升级后旧的「待查看新版本」标记还在，会一直提示有新版本。
             // 这一步不依赖自动检查频率，且必须在下面的提前 return 之前做。
             if (s.pendingUpdateVersion.isNotBlank() && !isNewerVersion(s.pendingUpdateVersion, currentVersion())) {
-                settingsRepository.clearPendingUpdate()
+                repo.clearPendingUpdate()
             }
 
             val interval = s.updateCheckInterval
@@ -56,34 +78,35 @@ class UpdateChecker(
             val now = System.currentTimeMillis()
             when (result) {
                 is UpdateCheckResult.Newer -> {
-                    settingsRepository.recordUpdateCheck(
+                    repo.recordUpdateCheck(
                         checkedAt = now,
                         pendingUpdate = result.info,
                     )
                 }
 
                 is UpdateCheckResult.UpToDate -> {
-                    settingsRepository.recordUpdateCheck(
+                    repo.recordUpdateCheck(
                         checkedAt = now,
                         clearPending = true,
                     )
                 }
 
                 UpdateCheckResult.Error, UpdateCheckResult.Checking, UpdateCheckResult.Idle -> {
-                    settingsRepository.recordUpdateCheck(checkedAt = now)
+                    repo.recordUpdateCheck(checkedAt = now)
                 }
             }
         }
 
     /** 手动点击「检查更新」时调用。 */
     suspend fun checkNow(): UpdateCheckResult =
-        withContext(Dispatchers.IO) {
+        withContext(ioDispatcher) {
             try {
                 val response = fetchLatestReleaseJson()
                 parseReleaseResponse(response, currentVersion())
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
+                currentCoroutineContext().ensureActive()
                 // 网络/解析/安全类异常一律降级为检查失败：
                 // captive portal 返回的 HTML、GitHub 返回的畸形 JSON、SecurityException 等
                 // 都不能让冷启动或手动检查崩溃。
@@ -92,31 +115,54 @@ class UpdateChecker(
         }
 
     /** 当前安装包的版本号，去掉可能的 v 前缀（正式包是干净 semver，本地构建带 describe 尾巴）。 */
-    private fun currentVersion(): String = BuildConfig.VERSION_NAME.removePrefix("v").removePrefix("V")
+    private fun currentVersion(): String = currentVersionProvider()
 
     private suspend fun fetchLatestReleaseJson(): String =
-        withContext(Dispatchers.IO) {
-            var conn: HttpURLConnection? = null
+        withContext(ioDispatcher) {
+            currentCoroutineContext().ensureActive()
+            val connection =
+                connectionFactory(URL("https://api.github.com/repos/$REPO/releases/latest"))
+            val finished = AtomicBoolean(false)
             try {
-                conn =
-                    URL("https://api.github.com/repos/$REPO/releases/latest")
-                        .openConnection() as HttpURLConnection
-                conn.connectTimeout = 10_000
-                conn.readTimeout = 15_000
-                conn.setRequestProperty("Accept", "application/vnd.github+json")
-                conn.setRequestProperty("User-Agent", "easytier-android")
-                // 非 2xx 时 errorStream 里的内容不是 release JSON，读 inputStream 只会再抛
-                if (conn.responseCode !in 200..299) {
-                    runCatching { conn.errorStream?.close() }
-                    throw IOException("HTTP ${conn.responseCode}")
+                coroutineScope {
+                    val watcher =
+                        launch(start = CoroutineStart.UNDISPATCHED) {
+                            suspendCancellableCoroutine<Unit> { cont ->
+                                cont.invokeOnCancellation {
+                                    if (!finished.get()) {
+                                        runCatching { connection.disconnect() }
+                                    }
+                                }
+                            }
+                        }
+                    try {
+                        currentCoroutineContext().ensureActive()
+                        connection.connectTimeout = 10_000
+                        connection.readTimeout = 15_000
+                        connection.setRequestProperty("Accept", "application/vnd.github+json")
+                        connection.setRequestProperty("User-Agent", "easytier-android")
+                        // 非 2xx 时 errorStream 里的内容不是 release JSON，读 inputStream 只会再抛
+                        val responseCode = connection.responseCode
+                        currentCoroutineContext().ensureActive()
+                        if (responseCode !in 200..299) {
+                            runCatching { connection.errorStream?.close() }
+                            throw IOException("HTTP $responseCode")
+                        }
+                        connection.inputStream.use { readUtf8Limited(it, MAX_RESPONSE_BYTES) }
+                    } catch (e: IOException) {
+                        currentCoroutineContext().ensureActive()
+                        throw e
+                    } finally {
+                        finished.set(true)
+                        watcher.cancel()
+                    }
                 }
-                conn.inputStream.use { readUtf8Limited(it, MAX_RESPONSE_BYTES) }
             } finally {
-                conn?.disconnect()
+                runCatching { connection.disconnect() }
             }
         }
 
-    private fun readUtf8Limited(
+    private suspend fun readUtf8Limited(
         input: InputStream,
         maxBytes: Int,
     ): String {
@@ -124,6 +170,7 @@ class UpdateChecker(
         val out = ByteArrayOutputStream()
         var total = 0
         while (true) {
+            currentCoroutineContext().ensureActive()
             val read = input.read(buffer)
             if (read < 0) break
             total += read
@@ -132,6 +179,7 @@ class UpdateChecker(
             }
             out.write(buffer, 0, read)
         }
+        currentCoroutineContext().ensureActive()
         return out.toString(Charsets.UTF_8.name())
     }
 

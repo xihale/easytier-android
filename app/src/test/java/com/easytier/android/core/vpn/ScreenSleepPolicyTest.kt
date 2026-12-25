@@ -1,6 +1,7 @@
 package com.easytier.android.core.vpn
 
 import com.easytier.android.core.engine.EasyTierEngine
+import com.easytier.android.core.engine.InstanceState
 import com.easytier.android.data.model.NetworkInstanceRunningInfo
 import com.easytier.android.data.model.PeerConnInfo
 import com.easytier.android.data.model.PeerConnStats
@@ -144,6 +145,25 @@ class ScreenSleepPolicyTest {
                 idleSleepMinutes = 1,
                 lastActiveTrafficAtMs = 1_000L,
                 nowElapsedMs = 999_999L,
+                sleepScheduleEnabled = false,
+                sleepScheduleStartMinutes = 23 * 60,
+                sleepScheduleEndMinutes = 7 * 60,
+                minuteOfDay = 12 * 60,
+            ),
+        )
+
+        // Wireless debugging ignored by default when keepAwakeOnWirelessDebugging is omitted
+        assertEquals(
+            SleepDecision.SleepNow,
+            computeSleepDecision(
+                serviceRunning = true,
+                screenInteractive = false,
+                keepAwakeWhileCharging = true,
+                isCharging = false,
+                isWirelessDebugging = true,
+                idleSleepMinutes = 10,
+                lastActiveTrafficAtMs = 1_000L,
+                nowElapsedMs = 1_000L + 10 * 60_000L,
                 sleepScheduleEnabled = false,
                 sleepScheduleStartMinutes = 23 * 60,
                 sleepScheduleEndMinutes = 7 * 60,
@@ -337,24 +357,167 @@ class ScreenSleepPolicyTest {
     }
 
     @Test
-    fun sumTrafficBytesAggregatesAcrossPeersAndConns() {
-        val info =
-            NetworkInstanceRunningInfo(
-                running = true,
-                peers =
-                    listOf(
-                        PeerInfo(
-                            peerId = 1,
-                            conns =
-                                listOf(
-                                    PeerConnInfo(stats = PeerConnStats(rxBytes = "1200", txBytes = "800")),
-                                    PeerConnInfo(stats = PeerConnStats(rxBytes = "500", txBytes = "500")),
-                                ),
+    fun applyPolledInfosAggregatesTrafficAndIgnoresNonRunningInstances() {
+        val engine = EasyTierEngine()
+        try {
+            val baselineMesh =
+                NetworkInstanceRunningInfo(
+                    running = true,
+                    peers =
+                        listOf(
+                            PeerInfo(
+                                peerId = 1,
+                                conns =
+                                    listOf(
+                                        PeerConnInfo(stats = PeerConnStats(rxBytes = "1200", txBytes = "800")),
+                                        PeerConnInfo(stats = PeerConnStats(rxBytes = "500", txBytes = "500")),
+                                    ),
+                            ),
+                            PeerInfo(
+                                peerId = 2,
+                                conns =
+                                    listOf(
+                                        PeerConnInfo(stats = PeerConnStats(rxBytes = "300", txBytes = "700")),
+                                    ),
+                            ),
+                            // Peer without active connections must not inflate active peer count
+                            PeerInfo(peerId = 3, conns = emptyList()),
                         ),
-                    ),
+                )
+            engine.registerRunningInstance("mesh", baselineMesh)
+            engine.registerRunningInstance("stopped", NetworkInstanceRunningInfo(running = true))
+
+            // 1. Initial sample establishes baseline (4_000 bytes) without marking active traffic
+            engine.applyPolledInfos(
+                mapOf(
+                    "mesh" to baselineMesh,
+                    "stopped" to NetworkInstanceRunningInfo(running = true),
+                ),
+                nowElapsed = 1_000L,
             )
-        assertEquals(3_000L, EasyTierEngine.sumTrafficBytes(listOf(info)))
-        assertEquals(1, EasyTierEngine.countActivePeers(listOf(info)))
+            assertEquals(0L, engine.lastActiveTrafficAtMs.value)
+
+            // 2. Non-running and unregistered instances with huge traffic are ignored;
+            //    small delta on running instance (+500 bytes over 1s < 2048) does not trigger activity.
+            val smallTick =
+                baselineMesh.copy(
+                    peers =
+                        listOf(
+                            PeerInfo(
+                                peerId = 1,
+                                conns =
+                                    listOf(
+                                        PeerConnInfo(stats = PeerConnStats(rxBytes = "1500", txBytes = "800")),
+                                        PeerConnInfo(stats = PeerConnStats(rxBytes = "700", txBytes = "500")),
+                                    ),
+                            ),
+                            PeerInfo(
+                                peerId = 2,
+                                conns =
+                                    listOf(
+                                        PeerConnInfo(stats = PeerConnStats(rxBytes = "300", txBytes = "700")),
+                                    ),
+                            ),
+                            PeerInfo(peerId = 3, conns = emptyList()),
+                        ),
+                )
+            val stoppedWithHugeTraffic =
+                NetworkInstanceRunningInfo(
+                    running = false,
+                    errorMsg = "stopped",
+                    peers =
+                        listOf(
+                            PeerInfo(
+                                peerId = 99,
+                                conns =
+                                    listOf(
+                                        PeerConnInfo(stats = PeerConnStats(rxBytes = "500000", txBytes = "500000")),
+                                    ),
+                            ),
+                        ),
+                )
+            val untrackedWithHugeTraffic =
+                NetworkInstanceRunningInfo(
+                    running = true,
+                    peers =
+                        listOf(
+                            PeerInfo(
+                                peerId = 100,
+                                conns =
+                                    listOf(
+                                        PeerConnInfo(stats = PeerConnStats(rxBytes = "500000", txBytes = "500000")),
+                                    ),
+                            ),
+                        ),
+                )
+            engine.applyPolledInfos(
+                mapOf(
+                    "mesh" to smallTick,
+                    "stopped" to stoppedWithHugeTraffic,
+                    "untracked" to untrackedWithHugeTraffic,
+                ),
+                nowElapsed = 2_000L,
+            )
+            assertEquals(0L, engine.lastActiveTrafficAtMs.value)
+            assertEquals(InstanceState.Error("stopped"), engine.topologyStates.value["stopped"])
+
+            // 3. Burst aggregated across multiple peers & conns (+1200 + 600 + 1400 = +3200 bytes over 2s):
+            //    2 active peers -> threshold = (1024 + 2 * 256) * 2 = 3072 bytes; each individual conn delta < 3072,
+            //    so only full aggregation across peers & conns triggers lastActiveTrafficAtMs.
+            val burstTick =
+                smallTick.copy(
+                    peers =
+                        listOf(
+                            PeerInfo(
+                                peerId = 1,
+                                conns =
+                                    listOf(
+                                        PeerConnInfo(stats = PeerConnStats(rxBytes = "2300", txBytes = "1200")),
+                                        PeerConnInfo(stats = PeerConnStats(rxBytes = "1000", txBytes = "800")),
+                                    ),
+                            ),
+                            PeerInfo(
+                                peerId = 2,
+                                conns =
+                                    listOf(
+                                        PeerConnInfo(stats = PeerConnStats(rxBytes = "1000", txBytes = "1400")),
+                                    ),
+                            ),
+                            PeerInfo(peerId = 3, conns = emptyList()),
+                        ),
+                )
+            engine.applyPolledInfos(mapOf("mesh" to burstTick), nowElapsed = 4_000L)
+            assertEquals(4_000L, engine.lastActiveTrafficAtMs.value)
+
+            // 4. Noise budget scales with active peer count (2 active peers -> 1536 B/s -> 15360 B over 10s;
+            //    0 peers would be 10240 B). A +12000 B delta over 10s stays below the 2-peer noise budget.
+            val controlPlaneNoiseTick =
+                burstTick.copy(
+                    peers =
+                        listOf(
+                            PeerInfo(
+                                peerId = 1,
+                                conns =
+                                    listOf(
+                                        PeerConnInfo(stats = PeerConnStats(rxBytes = "8300", txBytes = "4200")),
+                                        PeerConnInfo(stats = PeerConnStats(rxBytes = "1000", txBytes = "800")),
+                                    ),
+                            ),
+                            PeerInfo(
+                                peerId = 2,
+                                conns =
+                                    listOf(
+                                        PeerConnInfo(stats = PeerConnStats(rxBytes = "4000", txBytes = "1400")),
+                                    ),
+                            ),
+                            PeerInfo(peerId = 3, conns = emptyList()),
+                        ),
+                )
+            engine.applyPolledInfos(mapOf("mesh" to controlPlaneNoiseTick), nowElapsed = 14_000L)
+            assertEquals(4_000L, engine.lastActiveTrafficAtMs.value)
+        } finally {
+            engine.shutdown()
+        }
     }
 
     @Test

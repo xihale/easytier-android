@@ -2,25 +2,29 @@ package com.easytier.android.data.update
 
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.os.Build
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import androidx.core.content.FileProvider
+import androidx.core.net.toUri
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -29,6 +33,7 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** 应用内 APK 下载/校验失败的类型化错误。 */
 sealed interface ApkUpdateError {
@@ -143,8 +148,9 @@ class ApkUpdater internal constructor(
         val expectedSha256: String?,
     )
 
-    @Volatile
+    private val downloadLock = Any()
     private var downloadJob: Job? = null
+    private val activeDownloadJobs = mutableListOf<Job>()
 
     @Volatile
     private var cachedApkRef: CachedApk? = null
@@ -292,102 +298,154 @@ class ApkUpdater internal constructor(
     /** 开始应用内下载指定版本 APK；若正在下载同版本则忽略重复调用。 */
     fun startDownload(info: ReleaseInfo) {
         val apkUrl = info.apkUrl?.takeIf { it.isNotBlank() } ?: return
-        val current = _state.value
-        if (current is ApkDownloadState.Downloading && current.version == info.version) {
-            return
-        }
+        val jobsToAwait: List<Job>
+        val newJob: Job
+        synchronized(downloadLock) {
+            val current = _state.value
+            if (current is ApkDownloadState.Downloading && current.version == info.version) {
+                return
+            }
+            activeDownloadJobs.removeAll { it.isCompleted }
+            jobsToAwait = activeDownloadJobs.toList()
+            var jobRef: Job? = null
+            newJob =
+                scope.launch(ioDispatcher, start = CoroutineStart.LAZY) {
+                    var part: File? = null
+                    try {
+                        withContext(NonCancellable) {
+                            jobsToAwait.forEach { it.cancelAndJoin() }
+                        }
+                        ensureActive()
 
-        clearProbeTracking()
-        val prev = downloadJob
-        downloadJob =
-            scope.launch(ioDispatcher) {
-                prev?.cancelAndJoin()
+                        // 先校验初始 APK URL 白名单，拒绝明文 HTTP 或非 GitHub 域名，避免写盘或发起连接
+                        requireTrustedDownloadUrl(apkUrl)
 
-                var part: File? = null
-                try {
-                    // 先校验初始 APK URL 白名单，拒绝明文 HTTP 或非 GitHub 域名，避免写盘或发起连接
-                    requireTrustedDownloadUrl(apkUrl)
+                        val expectedSha256 = resolveExpectedSha256(info, apkUrl)
 
-                    val expectedSha256 = resolveExpectedSha256(info, apkUrl)
-
-                    // 已缓存且通过 SHA-256 与签名校验的完整包直接就绪，无需重复下载
-                    cachedApkOnDisk(info.version, info.apkSize, expectedSha256)?.let { existing ->
-                        cachedApkRef = CachedApk(info.version, existing.length(), expectedSha256, existing)
-                        _state.value = ApkDownloadState.Ready(info.version, existing)
-                        return@launch
-                    }
-
-                    val target = targetApkFile(info.version)
-                    val partFile = File(target.parentFile, "${target.name}.part")
-                    part = partFile
-                    cleanupOldFiles(keepName = target.name)
-                    partFile.delete()
-                    _state.value =
-                        ApkDownloadState.Downloading(
-                            version = info.version,
-                            downloadedBytes = 0L,
-                            totalBytes = info.apkSize,
-                        )
-
-                    val computedSha256 =
-                        downloadWithRedirects(
-                            urlString = apkUrl,
-                            dest = partFile,
-                            fallbackTotal = info.apkSize,
-                        ) { downloaded, total ->
-                            _state.value =
-                                ApkDownloadState.Downloading(
-                                    version = info.version,
-                                    downloadedBytes = downloaded,
-                                    totalBytes = total,
-                                )
+                        // 已缓存且通过 SHA-256 与签名校验的完整包直接就绪，无需重复下载
+                        cachedApkOnDisk(info.version, info.apkSize, expectedSha256)?.let { existing ->
+                            cachedApkRef = CachedApk(info.version, existing.length(), expectedSha256, existing)
+                            _state.value = ApkDownloadState.Ready(info.version, existing)
+                            return@launch
                         }
 
-                    ensureActive()
-                    if (!constantTimeHexEquals(computedSha256, expectedSha256)) {
-                        throw ApkUpdateException(
-                            ApkUpdateError.ChecksumMismatch,
-                            "APK SHA-256 checksum mismatch",
-                        )
-                    }
-                    apkVerifier(appContext, partFile)
-
-                    if (target.exists()) target.delete()
-                    if (!partFile.renameTo(target)) {
-                        partFile.copyTo(target, overwrite = true)
+                        val target = targetApkFile(info.version)
+                        val partFile = File(target.parentFile, "${target.name}.part")
+                        part = partFile
+                        cleanupOldFiles(keepName = target.name)
                         partFile.delete()
+                        _state.value =
+                            ApkDownloadState.Downloading(
+                                version = info.version,
+                                downloadedBytes = 0L,
+                                totalBytes = info.apkSize,
+                            )
+
+                        val computedSha256 =
+                            downloadWithRedirects(
+                                urlString = apkUrl,
+                                dest = partFile,
+                                fallbackTotal = info.apkSize,
+                            ) { downloaded, total ->
+                                _state.value =
+                                    ApkDownloadState.Downloading(
+                                        version = info.version,
+                                        downloadedBytes = downloaded,
+                                        totalBytes = total,
+                                    )
+                            }
+
+                        ensureActive()
+                        if (!constantTimeHexEquals(computedSha256, expectedSha256)) {
+                            throw ApkUpdateException(
+                                ApkUpdateError.ChecksumMismatch,
+                                "APK SHA-256 checksum mismatch",
+                            )
+                        }
+                        apkVerifier(appContext, partFile)
+
+                        if (target.exists()) target.delete()
+                        if (!partFile.renameTo(target)) {
+                            partFile.copyTo(target, overwrite = true)
+                            partFile.delete()
+                        }
+                        cachedApkRef = CachedApk(info.version, target.length(), expectedSha256, target)
+                        _state.value = ApkDownloadState.Ready(info.version, target)
+                    } catch (e: CancellationException) {
+                        part?.delete()
+                        if ((_state.value as? ApkDownloadState.Downloading)?.version == info.version) {
+                            _state.value = ApkDownloadState.Idle
+                        }
+                        throw e
+                    } catch (e: Exception) {
+                        part?.delete()
+                        if (!currentCoroutineContext().isActive) {
+                            if ((_state.value as? ApkDownloadState.Downloading)?.version == info.version) {
+                                _state.value = ApkDownloadState.Idle
+                            }
+                            currentCoroutineContext().ensureActive()
+                        }
+                        _state.value =
+                            ApkDownloadState.Failed(
+                                version = info.version,
+                                error = mapUpdateError(e),
+                            )
+                    } finally {
+                        synchronized(downloadLock) {
+                            activeDownloadJobs.remove(jobRef)
+                            if (downloadJob === jobRef) {
+                                downloadJob = null
+                            }
+                        }
                     }
-                    cachedApkRef = CachedApk(info.version, target.length(), expectedSha256, target)
-                    _state.value = ApkDownloadState.Ready(info.version, target)
-                } catch (e: CancellationException) {
-                    part?.delete()
-                    if ((_state.value as? ApkDownloadState.Downloading)?.version == info.version) {
-                        _state.value = ApkDownloadState.Idle
-                    }
-                    throw e
-                } catch (e: Exception) {
-                    part?.delete()
-                    _state.value =
-                        ApkDownloadState.Failed(
-                            version = info.version,
-                            error = mapUpdateError(e),
-                        )
                 }
-            }
+            jobRef = newJob
+            downloadJob = newJob
+            activeDownloadJobs.add(newJob)
+        }
+        clearProbeTracking()
+        jobsToAwait.forEach { it.cancel() }
+        newJob.start()
     }
 
     /** 取消当前下载并异步清理临时文件。 */
     fun cancel() {
         clearProbeTracking()
-        val prev = downloadJob
-        downloadJob = null
-        _state.value = ApkDownloadState.Idle
-        scope.launch(ioDispatcher) {
-            prev?.cancelAndJoin()
-            updatesDir(create = false)
-                .listFiles { f -> f.name.endsWith(".part") }
-                ?.forEach { it.delete() }
+        val jobsToAwait: List<Job>
+        val cleanupJob: Job
+        synchronized(downloadLock) {
+            activeDownloadJobs.removeAll { it.isCompleted }
+            jobsToAwait = activeDownloadJobs.toList()
+            _state.value = ApkDownloadState.Idle
+            var jobRef: Job? = null
+            cleanupJob =
+                scope.launch(ioDispatcher, start = CoroutineStart.LAZY) {
+                    try {
+                        withContext(NonCancellable) {
+                            jobsToAwait.forEach { it.cancelAndJoin() }
+                        }
+                        ensureActive()
+                        updatesDir(create = false)
+                            .listFiles { f -> f.name.endsWith(".part") }
+                            ?.forEach {
+                                ensureActive()
+                                it.delete()
+                            }
+                    } finally {
+                        synchronized(downloadLock) {
+                            activeDownloadJobs.remove(jobRef)
+                            if (downloadJob === jobRef) {
+                                downloadJob = null
+                            }
+                        }
+                    }
+                }
+            jobRef = cleanupJob
+            downloadJob = cleanupJob
+            activeDownloadJobs.add(cleanupJob)
         }
+        jobsToAwait.forEach { it.cancel() }
+        cleanupJob.start()
     }
 
     /** 清理非当前版本的历史缓存文件。 */
@@ -431,6 +489,35 @@ class ApkUpdater internal constructor(
             ?: throw ApkUpdateException(ApkUpdateError.ChecksumMissing, "Invalid APK SHA-256 checksum file")
     }
 
+    private suspend fun <T> withCancellationDisconnect(
+        connection: HttpURLConnection,
+        block: suspend () -> T,
+    ): T {
+        val finished = AtomicBoolean(false)
+        return coroutineScope {
+            val watcher =
+                launch(start = CoroutineStart.UNDISPATCHED) {
+                    suspendCancellableCoroutine<Unit> { cont ->
+                        cont.invokeOnCancellation {
+                            if (!finished.get()) {
+                                runCatching { connection.disconnect() }
+                            }
+                        }
+                    }
+                }
+            try {
+                currentCoroutineContext().ensureActive()
+                block()
+            } catch (e: IOException) {
+                currentCoroutineContext().ensureActive()
+                throw e
+            } finally {
+                finished.set(true)
+                watcher.cancel()
+            }
+        }
+    }
+
     private suspend fun openValidatedConnectionWithRedirects(
         urlString: String,
         accept: String,
@@ -450,14 +537,16 @@ class ApkUpdater internal constructor(
                 }
             val code =
                 try {
-                    connection.responseCode
+                    withCancellationDisconnect(connection) {
+                        connection.responseCode
+                    }
                 } catch (e: Exception) {
-                    connection.disconnect()
+                    runCatching { connection.disconnect() }
                     throw e
                 }
             if (code in REDIRECT_CODES) {
                 val location = connection.getHeaderField("Location")
-                connection.disconnect()
+                runCatching { connection.disconnect() }
                 if (location.isNullOrBlank()) {
                     throw ApkUpdateException(ApkUpdateError.HttpError(code), "HTTP $code without Location")
                 }
@@ -475,7 +564,7 @@ class ApkUpdater internal constructor(
                 continue
             }
             if (code !in 200..299) {
-                connection.disconnect()
+                runCatching { connection.disconnect() }
                 throw ApkUpdateException(ApkUpdateError.HttpError(code), "HTTP $code")
             }
             return connection
@@ -488,27 +577,30 @@ class ApkUpdater internal constructor(
     ): String {
         val conn = openValidatedConnectionWithRedirects(urlString, accept = "text/plain, */*")
         try {
-            val out = ByteArrayOutputStream()
-            val buf = ByteArray(4 * 1024)
-            var total = 0
-            conn.inputStream.use { input ->
-                while (true) {
-                    currentCoroutineContext().ensureActive()
-                    val read = input.read(buf)
-                    if (read < 0) break
-                    total += read
-                    if (total > maxBytes) {
-                        throw ApkUpdateException(
-                            ApkUpdateError.ChecksumMissing,
-                            "Checksum file exceeds $maxBytes bytes",
-                        )
+            return withCancellationDisconnect(conn) {
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(4 * 1024)
+                var total = 0
+                conn.inputStream.use { input ->
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val read = input.read(buf)
+                        if (read < 0) break
+                        total += read
+                        if (total > maxBytes) {
+                            throw ApkUpdateException(
+                                ApkUpdateError.ChecksumMissing,
+                                "Checksum file exceeds $maxBytes bytes",
+                            )
+                        }
+                        out.write(buf, 0, read)
                     }
-                    out.write(buf, 0, read)
                 }
+                currentCoroutineContext().ensureActive()
+                out.toString(Charsets.UTF_8.name())
             }
-            return out.toString(Charsets.UTF_8.name())
         } finally {
-            conn.disconnect()
+            runCatching { conn.disconnect() }
         }
     }
 
@@ -524,38 +616,41 @@ class ApkUpdater internal constructor(
                 accept = "application/octet-stream",
             )
         try {
-            val contentLength = activeConn.contentLengthLong
-            val total = if (contentLength > 0L) contentLength else fallbackTotal
+            return withCancellationDisconnect(activeConn) {
+                val contentLength = activeConn.contentLengthLong
+                val total = if (contentLength > 0L) contentLength else fallbackTotal
 
-            var downloaded = 0L
-            var lastEmitAt = 0L
-            val buf = ByteArray(DOWNLOAD_BUFFER_SIZE)
-            val digest = MessageDigest.getInstance("SHA-256")
-            activeConn.inputStream.use { input ->
-                FileOutputStream(dest).use { output ->
-                    while (true) {
-                        currentCoroutineContext().ensureActive()
-                        val read = input.read(buf)
-                        if (read < 0) break
-                        output.write(buf, 0, read)
-                        digest.update(buf, 0, read)
-                        downloaded += read
-                        val now = monotonicMillis()
-                        if (now - lastEmitAt >= PROGRESS_THROTTLE_MS) {
-                            lastEmitAt = now
-                            onProgress(downloaded, total)
+                var downloaded = 0L
+                var lastEmitAt = 0L
+                val buf = ByteArray(DOWNLOAD_BUFFER_SIZE)
+                val digest = MessageDigest.getInstance("SHA-256")
+                activeConn.inputStream.use { input ->
+                    FileOutputStream(dest).use { output ->
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val read = input.read(buf)
+                            if (read < 0) break
+                            output.write(buf, 0, read)
+                            digest.update(buf, 0, read)
+                            downloaded += read
+                            val now = monotonicMillis()
+                            if (now - lastEmitAt >= PROGRESS_THROTTLE_MS) {
+                                lastEmitAt = now
+                                onProgress(downloaded, total)
+                            }
                         }
+                        output.flush()
                     }
-                    output.flush()
                 }
+                currentCoroutineContext().ensureActive()
+                if (downloaded <= 0L) {
+                    throw ApkUpdateException(ApkUpdateError.EmptyFile, "Empty APK file")
+                }
+                onProgress(downloaded, total)
+                digest.digest().toHexString()
             }
-            if (downloaded <= 0L) {
-                throw ApkUpdateException(ApkUpdateError.EmptyFile, "Empty APK file")
-            }
-            onProgress(downloaded, total)
-            return digest.digest().toHexString()
         } finally {
-            activeConn.disconnect()
+            runCatching { activeConn.disconnect() }
         }
     }
 
@@ -595,7 +690,7 @@ class ApkUpdater internal constructor(
         fun manageInstallPermissionIntent(context: Context): Intent =
             Intent(
                 Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                Uri.parse("package:${context.packageName}"),
+                "package:${context.packageName}".toUri(),
             )
 
         private fun createInstallIntent(
@@ -614,16 +709,6 @@ class ApkUpdater internal constructor(
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
         }
-
-        /** 校验 APK 包名与签名证书后，通过 FileProvider 调起系统原生 APK 安装器。 */
-        fun installApk(
-            context: Context,
-            file: File,
-        ): Result<Unit> =
-            runCatching {
-                ApkVerifier.verifyApk(context, file)
-                context.startActivity(createInstallIntent(context, file))
-            }
 
         /** 在 IO 线程校验 APK 包名与签名证书并构造安装 Intent，再切回主线程调起系统原生 APK 安装器。 */
         suspend fun installApkAsync(

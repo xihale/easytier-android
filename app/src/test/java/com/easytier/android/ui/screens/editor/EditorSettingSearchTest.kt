@@ -3,9 +3,7 @@ package com.easytier.android.ui.screens.editor
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.PortForwardEntry
 import com.easytier.android.ui.components.applyQuickPrefix
-import com.easytier.android.ui.components.extractProtocolBadge
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -61,16 +59,10 @@ class EditorSettingSearchTest {
     }
 
     @Test
-    fun quickPrefixAndBadgeHelpersWork() {
+    fun quickPrefixHelperWorks() {
         assertEquals("udp://1.2.3.4:11010", applyQuickPrefix("1.2.3.4:11010", "udp://"))
         assertEquals("wg://1.2.3.4:11010", applyQuickPrefix("tcp://1.2.3.4:11010", "wg://"))
         assertEquals("wss://relay.example.com", applyQuickPrefix("  ws://relay.example.com", "wss://"))
-
-        assertEquals("TCP", extractProtocolBadge("tcp://1.2.3.4:11010"))
-        assertEquals("WG", extractProtocolBadge("wg://0.0.0.0:11011"))
-        assertEquals("DoT", extractProtocolBadge("tls://223.5.5.5:853"))
-        assertEquals("DoH", extractProtocolBadge("https://dns.alidns.com/dns-query"))
-        assertNull(extractProtocolBadge("10.0.0.0/24"))
     }
 
     @Test

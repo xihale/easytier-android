@@ -128,6 +128,7 @@ class EasyTierEngine internal constructor(
 
     private var pollJob: Job? = null
     private val runningInstances = ConcurrentHashMap.newKeySet<String>()
+    private val restartingInstances = ConcurrentHashMap.newKeySet<String>()
     internal val pollWakeSignal = Channel<Unit>(Channel.CONFLATED)
 
     @Volatile
@@ -216,13 +217,89 @@ class EasyTierEngine internal constructor(
     suspend fun start(
         network: SavedNetwork,
         toml: String,
-    ): Result<Unit> = startBatch(listOf(network to toml)).getValue(network.config.networkName)
+        resetIdleClock: Boolean = true,
+        enableFastBootstrap: Boolean = true,
+    ): Result<Unit> =
+        startBatch(
+            entries = listOf(network to toml),
+            resetIdleClock = resetIdleClock,
+            enableFastBootstrap = enableFastBootstrap,
+        ).getValue(network.config.networkName)
+
+    /**
+     * 原子重启单个网络实例：单次持有 [mutex] 完成核心实例替换，不在停启之间发射 [InstanceState.Stopped]
+     * 或 [InstanceState.Starting]，亦不中断轮询协程；重启期间保留既有 [NetworkInstanceRunningInfo] 快照，
+     * 待新实例启动后由下一拍轮询刷新实时拓扑，失败时直接跃迁到 [InstanceState.Error]。
+     */
+    suspend fun restart(
+        network: SavedNetwork,
+        toml: String,
+    ): Result<Unit> =
+        mutex.withLock {
+            withContext(ioDispatcher) {
+                val name = network.config.networkName
+                val preservedInfo = (_states.value[name] as? InstanceState.Running)?.info ?: NetworkInstanceRunningInfo()
+                emitEvent("重启实例 $name")
+                restartingInstances.add(name)
+                val result =
+                    try {
+                        val keep = runningInstances.toMutableSet().apply { remove(name) }
+                        val syncResult = runCatching { syncCoreInstances(keep) }
+                        if (syncResult.isFailure) {
+                            val err = syncResult.exceptionOrNull()!!
+                            coreSynced = false
+                            runningInstances.remove(name)
+                            val msg = err.message ?: "restart failed"
+                            updateInstanceState(name, InstanceState.Error(msg))
+                            emitEvent("实例 $name 重启失败: $msg", DiagnosticLogLevel.ERROR)
+                            if (runningInstances.isEmpty()) stopPolling()
+                            return@withContext Result.failure(err)
+                        }
+                        coreSynced = true
+                        runCatching {
+                            val rc = nativeBridge.runNetworkInstance(toml)
+                            if (rc != 0) {
+                                val err = nativeBridge.getLastError() ?: "unknown error (rc=$rc)"
+                                throw IllegalStateException(err)
+                            }
+                            runningInstances.add(name)
+                            Unit
+                        }.onSuccess {
+                            updateInstanceState(name, InstanceState.Running(preservedInfo))
+                            emitEvent("实例 $name 已重启")
+                        }.onFailure { err ->
+                            coreSynced = false
+                            runningInstances.remove(name)
+                            val msg = err.message ?: "restart failed"
+                            updateInstanceState(name, InstanceState.Error(msg))
+                            emitEvent("实例 $name 重启失败: $msg", DiagnosticLogLevel.ERROR)
+                            if (runningInstances.isEmpty()) stopPolling()
+                        }
+                    } finally {
+                        restartingInstances.remove(name)
+                    }
+                if (result.isSuccess) {
+                    idleBackoffSteps = 0
+                    lastTotalTrafficBytes = -1L
+                    lastTrafficSampleAtMs = 0L
+                    markTrafficActiveNow()
+                    markFastBootstrap(FAST_BOOTSTRAP_WINDOW_MS)
+                    startPolling()
+                    wakePoll()
+                }
+                result
+            }
+        }
 
     /**
      * 批量启动网络实例：单次持锁，必要时仅在循环前同步一次核心实例集，
      * 串行调用 `runNetworkInstance` 并合并状态发射、轮询启动与单次唤醒信号。
      */
-    suspend fun startBatch(entries: List<Pair<SavedNetwork, String>>): Map<String, Result<Unit>> {
+    suspend fun startBatch(
+        entries: List<Pair<SavedNetwork, String>>,
+        resetIdleClock: Boolean = true,
+        enableFastBootstrap: Boolean = true,
+    ): Map<String, Result<Unit>> {
         if (entries.isEmpty()) return emptyMap()
         return mutex.withLock {
             withContext(ioDispatcher) {
@@ -275,8 +352,12 @@ class EasyTierEngine internal constructor(
                     idleBackoffSteps = 0
                     lastTotalTrafficBytes = -1L
                     lastTrafficSampleAtMs = 0L
-                    markTrafficActiveNow()
-                    markFastBootstrap(FAST_BOOTSTRAP_WINDOW_MS)
+                    if (resetIdleClock || _lastActiveTrafficAtMs.value <= 0L) {
+                        markTrafficActiveNow()
+                    }
+                    if (enableFastBootstrap) {
+                        markFastBootstrap(FAST_BOOTSTRAP_WINDOW_MS)
+                    }
                     startPolling()
                     wakePoll()
                 }
@@ -486,7 +567,7 @@ class EasyTierEngine internal constructor(
         var peerCount = 0
 
         for ((name, info) in infos) {
-            if (name !in runningInstances) continue
+            if (name !in runningInstances || name in restartingInstances) continue
             val nextState =
                 if (info.running) {
                     for (peer in info.peers) {
@@ -558,6 +639,7 @@ class EasyTierEngine internal constructor(
                 idleBackoffSteps = 0
                 val bgStates = oldStates.toMutableMap()
                 for ((name, info) in infos) {
+                    if (name in restartingInstances) continue
                     if (info.running) {
                         if (name in runningInstances) {
                             bgStates[name] = InstanceState.Running(info)
@@ -597,29 +679,6 @@ class EasyTierEngine internal constructor(
         internal const val MIN_ACTIVE_BURST_BYTES = 2_048L
         internal const val IDLE_BASE_NOISE_BYTES_PER_SEC = 1_024L
         internal const val IDLE_NOISE_BYTES_PER_PEER_SEC = 256L
-
-        /** 汇总运行实例全部对等连接累计收发字节数（用于空闲休眠判定）。 */
-        internal fun sumTrafficBytes(infos: Collection<NetworkInstanceRunningInfo>): Long {
-            var total = 0L
-            for (info in infos) {
-                for (peer in info.peers) {
-                    for (conn in peer.conns) {
-                        val stats = conn.stats ?: continue
-                        total += stats.rxBytesLong + stats.txBytesLong
-                    }
-                }
-            }
-            return total
-        }
-
-        /** 统计运行实例当前存在连接的对等节点数量（用于按规模放宽协议保活底噪预算）。 */
-        internal fun countActivePeers(infos: Collection<NetworkInstanceRunningInfo>): Int {
-            var count = 0
-            for (info in infos) {
-                count += info.peers.count { it.conns.isNotEmpty() }
-            }
-            return count
-        }
 
         /**
          * 判断一个采样窗口内的总流量增量是否属于有效业务流量。

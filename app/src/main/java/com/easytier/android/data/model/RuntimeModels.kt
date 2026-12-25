@@ -1,6 +1,7 @@
 package com.easytier.android.data.model
 
 import androidx.annotation.StringRes
+import androidx.compose.runtime.Immutable
 import com.easytier.android.R
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
@@ -289,6 +290,7 @@ data class UrlValue(
 enum class LatencyTier { NEUTRAL, GOOD, FAIR, BAD }
 
 /** 对等节点延迟徽标：connecting 时 latencyMs 为 null，文案由 UI 按语言组装。 */
+@Immutable
 data class PeerLatencyBadge(
     val connecting: Boolean,
     val latencyMs: Long?,

@@ -1,26 +1,16 @@
 package com.easytier.android.ui.screens.settings
 
 import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Text
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.performClick
-import com.easytier.android.R
+import androidx.test.core.app.ApplicationProvider
 import com.easytier.android.data.store.AppSettings
-import com.easytier.android.ui.components.AppSnackbarHost
 import com.easytier.android.ui.theme.EasyTierTheme
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.launch
+import com.easytier.android.util.BackgroundPermission
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
@@ -30,6 +20,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "en-w411dp-h891dp-xhdpi")
@@ -79,81 +71,175 @@ class VpnModeTransitionTest {
     }
 
     @Test
-    fun `handleVpnModeToggle prompts once on Xiaomi ROMs and always checks whitelist on others`() {
-        var enabledCount = 0
-        var requestedIntent: Intent? = null
-        var disabledWithSocks5Count = 0
-        var batteryDialogCount = 0
+    fun `handleVpnModeToggle prompts once on Xiaomi ROMs and skips battery query when gated`() =
+        runTest {
+            var enabledCount = 0
+            var requestedIntent: Intent? = null
+            var disabledWithSocks5Count = 0
+            var batteryDialogCount = 0
+            var batteryCheckCalls = 0
+            var prepareVpnCalls = 0
 
-        // Enable when consent already granted (prepare returns null)
-        handleVpnModeToggle(
-            want = true,
-            isIgnoringBatteryOptimizations = false,
-            prepareVpn = { null },
-            onEnableVpn = { enabledCount++ },
-            onRequestVpnPermission = { requestedIntent = it },
-            onDisableVpnWithSocks5 = { disabledWithSocks5Count++ },
-            onShowBatteryDialog = { batteryDialogCount++ },
-        )
-        assertEquals(1, enabledCount)
-        assertEquals(null, requestedIntent)
+            // Enable when consent already granted (prepare returns null) -> must NOT query battery optimization
+            handleVpnModeToggle(
+                want = true,
+                isIgnoringBatteryOptimizations = {
+                    batteryCheckCalls++
+                    false
+                },
+                prepareVpn = {
+                    prepareVpnCalls++
+                    null
+                },
+                onEnableVpn = { enabledCount++ },
+                onRequestVpnPermission = { requestedIntent = it },
+                onDisableVpnWithSocks5 = { disabledWithSocks5Count++ },
+                onShowBatteryDialog = { batteryDialogCount++ },
+            )
+            assertEquals(1, enabledCount)
+            assertEquals(null, requestedIntent)
+            assertEquals(1, prepareVpnCalls)
+            assertEquals(0, batteryCheckCalls)
 
-        // Disable when whitelisted -> direct switch
-        handleVpnModeToggle(
-            want = false,
-            isIgnoringBatteryOptimizations = true,
-            prepareVpn = { null },
-            onEnableVpn = { enabledCount++ },
-            onRequestVpnPermission = { requestedIntent = it },
-            onDisableVpnWithSocks5 = { disabledWithSocks5Count++ },
-            onShowBatteryDialog = { batteryDialogCount++ },
-        )
-        assertEquals(1, disabledWithSocks5Count)
-        assertEquals(0, batteryDialogCount)
+            // Enable when consent needed (prepare returns Intent) -> must NOT query battery optimization
+            val consentIntent = Intent("com.easytier.test.VPN_CONSENT")
+            handleVpnModeToggle(
+                want = true,
+                isIgnoringBatteryOptimizations = {
+                    batteryCheckCalls++
+                    false
+                },
+                prepareVpn = {
+                    prepareVpnCalls++
+                    consentIntent
+                },
+                onEnableVpn = { enabledCount++ },
+                onRequestVpnPermission = { requestedIntent = it },
+                onDisableVpnWithSocks5 = { disabledWithSocks5Count++ },
+                onShowBatteryDialog = { batteryDialogCount++ },
+            )
+            assertEquals(1, enabledCount)
+            assertSame(consentIntent, requestedIntent)
+            assertEquals(2, prepareVpnCalls)
+            assertEquals(0, batteryCheckCalls)
 
-        // Disable on Xiaomi before first prompt -> shows dialog once
-        handleVpnModeToggle(
-            want = false,
-            isIgnoringBatteryOptimizations = false,
-            isCustomBatteryPolicyRom = true,
-            batteryOptimizationPrompted = false,
-            prepareVpn = { null },
-            onEnableVpn = { enabledCount++ },
-            onRequestVpnPermission = { requestedIntent = it },
-            onDisableVpnWithSocks5 = { disabledWithSocks5Count++ },
-            onShowBatteryDialog = { batteryDialogCount++ },
-        )
-        assertEquals(1, batteryDialogCount)
+            // Disable when whitelisted -> direct switch
+            handleVpnModeToggle(
+                want = false,
+                isIgnoringBatteryOptimizations = {
+                    batteryCheckCalls++
+                    true
+                },
+                prepareVpn = {
+                    prepareVpnCalls++
+                    null
+                },
+                onEnableVpn = { enabledCount++ },
+                onRequestVpnPermission = { requestedIntent = it },
+                onDisableVpnWithSocks5 = { disabledWithSocks5Count++ },
+                onShowBatteryDialog = { batteryDialogCount++ },
+            )
+            assertEquals(1, disabledWithSocks5Count)
+            assertEquals(0, batteryDialogCount)
+            assertEquals(1, batteryCheckCalls)
+            assertEquals(2, prepareVpnCalls)
 
-        // Disable on Xiaomi after first prompt -> switches directly without nagging
-        handleVpnModeToggle(
-            want = false,
-            isIgnoringBatteryOptimizations = false,
-            isCustomBatteryPolicyRom = true,
-            batteryOptimizationPrompted = true,
-            prepareVpn = { null },
-            onEnableVpn = { enabledCount++ },
-            onRequestVpnPermission = { requestedIntent = it },
-            onDisableVpnWithSocks5 = { disabledWithSocks5Count++ },
-            onShowBatteryDialog = { batteryDialogCount++ },
-        )
-        assertEquals(2, disabledWithSocks5Count)
-        assertEquals(1, batteryDialogCount)
+            // Disable on Xiaomi before first prompt -> queries once and shows dialog
+            handleVpnModeToggle(
+                want = false,
+                isIgnoringBatteryOptimizations = {
+                    batteryCheckCalls++
+                    false
+                },
+                isCustomBatteryPolicyRom = true,
+                batteryOptimizationPrompted = false,
+                prepareVpn = { null },
+                onEnableVpn = { enabledCount++ },
+                onRequestVpnPermission = { requestedIntent = it },
+                onDisableVpnWithSocks5 = { disabledWithSocks5Count++ },
+                onShowBatteryDialog = { batteryDialogCount++ },
+            )
+            assertEquals(1, batteryDialogCount)
+            assertEquals(2, batteryCheckCalls)
 
-        // Disable on non-Xiaomi ROM even if prompted before -> still shows dialog
-        handleVpnModeToggle(
-            want = false,
-            isIgnoringBatteryOptimizations = false,
-            isCustomBatteryPolicyRom = false,
-            batteryOptimizationPrompted = true,
-            prepareVpn = { null },
-            onEnableVpn = { enabledCount++ },
-            onRequestVpnPermission = { requestedIntent = it },
-            onDisableVpnWithSocks5 = { disabledWithSocks5Count++ },
-            onShowBatteryDialog = { batteryDialogCount++ },
-        )
-        assertEquals(2, batteryDialogCount)
-    }
+            // Disable on Xiaomi after first prompt -> switches directly WITHOUT calling battery query
+            handleVpnModeToggle(
+                want = false,
+                isIgnoringBatteryOptimizations = {
+                    batteryCheckCalls++
+                    false
+                },
+                isCustomBatteryPolicyRom = true,
+                batteryOptimizationPrompted = true,
+                prepareVpn = { null },
+                onEnableVpn = { enabledCount++ },
+                onRequestVpnPermission = { requestedIntent = it },
+                onDisableVpnWithSocks5 = { disabledWithSocks5Count++ },
+                onShowBatteryDialog = { batteryDialogCount++ },
+            )
+            assertEquals(2, disabledWithSocks5Count)
+            assertEquals(1, batteryDialogCount)
+            assertEquals(2, batteryCheckCalls)
+
+            // Disable on non-Xiaomi ROM even if prompted before -> still queries and shows dialog
+            handleVpnModeToggle(
+                want = false,
+                isIgnoringBatteryOptimizations = {
+                    batteryCheckCalls++
+                    false
+                },
+                isCustomBatteryPolicyRom = false,
+                batteryOptimizationPrompted = true,
+                prepareVpn = { null },
+                onEnableVpn = { enabledCount++ },
+                onRequestVpnPermission = { requestedIntent = it },
+                onDisableVpnWithSocks5 = { disabledWithSocks5Count++ },
+                onShowBatteryDialog = { batteryDialogCount++ },
+            )
+            assertEquals(2, batteryDialogCount)
+            assertEquals(3, batteryCheckCalls)
+        }
+
+    @Test
+    fun `isIgnoringBatteryOptimizationsAsync runs on injected dispatcher with applicationContext`() =
+        runTest {
+            val baseAppContext = ApplicationProvider.getApplicationContext<Context>()
+            val queryThreadName = AtomicReference<String?>(null)
+            val appContextWrapper =
+                object : ContextWrapper(baseAppContext) {
+                    override fun getSystemService(name: String): Any? {
+                        if (name == Context.POWER_SERVICE) {
+                            queryThreadName.set(Thread.currentThread().name)
+                        }
+                        return super.getSystemService(name)
+                    }
+                }
+            val fakeActivityContext =
+                object : ContextWrapper(baseAppContext) {
+                    override fun getApplicationContext(): Context = appContextWrapper
+
+                    override fun getSystemService(name: String): Any? =
+                        error("Activity context must not be queried on background dispatcher")
+                }
+
+            val ioExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "battery-check-io") }
+            val ioDispatcher = ioExecutor.asCoroutineDispatcher()
+            try {
+                BackgroundPermission.isIgnoringBatteryOptimizationsAsync(
+                    context = fakeActivityContext,
+                    dispatcher = ioDispatcher,
+                )
+            } finally {
+                ioDispatcher.close()
+                ioExecutor.shutdownNow()
+            }
+
+            val actualThread = queryThreadName.get().orEmpty()
+            assertTrue(
+                "Expected battery query on battery-check-io thread, got $actualThread",
+                actualThread.startsWith("battery-check-io"),
+            )
+        }
 
     @Test
     fun `handleVpnPermissionResult enables only on RESULT_OK and notifies on denial`() {

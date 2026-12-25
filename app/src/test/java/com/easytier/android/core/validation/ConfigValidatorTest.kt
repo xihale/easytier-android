@@ -51,10 +51,38 @@ class ConfigValidatorTest {
                 NetworkConfig(
                     networkName = "office",
                     networkingMethod = NetworkingMethod.Standalone,
+                    dhcp = false,
+                    virtualIpv4 = "10.126.126.1",
                     publicServerUrl = null,
                 ),
             )
         assertTrue(standaloneOk.isEmpty())
+    }
+
+    @Test
+    fun `standalone mode rejects dhcp enabled and passes with static ipv4`() {
+        val standaloneDhcp =
+            ConfigValidator.validate(
+                NetworkConfig(
+                    networkName = "solo",
+                    networkingMethod = NetworkingMethod.Standalone,
+                    dhcp = true,
+                ),
+            )
+        assertEquals(ValidationError.StandaloneDhcpNotAllowed, standaloneDhcp[ConfigValidator.DHCP])
+        assertEquals(0, ConfigValidator.tabIndexForField(ConfigValidator.DHCP))
+
+        val standaloneStatic =
+            ConfigValidator.validate(
+                NetworkConfig(
+                    networkName = "solo",
+                    networkingMethod = NetworkingMethod.Standalone,
+                    dhcp = false,
+                    virtualIpv4 = "10.126.126.1",
+                    networkLength = 24,
+                ),
+            )
+        assertTrue("Expected no errors, got $standaloneStatic", standaloneStatic.isEmpty())
     }
 
     @Test
@@ -280,11 +308,23 @@ class ConfigValidatorTest {
     }
 
     @Test
-    fun `relay whitelist validator accepts CIDR and wildcard entries`() {
-        val valid = listOf("*", "172.16.0.0/12", "fd00::/8", "corp-*", "net-?", "prod_*")
+    fun `relay whitelist validator accepts network names, wildcards, and CIDR entries`() {
+        val valid =
+            listOf(
+                "*",
+                "my-network",
+                "office_net",
+                "corp.prod",
+                "172.16.0.0/12",
+                "fd00::/8",
+                "corp-*",
+                "my-net-*",
+                "net-?",
+                "prod_*",
+            )
         valid.forEach { assertTrue("Should accept $it", ConfigValidator.isValidRelayWhitelistEntry(it)) }
 
-        val invalid = listOf("", "   ", "10.0.0.0/99", "a,b", "bad entry", "plain-text-without-wildcard")
+        val invalid = listOf("", "   ", "10.0.0.0/99", "a,b", "bad entry", "bad/name")
         invalid.forEach { assertFalse("Should reject $it", ConfigValidator.isValidRelayWhitelistEntry(it)) }
     }
 
@@ -309,7 +349,7 @@ class ConfigValidatorTest {
                 enableManualRoutes = true,
                 routes = listOf("bad-route"),
                 enableRelayNetworkWhitelist = true,
-                relayNetworkWhitelist = listOf("bad-entry"),
+                relayNetworkWhitelist = listOf("bad entry"),
                 exitNodes = listOf("not-an-ip"),
             )
         val errors = ConfigValidator.validate(broken)

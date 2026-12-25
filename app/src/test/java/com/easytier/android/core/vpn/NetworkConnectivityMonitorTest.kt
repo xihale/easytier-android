@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.IpPrefix
 import android.net.LinkAddress
 import android.net.LinkProperties
+import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.RouteInfo
@@ -43,6 +44,7 @@ import org.robolectric.shadows.ShadowNetworkCapabilities
 import org.robolectric.shadows.ShadowVpnService
 import org.robolectric.util.ReflectionHelpers
 import java.net.InetAddress
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -58,6 +60,8 @@ class NetworkConnectivityMonitorTest {
     class RecordingConnectivityManagerShadow : ShadowConnectivityManager() {
         val defaultCallbackCalls = AtomicInteger(0)
         val requestCallbackCalls = AtomicInteger(0)
+        val lastRequest = AtomicReference<NetworkRequest?>(null)
+        val capabilitiesQueryCounts = ConcurrentHashMap<Network, AtomicInteger>()
 
         @Implementation
         override fun registerDefaultNetworkCallback(networkCallback: ConnectivityManager.NetworkCallback) {
@@ -71,7 +75,16 @@ class NetworkConnectivityMonitorTest {
             networkCallback: ConnectivityManager.NetworkCallback,
         ) {
             requestCallbackCalls.incrementAndGet()
+            lastRequest.set(request)
             super.registerNetworkCallback(request, networkCallback)
+        }
+
+        @Implementation
+        override fun getNetworkCapabilities(network: Network?): NetworkCapabilities? {
+            if (network != null) {
+                capabilitiesQueryCounts.computeIfAbsent(network) { AtomicInteger(0) }.incrementAndGet()
+            }
+            return super.getNetworkCapabilities(network)
         }
     }
 
@@ -101,11 +114,15 @@ class NetworkConnectivityMonitorTest {
             ),
         var screenInteractive: Boolean = true,
         val lock: FakeMulticastLock = FakeMulticastLock(),
+        var registerPhysicalFallbackResult: Boolean = true,
     ) : NetworkConnectivityMonitor.SystemBridge {
         var registeredCallback: ConnectivityManager.NetworkCallback? = null
+        var physicalFallbackCallback: ConnectivityManager.NetworkCallback? = null
         val queryCalls = AtomicInteger(0)
         val registerCalls = AtomicInteger(0)
         val unregisterCalls = AtomicInteger(0)
+        val registerPhysicalFallbackCalls = AtomicInteger(0)
+        val unregisterPhysicalFallbackCalls = AtomicInteger(0)
 
         override fun querySystemConnectivity(): NetworkConnectivityMonitor.ConnectivitySnapshot {
             queryCalls.incrementAndGet()
@@ -121,6 +138,20 @@ class NetworkConnectivityMonitorTest {
             unregisterCalls.incrementAndGet()
             if (registeredCallback === callback) {
                 registeredCallback = null
+            }
+        }
+
+        override fun registerPhysicalFallbackCallback(callback: ConnectivityManager.NetworkCallback): Boolean {
+            registerPhysicalFallbackCalls.incrementAndGet()
+            if (!registerPhysicalFallbackResult) return false
+            physicalFallbackCallback = callback
+            return true
+        }
+
+        override fun unregisterPhysicalFallbackCallback(callback: ConnectivityManager.NetworkCallback) {
+            unregisterPhysicalFallbackCalls.incrementAndGet()
+            if (physicalFallbackCallback === callback) {
+                physicalFallbackCallback = null
             }
         }
 
@@ -594,18 +625,391 @@ class NetworkConnectivityMonitorTest {
             assertTrue(monitor.querySnapshot().hasPhysicalNetwork)
             assertTrue(monitor.querySnapshot().hasValidatedInternet)
 
-            // When the underlying physical network truly disappears behind the VPN, report offline.
-            bridge.systemSnapshot =
-                NetworkConnectivityMonitor.ConnectivitySnapshot(
-                    hasPhysicalNetwork = false,
-                    hasValidatedInternet = false,
-                )
-            callback.onCapabilitiesChanged(vpnNet, vpnCaps(includeNotVpn = false, includeTransportVpn = true))
+            // When the underlying physical network truly disappears behind the VPN, report offline via fallback callback.
+            val fallbackCallback = requireNotNull(bridge.physicalFallbackCallback)
+            val physNet = ShadowNetwork.newInstance(251)
+            fallbackCallback.onCapabilitiesChanged(physNet, physicalWifiCaps(validated = true))
+            assertTrue(monitor.hasPhysicalNetwork.value)
+            assertTrue(monitor.querySnapshot().hasPhysicalNetwork)
+
+            fallbackCallback.onLost(physNet)
             assertFalse(monitor.hasPhysicalNetwork.value)
             assertFalse(monitor.querySnapshot().hasPhysicalNetwork)
 
             monitor.stop()
         }
+
+    @Test
+    fun `repeated VPN callbacks and querySnapshot calls trigger at most one fallback querySystemConnectivity seed`() =
+        runTest {
+            val notifyCount = AtomicInteger(0)
+            val bridge =
+                RecordingBridge(
+                    systemSnapshot =
+                        NetworkConnectivityMonitor.ConnectivitySnapshot(
+                            hasPhysicalNetwork = true,
+                            hasValidatedInternet = true,
+                        ),
+                )
+            val monitor =
+                NetworkConnectivityMonitor(
+                    scope = backgroundScope,
+                    onPhysicalNetworkChanged = { notifyCount.incrementAndGet() },
+                    bridge = bridge,
+                )
+            runCurrent()
+            monitor.start()
+            val callback = requireNotNull(bridge.registeredCallback)
+            val queriesBeforeVpn = bridge.queryCalls.get()
+
+            val vpnNet = ShadowNetwork.newInstance(260)
+            callback.onAvailable(vpnNet)
+            callback.onCapabilitiesChanged(vpnNet, vpnCaps(includeNotVpn = false, includeTransportVpn = true))
+            runCurrent()
+
+            val queriesAfterSeed = bridge.queryCalls.get() - queriesBeforeVpn
+            assertEquals("Expected exactly one initial async seed query on entering VPN fallback", 1, queriesAfterSeed)
+            assertEquals(1, bridge.registerPhysicalFallbackCalls.get())
+            assertNotNull(bridge.physicalFallbackCallback)
+            assertTrue(monitor.hasPhysicalNetwork.value)
+
+            // 10 repeated VPN capability callbacks + 5 querySnapshot() calls must issue 0 additional queries.
+            repeat(10) {
+                callback.onCapabilitiesChanged(vpnNet, vpnCaps(includeNotVpn = false, includeTransportVpn = true))
+            }
+            repeat(5) {
+                val snap = monitor.querySnapshot()
+                assertTrue(snap.hasPhysicalNetwork)
+                assertTrue(snap.hasValidatedInternet)
+            }
+            runCurrent()
+
+            assertEquals(
+                "Repeated VPN callbacks and querySnapshot() calls must not invoke querySystemConnectivity()",
+                queriesBeforeVpn + 1,
+                bridge.queryCalls.get(),
+            )
+            assertEquals(1, bridge.registerPhysicalFallbackCalls.get())
+            assertEquals(0, notifyCount.get())
+            assertEquals(0, bridge.lock.acquireCalls.get())
+
+            monitor.stop()
+            assertEquals(1, bridge.unregisterPhysicalFallbackCalls.get())
+        }
+
+    @Test
+    fun `physicalFallbackCallback tracks physical loss and recovery and unregisters on physical default or stop`() =
+        runTest {
+            val notifyCount = AtomicInteger(0)
+            val bridge =
+                RecordingBridge(
+                    systemSnapshot =
+                        NetworkConnectivityMonitor.ConnectivitySnapshot(
+                            hasPhysicalNetwork = false,
+                            hasValidatedInternet = false,
+                        ),
+                )
+            val monitor =
+                NetworkConnectivityMonitor(
+                    scope = backgroundScope,
+                    onPhysicalNetworkChanged = { notifyCount.incrementAndGet() },
+                    bridge = bridge,
+                )
+            runCurrent()
+            monitor.start()
+            val callback = requireNotNull(bridge.registeredCallback)
+
+            val vpnNet = ShadowNetwork.newInstance(270)
+            callback.onCapabilitiesChanged(vpnNet, vpnCaps(includeNotVpn = false, includeTransportVpn = true))
+            runCurrent()
+
+            val fallbackCallback = requireNotNull(bridge.physicalFallbackCallback)
+            assertFalse(monitor.hasPhysicalNetwork.value)
+            assertFalse(monitor.querySnapshot().hasPhysicalNetwork)
+
+            // Underlying unvalidated Wi-Fi appears -> hasPhysical true, hasValidated false, zero notify/multicast lock.
+            val wifiNet = ShadowNetwork.newInstance(271)
+            fallbackCallback.onCapabilitiesChanged(wifiNet, physicalWifiCaps(validated = false))
+            assertTrue(monitor.hasPhysicalNetwork.value)
+            assertEquals(
+                NetworkConnectivityMonitor.ConnectivitySnapshot(hasPhysicalNetwork = true, hasValidatedInternet = false),
+                monitor.querySnapshot(),
+            )
+            assertEquals(0, notifyCount.get())
+            assertEquals(0, bridge.lock.acquireCalls.get())
+
+            // Underlying validated cellular appears alongside Wi-Fi -> hasValidated becomes true.
+            val cellNet = ShadowNetwork.newInstance(272)
+            fallbackCallback.onCapabilitiesChanged(cellNet, physicalCellCaps(validated = true))
+            assertEquals(
+                NetworkConnectivityMonitor.ConnectivitySnapshot(hasPhysicalNetwork = true, hasValidatedInternet = true),
+                monitor.querySnapshot(),
+            )
+
+            // Cellular lost -> still online via unvalidated Wi-Fi.
+            fallbackCallback.onLost(cellNet)
+            assertTrue(monitor.hasPhysicalNetwork.value)
+            assertEquals(
+                NetworkConnectivityMonitor.ConnectivitySnapshot(hasPhysicalNetwork = true, hasValidatedInternet = false),
+                monitor.querySnapshot(),
+            )
+
+            // Wi-Fi loses INTERNET capability -> offline.
+            val noInternetWifi =
+                capabilities(
+                    transports = listOf(NetworkCapabilities.TRANSPORT_WIFI),
+                    caps = listOf(NetworkCapabilities.NET_CAPABILITY_NOT_VPN),
+                )
+            fallbackCallback.onCapabilitiesChanged(wifiNet, noInternetWifi)
+            assertFalse(monitor.hasPhysicalNetwork.value)
+            assertEquals(
+                NetworkConnectivityMonitor.ConnectivitySnapshot(hasPhysicalNetwork = false, hasValidatedInternet = false),
+                monitor.querySnapshot(),
+            )
+
+            // Physical Wi-Fi recovers via fallback callback -> online again, still no notify or multicast lock.
+            fallbackCallback.onCapabilitiesChanged(wifiNet, physicalWifiCaps(validated = true))
+            assertTrue(monitor.hasPhysicalNetwork.value)
+            assertEquals(
+                NetworkConnectivityMonitor.ConnectivitySnapshot(hasPhysicalNetwork = true, hasValidatedInternet = true),
+                monitor.querySnapshot(),
+            )
+            assertEquals(0, notifyCount.get())
+            assertEquals(0, bridge.lock.acquireCalls.get())
+
+            // Physical default network returns -> fallback callback must be unregistered.
+            callback.onCapabilitiesChanged(wifiNet, physicalWifiCaps(validated = true))
+            assertEquals(1, bridge.unregisterPhysicalFallbackCalls.get())
+            assertEquals(null, bridge.physicalFallbackCallback)
+
+            // Re-enter VPN fallback when default becomes VPN again, then stop() must unregister fallback callback.
+            callback.onCapabilitiesChanged(wifiNet, vpnCaps(includeNotVpn = false, includeTransportVpn = true))
+            assertEquals(2, bridge.registerPhysicalFallbackCalls.get())
+            assertNotNull(bridge.physicalFallbackCallback)
+
+            monitor.stop()
+            assertEquals(2, bridge.unregisterPhysicalFallbackCalls.get())
+            assertEquals(null, bridge.physicalFallbackCallback)
+        }
+
+    @Test
+    fun `failed registerPhysicalFallbackCallback keeps cached seed snapshot safely without throwing`() =
+        runTest {
+            val bridge =
+                RecordingBridge(
+                    systemSnapshot =
+                        NetworkConnectivityMonitor.ConnectivitySnapshot(
+                            hasPhysicalNetwork = true,
+                            hasValidatedInternet = false,
+                        ),
+                    registerPhysicalFallbackResult = false,
+                )
+            val monitor =
+                NetworkConnectivityMonitor(
+                    scope = backgroundScope,
+                    onPhysicalNetworkChanged = {},
+                    bridge = bridge,
+                )
+            runCurrent()
+            monitor.start()
+            val callback = requireNotNull(bridge.registeredCallback)
+            val queriesBeforeVpn = bridge.queryCalls.get()
+
+            val vpnNet = ShadowNetwork.newInstance(280)
+            callback.onCapabilitiesChanged(vpnNet, vpnCaps(includeNotVpn = false, includeTransportVpn = true))
+            runCurrent()
+
+            assertEquals(1, bridge.registerPhysicalFallbackCalls.get())
+            assertEquals(null, bridge.physicalFallbackCallback)
+            assertEquals(queriesBeforeVpn + 1, bridge.queryCalls.get())
+
+            // Repeated VPN callbacks and snapshot queries use cached seed snapshot with zero extra queries.
+            repeat(5) {
+                callback.onCapabilitiesChanged(vpnNet, vpnCaps(includeNotVpn = false, includeTransportVpn = true))
+                val snap = monitor.querySnapshot()
+                assertTrue(snap.hasPhysicalNetwork)
+                assertFalse(snap.hasValidatedInternet)
+            }
+            assertEquals(queriesBeforeVpn + 1, bridge.queryCalls.get())
+
+            monitor.stop()
+            assertEquals(0, bridge.unregisterPhysicalFallbackCalls.get())
+        }
+
+    @Test
+    fun `VPN fallback registration releases lockGuard and unregisters immediately on concurrent stop or physical default`() {
+        fun runConcurrentRace(concurrentAction: (NetworkConnectivityMonitor) -> Unit) {
+            val executor =
+                Executors.newSingleThreadExecutor { runnable ->
+                    Thread(runnable, "net-monitor-fallback-race-io")
+                }
+            val scope = CoroutineScope(SupervisorJob() + executor.asCoroutineDispatcher())
+            try {
+                lateinit var monitor: NetworkConnectivityMonitor
+                val lockViolations = mutableListOf<String>()
+                val registerEntered = CountDownLatch(1)
+                val allowRegisterToFinish = CountDownLatch(1)
+                val registerCalls = AtomicInteger(0)
+                val unregisterCalls = AtomicInteger(0)
+
+                fun checkLockNotHeld(ipcName: String) {
+                    if (Thread.holdsLock(monitor.lockGuard)) {
+                        synchronized(lockViolations) { lockViolations.add(ipcName) }
+                    }
+                }
+
+                val bridge =
+                    object : NetworkConnectivityMonitor.SystemBridge {
+                        override fun querySystemConnectivity(): NetworkConnectivityMonitor.ConnectivitySnapshot {
+                            checkLockNotHeld("querySystemConnectivity")
+                            return NetworkConnectivityMonitor.ConnectivitySnapshot(
+                                hasPhysicalNetwork = true,
+                                hasValidatedInternet = true,
+                            )
+                        }
+
+                        override fun registerNetworkCallback(callback: ConnectivityManager.NetworkCallback) {
+                            checkLockNotHeld("registerNetworkCallback")
+                        }
+
+                        override fun unregisterNetworkCallback(callback: ConnectivityManager.NetworkCallback) {
+                            checkLockNotHeld("unregisterNetworkCallback")
+                        }
+
+                        override fun registerPhysicalFallbackCallback(callback: ConnectivityManager.NetworkCallback): Boolean {
+                            checkLockNotHeld("registerPhysicalFallbackCallback")
+                            registerCalls.incrementAndGet()
+                            registerEntered.countDown()
+                            assertTrue(allowRegisterToFinish.await(5, TimeUnit.SECONDS))
+                            return true
+                        }
+
+                        override fun unregisterPhysicalFallbackCallback(callback: ConnectivityManager.NetworkCallback) {
+                            checkLockNotHeld("unregisterPhysicalFallbackCallback")
+                            unregisterCalls.incrementAndGet()
+                        }
+
+                        override fun isScreenInteractive(): Boolean {
+                            checkLockNotHeld("isScreenInteractive")
+                            return true
+                        }
+
+                        override fun createMulticastLock(): NetworkConnectivityMonitor.MulticastLockHandle? = null
+                    }
+
+                monitor =
+                    NetworkConnectivityMonitor(
+                        scope = scope,
+                        onPhysicalNetworkChanged = {},
+                        bridge = bridge,
+                    )
+                executor.submit {}.get(5, TimeUnit.SECONDS)
+                monitor.start()
+
+                val vpnThread =
+                    Thread(
+                        {
+                            monitor.handleCapabilitiesChanged(
+                                key = "vpn-race",
+                                isWifi = false,
+                                isValidated = false,
+                                isPhysical = false,
+                            )
+                        },
+                        "vpn-fallback-enter",
+                    ).apply { start() }
+
+                assertTrue("Timed out waiting for registerPhysicalFallbackCallback", registerEntered.await(5, TimeUnit.SECONDS))
+
+                val raceThread = Thread({ concurrentAction(monitor) }, "vpn-fallback-race").apply { start() }
+                raceThread.join(5_000)
+                assertFalse("Concurrent action blocked on lockGuard during registerPhysicalFallbackCallback", raceThread.isAlive)
+
+                allowRegisterToFinish.countDown()
+                vpnThread.join(5_000)
+                assertFalse(vpnThread.isAlive)
+                executor.submit {}.get(5, TimeUnit.SECONDS)
+
+                assertEquals("IPCs executed while holding lockGuard: $lockViolations", emptyList<String>(), lockViolations)
+                assertEquals(1, registerCalls.get())
+                assertEquals(1, unregisterCalls.get())
+                monitor.stop()
+            } finally {
+                scope.cancel()
+                executor.shutdownNow()
+            }
+        }
+
+        // Case 1: stop() arrives while registerPhysicalFallbackCallback is in flight.
+        runConcurrentRace { monitor -> monitor.stop() }
+
+        // Case 2: physical default network arrives while registerPhysicalFallbackCallback is in flight.
+        runConcurrentRace { monitor ->
+            monitor.handleCapabilitiesChanged(
+                key = "wifi-default",
+                isWifi = true,
+                isValidated = true,
+                isPhysical = true,
+            )
+            assertTrue(monitor.hasPhysicalNetwork.value)
+        }
+    }
+
+    @Test
+    @Config(shadows = [RecordingConnectivityManagerShadow::class])
+    fun `AndroidSystemBridge querySystemConnectivity skips active network in allNetworks and queries active capabilities once`() {
+        val context = RuntimeEnvironment.getApplication()
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val shadowCm =
+            org.robolectric.shadow.api.Shadow
+                .extract<RecordingConnectivityManagerShadow>(cm)
+        val bridge = NetworkConnectivityMonitor.AndroidSystemBridge(context)
+
+        val activeVpn = requireNotNull(cm.activeNetwork)
+        shadowCm.setNetworkCapabilities(activeVpn, vpnCaps(includeNotVpn = false, includeTransportVpn = true))
+
+        val physicalWifi = ShadowNetwork.newInstance(902)
+        shadowCm.addNetwork(physicalWifi, null)
+        shadowCm.setNetworkCapabilities(physicalWifi, physicalWifiCaps(validated = true))
+
+        shadowCm.capabilitiesQueryCounts.clear()
+        val snap = bridge.querySystemConnectivity()
+
+        assertTrue(snap.hasPhysicalNetwork)
+        assertTrue(snap.hasValidatedInternet)
+        assertEquals(
+            "Expected getNetworkCapabilities(active) to be called exactly once",
+            1,
+            shadowCm.capabilitiesQueryCounts[activeVpn]?.get() ?: 0,
+        )
+        assertEquals(
+            1,
+            shadowCm.capabilitiesQueryCounts[physicalWifi]?.get() ?: 0,
+        )
+    }
+
+    @Test
+    @Config(shadows = [RecordingConnectivityManagerShadow::class])
+    fun `AndroidSystemBridge registerPhysicalFallbackCallback requests INTERNET and NOT_VPN and unregisters cleanly`() {
+        val context = RuntimeEnvironment.getApplication()
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val shadowCm =
+            org.robolectric.shadow.api.Shadow
+                .extract<RecordingConnectivityManagerShadow>(cm)
+        val bridge = NetworkConnectivityMonitor.AndroidSystemBridge(context)
+        val callback = object : ConnectivityManager.NetworkCallback() {}
+
+        assertTrue(bridge.registerPhysicalFallbackCallback(callback))
+        assertEquals(0, shadowCm.defaultCallbackCalls.get())
+        assertEquals(1, shadowCm.requestCallbackCalls.get())
+        val request = requireNotNull(shadowCm.lastRequest.get())
+        assertTrue(request.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET))
+        assertTrue(request.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN))
+        assertTrue(shadowCm.networkCallbacks.contains(callback))
+
+        bridge.unregisterPhysicalFallbackCallback(callback)
+        assertFalse(shadowCm.networkCallbacks.contains(callback))
+    }
 
     @Test
     fun `rotating temporary IPv6 host bits on same prefix64 does not change fingerprint or trigger notify or multicast lock`() =
@@ -1447,6 +1851,159 @@ class NetworkConnectivityMonitorTest {
             executor.shutdownNow()
         }
     }
+
+    @Test
+    fun `onLost does not trigger onPhysicalNetworkChanged and cancels pending debounced notification`() =
+        runTest {
+            val notifyCount = AtomicInteger(0)
+            val bridge = RecordingBridge()
+            val monitor =
+                NetworkConnectivityMonitor(
+                    scope = backgroundScope,
+                    onPhysicalNetworkChanged = { notifyCount.incrementAndGet() },
+                    bridge = bridge,
+                )
+            runCurrent()
+            monitor.start()
+            val callback = requireNotNull(bridge.registeredCallback)
+
+            // 1. New physical network followed by onLost before debounce expires: zero callbacks.
+            val wifiNet = ShadowNetwork.newInstance(800)
+            callback.onAvailable(wifiNet)
+            callback.onCapabilitiesChanged(wifiNet, physicalWifiCaps(validated = true))
+            advanceTimeBy(NetworkConnectivityMonitor.HANDOFF_DEBOUNCE_MS / 2)
+            runCurrent()
+            assertEquals(0, notifyCount.get())
+
+            callback.onLost(wifiNet)
+            advanceTimeBy(NetworkConnectivityMonitor.HANDOFF_DEBOUNCE_MS + 100L)
+            runCurrent()
+
+            assertEquals(0, notifyCount.get())
+            assertFalse(monitor.hasPhysicalNetwork.value)
+            assertFalse(monitor.querySnapshot().hasPhysicalNetwork)
+            assertFalse(bridge.lock.isHeld)
+
+            // 2. Settled physical network later lost: zero additional callbacks.
+            val cellNet = ShadowNetwork.newInstance(801)
+            callback.onAvailable(cellNet)
+            callback.onCapabilitiesChanged(cellNet, physicalCellCaps(validated = true))
+            advanceTimeBy(NetworkConnectivityMonitor.HANDOFF_DEBOUNCE_MS + 100L)
+            runCurrent()
+            assertEquals(1, notifyCount.get())
+
+            callback.onLost(cellNet)
+            advanceTimeBy(NetworkConnectivityMonitor.HANDOFF_DEBOUNCE_MS + 100L)
+            runCurrent()
+
+            assertEquals(1, notifyCount.get())
+            assertFalse(monitor.hasPhysicalNetwork.value)
+            assertFalse(monitor.querySnapshot().hasPhysicalNetwork)
+
+            monitor.stop()
+        }
+
+    @Test
+    fun `validation loss suppresses onPhysicalNetworkChanged and cancels pending debounce while recovery notifies`() =
+        runTest {
+            val notifyCount = AtomicInteger(0)
+            val bridge = RecordingBridge()
+            val monitor =
+                NetworkConnectivityMonitor(
+                    scope = backgroundScope,
+                    onPhysicalNetworkChanged = { notifyCount.incrementAndGet() },
+                    bridge = bridge,
+                )
+            runCurrent()
+            monitor.start()
+            val callback = requireNotNull(bridge.registeredCallback)
+
+            // Establish settled validated Wi-Fi network.
+            val wifiNet = ShadowNetwork.newInstance(810)
+            callback.onAvailable(wifiNet)
+            callback.onCapabilitiesChanged(wifiNet, physicalWifiCaps(validated = true))
+            advanceTimeBy(NetworkConnectivityMonitor.HANDOFF_DEBOUNCE_MS + 100L)
+            runCurrent()
+            assertEquals(1, notifyCount.get())
+            assertTrue(monitor.querySnapshot().hasValidatedInternet)
+            val acquiresBeforeLoss = bridge.lock.acquireCalls.get()
+
+            // Validation drops (true -> false): zero callbacks, zero new multicast acquires, snapshot updated.
+            callback.onCapabilitiesChanged(wifiNet, physicalWifiCaps(validated = false))
+            advanceTimeBy(NetworkConnectivityMonitor.HANDOFF_DEBOUNCE_MS + 100L)
+            runCurrent()
+            assertEquals(1, notifyCount.get())
+            assertEquals(acquiresBeforeLoss, bridge.lock.acquireCalls.get())
+            assertTrue(monitor.hasPhysicalNetwork.value)
+            assertTrue(monitor.querySnapshot().hasPhysicalNetwork)
+            assertFalse(monitor.querySnapshot().hasValidatedInternet)
+
+            // Rapid false -> true -> false flap within HANDOFF_DEBOUNCE_MS cancels pending debounce.
+            callback.onCapabilitiesChanged(wifiNet, physicalWifiCaps(validated = true))
+            advanceTimeBy(NetworkConnectivityMonitor.HANDOFF_DEBOUNCE_MS / 2)
+            runCurrent()
+            callback.onCapabilitiesChanged(wifiNet, physicalWifiCaps(validated = false))
+            advanceTimeBy(NetworkConnectivityMonitor.HANDOFF_DEBOUNCE_MS + 100L)
+            runCurrent()
+            assertEquals(1, notifyCount.get())
+            assertFalse(monitor.querySnapshot().hasValidatedInternet)
+
+            // Validation recovers (false -> true): triggers one debounced callback.
+            callback.onCapabilitiesChanged(wifiNet, physicalWifiCaps(validated = true))
+            advanceTimeBy(NetworkConnectivityMonitor.HANDOFF_DEBOUNCE_MS + 100L)
+            runCurrent()
+            assertEquals(2, notifyCount.get())
+            assertTrue(monitor.querySnapshot().hasValidatedInternet)
+
+            monitor.stop()
+        }
+
+    @Test
+    fun `active network becoming non-physical cancels pending debounce and unvalidated new network still notifies`() =
+        runTest {
+            val notifyCount = AtomicInteger(0)
+            val bridge = RecordingBridge()
+            val monitor =
+                NetworkConnectivityMonitor(
+                    scope = backgroundScope,
+                    onPhysicalNetworkChanged = { notifyCount.incrementAndGet() },
+                    bridge = bridge,
+                )
+            runCurrent()
+            monitor.start()
+            val callback = requireNotNull(bridge.registeredCallback)
+
+            // Active physical network downgraded to non-physical (!isPhysical) before debounce expires: zero callbacks.
+            val wifiNet = ShadowNetwork.newInstance(820)
+            callback.onAvailable(wifiNet)
+            callback.onCapabilitiesChanged(wifiNet, physicalWifiCaps(validated = true))
+            advanceTimeBy(NetworkConnectivityMonitor.HANDOFF_DEBOUNCE_MS / 2)
+            runCurrent()
+            callback.onCapabilitiesChanged(wifiNet, vpnCaps(includeNotVpn = false, includeTransportVpn = true))
+            advanceTimeBy(NetworkConnectivityMonitor.HANDOFF_DEBOUNCE_MS + 100L)
+            runCurrent()
+            assertEquals(0, notifyCount.get())
+            assertFalse(bridge.lock.isHeld)
+
+            // New physical default network starting unvalidated still notifies (LAN / captive-portal support).
+            val lanWifiNet = ShadowNetwork.newInstance(821)
+            callback.onAvailable(lanWifiNet)
+            callback.onCapabilitiesChanged(lanWifiNet, physicalWifiCaps(validated = false))
+            advanceTimeBy(NetworkConnectivityMonitor.HANDOFF_DEBOUNCE_MS + 100L)
+            runCurrent()
+            assertEquals(1, notifyCount.get())
+            assertTrue(monitor.hasPhysicalNetwork.value)
+            assertFalse(monitor.querySnapshot().hasValidatedInternet)
+
+            // Subsequent validation recovery on that network notifies once more.
+            callback.onCapabilitiesChanged(lanWifiNet, physicalWifiCaps(validated = true))
+            advanceTimeBy(NetworkConnectivityMonitor.HANDOFF_DEBOUNCE_MS + 100L)
+            runCurrent()
+            assertEquals(2, notifyCount.get())
+            assertTrue(monitor.querySnapshot().hasValidatedInternet)
+
+            monitor.stop()
+        }
 
     @Test
     fun `cancelDiscoveryBurst returns immediately and runs MulticastLock release on IO scope`() {
