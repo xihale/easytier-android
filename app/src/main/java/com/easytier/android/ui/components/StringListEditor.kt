@@ -79,6 +79,7 @@ fun StringListEditor(
     validator: ((String) -> String?)? = null,
     monospace: Boolean = true,
     embedded: Boolean = false,
+    error: String? = null,
 ) {
     // null = 弹窗关闭；-1 = 新增；>=0 = 编辑对应下标条目
     var editingIndex by remember { mutableStateOf<Int?>(null) }
@@ -187,6 +188,15 @@ fun StringListEditor(
             ) {
                 listContent()
             }
+        }
+
+        if (error != null) {
+            Text(
+                text = error,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(top = 4.dp),
+            )
         }
     }
 
