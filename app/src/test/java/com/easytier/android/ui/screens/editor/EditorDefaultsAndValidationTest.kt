@@ -9,6 +9,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.easytier.android.EasyTierApp
 import com.easytier.android.R
 import com.easytier.android.core.toml.TomlGenerator
+import com.easytier.android.core.validation.ConfigValidator
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.NetworkingMethod
 import com.easytier.android.data.model.SavedNetwork
@@ -128,16 +129,16 @@ class EditorDefaultsAndValidationTest {
         vm1.update { it.copy(publicServerUrl = "   ") }
         var savedId: String? = null
         vm1.save(startEnabled = false) { savedId = it }
-        waitForMainCondition { vm1.publicServerError.value != null }
+        waitForMainCondition { vm1.fieldErrors.value[ConfigValidator.PUBLIC_SERVER_URL] != null }
         assertEquals(
             context.getString(R.string.editor_err_empty_public_server),
-            vm1.publicServerError.value,
+            vm1.fieldErrors.value[ConfigValidator.PUBLIC_SERVER_URL],
         )
         assertNull(savedId)
 
         // Restoring publicServerUrl clears the inline error and allows saving
         vm1.update { it.copy(publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER) }
-        assertNull(vm1.publicServerError.value)
+        assertNull(vm1.fieldErrors.value[ConfigValidator.PUBLIC_SERVER_URL])
         vm1.save(startEnabled = false) { savedId = it }
         waitForMainCondition { savedId != null }
         assertNotNull(savedId)
@@ -162,7 +163,7 @@ class EditorDefaultsAndValidationTest {
         waitForMainCondition { savedId2 != null }
         assertNull(vm2.saveError.value)
 
-        // Switching to Standalone with null publicServerUrl still saves cleanly
+        // Switching to Standalone with DHCP enabled is rejected until DHCP is turned off with static IPv4
         val vm3 = EditorViewModel(container)
         vm3.load(null)
         waitForMainCondition { vm3.network.value != null }
@@ -179,8 +180,24 @@ class EditorDefaultsAndValidationTest {
         }
         var savedId3: String? = null
         vm3.save(startEnabled = false) { savedId3 = it }
+        waitForMainCondition { vm3.saveError.value != null }
+        assertNull(savedId3)
+        assertNull(vm3.fieldErrors.value[ConfigValidator.PUBLIC_SERVER_URL])
+        assertEquals(
+            context.getString(R.string.editor_standalone_dhcp_warn),
+            vm3.fieldErrors.value[com.easytier.android.core.validation.ConfigValidator.DHCP],
+        )
+
+        // Turning off DHCP and setting a static IPv4 allows Standalone with null publicServerUrl to save cleanly
+        vm3.update {
+            it.copy(
+                dhcp = false,
+                virtualIpv4 = "10.126.126.1",
+            )
+        }
+        vm3.save(startEnabled = false) { savedId3 = it }
         waitForMainCondition { savedId3 != null }
-        assertNull(vm3.publicServerError.value)
+        assertNull(vm3.fieldErrors.value[ConfigValidator.PUBLIC_SERVER_URL])
         assertNull(vm3.saveError.value)
     }
 }

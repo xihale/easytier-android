@@ -1,6 +1,7 @@
 package com.easytier.android.ui.screens.status
 
 import android.content.ClipData
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -32,6 +33,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -89,6 +91,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.easytier.android.AppContainer
 import com.easytier.android.R
+import com.easytier.android.core.clash.ParsedCidr
 import com.easytier.android.core.engine.EasyTierEngine
 import com.easytier.android.core.engine.InstanceState
 import com.easytier.android.core.toml.TomlGenerator
@@ -297,17 +300,17 @@ internal fun projectStatusUiState(
             config
                 ?.excludedPeerSubnets
                 .orEmpty()
-                .mapNotNullTo(HashSet()) { TunRoutePlanner.normalizeTargetCidr(it) }
+                .mapNotNullTo(HashSet()) { TunRoutePlanner.parseTargetCidr(it) }
         val configuredExitNodes =
             config
                 ?.exitNodes
                 .orEmpty()
                 .map { it.trim() }
                 .filter { it.isNotEmpty() }
-        val exitNodeSet = configuredExitNodes.toSet()
+        val exitNodeIndex = TunRoutePlanner.ExitNodeIndex.from(configuredExitNodes)
         val exitCapableCandidates = ArrayList<ExitNodeCandidateUiModel>()
         val otherCandidates = ArrayList<ExitNodeCandidateUiModel>()
-        val advertisedByCidr = LinkedHashMap<String, LinkedHashSet<String>>()
+        val advertisedByCidr = LinkedHashMap<ParsedCidr, LinkedHashSet<String>>()
 
         for (peer in info.peers) {
             for (conn in peer.conns) {
@@ -324,6 +327,7 @@ internal fun projectStatusUiState(
             if (isDirect) hasDirectPeer = true
             val conn = pair.defaultConn
             val hostname = route.hostname.takeIf { it.isNotBlank() } ?: "peer-${route.peerId}"
+            val peerIpv4Addr = route.ipv4Addr?.address?.addr
             val peerIp = route.ipv4Addr?.toIpString()
             val latencyBadge = peerLatencyBadge(conn?.stats?.latencyMs, route.pathLatency)
             val key = "$network-${route.peerId}"
@@ -342,8 +346,16 @@ internal fun projectStatusUiState(
                     showNetworkName = multi,
                 ),
             )
-            if (peerIp != null && TunRoutePlanner.isValidExitNodeIpv4(peerIp)) {
-                val isExitCapable = TunRoutePlanner.isExitCapableRoute(route)
+            var isExitCapable = false
+            for (proxy in route.proxyCidrs) {
+                val parsed = TunRoutePlanner.parseTargetCidr(proxy) ?: continue
+                if (TunRoutePlanner.isDefaultRouteCidr(parsed)) {
+                    isExitCapable = true
+                } else if (TunRoutePlanner.isSafePeerProxyCidr(parsed, allowDefaultRoute = false)) {
+                    advertisedByCidr.getOrPut(parsed) { LinkedHashSet() }.add(hostname)
+                }
+            }
+            if (peerIp != null && peerIpv4Addr != null && (peerIpv4Addr and 0xFFFFFFFFL) != 0L) {
                 val candidate =
                     ExitNodeCandidateUiModel(
                         key = key,
@@ -352,7 +364,7 @@ internal fun projectStatusUiState(
                         hostname = hostname,
                         ip = peerIp,
                         isExitCapable = isExitCapable,
-                        isSelected = TunRoutePlanner.matchesExitNode(route, exitNodeSet),
+                        isSelected = TunRoutePlanner.matchesExitNode(route, exitNodeIndex),
                         isDirect = isDirect,
                         latencyBadge = latencyBadge,
                     )
@@ -362,25 +374,20 @@ internal fun projectStatusUiState(
                     otherCandidates.add(candidate)
                 }
             }
-            for (proxy in route.proxyCidrs) {
-                val normalized = TunRoutePlanner.normalizeTargetCidr(proxy) ?: continue
-                if (!TunRoutePlanner.isSafeRemoteSubnetCidr(normalized)) continue
-                advertisedByCidr.getOrPut(normalized) { LinkedHashSet() }.add(hostname)
-            }
         }
         if (advertisedByCidr.isNotEmpty()) {
             val routeItems =
                 advertisedByCidr.entries
-                    .sortedBy { it.key }
-                    .map { (cidr, advertisingPeers) ->
+                    .map { (parsedCidr, advertisingPeers) ->
+                        val cidr = parsedCidr.format()
                         RemoteSubnetRouteUiModel(
                             key = "$network-$cidr",
                             network = network,
                             cidr = cidr,
                             advertisingPeers = advertisingPeers.toList(),
-                            isExcluded = cidr in excludedSubnetSet,
+                            isExcluded = parsedCidr in excludedSubnetSet,
                         )
-                    }
+                    }.sortedBy { it.cidr }
             subnetRoutes.add(
                 NetworkSubnetRoutesUiModel(
                     network = network,
@@ -669,6 +676,40 @@ internal fun filterStatusUiStateFlow(
             initialValue = StatusUiState(),
         )
 
+internal fun deriveSelectedPeerDetailFlow(
+    uiState: StateFlow<StatusUiState>,
+    selectedPeerKey: MutableStateFlow<Pair<String, Long>?>,
+    scope: CoroutineScope,
+    dispatcher: CoroutineDispatcher = Dispatchers.Default,
+): StateFlow<PeerDetailData?> =
+    combine(uiState, selectedPeerKey) { state, key ->
+        if (key == null) {
+            null
+        } else {
+            val detail = resolvePeerDetail(state.running, key.first, key.second, state.magicDnsZones)
+            if (detail == null) {
+                selectedPeerKey.compareAndSet(key, null)
+            }
+            detail
+        }
+    }.flowOn(dispatcher)
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = null,
+        )
+
+internal fun shouldEnableSharedPulse(
+    hasDirectPeer: Boolean,
+    selectedPeerDetail: PeerDetailData?,
+    showExitNodePicker: Boolean,
+    showSubnetRoutesSheet: Boolean,
+): Boolean =
+    hasDirectPeer &&
+        selectedPeerDetail == null &&
+        !showExitNodePicker &&
+        !showSubnetRoutesSheet
+
 /**
  * 流量速率采样器：直接复用后台投影好的 [StatusUiState.rxTotal] / [StatusUiState.txTotal]，
  * 在 O(1) 时间内计算 2 秒窗口速率与 60 拍滚动历史，避免在主线程重复遍历实例与节点连接。
@@ -758,6 +799,9 @@ internal suspend fun runStatusRatePolling(
 /** 测试用重组观察点：生产环境恒为 null，无运行时订阅开销。 */
 internal val LocalPeerRowCompositionObserver = staticCompositionLocalOf<((String) -> Unit)?> { null }
 
+/** 测试用出口节点选项行重组观察点：生产环境恒为 null，无运行时订阅开销。 */
+internal val LocalExitNodeOptionRowCompositionObserver = staticCompositionLocalOf<((String) -> Unit)?> { null }
+
 /** 状态页 ViewModel：汇总全部运行中实例的流量并在后台线程投影不可变 UI 状态。 */
 class StatusViewModel(
     val container: AppContainer,
@@ -772,13 +816,27 @@ class StatusViewModel(
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
 
+    private val _searchActive = MutableStateFlow(false)
+    val searchActive: StateFlow<Boolean> = _searchActive.asStateFlow()
+
     private val _selectedFilter = MutableStateFlow(PeerFilterType.ALL)
     val selectedFilter: StateFlow<PeerFilterType> = _selectedFilter.asStateFlow()
+
+    private val _selectedPeerKey = MutableStateFlow<Pair<String, Long>?>(null)
+    val selectedPeerKey: StateFlow<Pair<String, Long>?> = _selectedPeerKey.asStateFlow()
 
     private val baseUiState: StateFlow<StatusUiState> =
         projectStatusUiStateFlow(
             states = states,
             savedNetworks = container.networksRepository.networks,
+            scope = viewModelScope,
+            dispatcher = projectionDispatcher,
+        )
+
+    internal val selectedPeerDetail: StateFlow<PeerDetailData?> =
+        deriveSelectedPeerDetailFlow(
+            uiState = baseUiState,
+            selectedPeerKey = _selectedPeerKey,
             scope = viewModelScope,
             dispatcher = projectionDispatcher,
         )
@@ -874,6 +932,15 @@ class StatusViewModel(
             dispatcher = projectionDispatcher,
         )
 
+    fun openSearch() {
+        _searchActive.value = true
+    }
+
+    fun closeSearch() {
+        _searchActive.value = false
+        _searchQuery.value = ""
+    }
+
     fun setSearchQuery(query: String) {
         _searchQuery.value = query
     }
@@ -883,8 +950,20 @@ class StatusViewModel(
     }
 
     fun resetPeerFilters() {
+        _searchActive.value = false
         _searchQuery.value = ""
         _selectedFilter.value = PeerFilterType.ALL
+    }
+
+    fun selectPeer(
+        network: String,
+        peerId: Long,
+    ) {
+        _selectedPeerKey.value = network to peerId
+    }
+
+    fun clearSelectedPeer() {
+        _selectedPeerKey.value = null
     }
 
     /** 切换全局「允许局域网访问」开关并持久化到 DataStore，由 VpnController 自动防抖热重建 TUN。 */
@@ -938,8 +1017,10 @@ fun StatusScreen(
     val lifecycleState by vm.lifecycleState.collectAsStateWithLifecycle()
     val serviceRunning by vm.serviceRunning.collectAsStateWithLifecycle()
     val isNetworkAvailable by vm.isNetworkAvailable.collectAsStateWithLifecycle()
+    val searchActive by vm.searchActive.collectAsStateWithLifecycle()
     val searchQuery by vm.searchQuery.collectAsStateWithLifecycle()
     val selectedFilter by vm.selectedFilter.collectAsStateWithLifecycle()
+    val selectedPeerDetail by vm.selectedPeerDetail.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -1018,11 +1099,17 @@ fun StatusScreen(
         onToggleAcceptPeerSubnets = vm::setAcceptPeerSubnets,
         onToggleRemoteSubnet = vm::setRemoteSubnetIncluded,
         lifecycleState = lifecycleState,
+        searchActive = searchActive,
+        onOpenSearch = vm::openSearch,
+        onCloseSearch = vm::closeSearch,
         searchQuery = searchQuery,
         onSearchQueryChange = vm::setSearchQuery,
         selectedFilter = selectedFilter,
         onFilterChange = vm::setFilter,
         onResetFilters = vm::resetPeerFilters,
+        selectedPeerDetail = selectedPeerDetail,
+        onSelectPeer = vm::selectPeer,
+        onDismissPeerDetail = vm::clearSelectedPeer,
         onOpenLogs = onOpenLogs,
         onRetry = retryWithPermission,
         onOpenNetworks = onOpenNetworks,
@@ -1048,11 +1135,17 @@ internal fun StatusScreenContent(
         } else {
             ServiceLifecycleState.Stopped
         },
+    searchActive: Boolean? = null,
+    onOpenSearch: (() -> Unit)? = null,
+    onCloseSearch: (() -> Unit)? = null,
     searchQuery: String = "",
     onSearchQueryChange: (String) -> Unit = {},
     selectedFilter: PeerFilterType = PeerFilterType.ALL,
     onFilterChange: (PeerFilterType) -> Unit = {},
     onResetFilters: () -> Unit = {},
+    selectedPeerDetail: PeerDetailData? = null,
+    onSelectPeer: ((network: String, peerId: Long) -> Unit)? = null,
+    onDismissPeerDetail: (() -> Unit)? = null,
     onOpenLogs: () -> Unit = {},
     onRetry: () -> Unit = {},
     onOpenNetworks: () -> Unit = {},
@@ -1070,11 +1163,50 @@ internal fun StatusScreenContent(
             }
         }
 
-    var selectedPeerKey by remember { mutableStateOf<Pair<String, Long>?>(null) }
+    var localSelectedPeerKey by remember { mutableStateOf<Pair<String, Long>?>(null) }
+    val isPeerSelectionControlled = onSelectPeer != null || onDismissPeerDetail != null
+    val effectiveSelectedPeerDetail: PeerDetailData? =
+        if (isPeerSelectionControlled || selectedPeerDetail != null) {
+            selectedPeerDetail
+        } else {
+            localSelectedPeerKey?.let { (network, peerId) ->
+                remember(uiState.running, uiState.magicDnsZones, network, peerId) {
+                    resolvePeerDetail(uiState.running, network, peerId, uiState.magicDnsZones)
+                }
+            }
+        }
+    if (!isPeerSelectionControlled) {
+        LaunchedEffect(localSelectedPeerKey, effectiveSelectedPeerDetail) {
+            if (localSelectedPeerKey != null && effectiveSelectedPeerDetail == null) {
+                localSelectedPeerKey = null
+            }
+        }
+    }
+
     var showExitNodePicker by remember { mutableStateOf(false) }
     var showSubnetRoutesSheet by remember { mutableStateOf(false) }
-    var searchActive by remember { mutableStateOf(false) }
-    val showSearchBar = searchActive && uiState.peers.isNotEmpty()
+    var localSearchActive by remember { mutableStateOf(false) }
+    val effectiveSearchActive = searchActive ?: localSearchActive
+    val isSearchExpanded = effectiveSearchActive || searchQuery.isNotEmpty()
+    val openSearch: () -> Unit = {
+        if (onOpenSearch != null) {
+            onOpenSearch()
+        } else {
+            localSearchActive = true
+        }
+    }
+    val closeSearch: () -> Unit = {
+        if (onCloseSearch != null) {
+            onCloseSearch()
+        } else {
+            localSearchActive = false
+            onSearchQueryChange("")
+        }
+    }
+    BackHandler(enabled = isSearchExpanded) {
+        closeSearch()
+    }
+    val showSearchBar = isSearchExpanded && uiState.peers.isNotEmpty()
     val showFilterChips =
         uiState.peers.isNotEmpty() &&
             (showSearchBar || uiState.hasMultiplePeerTypes || selectedFilter != PeerFilterType.ALL)
@@ -1156,10 +1288,12 @@ internal fun StatusScreenContent(
         } else {
             SharedPulseProvider(
                 enabled =
-                    uiState.hasDirectPeer &&
-                        selectedPeerKey == null &&
-                        !showExitNodePicker &&
-                        !showSubnetRoutesSheet,
+                    shouldEnableSharedPulse(
+                        hasDirectPeer = uiState.hasDirectPeer,
+                        selectedPeerDetail = effectiveSelectedPeerDetail,
+                        showExitNodePicker = showExitNodePicker,
+                        showSubnetRoutesSheet = showSubnetRoutesSheet,
+                    ),
             ) {
                 LazyColumn(
                     Modifier.fillMaxSize(),
@@ -1240,25 +1374,24 @@ internal fun StatusScreenContent(
                                     {
                                         IconButton(
                                             onClick = {
-                                                if (searchActive) {
-                                                    searchActive = false
-                                                    onSearchQueryChange("")
+                                                if (isSearchExpanded) {
+                                                    closeSearch()
                                                 } else {
-                                                    searchActive = true
+                                                    openSearch()
                                                 }
                                             },
                                             modifier = Modifier.size(32.dp),
                                         ) {
                                             Icon(
-                                                imageVector = if (searchActive) AppIcons.Close else Icons.Filled.Search,
+                                                imageVector = if (isSearchExpanded) AppIcons.Close else Icons.Filled.Search,
                                                 contentDescription =
-                                                    if (searchActive) {
+                                                    if (isSearchExpanded) {
                                                         stringResource(R.string.common_close)
                                                     } else {
                                                         stringResource(R.string.common_search)
                                                     },
                                                 tint =
-                                                    if (searchActive) {
+                                                    if (isSearchExpanded) {
                                                         MaterialTheme.colorScheme.primary
                                                     } else {
                                                         MaterialTheme.colorScheme.onSurfaceVariant
@@ -1278,10 +1411,7 @@ internal fun StatusScreenContent(
                             InlineSearchBar(
                                 query = searchQuery,
                                 onQueryChange = onSearchQueryChange,
-                                onClose = {
-                                    searchActive = false
-                                    onSearchQueryChange("")
-                                },
+                                onClose = closeSearch,
                                 placeholder = stringResource(R.string.status_peers_search_placeholder),
                                 modifier = Modifier.padding(bottom = 8.dp),
                             )
@@ -1327,7 +1457,9 @@ internal fun StatusScreenContent(
                                     )
                                     TextButton(
                                         onClick = {
-                                            searchActive = false
+                                            if (searchActive == null) {
+                                                localSearchActive = false
+                                            }
                                             onResetFilters()
                                         },
                                     ) {
@@ -1346,8 +1478,14 @@ internal fun StatusScreenContent(
                             val isFirst = index == 0
                             val isLast = index == lastIndex
                             val onPeerClick =
-                                remember(peer.network, peer.peerId) {
-                                    { selectedPeerKey = peer.network to peer.peerId }
+                                remember(peer.network, peer.peerId, onSelectPeer) {
+                                    {
+                                        if (onSelectPeer != null) {
+                                            onSelectPeer(peer.network, peer.peerId)
+                                        } else {
+                                            localSelectedPeerKey = peer.network to peer.peerId
+                                        }
+                                    }
                                 }
                             val onPeerLongClick =
                                 remember(peer.ip, copyIpToClipboard) {
@@ -1377,35 +1515,41 @@ internal fun StatusScreenContent(
             modifier = Modifier.align(Alignment.BottomCenter),
         )
 
-        selectedPeerKey?.let { (network, peerId) ->
-            val detail =
-                remember(uiState.running, uiState.magicDnsZones, network, peerId) {
-                    resolvePeerDetail(uiState.running, network, peerId, uiState.magicDnsZones)
-                }
-            if (detail != null) {
-                PeerDetailDialog(
-                    network = detail.network,
-                    pair = detail.pair,
-                    hostnames = detail.hostnames,
-                    magicDnsFqdn = detail.magicDnsFqdn,
-                    onCopyIp = copyIpToClipboard,
-                    onDismiss = {
-                        selectedPeerKey = null
-                    },
-                )
-            }
+        effectiveSelectedPeerDetail?.let { detail ->
+            PeerDetailDialog(
+                network = detail.network,
+                pair = detail.pair,
+                hostnames = detail.hostnames,
+                magicDnsFqdn = detail.magicDnsFqdn,
+                onCopyIp = copyIpToClipboard,
+                onDismiss = {
+                    if (onDismissPeerDetail != null) {
+                        onDismissPeerDetail()
+                    } else {
+                        localSelectedPeerKey = null
+                    }
+                },
+            )
         }
 
         if (showExitNodePicker && uiState.exitNodes.isNotEmpty()) {
+            val handleSelectExitNode =
+                remember(onSelectExitNode) {
+                    { networkName: String, peerIp: String? ->
+                        showExitNodePicker = false
+                        onSelectExitNode(networkName, peerIp)
+                    }
+                }
+            val handleDismissExitNodePicker =
+                remember {
+                    { showExitNodePicker = false }
+                }
             ExitNodePickerSheet(
                 exitNodes = uiState.exitNodes,
                 allowLanAccess = allowLanAccess,
                 onToggleAllowLanAccess = onToggleAllowLanAccess,
-                onSelect = { networkName, peerIp ->
-                    showExitNodePicker = false
-                    onSelectExitNode(networkName, peerIp)
-                },
-                onDismiss = { showExitNodePicker = false },
+                onSelect = handleSelectExitNode,
+                onDismiss = handleDismissExitNodePicker,
             )
         }
 
@@ -2133,14 +2277,14 @@ private fun PeerDetailDialog(
             else -> stringResource(R.string.status_conn_relay)
         }
 
-    val heroLatencyMs = stats?.latencyMs?.takeIf { it > 0 } ?: route.pathLatency.takeIf { it > 0 }
-    val heroLatencyText = if (heroLatencyMs != null) latencyFmt.format(heroLatencyMs) else "--"
+    val latencyBadge = peerLatencyBadge(stats?.latencyMs, route.pathLatency)
+    val heroLatencyText = latencyBadge.latencyMs?.let { latencyFmt.format(it) } ?: "--"
     val heroLatencyColor =
-        when {
-            heroLatencyMs == null -> MaterialTheme.colorScheme.onSurface
-            heroLatencyMs < 80 -> statusColors.success
-            heroLatencyMs < 200 -> statusColors.warning
-            else -> MaterialTheme.colorScheme.error
+        when (latencyBadge.tier) {
+            LatencyTier.GOOD -> statusColors.success
+            LatencyTier.FAIR -> statusColors.warning
+            LatencyTier.BAD -> MaterialTheme.colorScheme.error
+            LatencyTier.NEUTRAL -> MaterialTheme.colorScheme.onSurface
         }
     val heroLossText =
         if (conn != null) {
@@ -2370,6 +2514,68 @@ private fun PeerDetailDialog(
     }
 }
 
+@Composable
+private fun ExitNodeStatusBadge(
+    status: ExitNodeEffectiveStatus,
+    modifier: Modifier = Modifier,
+) {
+    val statusColors = LocalStatusColors.current
+    when (status) {
+        ExitNodeEffectiveStatus.OVERRIDDEN_BY_MANUAL_ROUTES -> {
+            PillBadge(
+                text = stringResource(R.string.status_exit_node_manual_routes_short),
+                containerColor = statusColors.warningContainer,
+                labelColor = statusColors.onWarningContainer,
+                modifier = modifier,
+            )
+        }
+
+        ExitNodeEffectiveStatus.ACTIVE -> {
+            PillBadge(
+                text = stringResource(R.string.status_exit_node_status_active),
+                containerColor = statusColors.successContainer,
+                labelColor = statusColors.onSuccessContainer,
+                modifier = modifier,
+            )
+        }
+
+        ExitNodeEffectiveStatus.WAITING_ADVERTISE,
+        ExitNodeEffectiveStatus.OFFLINE,
+        -> {
+            PillBadge(
+                text = stringResource(R.string.status_exit_node_status_waiting),
+                containerColor = statusColors.warningContainer,
+                labelColor = statusColors.onWarningContainer,
+                modifier = modifier,
+            )
+        }
+
+        ExitNodeEffectiveStatus.NONE -> {}
+    }
+}
+
+@Composable
+private fun ExitNodeWarningHint(
+    status: ExitNodeEffectiveStatus,
+    modifier: Modifier = Modifier,
+) {
+    if (status != ExitNodeEffectiveStatus.WAITING_ADVERTISE && status != ExitNodeEffectiveStatus.OFFLINE) {
+        return
+    }
+    val statusColors = LocalStatusColors.current
+    Text(
+        text =
+            if (status == ExitNodeEffectiveStatus.OFFLINE) {
+                stringResource(R.string.status_exit_node_offline_hint)
+            } else {
+                stringResource(R.string.status_exit_node_waiting_hint)
+            },
+        style = MaterialTheme.typography.bodySmall,
+        color = statusColors.onWarningContainer,
+        modifier = modifier,
+    )
+}
+
 /** 出口节点摘要卡：展示当前激活的出口节点主机名与 IPv4（或「无」），点击打开底部选择器。 */
 @Composable
 private fun ExitNodeSummaryCard(
@@ -2377,9 +2583,7 @@ private fun ExitNodeSummaryCard(
     allowLanAccess: Boolean = false,
     onClick: () -> Unit,
 ) {
-    val statusColors = LocalStatusColors.current
     val noneLabel = stringResource(R.string.status_exit_node_none)
-    val manualShortLabel = stringResource(R.string.status_exit_node_manual_routes_short)
     val pickLabel = stringResource(R.string.status_a11y_pick_exit_node)
     val single = exitNodes.singleOrNull()
     val showLanAllowedBadge = allowLanAccess && exitNodes.any { it.status == ExitNodeEffectiveStatus.ACTIVE }
@@ -2437,7 +2641,7 @@ private fun ExitNodeSummaryCard(
                 Spacer(Modifier.height(10.dp))
                 Row(
                     Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f)) {
@@ -2488,60 +2692,16 @@ private fun ExitNodeSummaryCard(
                             }
                         }
                     }
-                    when (single.status) {
-                        ExitNodeEffectiveStatus.OVERRIDDEN_BY_MANUAL_ROUTES -> {
-                            Spacer(Modifier.width(8.dp))
-                            PillBadge(
-                                text = manualShortLabel,
-                                containerColor = statusColors.warningContainer,
-                                labelColor = statusColors.onWarningContainer,
-                            )
-                        }
-
-                        ExitNodeEffectiveStatus.ACTIVE -> {
-                            Spacer(Modifier.width(8.dp))
-                            PillBadge(
-                                text = stringResource(R.string.status_exit_node_status_active),
-                                containerColor = statusColors.successContainer,
-                                labelColor = statusColors.onSuccessContainer,
-                            )
-                        }
-
-                        ExitNodeEffectiveStatus.WAITING_ADVERTISE,
-                        ExitNodeEffectiveStatus.OFFLINE,
-                        -> {
-                            Spacer(Modifier.width(8.dp))
-                            PillBadge(
-                                text = stringResource(R.string.status_exit_node_status_waiting),
-                                containerColor = statusColors.warningContainer,
-                                labelColor = statusColors.onWarningContainer,
-                            )
-                        }
-
-                        ExitNodeEffectiveStatus.NONE -> {
-                            Unit
-                        }
-                    }
+                    ExitNodeStatusBadge(status = single.status)
                 }
-                if (single.status == ExitNodeEffectiveStatus.WAITING_ADVERTISE ||
-                    single.status == ExitNodeEffectiveStatus.OFFLINE
-                ) {
-                    Text(
-                        text =
-                            if (single.status == ExitNodeEffectiveStatus.OFFLINE) {
-                                stringResource(R.string.status_exit_node_offline_hint)
-                            } else {
-                                stringResource(R.string.status_exit_node_waiting_hint)
-                            },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = statusColors.onWarningContainer,
-                        modifier = Modifier.padding(top = 8.dp),
-                    )
-                }
+                ExitNodeWarningHint(
+                    status = single.status,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
             } else {
                 Column(
                     Modifier.padding(top = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     exitNodes.forEach { entry ->
                         val summaryText =
@@ -2559,20 +2719,25 @@ private fun ExitNodeSummaryCard(
                                 }
                             }
                         val hasActive = entry.activePeerIp != null || entry.configuredExitNodes.isNotEmpty()
-                        Row(
+                        Column(
                             Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
-                            Text(
-                                entry.network,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Spacer(Modifier.width(12.dp))
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    entry.network,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                ExitNodeStatusBadge(status = entry.status)
+                            }
                             Text(
                                 summaryText,
                                 style =
@@ -2589,6 +2754,11 @@ private fun ExitNodeSummaryCard(
                                     },
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            ExitNodeWarningHint(
+                                status = entry.status,
+                                modifier = Modifier.padding(top = 2.dp),
                             )
                         }
                     }
@@ -2616,6 +2786,7 @@ private fun ExitNodePickerSheet(
     val capableBadge = stringResource(R.string.status_exit_node_capable_badge)
     val manualNotice = stringResource(R.string.status_exit_node_manual_routes_notice)
     val emptyPeersHint = stringResource(R.string.status_exit_node_empty_peers)
+    val notAdvertisedLabel = stringResource(R.string.status_exit_node_not_advertised)
     val latencyFmt = stringResource(R.string.status_peer_latency)
 
     ModalBottomSheet(
@@ -2631,120 +2802,148 @@ private fun ExitNodePickerSheet(
             )
         },
     ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 24.dp)
-                .verticalScroll(rememberScrollState()),
+        LazyColumn(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding(),
+            contentPadding = PaddingValues(start = 24.dp, end = 24.dp, bottom = 24.dp),
         ) {
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    stringResource(R.string.status_exit_node_picker_title),
-                    style =
-                        MaterialTheme.typography.titleLarge.copy(
-                            fontSize = 22.sp,
-                            lineHeight = 28.sp,
-                            fontWeight = FontWeight.Bold,
-                        ),
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                IconButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.size(36.dp),
+            item(key = "header", contentType = "header") {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(
-                        AppIcons.Close,
-                        contentDescription = stringResource(R.string.common_close),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp),
+                    Text(
+                        stringResource(R.string.status_exit_node_picker_title),
+                        style =
+                            MaterialTheme.typography.titleLarge.copy(
+                                fontSize = 22.sp,
+                                lineHeight = 28.sp,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                        color = MaterialTheme.colorScheme.onSurface,
                     )
-                }
-            }
-
-            Spacer(Modifier.height(16.dp))
-
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                SwitchRow(
-                    title = stringResource(R.string.status_exit_node_allow_lan),
-                    subtitle = stringResource(R.string.status_exit_node_allow_lan_subtitle),
-                    checked = allowLanAccess,
-                    onCheckedChange = onToggleAllowLanAccess,
-                )
-            }
-
-            HorizontalDivider(
-                modifier = Modifier.padding(top = 16.dp, bottom = 12.dp),
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
-            )
-
-            exitNodes.forEachIndexed { groupIndex, group ->
-                if (groupIndex > 0) {
-                    Spacer(Modifier.height(20.dp))
-                }
-                if (multiNetwork) {
-                    SheetSectionTitle(group.network)
-                }
-
-                if (group.manualRoutesActive) {
-                    Surface(
-                        color = statusColors.warningContainer,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 12.dp),
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.size(36.dp),
                     ) {
-                        Text(
-                            manualNotice,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = statusColors.onWarningContainer,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        Icon(
+                            AppIcons.Close,
+                            contentDescription = stringResource(R.string.common_close),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp),
                         )
                     }
                 }
+                Spacer(Modifier.height(16.dp))
+            }
 
+            item(key = "allow_lan", contentType = "allow_lan") {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    SwitchRow(
+                        title = stringResource(R.string.status_exit_node_allow_lan),
+                        subtitle = stringResource(R.string.status_exit_node_allow_lan_subtitle),
+                        checked = allowLanAccess,
+                        onCheckedChange = onToggleAllowLanAccess,
+                    )
+                }
+
+                HorizontalDivider(
+                    modifier = Modifier.padding(top = 16.dp, bottom = 12.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                )
+            }
+
+            exitNodes.forEachIndexed { groupIndex, group ->
                 val enabled = !group.manualRoutesActive
                 val isNoneSelected = group.configuredExitNodes.isEmpty()
 
-                ExitNodeOptionRow(
-                    title = noneLabel,
-                    subtitle = noneSubtitle,
-                    selected = isNoneSelected,
-                    enabled = enabled,
-                    monospaceSubtitle = false,
-                    onClick = { onSelect(group.network, null) },
-                )
+                if (groupIndex > 0) {
+                    item(key = "group-spacer-${group.network}", contentType = "group_spacer") {
+                        Spacer(Modifier.height(20.dp))
+                    }
+                }
+
+                if (multiNetwork) {
+                    item(key = "group-title-${group.network}", contentType = "group_title") {
+                        SheetSectionTitle(group.network)
+                    }
+                }
+
+                if (group.manualRoutesActive) {
+                    item(key = "group-manual-${group.network}", contentType = "manual_routes_notice") {
+                        Surface(
+                            color = statusColors.warningContainer,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 12.dp),
+                        ) {
+                            Text(
+                                manualNotice,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = statusColors.onWarningContainer,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            )
+                        }
+                    }
+                }
+
+                item(key = "none-${group.network}", contentType = "exit_node_option") {
+                    val onSelectNone =
+                        remember(onSelect, group.network) {
+                            { onSelect(group.network, null) }
+                        }
+                    ExitNodeOptionRow(
+                        observationKey = "none-${group.network}",
+                        title = noneLabel,
+                        subtitle = noneSubtitle,
+                        selected = isNoneSelected,
+                        enabled = enabled,
+                        monospaceSubtitle = false,
+                        onClick = onSelectNone,
+                    )
+                }
 
                 if (group.candidates.isEmpty()) {
-                    Text(
-                        emptyPeersHint,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(vertical = 12.dp, horizontal = 4.dp),
-                    )
+                    item(key = "empty-${group.network}", contentType = "empty_hint") {
+                        Text(
+                            emptyPeersHint,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 12.dp, horizontal = 4.dp),
+                        )
+                    }
                 } else {
-                    group.candidates.forEach { candidate ->
+                    items(
+                        items = group.candidates,
+                        key = { candidate -> "candidate-${candidate.key}" },
+                        contentType = { "exit_node_option" },
+                    ) { candidate ->
                         val latencyText =
                             candidate.latencyBadge
                                 .takeIf { !it.connecting }
                                 ?.latencyMs
                                 ?.let { latencyFmt.format(it) }
+                        val onSelectCandidate =
+                            remember(onSelect, group.network, candidate.ip) {
+                                { onSelect(group.network, candidate.ip) }
+                            }
                         ExitNodeOptionRow(
+                            observationKey = candidate.key,
                             title = candidate.hostname,
                             subtitle =
                                 if (candidate.isExitCapable) {
                                     candidate.ip
                                 } else {
-                                    "${candidate.ip} · ${stringResource(R.string.status_exit_node_not_advertised)}"
+                                    "${candidate.ip} · $notAdvertisedLabel"
                                 },
                             selected = candidate.isSelected,
                             enabled = enabled && candidate.isExitCapable,
@@ -2752,13 +2951,11 @@ private fun ExitNodePickerSheet(
                             badgeText = if (candidate.isExitCapable) capableBadge else null,
                             dotColor = if (candidate.isDirect) statusColors.success else statusColors.warning,
                             trailingMeta = latencyText,
-                            onClick = { onSelect(group.network, candidate.ip) },
+                            onClick = onSelectCandidate,
                         )
                     }
                 }
             }
-
-            Spacer(Modifier.height(24.dp))
         }
     }
 }
@@ -2773,8 +2970,12 @@ private fun ExitNodeOptionRow(
     badgeText: String? = null,
     dotColor: Color? = null,
     trailingMeta: String? = null,
+    observationKey: String? = null,
     onClick: () -> Unit,
 ) {
+    if (observationKey != null) {
+        LocalExitNodeOptionRowCompositionObserver.current?.invoke(observationKey)
+    }
     val rowBg =
         if (selected) {
             MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)

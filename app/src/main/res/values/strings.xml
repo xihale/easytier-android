@@ -3,6 +3,9 @@
     <string name="app_name">EasyTier</string>
     <!-- 下拉快捷设置磁贴 -->
     <string name="tile_label">EasyTier</string>
+    <string name="tile_subtitle_active">运行中</string>
+    <string name="tile_subtitle_inactive">未运行</string>
+    <string name="tile_subtitle_no_network">未勾选网络</string>
     <string name="tile_no_network">没有勾选的网络，请先在应用中勾选</string>
     <string name="tile_need_vpn_permission">VPN 未授权，请在弹出的页面授权后自动连接</string>
 
@@ -30,6 +33,7 @@
     <string name="common_edit_item">编辑 %1$s</string>
     <string name="common_search">搜索</string>
     <string name="common_clear">清空</string>
+    <string name="common_undo">撤销</string>
     <string name="common_logo_cd">EasyTier Logo</string>
     <string name="list_add_title">添加%1$s</string>
     <string name="list_edit_title">编辑%1$s</string>
@@ -217,7 +221,7 @@
     <string name="editor_err_listener_url_invalid">格式应为 协议://地址:端口（如 tcp://0.0.0.0:11010）</string>
     <string name="editor_err_proxy_cidr_invalid">请输入 CIDR（如 10.0.0.0/24）或映射（如 10.0.0.0/24-&gt;192.168.1.0/24）</string>
     <string name="editor_err_cidr_invalid">请输入有效的 CIDR 网段（如 10.147.0.0/16）</string>
-    <string name="editor_err_whitelist_invalid">请输入有效的 CIDR 网段或通配符（如 * 或 corp-*）</string>
+    <string name="editor_err_whitelist_invalid">请输入网络名称、通配符（如 * 或 my-net-*）或 CIDR 网段（如 172.16.0.0/12）</string>
     <string name="editor_err_ip_invalid">请输入有效的 IPv4 或 IPv6 地址</string>
     <string name="editor_err_pf_bind_ip_empty">绑定 IP 不能为空</string>
     <string name="editor_err_pf_dst_ip_empty">目标 IP 不能为空</string>
@@ -324,10 +328,11 @@
     <string name="editor_routes_empty">尚未添加手动路由</string>
     <string name="editor_routes_add">添加路由网段</string>
     <string name="flag_relay_whitelist">中继网络白名单</string>
-    <string name="flag_relay_whitelist_subtitle">仅替白名单内的网络名称提供中继服务</string>
-    <string name="editor_whitelist_cidrs">白名单网段</string>
-    <string name="editor_whitelist_empty">尚未添加白名单网段</string>
-    <string name="editor_whitelist_add">添加白名单网段</string>
+    <string name="flag_relay_whitelist_subtitle">仅替匹配白名单的网络名称、通配符或 CIDR 网段提供中继服务</string>
+    <string name="editor_whitelist_cidrs">白名单条目</string>
+    <string name="editor_whitelist_empty">尚未添加白名单条目</string>
+    <string name="editor_whitelist_add">添加白名单条目</string>
+    <string name="editor_whitelist_placeholder">my-network、my-net-* 或 172.16.0.0/12</string>
     <string name="editor_recv_bps_limit">接收带宽限制（bit/s）</string>
     <string name="editor_bps_support_empty">留空表示不限速</string>
     <string name="editor_bps_support_preview">约 %1$s</string>
@@ -360,6 +365,11 @@
     <string name="settings_split_tunnel_summary_exclude">排除所选 · %1$d 个应用</string>
     <string name="settings_split_tunnel_summary_include">仅代理所选 · %1$d 个应用</string>
     <string name="settings_split_tunnel_summary_include_empty">仅代理所选 · 未选择（未生效）</string>
+    <string name="settings_split_tunnel_summary_vpn_off">未生效（VPN 模式已关闭）</string>
+    <string name="settings_split_tunnel_summary_vpn_off_with_rule">未生效（VPN 模式已关闭）· %1$s</string>
+    <string name="split_tunnel_vpn_off_banner">VPN 模式已关闭。您仍可预先配置分应用代理规则，开启 VPN 模式后将自动生效。</string>
+    <string name="split_tunnel_live_rebuild_notice">规则已保存，VPN 隧道将自动刷新生效</string>
+    <string name="split_tunnel_cleared_snackbar">已清空所选应用</string>
     <string name="split_tunnel_mode_section">代理模式</string>
     <string name="split_tunnel_mode_off">关闭</string>
     <string name="split_tunnel_mode_off_desc">全部应用走 VPN 隧道</string>
@@ -375,6 +385,7 @@
     <string name="split_tunnel_clear">清空</string>
     <string name="split_tunnel_empty_title">未找到匹配的应用</string>
     <string name="split_tunnel_empty_hint">试试换个关键词，或开启「系统应用」</string>
+    <string name="split_tunnel_empty_hint_with_system">试试换个关键词搜索</string>
     <string name="split_tunnel_system_badge">系统</string>
     <string name="split_tunnel_mode_global">跟随全局默认</string>
     <string name="split_tunnel_mode_global_hint">此网络当前继承全局分应用代理策略（%1$s）。可在「设置 → 分应用代理」中修改全局默认规则。</string>
@@ -401,13 +412,19 @@
     <string name="settings_vpn_permission_denied_snackbar">未授予 VPN 权限，已保持关闭</string>
     <string name="settings_start_on_boot">开机自启</string>
     <string name="settings_start_on_boot_subtitle">设备重启后自动恢复运行</string>
+    <string name="settings_quick_tile">添加快捷设置磁贴</string>
+    <string name="settings_quick_tile_subtitle">在系统下拉快捷设置中一键开关 EasyTier</string>
+    <string name="settings_quick_tile_added">已添加快捷设置磁贴</string>
+    <string name="settings_quick_tile_already_added">快捷设置磁贴已添加</string>
+    <string name="settings_quick_tile_not_added">未添加快捷设置磁贴</string>
+    <string name="settings_quick_tile_failed">无法打开添加弹窗，请下拉快捷设置手动添加 EasyTier 磁贴</string>
     <string name="settings_sleep_entry">休眠设置</string>
     <string name="settings_sleep_summary_off">关闭</string>
     <string name="settings_sleep_summary_always">已开启</string>
     <string name="settings_sleep_summary_window">%1$s – %2$s</string>
     <string name="sleep_section_rules">休眠规则</string>
     <string name="sleep_section_window">生效时段</string>
-    <string name="sleep_description">息屏且无流量达到设定时长后自动进入休眠，以降低后台耗电；有流量或唤醒屏幕时自动恢复。</string>
+    <string name="sleep_description">息屏且无流量达到设定时长后自动停止 VPN 进入休眠，以降低后台耗电；解锁设备时自动恢复。</string>
     <string name="sleep_section_policy">休眠策略</string>
     <string name="sleep_section_exemptions">豁免条件</string>
     <string name="sleep_delay_5m">5 分钟</string>
@@ -423,9 +440,11 @@
     <string name="settings_sleep_schedule_off_subtitle">全天生效</string>
     <string name="settings_sleep_schedule_start">开始</string>
     <string name="settings_sleep_schedule_end">结束</string>
+    <string name="settings_sleep_schedule_same_time_error">开始与结束时间不能相同。如需全天生效，请关闭「仅在时段内生效」。</string>
+    <string name="settings_sleep_schedule_invalid_notice">当前开始与结束时间相同，定时休眠未生效。请选择不同的时间，或关闭「仅在时段内生效」以全天生效。</string>
     <string name="settings_keep_awake_charging">充电时不休眠</string>
     <string name="settings_keep_awake_wireless_debug">无线调试时不休眠</string>
-    <string name="settings_keep_awake_wireless_debug_subtitle">检测到系统无线调试已开启时保持唤醒</string>
+    <string name="settings_keep_awake_wireless_debug_subtitle">开启后，只要系统无线调试处于打开状态，即使使用电池也会阻止空闲休眠</string>
     <string name="settings_dns_upstream">DNS 上游</string>
     <string name="settings_dns_default_subtitle">核心内置默认（纯 UDP）</string>
     <string name="settings_dns_count_subtitle">已配置 %1$d 个上游服务器</string>
@@ -487,6 +506,7 @@
     <string name="settings_keywords_auto_start">boot autostart 开机 自启</string>
     <string name="settings_keywords_automation">automation intent tasker macrodroid samsung routines control_vpn broadcast 自动化 快捷指令 广播 外部控制</string>
     <string name="settings_keywords_sleep">sleep idle screen schedule night bedtime battery power adb debug wireless 休眠 省电 息屏 空闲 定时 睡觉 夜间 无线调试 调试</string>
+    <string name="settings_keywords_quick_tile">quick settings tile qs panel shade shortcut toggle 快捷设置 磁贴 下拉 开关 面板</string>
     <string name="settings_keywords_theme">theme dark light system 主题 深色 浅色</string>
     <string name="settings_keywords_diagnostic_logs">log logs diagnostic debug error export bug 日志 诊断 排障 排查 导出 故障</string>
     <string name="settings_keywords_check_update">update version release 更新 版本</string>
@@ -530,6 +550,7 @@
     <string name="dns_add">添加上游</string>
     <string name="dns_add_server">添加服务器</string>
     <string name="dns_reset_default">恢复默认</string>
+    <string name="dns_reset_done">已恢复默认 DNS 上游</string>
     <string name="dns_drag_reorder_cd">拖动调整顺序</string>
     <string name="dns_edit_title">编辑 DNS 上游</string>
     <string name="dns_dup_snack">已存在，无需重复添加</string>
@@ -582,6 +603,7 @@
     <string name="toml_qr_camera_permission_title">需要相机权限</string>
     <string name="toml_qr_camera_permission_desc">授予相机权限即可扫描二维码；也可以直接从相册选择已保存的二维码图片导入。</string>
     <string name="toml_qr_grant_camera">授予相机权限</string>
+    <string name="toml_qr_open_settings">打开应用设置</string>
     <string name="toml_qr_camera_unavailable">无法启动相机，请改用从相册选择二维码图片</string>
     <string name="toml_qr_image_not_found">图片中未识别到二维码</string>
     <string name="toml_qr_image_read_failed">读取二维码图片失败</string>
@@ -589,11 +611,13 @@
     <string name="toml_qr_payload_too_large">二维码配置数据超出安全大小限制</string>
     <string name="toml_qr_export_action">二维码</string>
     <string name="toml_qr_export_title">导出配置二维码</string>
-    <string name="toml_qr_export_subtitle">使用另一台设备的 EasyTier 扫码即可导入，不含本机 instance_id</string>
-    <string name="toml_qr_export_compressed_note">配置较长，已自动使用压缩格式（ETQR1）编码</string>
+    <string name="toml_qr_export_subtitle">使用另一台设备的 EasyTier 扫码即可导入，不含本机设备标识</string>
+    <string name="toml_qr_export_compressed_note">配置较长，已自动压缩编码以便扫码</string>
     <string name="toml_qr_export_single_only">二维码导出仅支持单个网络配置</string>
     <string name="toml_qr_export_too_large_title">配置超出二维码容量</string>
-    <string name="toml_qr_export_too_large_desc">该网络配置体积过大，无法编码为单个二维码。请返回使用「保存」或「分享」导出为 .toml 文件。</string>
+    <string name="toml_qr_export_too_large_desc">该网络配置体积过大，无法编码为单个二维码。可直接保存或分享为 .toml 文件。</string>
+    <string name="toml_qr_save_toml">保存 .toml</string>
+    <string name="toml_qr_share_toml">分享 .toml</string>
     <string name="toml_qr_export_render_failed">生成二维码失败</string>
     <string name="toml_qr_share_image">分享图片</string>
     <string name="toml_qr_share_chooser">分享配置二维码</string>
@@ -643,11 +667,10 @@
     <string name="vpn_alert_channel_name">连接异常</string>
     <string name="vpn_alert_channel_desc">VPN 建立失败等需要处理的异常</string>
     <string name="vpn_alert_title">EasyTier VPN 建立失败</string>
-    <string name="vpn_alert_text">可能未授权或被其他 VPN 占用，点按授权并重试</string>
-    <string name="vpn_alert_big_text">可能未授权或被其他 VPN 占用，点按授权并重试。（%1$s）</string>
+    <string name="vpn_alert_reason_permission_or_conflict">VPN 权限可能已被收回，或当前正被其他 VPN 占用，点按重新授权并重试</string>
+    <string name="vpn_alert_reason_engine_attach_failed">无法将系统 VPN 接口连接到 EasyTier 引擎，点按重试，或在诊断日志中查看详情</string>
+    <string name="vpn_alert_reason_unknown">发生意外错误，无法建立 VPN 连接，点按重试，或在诊断日志中查看详情</string>
     <string name="vpn_alert_unknown">未知原因</string>
-    <string name="vpn_err_establish_null">TUN 建立返回空</string>
-    <string name="vpn_err_set_tun_fd">setTunFd 失败：%1$s</string>
     <string name="engine_not_running">实例未在运行</string>
     <string name="error_no_enabled_networks">没有勾选的网络，请先勾选要加入服务的网络</string>
     <string name="error_no_network">当前无网络连接，请开启 Wi-Fi 或移动数据</string>
@@ -671,9 +694,9 @@
     <string name="fg_channel_name">EasyTier 后台服务</string>
     <string name="fg_channel_desc">EasyTier 网络核心与 SOCKS5 代理常驻状态</string>
     <string name="fg_state_running_default">网络核心运行中</string>
-    <string name="fg_state_sleeping">休眠中 · 亮屏后自动恢复</string>
-    <string name="fg_state_no_tun">运行中 (无 TUN 模式)</string>
-    <string name="fg_state_no_tun_networks">运行中 (无 TUN) · %1$s</string>
+    <string name="fg_state_sleeping">休眠中 · 解锁后自动恢复</string>
+    <string name="fg_state_no_tun">仅引擎运行</string>
+    <string name="fg_state_no_tun_networks">仅引擎运行 · %1$s</string>
 
     <!-- 诊断日志 -->
     <string name="settings_diagnostic_logs">诊断日志</string>
@@ -682,16 +705,21 @@
     <string name="logs_title">诊断日志</string>
     <string name="logs_search_placeholder">搜索日志内容或组件…</string>
     <string name="logs_filter_all">全部</string>
-    <string name="logs_filter_warning">警告</string>
+    <string name="logs_filter_warning">警告及以上</string>
     <string name="logs_filter_error">错误</string>
     <string name="logs_auto_scroll">自动滚动</string>
     <string name="logs_copy_all">复制全部</string>
     <string name="logs_clear">清空日志</string>
+    <string name="logs_clear_confirm_title">清空诊断日志？</string>
+    <string name="logs_clear_confirm_message">将永久移除缓冲中的全部 %1$d 条诊断日志。</string>
     <string name="logs_export_share">导出并分享</string>
     <string name="logs_share_subject">EasyTier 诊断日志</string>
     <string name="logs_share_chooser">分享诊断日志</string>
     <string name="logs_copied">已复制 %1$d 条日志</string>
+    <string name="logs_copy_entry">复制该条日志</string>
+    <string name="logs_entry_copied">已复制该条日志</string>
     <string name="logs_cleared">已清空日志缓冲</string>
+    <string name="logs_redaction_notice">已知网络密钥与凭据已自动脱敏</string>
     <string name="logs_nothing_to_copy">当前没有可复制的日志</string>
     <string name="logs_nothing_to_export">当前没有可导出的日志</string>
     <string name="logs_export_failed">导出日志失败：%1$s</string>
