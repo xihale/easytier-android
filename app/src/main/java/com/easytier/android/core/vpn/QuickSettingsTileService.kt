@@ -22,7 +22,7 @@ import kotlinx.coroutines.launch
  * 下滑快捷设置磁贴：一键开关服务（引擎 + 勾选网络）。
  * - 点击切换：运行中则停止；未运行且有勾选网络则启动。
  * - 磁贴面板展开期间跟随服务状态与勾选情况实时刷新；
- *   没有勾选网络时磁贴置灰不可用。
+ *   没有勾选网络时保持可点击并展示明确副标题，点按提示前往应用勾选。
  */
 class QuickSettingsTileService : TileService() {
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -77,6 +77,15 @@ class QuickSettingsTileService : TileService() {
                     Toast.makeText(applicationContext, R.string.tile_no_network, Toast.LENGTH_SHORT).show()
                 }
                 update(false, hasEnabledNetworks = false)
+                return@launch
+            }
+            val preconditionError = controller.checkStartPreconditions(enabled)
+            if (preconditionError != null) {
+                Log.d(TAG, "启动取消：$preconditionError")
+                mainHandler.post {
+                    Toast.makeText(applicationContext, preconditionError, Toast.LENGTH_LONG).show()
+                }
+                update(running = false, hasEnabledNetworks = true)
                 return@launch
             }
             // VPN 被其他应用抢占或授权被回收后 establish 会静默失败，而磁贴弹不了系统授权框：
@@ -144,11 +153,21 @@ class QuickSettingsTileService : TileService() {
         }
         val tile = qsTile ?: return
         tile.state =
-            when {
-                !hasEnabledNetworks -> Tile.STATE_UNAVAILABLE
-                running -> Tile.STATE_ACTIVE
-                else -> Tile.STATE_INACTIVE
+            if (running) {
+                Tile.STATE_ACTIVE
+            } else {
+                Tile.STATE_INACTIVE
             }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            tile.subtitle =
+                getString(
+                    when {
+                        running -> R.string.tile_subtitle_active
+                        !hasEnabledNetworks -> R.string.tile_subtitle_no_network
+                        else -> R.string.tile_subtitle_inactive
+                    },
+                )
+        }
         tile.updateTile()
     }
 

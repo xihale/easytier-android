@@ -73,6 +73,12 @@ internal interface VpnServiceActions {
         spec: TunSpec,
     )
 
+    fun startVpn(
+        context: Context,
+        spec: TunSpec,
+        activeNetworkNames: List<String>,
+    ) = startVpn(context, spec)
+
     fun stopTun(context: Context)
 
     fun startForeground(
@@ -88,6 +94,12 @@ private object DefaultVpnServiceActions : VpnServiceActions {
         context: Context,
         spec: TunSpec,
     ) = EasyTierVpnService.start(context, spec)
+
+    override fun startVpn(
+        context: Context,
+        spec: TunSpec,
+        activeNetworkNames: List<String>,
+    ) = EasyTierVpnService.start(context, spec, activeNetworkNames)
 
     override fun stopTun(context: Context) = EasyTierVpnService.stopTun(context)
 
@@ -121,6 +133,11 @@ internal interface VpnPlatformBridge : SleepAlarmScheduler {
     fun prepareVpn(): Intent?
 
     fun startVpnTun(spec: TunSpec)
+
+    fun startVpnTun(
+        spec: TunSpec,
+        activeNetworkNames: List<String>,
+    ) = startVpnTun(spec)
 
     fun stopVpnTun()
 
@@ -173,6 +190,13 @@ internal class AndroidVpnPlatformBridge(
 
     override fun startVpnTun(spec: TunSpec) {
         EasyTierVpnService.start(context, spec)
+    }
+
+    override fun startVpnTun(
+        spec: TunSpec,
+        activeNetworkNames: List<String>,
+    ) {
+        EasyTierVpnService.start(context, spec, activeNetworkNames)
     }
 
     override fun stopVpnTun() {
@@ -337,6 +361,11 @@ class VpnController internal constructor(
                 override fun prepareVpn(): Intent? = delegate.prepareVpn()
 
                 override fun startVpnTun(spec: TunSpec) = serviceActions.startVpn(context, spec)
+
+                override fun startVpnTun(
+                    spec: TunSpec,
+                    activeNetworkNames: List<String>,
+                ) = serviceActions.startVpn(context, spec, activeNetworkNames)
 
                 override fun stopVpnTun() = serviceActions.stopTun(context)
 
@@ -935,6 +964,7 @@ class VpnController internal constructor(
                             teardownServiceResourcesLocked(clearDesiredRunning = true)
                             return@withLock
                         }
+                        refreshVpnNotificationLocked()
                     }
                     if (vpnEnabled && updates != null) {
                         updates.forEach { update ->
@@ -1110,14 +1140,30 @@ class VpnController internal constructor(
         applyTunSpecLocked(name, planned)
     }
 
+    private fun activeVpnNetworkNamesLocked(): List<String> = runningConfigs.keys.sorted()
+
+    private fun refreshVpnNotificationLocked() {
+        if (!vpnEnabled || _isSleeping.value || !isServiceActive()) return
+        val owner = activeTunOwner ?: return
+        val ownerSpec = establishedTunSpecs[owner] ?: return
+        val activeNames = activeVpnNetworkNamesLocked()
+        if (activeNames.isEmpty()) return
+        runCatching {
+            platform.startVpnTun(ownerSpec, activeNames)
+        }.onFailure { err ->
+            platform.logW(TAG, "刷新 VPN 通知失败: ${err.message}")
+        }
+    }
+
     private fun applyTunSpecLocked(
         name: String,
         planned: TunSpec,
     ) {
         if (establishedTunSpecs[name] == planned) return
         establishedTunSpecs[name] = planned
+        val activeNames = activeVpnNetworkNamesLocked().ifEmpty { listOf(name) }
         runCatching {
-            platform.startVpnTun(planned)
+            platform.startVpnTun(planned, activeNames)
             activeTunOwner = name
             platform.stopForegroundService()
         }.onFailure { err ->
@@ -1246,6 +1292,8 @@ class VpnController internal constructor(
             connectivityMonitor.triggerDiscoveryBurst()
             if (!vpnEnabled && isServiceActive()) {
                 platform.startForegroundService(noTunText(runningConfigs.keys))
+            } else {
+                refreshVpnNotificationLocked()
             }
             reconcileLifecycleStateLocked()
         } else if (splitTunnelChanged) {
@@ -1434,6 +1482,9 @@ class VpnController internal constructor(
         if (startedCount > 0) {
             connectivityMonitor.triggerDiscoveryBurst()
         }
+        if (startedCount > 0 || allToStop.isNotEmpty()) {
+            refreshVpnNotificationLocked()
+        }
         return startedCount
     }
 
@@ -1522,6 +1573,8 @@ class VpnController internal constructor(
         }
         if (!vpnEnabled && runningConfigs.isNotEmpty()) {
             platform.startForegroundService(noTunText(runningConfigs.keys))
+        } else if (!wasActiveTunOwner && runningConfigs.isNotEmpty()) {
+            refreshVpnNotificationLocked()
         }
         reconcileLifecycleStateLocked()
     }

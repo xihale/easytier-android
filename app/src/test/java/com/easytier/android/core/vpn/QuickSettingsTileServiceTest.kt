@@ -1,11 +1,14 @@
 package com.easytier.android.core.vpn
 
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.net.ConnectivityManager
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import com.easytier.android.AppContainer
 import com.easytier.android.EasyTierApp
+import com.easytier.android.R
 import com.easytier.android.core.engine.EasyTierEngine
 import com.easytier.android.core.engine.NativeEngineBridge
 import com.easytier.android.data.model.NetworkConfig
@@ -29,10 +32,13 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
 import org.robolectric.shadow.api.Shadow
+import org.robolectric.shadows.ShadowLooper
+import org.robolectric.shadows.ShadowToast
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -43,6 +49,8 @@ class ControllableShadowTileService {
     var unlockAndRunCalls: Int = 0
         private set
     var pendingUnlockRunnable: Runnable? = null
+        private set
+    var startActivityAndCollapseCalls: Int = 0
         private set
 
     @Implementation
@@ -76,6 +84,16 @@ class ControllableShadowTileService {
         pendingUnlockRunnable = null
         pending?.run()
     }
+
+    @Implementation
+    protected fun startActivityAndCollapse(pendingIntent: PendingIntent) {
+        startActivityAndCollapseCalls++
+    }
+
+    @Implementation
+    protected fun startActivityAndCollapse(intent: Intent) {
+        startActivityAndCollapseCalls++
+    }
 }
 
 @RunWith(RobolectricTestRunner::class)
@@ -93,6 +111,7 @@ class QuickSettingsTileServiceTest {
     private val ioDispatcher = ioExecutor.asCoroutineDispatcher()
     private val startEngineCount = AtomicInteger(0)
     private val stopAllEngineCount = AtomicInteger(0)
+    private var hasPhysicalNetwork: Boolean = true
 
     private val enabledNetwork =
         SavedNetwork(
@@ -143,8 +162,8 @@ class QuickSettingsTileServiceTest {
 
                     override fun querySystemConnectivity() =
                         NetworkConnectivityMonitor.ConnectivitySnapshot(
-                            hasPhysicalNetwork = true,
-                            hasValidatedInternet = true,
+                            hasPhysicalNetwork = hasPhysicalNetwork,
+                            hasValidatedInternet = hasPhysicalNetwork,
                         )
 
                     override fun registerNetworkCallback(callback: ConnectivityManager.NetworkCallback) = Unit
@@ -339,6 +358,179 @@ class QuickSettingsTileServiceTest {
             assertNull(shadowTileService.pendingUnlockRunnable)
             awaitCondition { testController.serviceRunning.value && startEngineCount.get() == 1 }
             assertTrue(testController.serviceRunning.value)
+        }
+
+    @Test
+    fun tileSubtitleReflectsStatesAndNoNetworkRemainsActionable() =
+        runBlocking {
+            ShadowToast.reset()
+            app.container.networksRepository.save(enabledNetwork.copy(enabled = false))
+            withTimeout(5_000) {
+                app.container.networksRepository.networks
+                    .first { list -> list.none { it.enabled } }
+            }
+
+            service.onStartListening()
+            awaitCondition {
+                ShadowLooper.idleMainLooper()
+                service.qsTile.subtitle == app.getString(R.string.tile_subtitle_no_network)
+            }
+            assertEquals(Tile.STATE_INACTIVE, service.qsTile.state)
+            assertEquals(app.getString(R.string.tile_subtitle_no_network), service.qsTile.subtitle)
+
+            service.onClick()
+            awaitCondition {
+                ShadowLooper.idleMainLooper()
+                ShadowToast.getTextOfLatestToast() == app.getString(R.string.tile_no_network)
+            }
+            assertEquals(app.getString(R.string.tile_no_network), ShadowToast.getTextOfLatestToast())
+
+            app.container.networksRepository.save(enabledNetwork.copy(enabled = true))
+            awaitCondition {
+                ShadowLooper.idleMainLooper()
+                service.qsTile.subtitle == app.getString(R.string.tile_subtitle_inactive)
+            }
+            assertEquals(Tile.STATE_INACTIVE, service.qsTile.state)
+
+            testController.startService(listOf(enabledNetwork))
+            awaitCondition {
+                ShadowLooper.idleMainLooper()
+                service.qsTile.state == Tile.STATE_ACTIVE &&
+                    service.qsTile.subtitle == app.getString(R.string.tile_subtitle_active)
+            }
+            assertEquals(Tile.STATE_ACTIVE, service.qsTile.state)
+            assertEquals(app.getString(R.string.tile_subtitle_active), service.qsTile.subtitle)
+            service.onStopListening()
+        }
+
+    @Test
+    fun offlineTapWithoutVpnPermissionShowsOfflineErrorWithoutLaunchingGrantTrampoline() =
+        runBlocking {
+            ShadowToast.reset()
+            hasPhysicalNetwork = false
+            val offlineController =
+                VpnController(
+                    context = app,
+                    engine =
+                        EasyTierEngine(
+                            appContext = app,
+                            nativeBridge =
+                                object : NativeEngineBridge {
+                                    override fun runNetworkInstance(config: String): Int = 0
+
+                                    override fun retainNetworkInstance(instanceNames: Array<String>?): Int = 0
+
+                                    override fun collectNetworkInfos(maxLength: Int): String = "{}"
+
+                                    override fun getLastError(): String? = null
+                                },
+                            ioDispatcher = ioDispatcher,
+                        ),
+                    settingsFlow = MutableStateFlow(AppSettings(enableVpn = true)),
+                    networksFlow = MutableStateFlow(listOf(enabledNetwork)),
+                    setServiceDesiredRunning = {},
+                    ioDispatcher = ioDispatcher,
+                    connectivityBridge =
+                        object : NetworkConnectivityMonitor.SystemBridge {
+                            private val lock =
+                                object : NetworkConnectivityMonitor.MulticastLockHandle {
+                                    override val isHeld: Boolean = false
+
+                                    override fun acquire() = Unit
+
+                                    override fun release() = Unit
+                                }
+
+                            override fun querySystemConnectivity() =
+                                NetworkConnectivityMonitor.ConnectivitySnapshot(
+                                    hasPhysicalNetwork = false,
+                                    hasValidatedInternet = false,
+                                )
+
+                            override fun registerNetworkCallback(callback: ConnectivityManager.NetworkCallback) = Unit
+
+                            override fun unregisterNetworkCallback(callback: ConnectivityManager.NetworkCallback) = Unit
+
+                            override fun isScreenInteractive(): Boolean = true
+
+                            override fun createMulticastLock(): NetworkConnectivityMonitor.MulticastLockHandle = lock
+                        },
+                    sleepMonitorFactory = { _, _ ->
+                        object : ScreenSleepController {
+                            override var isStarted: Boolean = false
+                            override val screenInteractive: Boolean = true
+
+                            override fun start() {
+                                isStarted = true
+                            }
+
+                            override fun stop() {
+                                isStarted = false
+                            }
+
+                            override fun currentSnapshot() =
+                                ScreenSleepSnapshot(
+                                    screenInteractive = true,
+                                    isCharging = false,
+                                    isWirelessDebugging = false,
+                                )
+
+                            override fun refresh() = currentSnapshot()
+                        }
+                    },
+                    serviceActions =
+                        object : VpnServiceActions {
+                            override fun startVpn(
+                                context: Context,
+                                spec: TunSpec,
+                            ) = Unit
+
+                            override fun stopTun(context: Context) = Unit
+
+                            override fun startForeground(
+                                context: Context,
+                                text: String,
+                            ) = Unit
+
+                            override fun stopForeground(context: Context) = Unit
+                        },
+                    startEngineInstance = { _, _ ->
+                        startEngineCount.incrementAndGet()
+                        Result.success(Unit)
+                    },
+                    stopEngineInstance = {},
+                    stopAllEngineInstances = {},
+                )
+            replaceVpnController(app.container, offlineController)
+            app.container.settingsRepository.setVpnEnabled(true)
+            withTimeout(5_000) {
+                app.container.settingsRepository.settings
+                    .first { it.enableVpn }
+            }
+            // Refresh connectivity monitor snapshot so hasPhysicalNetwork is false
+            val monitorField = VpnController::class.java.getDeclaredField("connectivityMonitor")
+            monitorField.isAccessible = true
+            val monitor = monitorField.get(offlineController) as NetworkConnectivityMonitor
+            monitor.querySnapshot()
+            assertFalse(monitor.hasPhysicalNetwork.value)
+            assertNotNull("Expected VPN permission to be missing in test", offlineController.needsPermission())
+
+            try {
+                shadowTileService.setLocked(false)
+                service.onClick()
+
+                awaitCondition {
+                    ShadowLooper.idleMainLooper()
+                    ShadowToast.getTextOfLatestToast() == app.getString(R.string.error_no_network)
+                }
+                assertEquals(app.getString(R.string.error_no_network), ShadowToast.getTextOfLatestToast())
+                assertEquals(0, shadowTileService.startActivityAndCollapseCalls)
+                assertNull(shadowOf(app).nextStartedActivity)
+                assertEquals(0, startEngineCount.get())
+            } finally {
+                offlineController.shutdown()
+                replaceVpnController(app.container, testController)
+            }
         }
 
     private suspend fun awaitCondition(
