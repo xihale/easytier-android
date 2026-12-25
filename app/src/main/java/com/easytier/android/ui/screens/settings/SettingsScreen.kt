@@ -104,6 +104,8 @@ import com.easytier.android.ui.components.SectionHeader
 import com.easytier.android.ui.components.SettingRow
 import com.easytier.android.ui.components.SwitchRow
 import com.easytier.android.ui.components.TextInputDialog
+import com.easytier.android.ui.components.rememberHaptics
+import com.easytier.android.ui.components.rememberWithVpnPermission
 import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.util.BackgroundPermission
 import com.easytier.android.util.Format
@@ -622,28 +624,17 @@ fun SettingsScreen(
             }
         }
 
-    var pendingVpnEnable by rememberSaveable { mutableStateOf(false) }
-
-    fun showVpnPermissionDeniedSnackbar() {
-        scope.launch {
-            snackbar.currentSnackbarData?.dismiss()
-            snackbar.showSnackbar(
-                context.getString(R.string.settings_vpn_permission_denied_snackbar),
-            )
-        }
-    }
-
-    val vpnPermLauncher =
-        rememberLauncherForActivityResult(
-            ActivityResultContracts.StartActivityForResult(),
-        ) { result ->
-            pendingVpnEnable =
-                handleVpnPermissionResult(
-                    pendingVpnEnable = pendingVpnEnable,
-                    resultCode = result.resultCode,
-                    onEnableVpn = { vm.setVpnEnabled(true) },
-                    onPermissionDenied = ::showVpnPermissionDeniedSnackbar,
-                )
+    val haptics = rememberHaptics()
+    val enableVpnWithPermission =
+        rememberWithVpnPermission(
+            enabled = true,
+            onDenied = { haptics.reject() },
+            onUseProxyMode = {
+                vm.disableVpnWithSocks5()
+                onOpenClashHelp()
+            },
+        ) {
+            vm.setVpnEnabled(true)
         }
 
     BackHandler(enabled = searchActive) {
@@ -842,30 +833,26 @@ fun SettingsScreen(
                         icon = AppIcons.Shield,
                         checked = s.enableVpn,
                         onCheckedChange = { want ->
-                            handleVpnModeToggle(
-                                want = want,
-                                isIgnoringBatteryOptimizations = BackgroundPermission.isIgnoringBatteryOptimizations(context),
-                                isCustomBatteryPolicyRom = BackgroundPermission.hasCustomBatteryPolicy(),
-                                batteryOptimizationPrompted = s.batteryOptimizationPrompted,
-                                prepareVpn = { VpnService.prepare(context) },
-                                onEnableVpn = { vm.setVpnEnabled(true) },
-                                onRequestVpnPermission = { prepareIntent ->
-                                    pendingVpnEnable = true
-                                    runCatching {
-                                        vpnPermLauncher.launch(prepareIntent)
-                                    }.onFailure {
-                                        pendingVpnEnable = false
-                                        showVpnPermissionDeniedSnackbar()
-                                    }
-                                },
-                                onDisableVpnWithSocks5 = { vm.disableVpnWithSocks5() },
-                                onShowBatteryDialog = {
-                                    if (BackgroundPermission.hasCustomBatteryPolicy()) {
-                                        vm.setBatteryOptimizationPrompted(true)
-                                    }
-                                    showBatteryDialog = true
-                                },
-                            )
+                            if (want) {
+                                enableVpnWithPermission()
+                            } else {
+                                handleVpnModeToggle(
+                                    want = false,
+                                    isIgnoringBatteryOptimizations = BackgroundPermission.isIgnoringBatteryOptimizations(context),
+                                    isCustomBatteryPolicyRom = BackgroundPermission.hasCustomBatteryPolicy(),
+                                    batteryOptimizationPrompted = s.batteryOptimizationPrompted,
+                                    prepareVpn = { null },
+                                    onEnableVpn = { vm.setVpnEnabled(true) },
+                                    onRequestVpnPermission = {},
+                                    onDisableVpnWithSocks5 = { vm.disableVpnWithSocks5() },
+                                    onShowBatteryDialog = {
+                                        if (BackgroundPermission.hasCustomBatteryPolicy()) {
+                                            vm.setBatteryOptimizationPrompted(true)
+                                        }
+                                        showBatteryDialog = true
+                                    },
+                                )
+                            }
                         },
                     )
                 }

@@ -252,6 +252,7 @@ fun NetworksScreen(
     onEditNetwork: (String) -> Unit,
     onOpenStatus: () -> Unit,
     onOpenTomlIo: ((String?) -> Unit)? = null,
+    onOpenClashHelp: (() -> Unit)? = null,
     onRequestNotificationPermission: (() -> Unit)? = null,
 ) {
     val vm: NetworksViewModel = viewModel { NetworksViewModel(container) }
@@ -347,15 +348,22 @@ fun NetworksScreen(
 
     val defaultRequestNotification = rememberFirstStartNotificationRequester(container.settingsRepository)
     val requestNotificationPermission = onRequestNotificationPermission ?: defaultRequestNotification
-    val vpnDeniedMessage = stringResource(R.string.error_vpn_permission_denied)
+    val proxyModeEnabledMessage = stringResource(R.string.vpn_recovery_proxy_mode_enabled)
 
     // 开启服务（引擎）前先确保 VPN 已授权；授权通过后再真正启动
     val startServiceWithPermission =
         rememberWithVpnPermission(
             enabled = enableVpn,
-            onDenied = {
-                haptics.reject()
-                showSnack(vpnDeniedMessage)
+            onDenied = { haptics.reject() },
+            onUseProxyMode = {
+                scope.launch {
+                    container.settingsRepository.disableVpnWithSocks5()
+                    if (onOpenClashHelp != null) {
+                        onOpenClashHelp()
+                    } else {
+                        showSnack(proxyModeEnabledMessage)
+                    }
+                }
             },
         ) {
             val error = vm.startService(networks.filter { it.enabled })

@@ -657,6 +657,16 @@
     <string name="error_instance_runtime_failed">"%1$s" connection error: %2$s</string>
     <string name="error_vpn_start_failed">Failed to start VPN service: %1$s</string>
     <string name="error_vpn_permission_denied">VPN permission denied. Authorization is required to create the TUN interface.</string>
+    <string name="vpn_recovery_conflict_title">Another VPN is active</string>
+    <string name="vpn_recovery_conflict_body">Android allows only one active VPN at a time. Disable the other VPN in system settings before starting EasyTier.</string>
+    <string name="vpn_recovery_retry_title">VPN permission required</string>
+    <string name="vpn_recovery_retry_body">EasyTier needs Android VPN permission to create the virtual TUN interface and route mesh traffic.</string>
+    <string name="vpn_recovery_open_settings">Open VPN settings</string>
+    <string name="vpn_recovery_open_settings_failed">Unable to open Android VPN settings. Disable the other VPN in system settings.</string>
+    <string name="vpn_recovery_proxy_mode_title">Use Proxy / Clash mode</string>
+    <string name="vpn_recovery_proxy_mode_subtitle">Run engine-only with local SOCKS5 proxy</string>
+    <string name="vpn_recovery_try_again">Try again</string>
+    <string name="vpn_recovery_proxy_mode_enabled">Switched to engine-only SOCKS5 proxy mode</string>
     <string name="fg_channel_name">EasyTier Background Service</string>
     <string name="fg_channel_desc">EasyTier core engine and SOCKS5 proxy keep-alive status</string>
     <string name="fg_state_running_default">Core engine running</string>

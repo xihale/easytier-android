@@ -654,6 +654,7 @@ fun NetworkEditorScreen(
     onBack: () -> Unit,
     onSaved: (String) -> Unit = { _ -> onBack() },
     onOpenExportToml: ((SavedNetwork) -> Unit)? = null,
+    onOpenClashHelp: (() -> Unit)? = null,
     onRequestNotificationPermission: (() -> Unit)? = null,
 ) {
     val vm: EditorViewModel = viewModel { EditorViewModel(container) }
@@ -834,14 +835,21 @@ fun NetworkEditorScreen(
 
     val defaultRequestNotification = rememberFirstStartNotificationRequester(container.settingsRepository)
     val requestNotificationPermission = onRequestNotificationPermission ?: defaultRequestNotification
-    val vpnDeniedMessage = stringResource(R.string.error_vpn_permission_denied)
+    val proxyModeEnabledMessage = stringResource(R.string.vpn_recovery_proxy_mode_enabled)
 
     val saveAndEnableWithPermission =
         rememberWithVpnPermission(
             enabled = enableVpn,
-            onDenied = {
-                haptics.reject()
-                scope.launch { snackbar.showSnackbar(vpnDeniedMessage) }
+            onDenied = { haptics.reject() },
+            onUseProxyMode = {
+                scope.launch {
+                    container.settingsRepository.disableVpnWithSocks5()
+                    if (onOpenClashHelp != null) {
+                        onOpenClashHelp()
+                    } else {
+                        snackbar.showSnackbar(proxyModeEnabledMessage)
+                    }
+                }
             },
         ) {
             vm.save(true) { id ->

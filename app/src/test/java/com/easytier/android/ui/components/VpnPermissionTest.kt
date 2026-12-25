@@ -2,16 +2,28 @@ package com.easytier.android.ui.components
 
 import android.Manifest
 import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.provider.Settings
 import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.result.ActivityResult
 import androidx.activity.result.ActivityResultRegistry
 import androidx.activity.result.ActivityResultRegistryOwner
 import androidx.activity.result.contract.ActivityResultContract
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.Button
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
@@ -24,6 +36,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.easytier.android.EasyTierApp
 import com.easytier.android.MainActivity
 import com.easytier.android.R
+import com.easytier.android.core.vpn.VpnGrantTrampolineActivity
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.NetworkingMethod
 import com.easytier.android.data.store.NetworksRepository
@@ -34,6 +47,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -44,6 +58,8 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowNetworkCapabilities
+import org.robolectric.shadows.ShadowToast
 import org.robolectric.shadows.ShadowVpnService
 
 @RunWith(RobolectricTestRunner::class)
@@ -75,9 +91,27 @@ class VpnPermissionTest {
             override val activityResultRegistry: ActivityResultRegistry = registry
         }
 
+    private fun setActiveVpnTransport(
+        app: EasyTierApp,
+        active: Boolean,
+    ) {
+        val cm = app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val network = cm.activeNetwork
+        val caps = ShadowNetworkCapabilities.newInstance()
+        val shadowCaps = Shadows.shadowOf(caps)
+        if (active) {
+            shadowCaps.addTransportType(NetworkCapabilities.TRANSPORT_VPN)
+        } else {
+            shadowCaps.addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+        }
+        Shadows.shadowOf(cm).setNetworkCapabilities(network, caps)
+    }
+
     @Before
     fun resetState() {
         val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
+        setActiveVpnTransport(app, active = false)
+        ShadowVpnService.setPrepareResult(null)
         runBlocking {
             app.container.networksRepository
                 .getAll()
@@ -282,7 +316,158 @@ class VpnPermissionTest {
     }
 
     @Test
-    fun `NetworksScreen shows denial snackbar when VPN permission dialog is canceled`() {
+    fun `isAnotherVpnActive detects TRANSPORT_VPN on active network`() {
+        val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
+        setActiveVpnTransport(app, active = false)
+        assertFalse(isAnotherVpnActive(app))
+
+        setActiveVpnTransport(app, active = true)
+        assertTrue(isAnotherVpnActive(app))
+    }
+
+    @Test
+    fun `openVpnSettings falls back with toast when no activity handles VPN settings intent`() {
+        val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
+        val failingContext =
+            object : ContextWrapper(app) {
+                override fun startActivity(intent: Intent?): Unit = throw ActivityNotFoundException("No VPN settings activity")
+            }
+
+        assertFalse(openVpnSettings(failingContext))
+        assertEquals(
+            app.getString(R.string.vpn_recovery_open_settings_failed),
+            ShadowToast.getTextOfLatestToast(),
+        )
+    }
+
+    @Test
+    fun `rememberWithVpnPermission shows conflict dialog when TRANSPORT_VPN is active and supports settings, proxy, and retry`() {
+        val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
+        setActiveVpnTransport(app, active = true)
+        ShadowVpnService.setPrepareResult(Intent("com.easytier.test.VPN_PREPARE"))
+
+        var nextResultCode = Activity.RESULT_CANCELED
+        var blockCount = 0
+        var deniedCount = 0
+        var proxyCount = 0
+        val registry =
+            FakeActivityResultRegistry { _, _ ->
+                ActivityResult(nextResultCode, null)
+            }
+
+        @Composable
+        fun VpnPermissionTestHost() {
+            val trigger =
+                rememberWithVpnPermission(
+                    enabled = true,
+                    onDenied = { deniedCount++ },
+                    onUseProxyMode = { proxyCount++ },
+                ) {
+                    blockCount++
+                }
+            Button(onClick = trigger) {
+                Text("Start VPN")
+            }
+        }
+
+        val owner = registryOwner(registry)
+        composeRule.setContent {
+            EasyTierTheme {
+                CompositionLocalProvider(LocalActivityResultRegistryOwner provides owner) {
+                    VpnPermissionTestHost()
+                }
+            }
+        }
+
+        // Denied while another VPN is active -> opens conflict dialog
+        composeRule.onNodeWithText("Start VPN").performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, deniedCount)
+        assertEquals(0, blockCount)
+        composeRule.onNodeWithText(app.getString(R.string.vpn_recovery_conflict_title)).assertIsDisplayed()
+        composeRule.onNodeWithText(app.getString(R.string.vpn_recovery_conflict_body)).assertIsDisplayed()
+        composeRule.onNodeWithText(app.getString(R.string.vpn_recovery_open_settings)).assertIsDisplayed()
+        composeRule.onNodeWithText(app.getString(R.string.vpn_recovery_proxy_mode_title)).assertIsDisplayed()
+        composeRule.onNodeWithText(app.getString(R.string.vpn_recovery_try_again)).assertIsDisplayed()
+
+        // Clicking Open VPN settings launches ACTION_VPN_SETTINGS
+        composeRule.onNodeWithText(app.getString(R.string.vpn_recovery_open_settings)).performClick()
+        composeRule.waitForIdle()
+        val launchedSettings = Shadows.shadowOf(app).nextStartedActivity
+        assertNotNull(launchedSettings)
+        assertEquals(Settings.ACTION_VPN_SETTINGS, launchedSettings.action)
+
+        // Clicking Use Proxy / Clash mode dismisses dialog and triggers callback
+        composeRule.onNodeWithText(app.getString(R.string.vpn_recovery_proxy_mode_title)).performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, proxyCount)
+        assertTrue(
+            composeRule
+                .onAllNodesWithText(app.getString(R.string.vpn_recovery_conflict_title))
+                .fetchSemanticsNodes()
+                .isEmpty(),
+        )
+
+        // Trigger again, deny, then tap Try again after approval -> succeeds
+        composeRule.onNodeWithText("Start VPN").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(app.getString(R.string.vpn_recovery_conflict_title)).assertIsDisplayed()
+        nextResultCode = Activity.RESULT_OK
+        composeRule.onNodeWithText(app.getString(R.string.vpn_recovery_try_again)).performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, blockCount)
+    }
+
+    @Test
+    fun `rememberWithVpnPermission shows retry dialog when no other VPN is active and retries inline`() {
+        val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
+        setActiveVpnTransport(app, active = false)
+        ShadowVpnService.setPrepareResult(Intent("com.easytier.test.VPN_PREPARE"))
+
+        var nextResultCode = Activity.RESULT_CANCELED
+        var blockCount = 0
+        val registry =
+            FakeActivityResultRegistry { _, _ ->
+                ActivityResult(nextResultCode, null)
+            }
+        lateinit var trigger: () -> Unit
+
+        composeRule.setContent {
+            EasyTierTheme {
+                CompositionLocalProvider(LocalActivityResultRegistryOwner provides registryOwner(registry)) {
+                    trigger =
+                        rememberWithVpnPermission(
+                            enabled = true,
+                            onUseProxyMode = {},
+                        ) {
+                            blockCount++
+                        }
+                }
+            }
+        }
+
+        composeRule.runOnIdle { trigger() }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText(app.getString(R.string.vpn_recovery_retry_title)).assertIsDisplayed()
+        composeRule.onNodeWithText(app.getString(R.string.vpn_recovery_retry_body)).assertIsDisplayed()
+        assertTrue(
+            composeRule
+                .onAllNodesWithText(app.getString(R.string.vpn_recovery_open_settings))
+                .fetchSemanticsNodes()
+                .isEmpty(),
+        )
+
+        // Tap Try again -> re-launches prepare and runs block when granted
+        nextResultCode = Activity.RESULT_OK
+        composeRule.onNodeWithText(app.getString(R.string.vpn_recovery_try_again)).performClick()
+        composeRule.waitForIdle()
+        assertEquals(2, registry.launchedInputs.size)
+        assertEquals(1, blockCount)
+    }
+
+    @Test
+    fun `NetworksScreen opens recovery dialog in retry and conflict modes when VPN permission is canceled`() {
         val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
         val standaloneEnabled =
             NetworksRepository
@@ -299,6 +484,7 @@ class VpnPermissionTest {
             FakeActivityResultRegistry { _, _ ->
                 ActivityResult(Activity.RESULT_CANCELED, null)
             }
+        var openedClashHelp = 0
 
         composeRule.setContent {
             EasyTierTheme {
@@ -308,6 +494,7 @@ class VpnPermissionTest {
                         onCreateNetwork = {},
                         onEditNetwork = {},
                         onOpenStatus = {},
+                        onOpenClashHelp = { openedClashHelp++ },
                     )
                 }
             }
@@ -315,18 +502,41 @@ class VpnPermissionTest {
 
         val toggleCd = app.getString(R.string.hero_service_cd)
         waitForContentDescription(toggleCd)
+
+        // Non-conflict denial shows retry dialog
         composeRule.onNodeWithContentDescription(toggleCd).performClick()
         composeRule.waitForIdle()
-
         assertEquals(1, registry.launchedInputs.size)
         composeRule
-            .onNodeWithText(app.getString(R.string.error_vpn_permission_denied))
+            .onNodeWithText(app.getString(R.string.vpn_recovery_retry_title))
             .assertIsDisplayed()
+        composeRule.onNodeWithText(app.getString(R.string.common_cancel)).performClick()
+        composeRule.waitForIdle()
+
+        // Conflict denial shows conflict dialog and Use Proxy / Clash mode switches settings + navigates
+        setActiveVpnTransport(app, active = true)
+        composeRule.onNodeWithContentDescription(toggleCd).performClick()
+        composeRule.waitForIdle()
+        composeRule
+            .onNodeWithText(app.getString(R.string.vpn_recovery_conflict_title))
+            .assertIsDisplayed()
+        composeRule
+            .onNodeWithText(app.getString(R.string.vpn_recovery_proxy_mode_title))
+            .performClick()
+        composeRule.waitUntil(timeoutMillis = 3_000L) { openedClashHelp == 1 }
+        val updatedSettings =
+            runBlocking {
+                app.container.settingsRepository.settings
+                    .first()
+            }
+        assertFalse(updatedSettings.enableVpn)
+        assertTrue(updatedSettings.enableSocks5)
     }
 
     @Test
-    fun `NetworkEditorScreen shows denial snackbar when VPN permission dialog is canceled`() {
+    fun `NetworkEditorScreen opens recovery dialog when VPN permission dialog is canceled`() {
         val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
+        setActiveVpnTransport(app, active = true)
         ShadowVpnService.setPrepareResult(Intent("com.easytier.test.VPN_PREPARE"))
         val registry =
             FakeActivityResultRegistry { _, _ ->
@@ -352,7 +562,46 @@ class VpnPermissionTest {
 
         assertEquals(1, registry.launchedInputs.size)
         composeRule
-            .onNodeWithText(app.getString(R.string.error_vpn_permission_denied))
+            .onNodeWithText(app.getString(R.string.vpn_recovery_conflict_title))
             .assertIsDisplayed()
+        composeRule
+            .onNodeWithText(app.getString(R.string.vpn_recovery_open_settings))
+            .assertIsDisplayed()
+    }
+
+    @Test
+    fun `VpnGrantTrampolineActivity stays open for conflict recovery on RESULT_CANCELED and finishes on dismiss`() {
+        val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
+        setActiveVpnTransport(app, active = true)
+        val prepareIntent = Intent("com.easytier.test.VPN_PREPARE")
+        ShadowVpnService.setPrepareResult(prepareIntent)
+
+        val controller = Robolectric.buildActivity(VpnGrantTrampolineActivity::class.java).setup()
+        val activity = controller.get()
+        val shadowActivity = Shadows.shadowOf(activity)
+        val startedForResult = shadowActivity.nextStartedActivityForResult
+        assertNotNull("Trampoline should launch VpnService.prepare intent", startedForResult)
+
+        shadowActivity.receiveResult(startedForResult.intent, Activity.RESULT_CANCELED, null)
+        composeRule.waitForIdle()
+
+        assertFalse(
+            "Trampoline must not silently finish on denial when showing recovery dialog",
+            activity.isFinishing,
+        )
+
+        // Re-launching with non-conflict also stays open instead of silent finish
+        controller.pause().stop().destroy()
+
+        setActiveVpnTransport(app, active = false)
+        val retryController = Robolectric.buildActivity(VpnGrantTrampolineActivity::class.java).setup()
+        val retryActivity = retryController.get()
+        val retryShadow = Shadows.shadowOf(retryActivity)
+        val retryStarted = retryShadow.nextStartedActivityForResult
+        assertNotNull(retryStarted)
+        retryShadow.receiveResult(retryStarted.intent, Activity.RESULT_CANCELED, null)
+        composeRule.waitForIdle()
+        assertFalse(retryActivity.isFinishing)
+        retryController.pause().stop().destroy()
     }
 }
