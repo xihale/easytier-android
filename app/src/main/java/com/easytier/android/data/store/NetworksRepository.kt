@@ -85,6 +85,17 @@ class NetworksRepository internal constructor(
         }
     }
 
+    suspend fun saveAll(networks: List<SavedNetwork>) {
+        if (networks.isEmpty()) return
+        dataStore.edit { prefs ->
+            for (network in networks) {
+                val encoded = DEFAULT_JSON.encodeToString(network)
+                prefs[stringPreferencesKey(network.id)] = encoded
+                decodeCache[network.id] = CachedEntry(encoded, network)
+            }
+        }
+    }
+
     suspend fun delete(id: String) {
         dataStore.edit { prefs ->
             prefs.remove(stringPreferencesKey(id))

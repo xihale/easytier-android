@@ -554,6 +554,25 @@
     <string name="toml_qr_share_failed">Failed to share QR image: %1$s</string>
     <string name="toml_save_as">Save as file</string>
     <string name="toml_choose_file">Choose file</string>
+    <string name="toml_zip_export_meta">%1$d networks · %2$s</string>
+    <string name="toml_zip_contents_title">ZIP archive contents</string>
+    <string name="toml_zip_excludes_instance_id">Excludes local instance ID</string>
+    <string name="toml_zip_entry_enabled">Auto-start enabled</string>
+    <string name="toml_zip_entry_disabled">Disabled</string>
+    <string name="toml_zip_manifest_desc">Network enabled states</string>
+    <string name="toml_zip_share_chooser">Share config archive</string>
+    <string name="toml_zip_share_failed">Failed to share archive: %1$s</string>
+    <string name="toml_zip_no_configs">No .toml configurations found in archive</string>
+    <string name="toml_zip_batch_summary">%1$d of %2$d ready networks selected</string>
+    <string name="toml_zip_select_all">Select all</string>
+    <string name="toml_zip_deselect_all">Deselect all</string>
+    <string name="toml_zip_status_ready">Ready</string>
+    <string name="toml_zip_status_duplicate">Duplicate</string>
+    <string name="toml_zip_status_error">Error</string>
+    <string name="toml_zip_import_action">Import %1$d networks</string>
+    <string name="networks_batch_import_total">Imported %1$d networks</string>
+    <string name="networks_batch_import_partial">Imported %1$d networks (%2$d skipped)</string>
+    <string name="networks_batch_import_none">No new networks imported (all duplicates)</string>
 
     <!-- VPN foreground service notifications -->
     <string name="vpn_channel_name">EasyTier VPN</string>
