@@ -548,6 +548,7 @@
     <string name="dns_add">Add upstream</string>
     <string name="dns_add_server">Add server</string>
     <string name="dns_reset_default">Reset to defaults</string>
+    <string name="dns_reset_done">Restored default DNS upstreams</string>
     <string name="dns_drag_reorder_cd">Drag to reorder</string>
     <string name="dns_edit_title">Edit DNS upstream</string>
     <string name="dns_dup_snack">Already added</string>

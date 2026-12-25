@@ -54,6 +54,7 @@ class SettingsViewModelTest {
         recordUpdateCheckAction: suspend (Long, ReleaseInfo?, Boolean) -> Unit = { _, _, _ -> },
         nowMillisProvider: () -> Long = { 123_456L },
         ioDispatcher: CoroutineDispatcher = testDispatcher,
+        resetDnsServersAction: (suspend () -> Unit)? = null,
     ): SettingsViewModel =
         SettingsViewModel(
             repoProvider = repoProvider,
@@ -62,6 +63,7 @@ class SettingsViewModelTest {
             recordUpdateCheckAction = recordUpdateCheckAction,
             nowMillisProvider = nowMillisProvider,
             ioDispatcher = ioDispatcher,
+            resetDnsServersAction = resetDnsServersAction,
         )
 
     @Test
@@ -236,4 +238,19 @@ class SettingsViewModelTest {
         assertFalse(shouldShowQuickSettingsTilePrompt(sdkInt = Build.VERSION_CODES.TIRAMISU, quickTileAdded = true))
         assertTrue(shouldShowQuickSettingsTilePrompt(sdkInt = Build.VERSION_CODES.UPSIDE_DOWN_CAKE, quickTileAdded = false))
     }
+
+    @Test
+    fun `resetDnsServers invokes repository reset action`() =
+        runTest(testDispatcher) {
+            val resetCount = AtomicInteger(0)
+            val vm =
+                createViewModel(
+                    resetDnsServersAction = { resetCount.incrementAndGet() },
+                )
+
+            vm.resetDnsServers()
+            advanceUntilIdle()
+
+            assertEquals(1, resetCount.get())
+        }
 }

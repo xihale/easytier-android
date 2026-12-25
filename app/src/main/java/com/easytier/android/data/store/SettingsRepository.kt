@@ -302,6 +302,11 @@ class SettingsRepository(
             it[Keys.DNS_SERVERS] = servers.filter { s -> s.isNotBlank() }.joinToString("\n")
         }
 
+    suspend fun resetDnsServers() =
+        context.settingsDataStore.edit {
+            it.remove(Keys.DNS_SERVERS)
+        }
+
     suspend fun setUpdateInterval(mode: String) = context.settingsDataStore.edit { it[Keys.UPDATE_INTERVAL] = mode }
 
     suspend fun clearPendingUpdate() =

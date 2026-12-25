@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
 import androidx.test.core.app.ApplicationProvider
+import com.easytier.android.util.DnsServers
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -232,5 +233,28 @@ class SettingsRepositoryTest {
             repo.setQuickTileAdded(false)
             val removed = withTimeout(5_000) { repo.settings.first { !it.quickTileAdded } }
             assertFalse(removed.quickTileAdded)
+        }
+
+    @Test
+    fun `resetDnsServers restores default encrypted servers from custom and empty states`() =
+        runBlocking {
+            val customServers = listOf("https://dns.alidns.com/dns-query")
+            repo.setDnsServers(customServers)
+            val afterCustom = withTimeout(5_000) { repo.settings.first { it.dnsServers == customServers } }
+            assertEquals(customServers, afterCustom.dnsServers)
+
+            repo.resetDnsServers()
+            val afterResetFromCustom =
+                withTimeout(5_000) { repo.settings.first { it.dnsServers == DnsServers.DEFAULT_SERVERS } }
+            assertEquals(DnsServers.DEFAULT_SERVERS, afterResetFromCustom.dnsServers)
+
+            repo.setDnsServers(emptyList())
+            val afterEmpty = withTimeout(5_000) { repo.settings.first { it.dnsServers.isEmpty() } }
+            assertTrue(afterEmpty.dnsServers.isEmpty())
+
+            repo.resetDnsServers()
+            val afterResetFromEmpty =
+                withTimeout(5_000) { repo.settings.first { it.dnsServers == DnsServers.DEFAULT_SERVERS } }
+            assertEquals(DnsServers.DEFAULT_SERVERS, afterResetFromEmpty.dnsServers)
         }
 }

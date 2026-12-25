@@ -549,6 +549,7 @@
     <string name="dns_add">添加上游</string>
     <string name="dns_add_server">添加服务器</string>
     <string name="dns_reset_default">恢复默认</string>
+    <string name="dns_reset_done">已恢复默认 DNS 上游</string>
     <string name="dns_drag_reorder_cd">拖动调整顺序</string>
     <string name="dns_edit_title">编辑 DNS 上游</string>
     <string name="dns_dup_snack">已存在，无需重复添加</string>
