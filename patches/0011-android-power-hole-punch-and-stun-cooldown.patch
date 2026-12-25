@@ -1,18 +1,8 @@
 diff --git a/easytier-core/src/connectivity/hole_punch/tcp.rs b/easytier-core/src/connectivity/hole_punch/tcp.rs
-index 2aee071..b822a96 100644
+index e6d611a..b822a96 100644
 --- a/easytier-core/src/connectivity/hole_punch/tcp.rs
 +++ b/easytier-core/src/connectivity/hole_punch/tcp.rs
-@@ -29,7 +29,8 @@ use crate::{
-         transport::ConnectedTransport,
-     },
-     foundation::task::{
--        ExternalTaskSignal, PeerTaskLauncher, PeerTaskManager, reap_joinset_background,
-+        ExternalTaskSignal, JoinSetReaper, PeerTaskLauncher, PeerTaskManager,
-+        reap_joinset_background, spawn_reapable,
-     },
-     proto::{
-         common::{NatType, PeerFeatureFlag},
-@@ -430,6 +431,58 @@ fn is_symmetric_tcp_nat(nat_type: NatType) -> bool {
+@@ -431,6 +431,58 @@ fn is_symmetric_tcp_nat(nat_type: NatType) -> bool {
      )
  }
  
@@ -71,11 +61,8 @@ index 2aee071..b822a96 100644
  struct TcpHolePunchServer<H>
  where
      H: TcpHolePunchHost,
-@@ -439,8 +492,11 @@ where
-     socket_context: SocketContext,
-     transport_sink: Arc<TcpHolePunchTransportSinkFor<H>>,
-     tasks: Arc<Mutex<JoinSet<()>>>,
-+    reaper_owner: JoinSetReaper,
+@@ -443,6 +495,8 @@ where
+     reaper_owner: JoinSetReaper,
      reaper: Mutex<Option<AbortOnDropHandle<()>>>,
      stopping: AtomicBool,
 +    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
@@ -83,31 +70,15 @@ index 2aee071..b822a96 100644
  }
  
  impl<H> TcpHolePunchServer<H>
-@@ -459,8 +515,10 @@ where
-             socket_context,
-             transport_sink,
-             tasks: Arc::new(Mutex::new(JoinSet::new())),
-+            reaper_owner: JoinSetReaper::new(),
+@@ -464,6 +518,7 @@ where
+             reaper_owner: JoinSetReaper::new(),
              reaper: Mutex::new(None),
              stopping: AtomicBool::new(true),
 +            remote_cooldown: Arc::new(TcpHolePunchCooldown::new()),
          })
      }
  
-@@ -474,7 +532,11 @@ where
-             self.stopping.store(false, Ordering::Release);
-         }
-         reaper.replace(AbortOnDropHandle::new(tokio::spawn(
--            reap_joinset_background(Arc::downgrade(&self.tasks), "tcp hole punch"),
-+            reap_joinset_background(
-+                Arc::downgrade(&self.tasks),
-+                self.reaper_owner.signal(),
-+                "tcp hole punch",
-+            ),
-         )));
-     }
- 
-@@ -531,17 +593,29 @@ where
+@@ -538,17 +593,29 @@ where
              return Err(anyhow::anyhow!("connector_mapped_addr is malformed").into());
          }
  
@@ -142,7 +113,7 @@ index 2aee071..b822a96 100644
  
          tracing::info!(
              ?remote_mapped_addr,
-@@ -553,12 +627,14 @@ where
+@@ -560,12 +627,14 @@ where
          let host = self.host.clone();
          let socket_context = self.socket_context.clone();
          let transport_sink = self.transport_sink.clone();
@@ -152,14 +123,13 @@ index 2aee071..b822a96 100644
          if self.stopping.load(Ordering::Acquire) {
              return Err(rpc_types::error::Error::Shutdown);
          }
--        tasks.spawn(async move {
+         spawn_reapable(&mut tasks, &self.reaper_owner.signal(), async move {
 -            let _ = try_connect_to_remote(
-+        spawn_reapable(&mut tasks, &self.reaper_owner.signal(), async move {
 +            let result = try_connect_to_remote(
                  host,
                  transport_sink,
                  remote_mapped_addr,
-@@ -568,6 +644,13 @@ where
+@@ -575,6 +644,13 @@ where
                  5,
              )
              .await;
@@ -173,18 +143,7 @@ index 2aee071..b822a96 100644
          });
  
          Ok(TcpHolePunchResponse {
-@@ -829,6 +912,10 @@ where
-     fn loop_interval_ms(&self) -> u64 {
-         5000
-     }
-+
-+    fn should_park_when_idle(&self) -> bool {
-+        self.0.peer_source.p2p_policy_flags().lazy_p2p
-+    }
- }
- 
- pub struct TcpHolePunchConnector<H, P>
-@@ -1101,4 +1188,22 @@ mod tests {
+@@ -1112,4 +1188,22 @@ mod tests {
          assert_eq!(options.bind.reuse_addr, None);
          assert!(!options.bind.reuse_port);
      }

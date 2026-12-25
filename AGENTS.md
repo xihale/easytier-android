@@ -7,7 +7,7 @@
 
 ## Code Style & Local Setup
 
-- Enable the repository Git hooks once per clone: `git config core.hooksPath .githooks` (activates `.githooks/pre-commit` for Spotless checks and `.githooks/commit-msg` for Conventional Commits validation).
+- Enable the repository Git hooks once per clone: `git config core.hooksPath .githooks` (activates `.githooks/pre-commit` for Spotless and `patches/` filename/prefix checks, and `.githooks/commit-msg` for Conventional Commits validation).
 - Format Kotlin and Gradle Kotlin DSL files: `./gradlew spotlessApply`
 
 ## CI Verification
@@ -24,6 +24,10 @@
 - Note: `.github/workflows/ci.yml` runs these commands automatically on `pull_request` and `push` events targeting `main` (along with commit message validation via `.githooks/commit-msg`, and fetching/building the pinned JNI libraries via `.github/actions/fetch-jni` before running unit tests, Android Lint, and the debug APK build).
 - Upstream patch validation (when modifying `patches/`):
   - Every `patches/*.patch` file must use a unique four-digit numeric prefix matching `^[0-9]{4}-.*\.patch$` (e.g. `0001-description.patch`); duplicate prefixes or non-matching filenames fail validation.
+  - Run a fast local filename and prefix check without an upstream checkout (also run automatically by `.githooks/pre-commit` whenever changes under `patches/` are staged):
+    ```bash
+    bash .github/scripts/verify-patches.sh --names-only patches
+    ```
   - Validate patches locally against a clean checkout of `EasyTier/EasyTier` at `patches/UPSTREAM_REF` using the same script run by `.github/workflows/patch-check.yml` and `.github/workflows/jni-build.yml`:
     ```bash
     git clone https://github.com/EasyTier/EasyTier.git /tmp/easytier-upstream

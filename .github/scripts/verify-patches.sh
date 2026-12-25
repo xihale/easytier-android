@@ -9,15 +9,30 @@ error() {
   fi
 }
 
-if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
+usage() {
   echo "Usage: $0 <upstream-dir> [patches-dir]" >&2
-  exit 2
+  echo "       $0 --names-only [patches-dir]" >&2
+}
+
+NAMES_ONLY=false
+if [ "${1:-}" = "--names-only" ]; then
+  if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
+    usage
+    exit 2
+  fi
+  NAMES_ONLY=true
+  UPSTREAM_DIR=""
+  PATCHES_DIR="${2:-patches}"
+else
+  if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
+    usage
+    exit 2
+  fi
+  UPSTREAM_DIR="$1"
+  PATCHES_DIR="${2:-patches}"
 fi
 
-UPSTREAM_DIR="$1"
-PATCHES_DIR="${2:-patches}"
-
-if [ ! -d "$UPSTREAM_DIR" ]; then
+if [ "$NAMES_ONLY" = "false" ] && [ ! -d "$UPSTREAM_DIR" ]; then
   error "Upstream checkout directory not found: $UPSTREAM_DIR"
   exit 1
 fi
@@ -55,6 +70,11 @@ for p in "${patches[@]}"; do
   prev_prefix="$prefix"
   prev_name="$name"
 done
+
+if [ "$NAMES_ONLY" = "true" ]; then
+  echo "Verified ${#patches[@]} patch filename(s) cleanly."
+  exit 0
+fi
 
 # Pass 2: Sequentially check and apply each patch in lexicographical order.
 for p in "${patches[@]}"; do
