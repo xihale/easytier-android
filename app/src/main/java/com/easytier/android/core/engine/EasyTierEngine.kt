@@ -598,29 +598,6 @@ class EasyTierEngine internal constructor(
         internal const val IDLE_BASE_NOISE_BYTES_PER_SEC = 1_024L
         internal const val IDLE_NOISE_BYTES_PER_PEER_SEC = 256L
 
-        /** 汇总运行实例全部对等连接累计收发字节数（用于空闲休眠判定）。 */
-        internal fun sumTrafficBytes(infos: Collection<NetworkInstanceRunningInfo>): Long {
-            var total = 0L
-            for (info in infos) {
-                for (peer in info.peers) {
-                    for (conn in peer.conns) {
-                        val stats = conn.stats ?: continue
-                        total += stats.rxBytesLong + stats.txBytesLong
-                    }
-                }
-            }
-            return total
-        }
-
-        /** 统计运行实例当前存在连接的对等节点数量（用于按规模放宽协议保活底噪预算）。 */
-        internal fun countActivePeers(infos: Collection<NetworkInstanceRunningInfo>): Int {
-            var count = 0
-            for (info in infos) {
-                count += info.peers.count { it.conns.isNotEmpty() }
-            }
-            return count
-        }
-
         /**
          * 判断一个采样窗口内的总流量增量是否属于有效业务流量。
          *

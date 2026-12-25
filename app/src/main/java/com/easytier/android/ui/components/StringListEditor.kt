@@ -62,17 +62,6 @@ fun applyQuickPrefix(
     }
 }
 
-/** 从 URL 中提取简短协议徽标（如 tcp:// -> TCP、tls:// -> DoT）。 */
-fun extractProtocolBadge(value: String): String? {
-    val idx = value.indexOf("://")
-    if (idx <= 0) return null
-    return when (val scheme = value.substring(0, idx).trim().lowercase()) {
-        "tls" -> "DoT"
-        "https" -> "DoH"
-        else -> scheme.uppercase()
-    }
-}
-
 /**
  * 字符串列表编辑器（peer urls / proxy cidrs / listeners / routes / exit nodes 等）。
  * 列表内每行独立展示，点按行可直接修改，右侧独立删除按钮防误触，底部 "+ 添加" 弹窗录入。
@@ -86,7 +75,6 @@ fun StringListEditor(
     placeholder: String = "",
     emptyHint: String? = null,
     addButtonText: String? = null,
-    badgeProvider: ((String) -> String?)? = null,
     quickPrefixes: List<String> = emptyList(),
     validator: ((String) -> String?)? = null,
     monospace: Boolean = true,
@@ -108,7 +96,6 @@ fun StringListEditor(
                 )
             } else {
                 items.forEachIndexed { index, item ->
-                    val badge = badgeProvider?.invoke(item)
                     val deleteLabel = stringResource(R.string.common_delete_item, item)
                     val editLabel = stringResource(R.string.common_edit_item, item)
                     Row(
@@ -126,13 +113,6 @@ fun StringListEditor(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        if (badge != null) {
-                            PillBadge(
-                                text = badge,
-                                containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                labelColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                            )
-                        }
                         Text(
                             text = item,
                             style = MaterialTheme.typography.bodyMedium,
