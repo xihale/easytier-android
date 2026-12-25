@@ -3,7 +3,6 @@ package com.easytier.android.ui.screens.settings
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.net.VpnService
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -74,6 +73,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
@@ -1025,7 +1025,7 @@ fun SettingsScreen(
                             context.startActivity(
                                 Intent(
                                     Intent.ACTION_VIEW,
-                                    Uri.parse("https://github.com/xihale/easytier-android"),
+                                    "https://github.com/xihale/easytier-android".toUri(),
                                 ),
                             )
                         },
@@ -1315,7 +1315,7 @@ fun SettingsScreen(
             onOpenBrowser = {
                 if (UpdateUrlValidator.isValidReleasePageUrl(info.url)) {
                     runCatching {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(info.url)))
+                        context.startActivity(Intent(Intent.ACTION_VIEW, info.url.toUri()))
                     }
                 }
                 isBackgrounded = false
