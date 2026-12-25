@@ -798,6 +798,11 @@ fun NetworkEditorScreen(
         vm.updateSplitTunnelOverride(current.copy(apps = emptySet()))
     }
 
+    fun restoreSplitTunnelApps(apps: Set<String>) {
+        val current = network?.splitTunnelOverride ?: return
+        vm.updateSplitTunnelOverride(current.copy(apps = apps))
+    }
+
     val splitTunnelState =
         remember(
             network?.splitTunnelOverride,
@@ -824,9 +829,11 @@ fun NetworkEditorScreen(
             selectedApps = network?.splitTunnelOverride?.apps.orEmpty(),
             allowUseGlobalDefault = true,
             globalDefaultSummary = globalSummary,
+            vpnEnabled = enableVpn,
             onSelectMode = ::selectSplitTunnelMode,
             onToggleApp = ::toggleSplitTunnelApp,
             onClearApps = ::clearSplitTunnelApps,
+            onRestoreApps = ::restoreSplitTunnelApps,
             onBack = { showSplitTunnelPicker = false },
         )
         return

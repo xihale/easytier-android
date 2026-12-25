@@ -30,6 +30,7 @@
     <string name="common_edit_item">编辑 %1$s</string>
     <string name="common_search">搜索</string>
     <string name="common_clear">清空</string>
+    <string name="common_undo">撤销</string>
     <string name="common_logo_cd">EasyTier Logo</string>
     <string name="list_add_title">添加%1$s</string>
     <string name="list_edit_title">编辑%1$s</string>
@@ -360,6 +361,11 @@
     <string name="settings_split_tunnel_summary_exclude">排除所选 · %1$d 个应用</string>
     <string name="settings_split_tunnel_summary_include">仅代理所选 · %1$d 个应用</string>
     <string name="settings_split_tunnel_summary_include_empty">仅代理所选 · 未选择（未生效）</string>
+    <string name="settings_split_tunnel_summary_vpn_off">未生效（VPN 模式已关闭）</string>
+    <string name="settings_split_tunnel_summary_vpn_off_with_rule">未生效（VPN 模式已关闭）· %1$s</string>
+    <string name="split_tunnel_vpn_off_banner">VPN 模式已关闭。您仍可预先配置分应用代理规则，开启 VPN 模式后将自动生效。</string>
+    <string name="split_tunnel_live_rebuild_notice">规则已保存，VPN 隧道将自动刷新生效</string>
+    <string name="split_tunnel_cleared_snackbar">已清空所选应用</string>
     <string name="split_tunnel_mode_section">代理模式</string>
     <string name="split_tunnel_mode_off">关闭</string>
     <string name="split_tunnel_mode_off_desc">全部应用走 VPN 隧道</string>
@@ -375,6 +381,7 @@
     <string name="split_tunnel_clear">清空</string>
     <string name="split_tunnel_empty_title">未找到匹配的应用</string>
     <string name="split_tunnel_empty_hint">试试换个关键词，或开启「系统应用」</string>
+    <string name="split_tunnel_empty_hint_with_system">试试换个关键词搜索</string>
     <string name="split_tunnel_system_badge">系统</string>
     <string name="split_tunnel_mode_global">跟随全局默认</string>
     <string name="split_tunnel_mode_global_hint">此网络当前继承全局分应用代理策略（%1$s）。可在「设置 → 分应用代理」中修改全局默认规则。</string>
