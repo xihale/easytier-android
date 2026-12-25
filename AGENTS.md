@@ -21,7 +21,8 @@
   - Unit tests: `./gradlew :app:testDebugUnitTest`
   - Android Lint: `./gradlew :app:lintDebug`
   - Debug APK build: `./gradlew :app:assembleDebug`
-- Note: `.github/workflows/ci.yml` runs these commands automatically on `pull_request` and `push` events targeting `main` (along with commit message validation via `.githooks/commit-msg`, and fetching/building the pinned JNI libraries via `.github/actions/fetch-jni` before running unit tests, Android Lint, and the debug APK build).
+  - Release R8 and vital lint verification: `./gradlew :app:minifyReleaseWithR8 :app:lintVitalRelease`
+- Note: `.github/workflows/ci.yml` runs these commands automatically on `pull_request` and `push` events targeting `main` (along with commit message validation via `.githooks/commit-msg`, and fetching/building the pinned JNI libraries via `.github/actions/fetch-jni` before running unit tests, Android Lint, the debug APK build, and release R8/vital lint verification).
 - Upstream patch validation (when modifying `patches/`):
   - Every `patches/*.patch` file must use a unique four-digit numeric prefix matching `^[0-9]{4}-.*\.patch$` (e.g. `0001-description.patch`); duplicate prefixes or non-matching filenames fail validation.
   - Run a fast local filename and prefix check without an upstream checkout (also run automatically by `.githooks/pre-commit` whenever changes under `patches/` are staged):
@@ -48,5 +49,5 @@
   - <变更要点 2>
   ```
 
-- Pre-release checklist: ensure the working tree is clean, `bash .github/actions/fetch-jni/test_fetch_jni.sh`, `./gradlew spotlessCheck`, `./gradlew :app:verifyLocalization`, `./gradlew testDebugUnitTest`, and `./gradlew :app:lintDebug` pass, then push both `main` and the annotated tag (`git push origin main vX.Y.Z`).
+- Pre-release checklist: ensure the working tree is clean, `bash .github/actions/fetch-jni/test_fetch_jni.sh`, `./gradlew spotlessCheck`, `./gradlew :app:verifyLocalization`, `./gradlew testDebugUnitTest`, `./gradlew :app:lintDebug`, and `./gradlew :app:minifyReleaseWithR8 :app:lintVitalRelease` pass, then push both `main` and the annotated tag (`git push origin main vX.Y.Z`).
 - `.github/workflows/release.yml` validates right after checkout that the `v*` ref is an annotated tag object (`git cat-file -t refs/tags/${TAG}` == `tag`) with a non-empty message (failing fast on violations), automatically runs all five verification steps (`bash .github/actions/fetch-jni/test_fetch_jni.sh`, `./gradlew spotlessCheck`, `./gradlew :app:verifyLocalization`, `./gradlew testDebugUnitTest --stacktrace`, and `./gradlew :app:lintDebug`) before decoding the signing keystore and signing the release APK, and publishes the tag message into the GitHub Release notes alongside the changelog link and LGPL-3.0 §4a notice.

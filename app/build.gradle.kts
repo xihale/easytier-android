@@ -167,14 +167,22 @@ android {
     }
 }
 
-// release 变体缺少签名环境变量时直接失败，避免静默产出 debug 签名/无签名包
+// release 变体缺少签名环境变量时直接失败，避免静默产出 debug 签名/无签名包；
+// 仅拦截 APK/Bundle 打包与签名任务，允许 minifyReleaseWithR8 / lintVitalRelease 等无签名校验任务运行
 val projectPathPrefix = if (path == ":") ":" else "$path:"
+val releaseSigningTaskNames =
+    setOf(
+        "assembleRelease",
+        "bundleRelease",
+        "packageRelease",
+        "packageReleaseBundle",
+    )
 gradle.taskGraph.whenReady {
     if (hasReleaseSigning) return@whenReady
     val releaseTask =
         allTasks.firstOrNull { task ->
-            task.path.startsWith(projectPathPrefix) && task.name.contains("Release") &&
-                listOf("assemble", "bundle", "package", "sign").any { task.name.startsWith(it) }
+            task.path.startsWith(projectPathPrefix) &&
+                (task.name in releaseSigningTaskNames || task.name.startsWith("signRelease"))
         }
     if (releaseTask != null) {
         throw GradleException(
