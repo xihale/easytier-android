@@ -3,6 +3,9 @@
     <string name="app_name">EasyTier</string>
     <!-- 下拉快捷设置磁贴 -->
     <string name="tile_label">EasyTier</string>
+    <string name="tile_subtitle_active">运行中</string>
+    <string name="tile_subtitle_inactive">未运行</string>
+    <string name="tile_subtitle_no_network">未勾选网络</string>
     <string name="tile_no_network">没有勾选的网络，请先在应用中勾选</string>
     <string name="tile_need_vpn_permission">VPN 未授权，请在弹出的页面授权后自动连接</string>
 
@@ -643,11 +646,10 @@
     <string name="vpn_alert_channel_name">连接异常</string>
     <string name="vpn_alert_channel_desc">VPN 建立失败等需要处理的异常</string>
     <string name="vpn_alert_title">EasyTier VPN 建立失败</string>
-    <string name="vpn_alert_text">可能未授权或被其他 VPN 占用，点按授权并重试</string>
-    <string name="vpn_alert_big_text">可能未授权或被其他 VPN 占用，点按授权并重试。（%1$s）</string>
+    <string name="vpn_alert_reason_permission_or_conflict">VPN 权限可能已被收回，或当前正被其他 VPN 占用，点按重新授权并重试</string>
+    <string name="vpn_alert_reason_engine_attach_failed">无法将系统 VPN 接口连接到 EasyTier 引擎，点按重试，或在诊断日志中查看详情</string>
+    <string name="vpn_alert_reason_unknown">发生意外错误，无法建立 VPN 连接，点按重试，或在诊断日志中查看详情</string>
     <string name="vpn_alert_unknown">未知原因</string>
-    <string name="vpn_err_establish_null">TUN 建立返回空</string>
-    <string name="vpn_err_set_tun_fd">setTunFd 失败：%1$s</string>
     <string name="engine_not_running">实例未在运行</string>
     <string name="error_no_enabled_networks">没有勾选的网络，请先勾选要加入服务的网络</string>
     <string name="error_no_network">当前无网络连接，请开启 Wi-Fi 或移动数据</string>
@@ -662,8 +664,8 @@
     <string name="fg_channel_desc">EasyTier 网络核心与 SOCKS5 代理常驻状态</string>
     <string name="fg_state_running_default">网络核心运行中</string>
     <string name="fg_state_sleeping">休眠中 · 亮屏后自动恢复</string>
-    <string name="fg_state_no_tun">运行中 (无 TUN 模式)</string>
-    <string name="fg_state_no_tun_networks">运行中 (无 TUN) · %1$s</string>
+    <string name="fg_state_no_tun">仅引擎运行</string>
+    <string name="fg_state_no_tun_networks">仅引擎运行 · %1$s</string>
 
     <!-- 诊断日志 -->
     <string name="settings_diagnostic_logs">诊断日志</string>
