@@ -1010,6 +1010,7 @@ fun StatusScreen(
     container: AppContainer,
     onOpenLogs: () -> Unit = {},
     onOpenNetworks: () -> Unit = {},
+    onOpenClashHelp: (() -> Unit)? = null,
 ) {
     val vm: StatusViewModel = viewModel { StatusViewModel(container) }
     val uiState by vm.uiState.collectAsStateWithLifecycle()
@@ -1037,8 +1038,23 @@ fun StatusScreen(
             .distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = container.settingsRepository.initialSettings().allowLanAccess)
 
+    val proxyModeEnabledMessage = stringResource(R.string.vpn_recovery_proxy_mode_enabled)
+
     val retryWithPermission =
-        rememberWithVpnPermission(enabled = enableVpn) {
+        rememberWithVpnPermission(
+            enabled = enableVpn,
+            onDenied = { haptics.reject() },
+            onUseProxyMode = {
+                scope.launch {
+                    container.settingsRepository.disableVpnWithSocks5()
+                    if (onOpenClashHelp != null) {
+                        onOpenClashHelp()
+                    } else {
+                        snackbarHostState.showSnackbar(proxyModeEnabledMessage)
+                    }
+                }
+            },
+        ) {
             vm.retry { message ->
                 haptics.reject()
                 scope.launch { snackbarHostState.showSnackbar(message) }
