@@ -66,6 +66,9 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -81,6 +84,7 @@ import com.easytier.android.R
 import com.easytier.android.ui.components.AppSnackbarHost
 import com.easytier.android.ui.components.BackTopBar
 import com.easytier.android.ui.components.GroupedSection
+import com.easytier.android.ui.components.appSecondaryIconTint
 import com.easytier.android.ui.components.applyQuickPrefix
 import com.easytier.android.ui.components.rememberHaptics
 import com.easytier.android.ui.icons.AppIcons
@@ -235,6 +239,40 @@ fun DnsSettingsScreen(onBack: () -> Unit) {
                                     localServers = next
                                     vm.setDnsServers(next)
                                 },
+                                onMoveUp =
+                                    if (index > 0) {
+                                        {
+                                            val list = currentServersState.value
+                                            val fromIndex = list.indexOf(server)
+                                            if (fromIndex > 0) {
+                                                val updated = list.toMutableList()
+                                                updated[fromIndex] = list[fromIndex - 1]
+                                                updated[fromIndex - 1] = server
+                                                localServers = updated
+                                                vm.setDnsServers(updated)
+                                                haptics.toggle(true)
+                                            }
+                                        }
+                                    } else {
+                                        null
+                                    },
+                                onMoveDown =
+                                    if (index < localServers.lastIndex) {
+                                        {
+                                            val list = currentServersState.value
+                                            val fromIndex = list.indexOf(server)
+                                            if (fromIndex in 0 until list.lastIndex) {
+                                                val updated = list.toMutableList()
+                                                updated[fromIndex] = list[fromIndex + 1]
+                                                updated[fromIndex + 1] = server
+                                                localServers = updated
+                                                vm.setDnsServers(updated)
+                                                haptics.toggle(true)
+                                            }
+                                        }
+                                    } else {
+                                        null
+                                    },
                             )
                         }
                     }
@@ -388,7 +426,7 @@ fun DnsSettingsScreen(onBack: () -> Unit) {
  * 左侧拖拽手柄（支持上下拖动调整优先级）+ 中间等宽 DNS 地址 + 右侧轻量编辑与删除图标。
  */
 @Composable
-private fun ServerRow(
+internal fun ServerRow(
     server: String,
     isDragging: Boolean,
     dragOffsetY: Float,
@@ -396,9 +434,37 @@ private fun ServerRow(
     onMeasured: (Int) -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
+    onMoveUp: (() -> Unit)? = null,
+    onMoveDown: (() -> Unit)? = null,
 ) {
     val deleteLabel = stringResource(R.string.common_delete_item, server)
     val editLabel = stringResource(R.string.common_edit_item, server)
+    val moveUpLabel = stringResource(R.string.dns_a11y_move_up)
+    val moveDownLabel = stringResource(R.string.dns_a11y_move_down)
+    val secondaryIconTint = appSecondaryIconTint()
+    val reorderActions =
+        if (isDragging) {
+            emptyList()
+        } else {
+            buildList {
+                if (onMoveUp != null) {
+                    add(
+                        CustomAccessibilityAction(moveUpLabel) {
+                            onMoveUp()
+                            true
+                        },
+                    )
+                }
+                if (onMoveDown != null) {
+                    add(
+                        CustomAccessibilityAction(moveDownLabel) {
+                            onMoveDown()
+                            true
+                        },
+                    )
+                }
+            }
+        }
     val rowBg by animateColorAsState(
         targetValue =
             if (isDragging) {
@@ -435,7 +501,13 @@ private fun ServerRow(
                     .defaultMinSize(minHeight = 52.dp)
                     .clip(rowShape)
                     .clickable(enabled = !isDragging, onClickLabel = editLabel, onClick = onEdit)
-                    .padding(start = 6.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                    .then(
+                        if (reorderActions.isNotEmpty()) {
+                            Modifier.semantics { customActions = reorderActions }
+                        } else {
+                            Modifier
+                        },
+                    ).padding(start = 6.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
@@ -452,7 +524,7 @@ private fun ServerRow(
                         if (isDragging) {
                             MaterialTheme.colorScheme.primary
                         } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                            secondaryIconTint
                         },
                     modifier = Modifier.size(18.dp),
                 )
@@ -484,7 +556,7 @@ private fun ServerRow(
                 Icon(
                     imageVector = Icons.Filled.Edit,
                     contentDescription = editLabel,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                    tint = secondaryIconTint,
                     modifier = Modifier.size(16.dp),
                 )
             }
@@ -497,7 +569,7 @@ private fun ServerRow(
                 Icon(
                     imageVector = AppIcons.Close,
                     contentDescription = deleteLabel,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                    tint = secondaryIconTint,
                     modifier = Modifier.size(18.dp),
                 )
             }

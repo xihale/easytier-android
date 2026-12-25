@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -34,6 +35,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -74,6 +76,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -1218,7 +1221,6 @@ internal fun StatusScreenContent(
                     item(key = "peers_header", contentType = "peers_header") {
                         SectionHeader(
                             title = stringResource(R.string.status_peers_header, displayedPeers.size),
-                            modifier = Modifier.padding(top = 0.dp, bottom = 8.dp),
                             trailing =
                                 if (uiState.peers.isNotEmpty()) {
                                     {
@@ -1231,7 +1233,7 @@ internal fun StatusScreenContent(
                                                     searchActive = true
                                                 }
                                             },
-                                            modifier = Modifier.size(32.dp),
+                                            modifier = Modifier.size(48.dp),
                                         ) {
                                             Icon(
                                                 imageVector = if (searchActive) AppIcons.Close else Icons.Filled.Search,
@@ -1497,7 +1499,7 @@ private val PROTO_ORDER = listOf("TCP", "UDP", "WG", "WS", "WSS", "QUIC", "TLS")
 
 /** 本机节点信息面板：扁平 16dp 圆角容器、零边框零分割线、等宽 tnum IP + 可折叠详情。 */
 @Composable
-private fun NodeInfoCard(
+internal fun NodeInfoCard(
     running: List<Pair<String, NetworkInstanceRunningInfo>>,
     onCopyIp: (String) -> Unit,
 ) {
@@ -1512,7 +1514,7 @@ private fun NodeInfoCard(
     val copyIpLabel = stringResource(R.string.common_copy_ip)
 
     AppCard {
-        Column(Modifier.padding(16.dp).fillMaxWidth()) {
+        Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 0.dp, bottom = 16.dp).fillMaxWidth()) {
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1526,10 +1528,12 @@ private fun NodeInfoCard(
                 )
                 Row(
                     Modifier
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                         .clip(RoundedCornerShape(8.dp))
-                        .clickable { expanded = !expanded }
+                        .clickable(role = Role.Button) { expanded = !expanded }
                         .padding(horizontal = 8.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
                 ) {
                     Text(
                         if (expanded) stringResource(R.string.common_collapse) else stringResource(R.string.common_details),
@@ -1550,7 +1554,7 @@ private fun NodeInfoCard(
                 if (ip != null) {
                     Row(
                         Modifier
-                            .padding(top = 10.dp)
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             .clip(MaterialTheme.shapes.small)
                             .clickable(onClickLabel = copyIpLabel) { onCopyIp(ip) }
                             .padding(vertical = 2.dp),
@@ -1574,7 +1578,7 @@ private fun NodeInfoCard(
                         )
                     }
                 }
-                Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Column(Modifier.padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     InfoRow(hostLabel, single.myNodeInfo?.hostname ?: "--", monospace = false)
                     InfoRow(
                         "Peer ID",
@@ -1594,12 +1598,13 @@ private fun NodeInfoCard(
                     }
                 }
             } else {
-                Column(Modifier.padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     running.forEach { (name, info) ->
                         val ip = info.myNodeInfo?.virtualIpv4?.toIpString()
                         Row(
                             Modifier
                                 .fillMaxWidth()
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                                 .clip(MaterialTheme.shapes.small)
                                 .then(
                                     if (ip != null) {
@@ -2585,7 +2590,7 @@ private fun ExitNodeSummaryCard(
 /** 出口节点选择底部弹窗（ModalBottomSheet）：按运行网络分组，优先展示通告默认路由的节点，支持一键切换或清空。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ExitNodePickerSheet(
+internal fun ExitNodePickerSheet(
     exitNodes: List<NetworkExitNodeUiModel>,
     allowLanAccess: Boolean,
     onToggleAllowLanAccess: (Boolean) -> Unit,
@@ -2639,7 +2644,7 @@ private fun ExitNodePickerSheet(
                 )
                 IconButton(
                     onClick = onDismiss,
-                    modifier = Modifier.size(36.dp),
+                    modifier = Modifier.size(48.dp),
                 ) {
                     Icon(
                         AppIcons.Close,
@@ -2748,7 +2753,7 @@ private fun ExitNodePickerSheet(
 }
 
 @Composable
-private fun ExitNodeOptionRow(
+internal fun ExitNodeOptionRow(
     title: String,
     subtitle: String,
     selected: Boolean,
@@ -2765,16 +2770,23 @@ private fun ExitNodeOptionRow(
         } else {
             Color.Transparent
         }
+    val rowShape = RoundedCornerShape(12.dp)
     Surface(
-        onClick = onClick,
-        enabled = enabled,
         color = rowBg,
-        shape = RoundedCornerShape(12.dp),
+        shape = rowShape,
         modifier =
             Modifier
                 .fillMaxWidth()
                 .padding(vertical = 2.dp)
-                .alpha(if (enabled) 1f else 0.45f),
+                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                .alpha(if (enabled) 1f else 0.45f)
+                .clip(rowShape)
+                .selectable(
+                    selected = selected,
+                    enabled = enabled,
+                    role = Role.RadioButton,
+                    onClick = onClick,
+                ),
     ) {
         Row(
             Modifier
@@ -3116,7 +3128,7 @@ private fun SubnetRoutesSheet(
                 }
                 IconButton(
                     onClick = onDismiss,
-                    modifier = Modifier.size(36.dp),
+                    modifier = Modifier.size(48.dp),
                 ) {
                     Icon(
                         AppIcons.Close,

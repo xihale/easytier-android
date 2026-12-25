@@ -454,7 +454,7 @@ internal fun SplitTunnelPicker(
 }
 
 @Composable
-private fun AppSearchField(
+internal fun AppSearchField(
     query: String,
     onQueryChange: (String) -> Unit,
 ) {
@@ -468,7 +468,7 @@ private fun AppSearchField(
             modifier =
                 Modifier
                     .fillMaxWidth()
-                    .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                    .padding(start = 14.dp, end = 4.dp, top = 0.dp, bottom = 0.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -482,7 +482,7 @@ private fun AppSearchField(
                 modifier =
                     Modifier
                         .weight(1f)
-                        .padding(vertical = 8.dp),
+                        .padding(vertical = 12.dp),
                 contentAlignment = Alignment.CenterStart,
             ) {
                 if (query.isEmpty()) {
@@ -511,7 +511,7 @@ private fun AppSearchField(
             if (query.isNotEmpty()) {
                 IconButton(
                     onClick = { onQueryChange("") },
-                    modifier = Modifier.size(36.dp),
+                    modifier = Modifier.size(48.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Close,

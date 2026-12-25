@@ -531,6 +531,8 @@
     <string name="dns_add_server">添加服务器</string>
     <string name="dns_reset_default">恢复默认</string>
     <string name="dns_drag_reorder_cd">拖动调整顺序</string>
+    <string name="dns_a11y_move_up">上移</string>
+    <string name="dns_a11y_move_down">下移</string>
     <string name="dns_edit_title">编辑 DNS 上游</string>
     <string name="dns_dup_snack">已存在，无需重复添加</string>
     <string name="dns_invalid_snack">格式无效，支持 udp:// tcp:// tls://（DoT） https://（DoH）</string>
@@ -550,6 +552,12 @@
     <string name="number_err_nan">请输入数字</string>
     <string name="number_err_range">需在 %1$s - %2$s 之间</string>
     <string name="hero_service_cd">EasyTier 服务</string>
+    <string name="a11y_hero_stat_tx">上传</string>
+    <string name="a11y_hero_stat_rx">下载</string>
+    <string name="a11y_rate_chart_empty">流量速率图，暂无数据</string>
+    <string name="a11y_rate_chart_summary">流量速率图，下载 %1$s，上传 %2$s</string>
+    <string name="a11y_latency_chart_empty">延迟趋势图，暂无数据</string>
+    <string name="a11y_latency_chart_summary">延迟趋势图，最新 %1$d 毫秒，范围 %2$d 至 %3$d 毫秒</string>
     <string name="toml_io_title">导入与导出</string>
     <string name="toml_clipboard_empty">剪贴板为空</string>
     <string name="toml_export_meta">%1$d 行 · %2$s</string>

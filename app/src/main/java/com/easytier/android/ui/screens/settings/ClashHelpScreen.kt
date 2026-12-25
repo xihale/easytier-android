@@ -288,8 +288,8 @@ fun ClashHelpScreen(onBack: () -> Unit) {
                             )
                             PillBadge(
                                 text = stringResource(R.string.clash_help_loop_plan_a_badge),
-                                containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                                labelColor = MaterialTheme.colorScheme.primary,
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                labelColor = MaterialTheme.colorScheme.onPrimaryContainer,
                             )
                         }
                         Text(
@@ -370,8 +370,8 @@ fun ClashHelpScreen(onBack: () -> Unit) {
                             if (batteryWhitelisted) {
                                 PillBadge(
                                     text = stringResource(R.string.clash_help_battery_badge),
-                                    containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                                    labelColor = MaterialTheme.colorScheme.primary,
+                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    labelColor = MaterialTheme.colorScheme.onPrimaryContainer,
                                 )
                             } else {
                                 FilledTonalButton(
@@ -498,7 +498,7 @@ private fun ClashActionRow(
  * 柔和语法高亮代码面板：顶栏标题 + primary 色「复制」文字按钮 + surfaceContainerLow 12dp 代码区。
  */
 @Composable
-private fun YamlCodePanel(
+internal fun YamlCodePanel(
     header: String,
     code: String,
     onCopy: () -> Unit,
@@ -557,8 +557,8 @@ private fun YamlCodePanel(
                     copied = true
                     onCopy()
                 },
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                modifier = Modifier.height(32.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
             ) {
                 Text(
                     text = stringResource(if (copied) R.string.common_copied else R.string.common_copy),
