@@ -159,6 +159,7 @@ class VpnControllerBatchAndSleepTest {
         val fgStopCalls = AtomicInteger(0)
         val fgStartTexts = CopyOnWriteArrayList<String>()
         val vpnStartTunCalls = AtomicInteger(0)
+        val startedTunSpecs = CopyOnWriteArrayList<TunSpec>()
         val vpnStopTunCalls = AtomicInteger(0)
         var simulatedFgStartDelayMs: Long = 0L
 
@@ -181,6 +182,7 @@ class VpnControllerBatchAndSleepTest {
 
         override fun startVpnTun(spec: TunSpec) {
             vpnStartTunCalls.incrementAndGet()
+            startedTunSpecs.add(spec)
         }
 
         override fun stopVpnTun() {
@@ -271,6 +273,7 @@ class VpnControllerBatchAndSleepTest {
         private val simulatedRetainDelayMs: Long = 0L,
         private val onRun: (() -> Unit)? = null,
         private val onStopAll: (() -> Unit)? = null,
+        private val infoJsonProvider: (() -> String?)? = null,
     ) : NativeEngineBridge {
         val runCalls = AtomicInteger(0)
         val retainCalls = AtomicInteger(0)
@@ -299,7 +302,7 @@ class VpnControllerBatchAndSleepTest {
             return 0
         }
 
-        override fun collectNetworkInfos(maxLength: Int): String? = null
+        override fun collectNetworkInfos(maxLength: Int): String? = infoJsonProvider?.invoke()
 
         override fun getLastError(): String = "simulated error for $failingName"
     }
@@ -997,6 +1000,110 @@ class VpnControllerBatchAndSleepTest {
 
                 val specCleared = TunRoutePlanner.plan("net-a", controller.runningConfigsSnapshot()["net-a"]!!, runningInfo)!!
                 assertFalse("0.0.0.0/0" in specCleared.routes)
+            } finally {
+                controller.shutdown()
+                engine.shutdown()
+            }
+        }
+
+    @Test
+    fun `updateSubnetRouting hot-reloads TUN via reconcileTunLocked without restarting Rust core instance`() =
+        runBlocking {
+            val infoJson =
+                """
+                {
+                  "map": {
+                    "office-mesh": {
+                      "my_node_info": {
+                        "virtual_ipv4": { "address": { "addr": 177246210 }, "network_length": 24 }
+                      },
+                      "routes": [
+                        {
+                          "peer_id": 2,
+                          "ipv4_addr": { "address": { "addr": 177246213 }, "network_length": 24 },
+                          "hostname": "home-router",
+                          "proxy_cidrs": ["192.168.1.0/24", "10.50.0.0/16"]
+                        }
+                      ],
+                      "running": true
+                    }
+                  }
+                }
+                """.trimIndent()
+            val bridge = CountingNativeBridge(infoJsonProvider = { infoJson })
+            val elapsedMs = AtomicLong(1_000L)
+            val engine =
+                EasyTierEngine(
+                    appContext = null,
+                    nativeBridge = bridge,
+                    ioDispatcher = Dispatchers.IO,
+                    clockMs = { elapsedMs.get() },
+                )
+            val settingsSource = FakeSettingsSource(AppSettings(enableVpn = true, idleSleepMinutes = 0))
+            val officeNet = network("office-mesh")
+            val networksSource = FakeNetworksSource(listOf(officeNet))
+            val platform = FakePlatformBridge(elapsedMs)
+            val connectivity = FakeConnectivityMonitor()
+            val sleep = FakeScreenSleepMonitor(initialInteractive = true)
+            val controller =
+                VpnController(
+                    engine = engine,
+                    settingsSource = settingsSource,
+                    networksSource = networksSource,
+                    platform = platform,
+                    connectivityMonitorFactory = { _, _ -> connectivity },
+                    screenSleepMonitorFactory = { _ -> sleep },
+                    dispatcher = Dispatchers.IO,
+                    globalNetReloadDebounceMs = 20L,
+                )
+            try {
+                delay(50L)
+                assertTrue(controller.startServiceWithNetworksAndAwait(listOf(officeNet)).isSuccess)
+                awaitCondition {
+                    platform.startedTunSpecs
+                        .lastOrNull()
+                        ?.routes
+                        ?.contains("192.168.1.0/24") == true
+                }
+                val initialSpec = platform.startedTunSpecs.last()
+                assertEquals(
+                    listOf("10.144.144.0/24", "10.50.0.0/16", "192.168.1.0/24"),
+                    initialSpec.routes,
+                )
+
+                bridge.runCalls.set(0)
+                val tunCountBefore = platform.startedTunSpecs.size
+
+                // 1. Exclude 192.168.1.0/24 -> hot-reloads TUN without restarting Rust core
+                val excludedNet =
+                    officeNet.copy(
+                        config = officeNet.config.copy(excludedPeerSubnets = listOf("192.168.1.0/24")),
+                    )
+                controller.updateSubnetRouting(excludedNet)
+                awaitCondition {
+                    platform.startedTunSpecs.size > tunCountBefore
+                }
+                assertEquals(0, bridge.runCalls.get())
+                assertEquals(
+                    listOf("10.144.144.0/24", "10.50.0.0/16"),
+                    platform.startedTunSpecs.last().routes,
+                )
+
+                // 2. Disable acceptPeerSubnets -> omits all remote subnets without restarting Rust core
+                val tunCountBeforeOff = platform.startedTunSpecs.size
+                val offNet =
+                    excludedNet.copy(
+                        config = excludedNet.config.copy(acceptPeerSubnets = false),
+                    )
+                controller.updateSubnetRouting(offNet)
+                awaitCondition {
+                    platform.startedTunSpecs.size > tunCountBeforeOff
+                }
+                assertEquals(0, bridge.runCalls.get())
+                assertEquals(
+                    listOf("10.144.144.0/24"),
+                    platform.startedTunSpecs.last().routes,
+                )
             } finally {
                 controller.shutdown()
                 engine.shutdown()

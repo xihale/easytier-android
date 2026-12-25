@@ -10,6 +10,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -42,12 +43,14 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -189,6 +192,35 @@ data class NetworkExitNodeUiModel(
     val status: ExitNodeEffectiveStatus = ExitNodeEffectiveStatus.NONE,
 )
 
+/** 单个远端对等节点通告的非默认子网路由条目。 */
+@Immutable
+data class RemoteSubnetRouteUiModel(
+    val key: String,
+    val network: String,
+    val cidr: String,
+    val advertisingPeers: List<String>,
+    val isExcluded: Boolean,
+)
+
+/** 单个运行中网络的远端子网路由汇总与列表。 */
+@Immutable
+data class NetworkSubnetRoutesUiModel(
+    val network: String,
+    val savedNetworkId: String?,
+    val acceptPeerSubnets: Boolean,
+    val manualRoutesActive: Boolean,
+    val routes: List<RemoteSubnetRouteUiModel>,
+) {
+    val totalCount: Int get() = routes.size
+    val activeCount: Int
+        get() =
+            if (manualRoutesActive || !acceptPeerSubnets) {
+                0
+            } else {
+                routes.count { !it.isExcluded }
+            }
+}
+
 /** 对等节点连接类型单选筛选枚举。 */
 enum class PeerFilterType {
     ALL,
@@ -203,6 +235,7 @@ data class StatusUiState(
     val running: List<Pair<String, NetworkInstanceRunningInfo>> = emptyList(),
     val peers: List<PeerRowUiModel> = emptyList(),
     val exitNodes: List<NetworkExitNodeUiModel> = emptyList(),
+    val subnetRoutes: List<NetworkSubnetRoutesUiModel> = emptyList(),
     val filteredPeers: List<PeerRowUiModel> = peers,
     val hasDirectPeer: Boolean = false,
     val hasMultiplePeerTypes: Boolean = false,
@@ -246,10 +279,17 @@ internal fun projectStatusUiState(
     var txTotal = 0L
     val peers = ArrayList<PeerRowUiModel>()
     val exitNodes = ArrayList<NetworkExitNodeUiModel>(running.size)
+    val subnetRoutes = ArrayList<NetworkSubnetRoutesUiModel>(running.size)
     for ((network, info) in running) {
         val saved = savedByName[network]
         val config = saved?.config
         val manualRoutesActive = config?.enableManualRoutes == true && !config.routes.isNullOrEmpty()
+        val acceptPeerSubnets = config?.acceptPeerSubnets ?: true
+        val excludedSubnetSet =
+            config
+                ?.excludedPeerSubnets
+                .orEmpty()
+                .mapNotNullTo(HashSet()) { TunRoutePlanner.normalizeTargetCidr(it) }
         val configuredExitNodes =
             config
                 ?.exitNodes
@@ -259,6 +299,7 @@ internal fun projectStatusUiState(
         val exitNodeSet = configuredExitNodes.toSet()
         val exitCapableCandidates = ArrayList<ExitNodeCandidateUiModel>()
         val otherCandidates = ArrayList<ExitNodeCandidateUiModel>()
+        val advertisedByCidr = LinkedHashMap<String, LinkedHashSet<String>>()
 
         for (peer in info.peers) {
             for (conn in peer.conns) {
@@ -313,6 +354,34 @@ internal fun projectStatusUiState(
                     otherCandidates.add(candidate)
                 }
             }
+            for (proxy in route.proxyCidrs) {
+                val normalized = TunRoutePlanner.normalizeTargetCidr(proxy) ?: continue
+                if (!TunRoutePlanner.isSafeRemoteSubnetCidr(normalized)) continue
+                advertisedByCidr.getOrPut(normalized) { LinkedHashSet() }.add(hostname)
+            }
+        }
+        if (advertisedByCidr.isNotEmpty()) {
+            val routeItems =
+                advertisedByCidr.entries
+                    .sortedBy { it.key }
+                    .map { (cidr, advertisingPeers) ->
+                        RemoteSubnetRouteUiModel(
+                            key = "$network-$cidr",
+                            network = network,
+                            cidr = cidr,
+                            advertisingPeers = advertisingPeers.toList(),
+                            isExcluded = cidr in excludedSubnetSet,
+                        )
+                    }
+            subnetRoutes.add(
+                NetworkSubnetRoutesUiModel(
+                    network = network,
+                    savedNetworkId = saved?.id,
+                    acceptPeerSubnets = acceptPeerSubnets,
+                    manualRoutesActive = manualRoutesActive,
+                    routes = routeItems,
+                ),
+            )
         }
         val rankedCandidates = exitCapableCandidates + otherCandidates
         val activeCandidate = rankedCandidates.firstOrNull { it.isSelected }
@@ -341,6 +410,7 @@ internal fun projectStatusUiState(
         running = running,
         peers = peers,
         exitNodes = exitNodes,
+        subnetRoutes = subnetRoutes,
         filteredPeers = peers,
         hasDirectPeer = hasDirectPeer,
         hasMultiplePeerTypes = hasMultiplePeerTypes(peers),
@@ -478,6 +548,71 @@ internal suspend fun applyExitNodeSelection(
     val updated = current.copy(config = current.config.copy(exitNodes = newExitNodes))
     saveNetwork(updated)
     reloadNetwork(updated)
+    return true
+}
+
+/**
+ * 持久化并热更新指定运行中网络的「接收对端子网路由」开关（不重启 Rust 核心实例）：
+ * - 手动路由覆盖生效时拒绝自动修改；
+ * - 值未变化时跳过保存与 TUN 重建。
+ */
+internal suspend fun applyAcceptPeerSubnets(
+    networkName: String,
+    accept: Boolean,
+    loadSavedNetworks: suspend () -> List<SavedNetwork>,
+    saveNetwork: suspend (SavedNetwork) -> Unit,
+    updateSubnetRouting: (SavedNetwork) -> Unit,
+): Boolean {
+    val current = loadSavedNetworks().firstOrNull { it.config.networkName == networkName } ?: return false
+    if (current.config.enableManualRoutes == true && !current.config.routes.isNullOrEmpty()) {
+        return false
+    }
+    if (current.config.acceptPeerSubnets == accept) {
+        return false
+    }
+    val updated = current.copy(config = current.config.copy(acceptPeerSubnets = accept))
+    saveNetwork(updated)
+    updateSubnetRouting(updated)
+    return true
+}
+
+/**
+ * 持久化并热更新指定运行中网络的单条远端子网排除状态（不重启 Rust 核心实例）：
+ * - 通过 [TunRoutePlanner.normalizeTargetCidr] 归一化 CIDR（支持 NAT 映射目标）；
+ * - 拒绝非法 CIDR 与默认路由；手动路由覆盖生效时拒绝自动修改；
+ * - 归一化列表未变化时跳过保存与 TUN 重建。
+ */
+internal suspend fun applyToggleExcludedSubnet(
+    networkName: String,
+    cidr: String,
+    included: Boolean,
+    loadSavedNetworks: suspend () -> List<SavedNetwork>,
+    saveNetwork: suspend (SavedNetwork) -> Unit,
+    updateSubnetRouting: (SavedNetwork) -> Unit,
+): Boolean {
+    val normalized = TunRoutePlanner.normalizeTargetCidr(cidr) ?: return false
+    if (!TunRoutePlanner.isSafeRemoteSubnetCidr(normalized)) return false
+    val current = loadSavedNetworks().firstOrNull { it.config.networkName == networkName } ?: return false
+    if (current.config.enableManualRoutes == true && !current.config.routes.isNullOrEmpty()) {
+        return false
+    }
+    val currentNormalized =
+        current.config.excludedPeerSubnets
+            .mapNotNull { TunRoutePlanner.normalizeTargetCidr(it) }
+            .distinct()
+            .sorted()
+    val nextExcluded =
+        if (included) {
+            currentNormalized.filterNot { it == normalized }
+        } else {
+            (currentNormalized + normalized).distinct().sorted()
+        }
+    if (nextExcluded == currentNormalized) {
+        return false
+    }
+    val updated = current.copy(config = current.config.copy(excludedPeerSubnets = nextExcluded))
+    saveNetwork(updated)
+    updateSubnetRouting(updated)
     return true
 }
 
@@ -660,6 +795,40 @@ class StatusViewModel(
         }
     }
 
+    /** 切换指定运行中网络的「接收对端子网路由」开关，持久化后仅热重建 TUN（不重启核心引擎）。 */
+    fun setAcceptPeerSubnets(
+        networkName: String,
+        accept: Boolean,
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            applyAcceptPeerSubnets(
+                networkName = networkName,
+                accept = accept,
+                loadSavedNetworks = { container.networksRepository.networks.first() },
+                saveNetwork = { updated -> container.networksRepository.save(updated) },
+                updateSubnetRouting = { updated -> container.vpnController.updateSubnetRouting(updated) },
+            )
+        }
+    }
+
+    /** 切换指定运行中网络单条远端子网的启用/排除状态，持久化后仅热重建 TUN（不重启核心引擎）。 */
+    fun setRemoteSubnetIncluded(
+        networkName: String,
+        cidr: String,
+        included: Boolean,
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            applyToggleExcludedSubnet(
+                networkName = networkName,
+                cidr = cidr,
+                included = included,
+                loadSavedNetworks = { container.networksRepository.networks.first() },
+                saveNetwork = { updated -> container.networksRepository.save(updated) },
+                updateSubnetRouting = { updated -> container.vpnController.updateSubnetRouting(updated) },
+            )
+        }
+    }
+
     val uiState: StateFlow<StatusUiState> =
         filterStatusUiStateFlow(
             baseState = baseUiState,
@@ -779,6 +948,8 @@ fun StatusScreen(
                 }
             }
         },
+        onToggleAcceptPeerSubnets = vm::setAcceptPeerSubnets,
+        onToggleRemoteSubnet = vm::setRemoteSubnetIncluded,
         lifecycleState = lifecycleState,
         searchQuery = searchQuery,
         onSearchQueryChange = vm::setSearchQuery,
@@ -800,6 +971,8 @@ internal fun StatusScreenContent(
     txRateHistory: StateFlow<List<Long>>,
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
     onSelectExitNode: (networkName: String, peerIp: String?) -> Unit = { _, _ -> },
+    onToggleAcceptPeerSubnets: (networkName: String, accept: Boolean) -> Unit = { _, _ -> },
+    onToggleRemoteSubnet: (networkName: String, cidr: String, included: Boolean) -> Unit = { _, _, _ -> },
     lifecycleState: ServiceLifecycleState =
         if (serviceRunning) {
             ServiceLifecycleState.Running
@@ -830,6 +1003,7 @@ internal fun StatusScreenContent(
 
     var selectedPeerKey by remember { mutableStateOf<Pair<String, Long>?>(null) }
     var showExitNodePicker by remember { mutableStateOf(false) }
+    var showSubnetRoutesSheet by remember { mutableStateOf(false) }
     var searchActive by remember { mutableStateOf(false) }
     val showSearchBar = searchActive && uiState.peers.isNotEmpty()
     val showFilterChips =
@@ -911,7 +1085,13 @@ internal fun StatusScreenContent(
                 )
             }
         } else {
-            SharedPulseProvider(enabled = uiState.hasDirectPeer && selectedPeerKey == null && !showExitNodePicker) {
+            SharedPulseProvider(
+                enabled =
+                    uiState.hasDirectPeer &&
+                        selectedPeerKey == null &&
+                        !showExitNodePicker &&
+                        !showSubnetRoutesSheet,
+            ) {
                 LazyColumn(
                     Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 28.dp),
@@ -965,6 +1145,17 @@ internal fun StatusScreenContent(
                                 ExitNodeSummaryCard(
                                     exitNodes = uiState.exitNodes,
                                     onClick = { showExitNodePicker = true },
+                                )
+                            }
+                        }
+                    }
+
+                    if (uiState.subnetRoutes.isNotEmpty()) {
+                        item(key = "subnet_routes", contentType = "subnet_routes") {
+                            Box(Modifier.padding(bottom = 20.dp)) {
+                                SubnetRoutesSummaryCard(
+                                    subnetRoutes = uiState.subnetRoutes,
+                                    onClick = { showSubnetRoutesSheet = true },
                                 )
                             }
                         }
@@ -1142,6 +1333,15 @@ internal fun StatusScreenContent(
                     onSelectExitNode(networkName, peerIp)
                 },
                 onDismiss = { showExitNodePicker = false },
+            )
+        }
+
+        if (showSubnetRoutesSheet && uiState.subnetRoutes.isNotEmpty()) {
+            SubnetRoutesSheet(
+                subnetRoutes = uiState.subnetRoutes,
+                onToggleAcceptPeerSubnets = onToggleAcceptPeerSubnets,
+                onToggleRemoteSubnet = onToggleRemoteSubnet,
+                onDismiss = { showSubnetRoutesSheet = false },
             )
         }
     }
@@ -2530,6 +2730,449 @@ private fun ExitNodeOptionRow(
                     modifier = Modifier.size(18.dp),
                 )
             }
+        }
+    }
+}
+
+/** 子网路由摘要卡：展示远端对等节点通告的子网启用数量、关闭态或手动路由覆盖提示，点击打开管理弹窗。 */
+@Composable
+private fun SubnetRoutesSummaryCard(
+    subnetRoutes: List<NetworkSubnetRoutesUiModel>,
+    onClick: () -> Unit,
+) {
+    val statusColors = LocalStatusColors.current
+    val offLabel = stringResource(R.string.status_subnet_routes_off)
+    val manualShortLabel = stringResource(R.string.status_exit_node_manual_routes_short)
+    val activeBadgeLabel = stringResource(R.string.status_exit_node_status_active)
+    val openLabel = stringResource(R.string.status_subnet_routes_a11y_open)
+    val single = subnetRoutes.singleOrNull()
+
+    AppCard {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clickable(onClickLabel = openLabel, onClick = onClick)
+                .padding(16.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        AppIcons.AltRoute,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        stringResource(R.string.status_subnet_routes),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Icon(
+                    AppIcons.ExpandMore,
+                    contentDescription = openLabel,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+
+            if (single != null) {
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val summaryText =
+                        when {
+                            single.manualRoutesActive -> {
+                                manualShortLabel
+                            }
+
+                            !single.acceptPeerSubnets -> {
+                                offLabel
+                            }
+
+                            else -> {
+                                stringResource(
+                                    R.string.status_subnet_routes_active_of_total,
+                                    single.activeCount,
+                                    single.totalCount,
+                                )
+                            }
+                        }
+                    Text(
+                        summaryText,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight =
+                            if (!single.manualRoutesActive && single.acceptPeerSubnets && single.activeCount > 0) {
+                                FontWeight.SemiBold
+                            } else {
+                                FontWeight.Medium
+                            },
+                        color =
+                            if (!single.manualRoutesActive && single.acceptPeerSubnets && single.activeCount > 0) {
+                                MaterialTheme.colorScheme.onSurface
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    when {
+                        single.manualRoutesActive -> {
+                            Spacer(Modifier.width(8.dp))
+                            PillBadge(
+                                text = manualShortLabel,
+                                containerColor = statusColors.warningContainer,
+                                labelColor = statusColors.onWarningContainer,
+                            )
+                        }
+
+                        !single.acceptPeerSubnets || single.activeCount == 0 -> {
+                            Spacer(Modifier.width(8.dp))
+                            PillBadge(
+                                text = offLabel,
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+
+                        else -> {
+                            Spacer(Modifier.width(8.dp))
+                            PillBadge(
+                                text = activeBadgeLabel,
+                                containerColor = statusColors.successContainer,
+                                labelColor = statusColors.onSuccessContainer,
+                            )
+                        }
+                    }
+                }
+            } else {
+                Column(
+                    Modifier.padding(top = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    subnetRoutes.forEach { entry ->
+                        val summaryText =
+                            when {
+                                entry.manualRoutesActive -> {
+                                    manualShortLabel
+                                }
+
+                                !entry.acceptPeerSubnets -> {
+                                    offLabel
+                                }
+
+                                else -> {
+                                    stringResource(
+                                        R.string.status_subnet_routes_active_of_total,
+                                        entry.activeCount,
+                                        entry.totalCount,
+                                    )
+                                }
+                            }
+                        val isActive = !entry.manualRoutesActive && entry.acceptPeerSubnets && entry.activeCount > 0
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                entry.network,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Text(
+                                summaryText,
+                                style =
+                                    MaterialTheme.typography.bodyMedium.copy(
+                                        fontWeight = if (isActive) FontWeight.Medium else FontWeight.Normal,
+                                    ),
+                                color =
+                                    when {
+                                        entry.manualRoutesActive -> statusColors.warning
+                                        isActive -> MaterialTheme.colorScheme.onSurface
+                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 子网路由管理底部弹窗（ModalBottomSheet）：按网络分组提供总开关与单条 CIDR 排除开关。 */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SubnetRoutesSheet(
+    subnetRoutes: List<NetworkSubnetRoutesUiModel>,
+    onToggleAcceptPeerSubnets: (networkName: String, accept: Boolean) -> Unit,
+    onToggleRemoteSubnet: (networkName: String, cidr: String, included: Boolean) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val statusColors = LocalStatusColors.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val single = subnetRoutes.singleOrNull()
+    val totalActive = subnetRoutes.sumOf { it.activeCount }
+    val totalCount = subnetRoutes.sumOf { it.totalCount }
+    val headerSubtitle =
+        if (single != null) {
+            stringResource(
+                R.string.status_subnet_routes_subtitle_single,
+                single.activeCount,
+                single.totalCount,
+                single.network,
+            )
+        } else {
+            stringResource(
+                R.string.status_subnet_routes_active_of_total,
+                totalActive,
+                totalCount,
+            )
+        }
+    val manualNotice = stringResource(R.string.status_subnet_routes_manual_routes_notice)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        modifier = Modifier.statusBarsPadding(),
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+        tonalElevation = 0.dp,
+        dragHandle = {
+            BottomSheetDefaults.DragHandle(
+                color = MaterialTheme.colorScheme.outlineVariant,
+            )
+        },
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .verticalScroll(rememberScrollState()),
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        stringResource(R.string.status_subnet_routes),
+                        style =
+                            MaterialTheme.typography.titleLarge.copy(
+                                fontSize = 22.sp,
+                                lineHeight = 28.sp,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        headerSubtitle,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Icon(
+                        AppIcons.Close,
+                        contentDescription = stringResource(R.string.common_close),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(20.dp))
+
+            subnetRoutes.forEachIndexed { groupIndex, group ->
+                if (groupIndex > 0) {
+                    Spacer(Modifier.height(24.dp))
+                }
+                if (single == null) {
+                    SheetSectionTitle(
+                        stringResource(
+                            R.string.status_subnet_routes_subtitle_single,
+                            group.activeCount,
+                            group.totalCount,
+                            group.network,
+                        ),
+                    )
+                }
+
+                if (group.manualRoutesActive) {
+                    Surface(
+                        color = statusColors.warningContainer,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 14.dp),
+                    ) {
+                        Text(
+                            manualNotice,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = statusColors.onWarningContainer,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        )
+                    }
+                }
+
+                val masterEnabled = !group.manualRoutesActive
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .alpha(if (masterEnabled) 1f else 0.55f),
+                ) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(
+                                stringResource(R.string.status_subnet_routes_accept_title),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                stringResource(R.string.status_subnet_routes_accept_subtitle),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 2.dp),
+                            )
+                        }
+                        Switch(
+                            checked = group.acceptPeerSubnets,
+                            onCheckedChange = { checked ->
+                                onToggleAcceptPeerSubnets(group.network, checked)
+                            },
+                            enabled = masterEnabled,
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(20.dp))
+
+                Text(
+                    stringResource(R.string.status_subnet_routes_advertised_header),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 4.dp, bottom = 8.dp),
+                )
+
+                val rowSwitchEnabled = !group.manualRoutesActive && group.acceptPeerSubnets
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.surfaceContainer),
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .alpha(if (rowSwitchEnabled) 1f else 0.55f),
+                ) {
+                    Column(Modifier.fillMaxWidth()) {
+                        group.routes.forEachIndexed { routeIndex, item ->
+                            if (routeIndex > 0) {
+                                HorizontalDivider(
+                                    thickness = 0.5.dp,
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                )
+                            }
+                            val included = !item.isExcluded
+                            val peersText = item.advertisingPeers.joinToString(", ")
+                            val subtitle =
+                                if (item.isExcluded) {
+                                    stringResource(R.string.status_subnet_routes_via_excluded, peersText)
+                                } else {
+                                    stringResource(R.string.status_subnet_routes_via, peersText)
+                                }
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                                    Text(
+                                        item.cidr,
+                                        style =
+                                            MaterialTheme.typography.bodyMedium.copy(
+                                                fontFamily = FontFamily.Monospace,
+                                                fontFeatureSettings = "tnum",
+                                                fontWeight = FontWeight.Medium,
+                                            ),
+                                        color =
+                                            if (included && rowSwitchEnabled) {
+                                                MaterialTheme.colorScheme.onSurface
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        subtitle,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(top = 2.dp),
+                                    )
+                                }
+                                Switch(
+                                    checked = included,
+                                    onCheckedChange = { checked ->
+                                        onToggleRemoteSubnet(group.network, item.cidr, checked)
+                                    },
+                                    enabled = rowSwitchEnabled,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(16.dp))
+
+            Text(
+                stringResource(R.string.status_subnet_routes_footer_note),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+
+            Spacer(Modifier.height(24.dp))
         }
     }
 }

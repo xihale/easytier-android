@@ -57,6 +57,13 @@ internal object TunRoutePlanner {
                     .orEmpty()
                     .map { it.trim() }
                     .filterTo(HashSet()) { it.isNotEmpty() }
+            val acceptPeerSubnets = config.acceptPeerSubnets
+            val excludedSubnets =
+                if (acceptPeerSubnets && config.excludedPeerSubnets.isNotEmpty()) {
+                    config.excludedPeerSubnets.mapNotNullTo(HashSet()) { normalizeTargetCidr(it) }
+                } else {
+                    emptySet()
+                }
             for (route in info.routes) {
                 // 跨网段静态 IP 对等节点也能直走 TUN，不会漏向物理默认网关
                 route.ipv4Addr?.toCidrString()?.let { peerCidr ->
@@ -67,8 +74,12 @@ internal object TunRoutePlanner {
                 }
                 val allowDefaultRoute = matchesExitNode(route, exitNodes)
                 for (proxy in route.proxyCidrs) {
-                    val target = extractTargetCidr(proxy)
-                    val normalized = ClashRouteGenerator.normalizeCidr(target) ?: continue
+                    val normalized = normalizeTargetCidr(proxy) ?: continue
+                    val isDefault = isDefaultRouteCidr(normalized)
+                    if (!isDefault) {
+                        if (!acceptPeerSubnets) continue
+                        if (normalized in excludedSubnets) continue
+                    }
                     if (isSafePeerProxyCidr(normalized, allowDefaultRoute = allowDefaultRoute)) {
                         rawRoutes.add(normalized)
                     }
@@ -217,15 +228,23 @@ internal object TunRoutePlanner {
         return false
     }
 
+    internal fun isDefaultRouteCidr(normalizedCidr: String): Boolean =
+        normalizedCidr == "0.0.0.0/0" || normalizedCidr == "0.0.0.0/1" || normalizedCidr == "128.0.0.0/1"
+
+    internal fun normalizeTargetCidr(raw: String): String? = ClashRouteGenerator.normalizeCidr(extractTargetCidr(raw))
+
+    internal fun isSafeRemoteSubnetCidr(normalizedCidr: String): Boolean =
+        !isDefaultRouteCidr(normalizedCidr) &&
+            isSafePeerProxyCidr(normalizedCidr, allowDefaultRoute = false)
+
     /**
      * 判断远端对等节点是否通告了默认路由（`0.0.0.0/0`）或拆分默认路由（`0.0.0.0/1`、`128.0.0.0/1`），
      * 复用与 [plan] 一致的 `extractTargetCidr` 与 CIDR 归一化规则。
      */
     internal fun isExitCapableRoute(route: Route): Boolean =
         route.proxyCidrs.any { proxy ->
-            val target = extractTargetCidr(proxy)
-            val normalized = ClashRouteGenerator.normalizeCidr(target) ?: return@any false
-            normalized == "0.0.0.0/0" || normalized == "0.0.0.0/1" || normalized == "128.0.0.0/1"
+            val normalized = normalizeTargetCidr(proxy) ?: return@any false
+            isDefaultRouteCidr(normalized)
         }
 
     /**

@@ -47,6 +47,9 @@ data class NetworkConfig(
     @SerialName("enable_manual_routes") val enableManualRoutes: Boolean? = null,
     @SerialName("routes") val routes: List<String>? = null,
     @SerialName("exit_nodes") val exitNodes: List<String>? = null,
+    // 仅控制 Android TUN 路由规划（不写入 EasyTier 核心 TOML）
+    @SerialName("accept_peer_subnets") val acceptPeerSubnets: Boolean = true,
+    @SerialName("excluded_peer_subnets") val excludedPeerSubnets: List<String> = emptyList(),
     @SerialName("proxy_forward_by_system") val proxyForwardBySystem: Boolean? = null,
     @SerialName("disable_encryption") val disableEncryption: Boolean? = null,
     @SerialName("enable_socks5") val enableSocks5: Boolean? = null,
