@@ -427,3 +427,41 @@ dependencies {
     testImplementation("org.robolectric:robolectric:4.14.1")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 }
+
+// Robolectric 在测试运行期才通过自带的 Maven fetcher 去 Maven Central 下载
+// android-all jar（不经过 Gradle 依赖缓存），CI runner 上该下载偶发网络失败
+// 会同时挂掉所有 Robolectric 测试。改为由 Gradle 解析一次、测试运行期用
+// Robolectric offline 模式直接读本地目录，彻底去掉测试对网络的依赖。
+// 测试实际用到的 SDK：@Config(sdk=[33]/[34])，未显式指定的测试按 targetSdk 36
+// 回退到 Robolectric 4.14.1 支持的最高 SDK 35。
+// 同一 module 的不同版本放在一个 configuration 里会被版本冲突裁决成最高版，
+// 所以每个 SDK 各建一个 configuration。
+val robolectricSdkConfigurations =
+    listOf(
+        "robolectricSdk33" to "org.robolectric:android-all-instrumented:13-robolectric-9030017-i7",
+        "robolectricSdk34" to "org.robolectric:android-all-instrumented:14-robolectric-10818077-i7",
+        "robolectricSdk35" to "org.robolectric:android-all-instrumented:15-robolectric-12650502-i7",
+    ).map { (name, coordinate) ->
+        val configuration =
+            configurations.create(name) {
+                isTransitive = false
+                isCanBeConsumed = false
+                isCanBeResolved = true
+            }
+        dependencies.add(configuration.name, coordinate)
+        configuration
+    }
+
+val robolectricOfflineDir = layout.buildDirectory.dir("robolectric-offline")
+val prepareRobolectricOffline =
+    tasks.register<Sync>("prepareRobolectricOffline") {
+        from(robolectricSdkConfigurations)
+        into(robolectricOfflineDir)
+        include("*.jar")
+    }
+
+tasks.withType<Test>().configureEach {
+    dependsOn(prepareRobolectricOffline)
+    systemProperty("robolectric.offline", "true")
+    systemProperty("robolectric.dependency.dir", robolectricOfflineDir.get().asFile.absolutePath)
+}
