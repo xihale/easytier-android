@@ -1,12 +1,15 @@
 package com.easytier.android.ui.screens.toml
 
 import android.content.Context
+import android.os.Looper
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
@@ -15,6 +18,7 @@ import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextClearance
@@ -33,12 +37,17 @@ import com.easytier.android.ui.theme.EasyTierTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w411dp-h891dp-xhdpi")
@@ -72,6 +81,9 @@ class TomlIoScreenTest {
                 }
             }
         }
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("alpha-net.toml").fetchSemanticsNodes().isNotEmpty()
+        }
         composeRule.waitForIdle()
 
         // All three ScopeChip items are rendered and defaults to first network
@@ -79,15 +91,30 @@ class TomlIoScreenTest {
         composeRule.onNodeWithText("beta-net").assertIsDisplayed()
         composeRule.onNodeWithText("gamma-net").assertIsDisplayed()
         composeRule.onNodeWithText("alpha-net.toml").assertIsDisplayed()
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule
+                .onNodeWithText("network_name = \"alpha-net\"", substring = true)
+                .fetchSemanticsNode()
+                .config[SemanticsProperties.Text]
+                .single()
+                .spanStyles
+                .isNotEmpty()
+        }
 
         // Tap second chip -> updates filename and TOML preview
         composeRule.onNodeWithText("beta-net").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("beta-net.toml").fetchSemanticsNodes().isNotEmpty()
+        }
         composeRule.waitForIdle()
         composeRule.onNodeWithText("beta-net.toml").assertIsDisplayed()
         composeRule.onNodeWithText("network_name = \"beta-net\"", substring = true).assertIsDisplayed()
 
         // Tap third chip -> updates filename and TOML preview
         composeRule.onNodeWithText("gamma-net").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("gamma-net.toml").fetchSemanticsNodes().isNotEmpty()
+        }
         composeRule.waitForIdle()
         composeRule.onNodeWithText("gamma-net.toml").assertIsDisplayed()
         composeRule.onNodeWithText("network_name = \"gamma-net\"", substring = true).assertIsDisplayed()
@@ -109,6 +136,9 @@ class TomlIoScreenTest {
                     )
                 }
             }
+        }
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("beta-net.toml").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.waitForIdle()
 
@@ -483,5 +513,193 @@ class TomlIoScreenTest {
         assertEquals(oversizedToml, editorNode.config[SemanticsProperties.EditableText].text)
         val expectedGutter = LineNumberGutterCache.gutterText(countLines(oversizedToml))
         composeRule.onNodeWithText(expectedGutter).assertExists()
+    }
+
+    @Test
+    fun `import mode defers export payload generation until switching to export off main thread`() {
+        val mainThread = Looper.getMainLooper().thread
+        val buildCount = AtomicInteger(0)
+        val buildThread = AtomicReference<Thread?>()
+        val networks = sampleNetworks()
+
+        composeRule.setContent {
+            EasyTierTheme {
+                CompositionLocalProvider(
+                    LocalExportPayloadBuilder provides { nets, scope ->
+                        buildCount.incrementAndGet()
+                        buildThread.set(Thread.currentThread())
+                        buildExportPayload(nets, scope)
+                    },
+                ) {
+                    Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                        TomlIoScreen(
+                            networks = networks,
+                            initialMode = TomlIoMode.Import,
+                            lockMode = false,
+                            onBack = {},
+                            onImported = {},
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        assertEquals(0, buildCount.get())
+
+        composeRule.onNodeWithText(context.getString(R.string.common_export)).performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("alpha-net.toml").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+
+        assertEquals(1, buildCount.get())
+        assertNotNull(buildThread.get())
+        assertNotEquals(mainThread, buildThread.get())
+        composeRule.onNodeWithText("network_name = \"alpha-net\"", substring = true).assertIsDisplayed()
+    }
+
+    @Test
+    fun `export mode disables actions while loading without flashing empty state and shows empty state when no networks`() {
+        val buildStarted = CountDownLatch(1)
+        val allowFinish = CountDownLatch(1)
+        val networks = sampleNetworks()
+
+        composeRule.setContent {
+            EasyTierTheme {
+                CompositionLocalProvider(
+                    LocalExportPayloadBuilder provides { nets, scope ->
+                        buildStarted.countDown()
+                        allowFinish.await(5, TimeUnit.SECONDS)
+                        buildExportPayload(nets, scope)
+                    },
+                ) {
+                    Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                        TomlIoScreen(
+                            networks = networks,
+                            initialMode = TomlIoMode.Export,
+                            lockMode = false,
+                            onBack = {},
+                            onImported = {},
+                        )
+                    }
+                }
+            }
+        }
+        assertTrue(buildStarted.await(5, TimeUnit.SECONDS))
+        composeRule.waitForIdle()
+
+        // While loading, do not flash empty state and keep export actions disabled.
+        composeRule.onNodeWithText(context.getString(R.string.toml_export_empty)).assertDoesNotExist()
+        composeRule.onNodeWithContentDescription(context.getString(R.string.toml_share)).assertIsNotEnabled()
+        composeRule
+            .onNode(hasText(context.getString(R.string.common_save)) and hasClickAction())
+            .assertIsNotEnabled()
+
+        allowFinish.countDown()
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("alpha-net.toml").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithContentDescription(context.getString(R.string.toml_share)).assertIsEnabled()
+        composeRule
+            .onNode(hasText(context.getString(R.string.common_save)) and hasClickAction())
+            .assertIsEnabled()
+    }
+
+    @Test
+    fun `export mode with empty networks immediately displays empty state`() {
+        val buildCount = AtomicInteger(0)
+
+        composeRule.setContent {
+            EasyTierTheme {
+                CompositionLocalProvider(
+                    LocalExportPayloadBuilder provides { nets, scope ->
+                        buildCount.incrementAndGet()
+                        buildExportPayload(nets, scope)
+                    },
+                ) {
+                    Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                        TomlIoScreen(
+                            networks = emptyList(),
+                            initialMode = TomlIoMode.Export,
+                            lockMode = true,
+                            onBack = {},
+                            onImported = {},
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        assertEquals(0, buildCount.get())
+        composeRule.onNodeWithText(context.getString(R.string.toml_export_empty)).assertIsDisplayed()
+        composeRule.onNodeWithContentDescription(context.getString(R.string.toml_share)).assertIsNotEnabled()
+    }
+
+    @Test
+    fun `export preview falls back to plain monospace text when TOML exceeds MAX_LIVE_HIGHLIGHT_CHARS`() {
+        val oversizedToml =
+            buildString(MAX_LIVE_HIGHLIGHT_CHARS + 512) {
+                appendLine("[network_identity]")
+                appendLine("network_name = \"huge-export\"")
+                var i = 0
+                while (length <= MAX_LIVE_HIGHLIGHT_CHARS) {
+                    appendLine("# padding line $i with extra characters to exceed live highlight limit")
+                    i++
+                }
+            }.trimEnd()
+        assertTrue(oversizedToml.length > MAX_LIVE_HIGHLIGHT_CHARS)
+
+        val oversizedPayload =
+            ExportPayload(
+                toml = oversizedToml,
+                redactedToml = oversizedToml,
+                hasSecret = false,
+                fileName = "huge-export.toml",
+                byteCount = oversizedToml.toByteArray(Charsets.UTF_8).size,
+                lineCount = countLines(oversizedToml),
+                isSingleNetwork = true,
+                networkName = "huge-export",
+            )
+
+        composeRule.setContent {
+            EasyTierTheme {
+                CompositionLocalProvider(
+                    LocalExportPayloadBuilder provides { _, _ -> oversizedPayload },
+                ) {
+                    Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                        TomlIoScreen(
+                            networks = listOf(SavedNetwork(id = "huge", config = NetworkConfig(networkName = "huge-export"))),
+                            initialMode = TomlIoMode.Export,
+                            lockMode = true,
+                            onBack = {},
+                            onImported = {},
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("huge-export.toml").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+
+        val previewNode =
+            composeRule
+                .onNodeWithText("network_name = \"huge-export\"", substring = true)
+                .fetchSemanticsNode()
+        val rendered = previewNode.config[SemanticsProperties.Text].single()
+        assertEquals(oversizedToml, rendered.text)
+        assertTrue("Expected no syntax highlight spans above cap", rendered.spanStyles.isEmpty())
+
+        val expectedGutter = LineNumberGutterCache.gutterText(oversizedPayload.lineCount)
+        composeRule.onNodeWithText(expectedGutter).assertExists()
+        composeRule.onNodeWithContentDescription(context.getString(R.string.toml_share)).assertIsEnabled()
+        composeRule
+            .onNode(hasText(context.getString(R.string.common_save)) and hasClickAction())
+            .assertIsEnabled()
     }
 }
