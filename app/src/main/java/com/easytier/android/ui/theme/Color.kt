@@ -93,3 +93,7 @@ val OnStatusSuccessContainerDark = Color(0xFF6EE7B7)
 val StatusWarningDark = Color(0xFFFBBF24)
 val StatusWarningContainerDark = Color(0xFF33250B)
 val OnStatusWarningContainerDark = Color(0xFFFDE68A)
+
+// ---- 控件高对比度轨道色（满足 WCAG 2.1 AA >= 3.0:1 UI 图形对比度）----
+val SwitchUncheckedTrack = Color(0xFF828A99)
+val SwitchUncheckedTrackDark = Color(0xFF687082)

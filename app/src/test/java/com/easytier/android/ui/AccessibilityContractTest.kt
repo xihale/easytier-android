@@ -1,34 +1,75 @@
 package com.easytier.android.ui
 
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SwitchColors
 import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.assertIsSelectable
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertIsToggleable
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
+import com.easytier.android.R
+import com.easytier.android.core.vpn.ServiceLifecycleState
+import com.easytier.android.data.model.Ipv4Addr
+import com.easytier.android.data.model.Ipv4Inet
+import com.easytier.android.data.model.LatencyTier
+import com.easytier.android.data.model.MyNodeInfo
+import com.easytier.android.data.model.NetworkInstanceRunningInfo
+import com.easytier.android.data.model.PeerLatencyBadge
 import com.easytier.android.ui.components.CollapsibleCardSection
 import com.easytier.android.ui.components.InlineSearchBar
+import com.easytier.android.ui.components.LatencySparkline
+import com.easytier.android.ui.components.RadioChoiceDialog
+import com.easytier.android.ui.components.RateChart
+import com.easytier.android.ui.components.ServiceHeroCard
 import com.easytier.android.ui.components.StringListEditor
 import com.easytier.android.ui.components.SwitchRow
+import com.easytier.android.ui.components.appSecondaryIconTint
+import com.easytier.android.ui.components.appSnackbarActionColor
+import com.easytier.android.ui.components.appSwitchColors
+import com.easytier.android.ui.screens.networks.RoundCheckbox
+import com.easytier.android.ui.screens.settings.AppSearchField
+import com.easytier.android.ui.screens.settings.ServerRow
+import com.easytier.android.ui.screens.settings.YamlCodePanel
+import com.easytier.android.ui.screens.status.ExitNodeOptionRow
+import com.easytier.android.ui.screens.status.ExitNodePickerSheet
+import com.easytier.android.ui.screens.status.NetworkExitNodeUiModel
+import com.easytier.android.ui.screens.status.NodeInfoCard
+import com.easytier.android.ui.screens.status.PeerFilterType
+import com.easytier.android.ui.screens.status.PeerRowUiModel
+import com.easytier.android.ui.screens.status.StatusScreenContent
+import com.easytier.android.ui.screens.status.StatusUiState
 import com.easytier.android.ui.theme.Background
 import com.easytier.android.ui.theme.EasyTierTheme
 import com.easytier.android.ui.theme.OnPrimary
+import com.easytier.android.ui.theme.OnPrimaryContainer
+import com.easytier.android.ui.theme.OnPrimaryContainerDark
 import com.easytier.android.ui.theme.OnTertiary
 import com.easytier.android.ui.theme.Primary
+import com.easytier.android.ui.theme.PrimaryContainer
+import com.easytier.android.ui.theme.PrimaryContainerDark
 import com.easytier.android.ui.theme.PrimaryDark
 import com.easytier.android.ui.theme.Secondary
 import com.easytier.android.ui.theme.StatusSuccess
@@ -36,9 +77,14 @@ import com.easytier.android.ui.theme.StatusSuccessDark
 import com.easytier.android.ui.theme.StatusWarning
 import com.easytier.android.ui.theme.StatusWarningDark
 import com.easytier.android.ui.theme.Surface
+import com.easytier.android.ui.theme.SurfaceContainerLow
+import com.easytier.android.ui.theme.SurfaceContainerLowDark
+import com.easytier.android.ui.theme.SurfaceDark
 import com.easytier.android.ui.theme.Tertiary
 import com.easytier.android.ui.theme.TertiaryDark
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -215,6 +261,463 @@ class AccessibilityContractTest {
             .onNodeWithContentDescription("Delete 10.0.0.0/24")
             .assertWidthIsAtLeast(48.dp)
             .assertHeightIsAtLeast(48.dp)
+    }
+
+    @Test
+    fun switchTracksSnackbarActionsBadgesAndDnsIcons_meetWcagAaContrast_inLightAndDark() {
+        var lightSwitchColors: SwitchColors? = null
+        var darkSwitchColors: SwitchColors? = null
+        var lightSnackbarBg = Color.Unspecified
+        var lightSnackbarAction = Color.Unspecified
+        var darkSnackbarBg = Color.Unspecified
+        var darkSnackbarAction = Color.Unspecified
+        var lightIconTint = Color.Unspecified
+        var darkIconTint = Color.Unspecified
+
+        composeRule.setContent {
+            EasyTierTheme(darkTheme = false) {
+                lightSwitchColors = appSwitchColors()
+                lightSnackbarBg = MaterialTheme.colorScheme.surfaceContainerHighest
+                lightSnackbarAction = appSnackbarActionColor()
+                lightIconTint = appSecondaryIconTint()
+            }
+            EasyTierTheme(darkTheme = true) {
+                darkSwitchColors = appSwitchColors()
+                darkSnackbarBg = MaterialTheme.colorScheme.surfaceContainerHighest
+                darkSnackbarAction = appSnackbarActionColor()
+                darkIconTint = appSecondaryIconTint()
+            }
+        }
+        composeRule.waitForIdle()
+
+        val lightSwitch = requireNotNull(lightSwitchColors)
+        val darkSwitch = requireNotNull(darkSwitchColors)
+
+        // Unchecked switch tracks >= 3.0:1 against card/container surfaces and thumb
+        assertTrue(
+            "Light unchecked switch track on Surface < 3.0",
+            contrastRatio(lightSwitch.uncheckedTrackColor, Surface) >= 3.0,
+        )
+        assertTrue(
+            "Light unchecked switch track on SurfaceContainerLow < 3.0",
+            contrastRatio(lightSwitch.uncheckedTrackColor, SurfaceContainerLow) >= 3.0,
+        )
+        assertTrue(
+            "Light unchecked switch thumb on track < 3.0",
+            contrastRatio(lightSwitch.uncheckedThumbColor, lightSwitch.uncheckedTrackColor) >= 3.0,
+        )
+        assertTrue(
+            "Dark unchecked switch track on SurfaceDark < 3.0",
+            contrastRatio(darkSwitch.uncheckedTrackColor, SurfaceDark) >= 3.0,
+        )
+        assertTrue(
+            "Dark unchecked switch track on SurfaceContainerLowDark < 3.0",
+            contrastRatio(darkSwitch.uncheckedTrackColor, SurfaceContainerLowDark) >= 3.0,
+        )
+        assertTrue(
+            "Dark unchecked switch thumb on track < 3.0",
+            contrastRatio(darkSwitch.uncheckedThumbColor, darkSwitch.uncheckedTrackColor) >= 3.0,
+        )
+
+        // Snackbar actions >= 4.5:1 in light and dark themes
+        assertTrue(
+            "Light snackbar action contrast < 4.5",
+            contrastRatio(lightSnackbarAction, lightSnackbarBg) >= 4.5,
+        )
+        assertTrue(
+            "Dark snackbar action contrast < 4.5",
+            contrastRatio(darkSnackbarAction, darkSnackbarBg) >= 4.5,
+        )
+
+        // Primary PillBadge (ClashHelpScreen) >= 4.5:1 in light and dark themes
+        assertTrue(
+            "Light primary PillBadge contrast < 4.5",
+            contrastRatio(OnPrimaryContainer, PrimaryContainer) >= 4.5,
+        )
+        assertTrue(
+            "Dark primary PillBadge contrast < 4.5",
+            contrastRatio(OnPrimaryContainerDark, PrimaryContainerDark) >= 4.5,
+        )
+
+        // DNS row secondary icons >= 3.0:1 in light and dark themes
+        assertTrue(
+            "Light DNS icon tint on Surface < 3.0",
+            contrastRatio(lightIconTint, Surface) >= 3.0,
+        )
+        assertTrue(
+            "Dark DNS icon tint on SurfaceDark < 3.0",
+            contrastRatio(darkIconTint, SurfaceDark) >= 3.0,
+        )
+    }
+
+    @Test
+    fun radioChoiceDialogAppSearchFieldAndYamlCopy_meet48dpTouchTargets() {
+        composeRule.setContent {
+            EasyTierTheme(darkTheme = false) {
+                RadioChoiceDialog(
+                    title = "Choose mode",
+                    options = listOf("a" to R.string.common_copy, "b" to R.string.common_clear),
+                    selected = "a",
+                    onSelect = {},
+                    onDismiss = {},
+                )
+            }
+        }
+        composeRule
+            .onNodeWithText("Copy")
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
+    }
+
+    @Test
+    fun appSearchFieldClearButton_meets48dpTouchTarget() {
+        composeRule.setContent {
+            EasyTierTheme(darkTheme = false) {
+                AppSearchField(
+                    query = "easytier",
+                    onQueryChange = {},
+                )
+            }
+        }
+        composeRule
+            .onNodeWithContentDescription("Clear")
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
+    }
+
+    @Test
+    fun yamlCodePanelCopyButton_meets48dpTouchTarget() {
+        composeRule.setContent {
+            EasyTierTheme(darkTheme = false) {
+                YamlCodePanel(
+                    header = "direct rules",
+                    code = "- IP-CIDR,10.0.0.0/8,DIRECT",
+                    onCopy = {},
+                )
+            }
+        }
+        composeRule
+            .onNodeWithText("Copy")
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
+    }
+
+    @Test
+    fun statusScreenPeerSearchNodeInfoCardAndExitNodeClose_meet48dpTouchTargets() {
+        val nodeInfo =
+            NetworkInstanceRunningInfo(
+                myNodeInfo =
+                    MyNodeInfo(
+                        virtualIpv4 = Ipv4Inet(address = Ipv4Addr((10L shl 24) or 1L)),
+                        hostname = "pixel-phone",
+                        peerId = 42L,
+                    ),
+                running = true,
+            )
+        val peer =
+            PeerRowUiModel(
+                key = "mesh:100",
+                network = "mesh",
+                peerId = 100L,
+                hostname = "home-server",
+                ip = "10.0.0.2",
+                isDirect = true,
+                isPublicServer = false,
+                cost = 1L,
+                protoLabel = "UDP",
+                latencyBadge = PeerLatencyBadge(connecting = false, latencyMs = 12L, tier = LatencyTier.GOOD),
+                showNetworkName = false,
+            )
+
+        composeRule.setContent {
+            EasyTierTheme(darkTheme = false) {
+                StatusScreenContent(
+                    uiState =
+                        StatusUiState(
+                            running = listOf("mesh" to nodeInfo),
+                            peers = listOf(peer),
+                            filteredPeers = listOf(peer),
+                        ),
+                    serviceRunning = true,
+                    isNetworkAvailable = true,
+                    rxRateHistory = MutableStateFlow(listOf(0L, 1024L)),
+                    txRateHistory = MutableStateFlow(listOf(0L, 512L)),
+                    snackbarHostState = SnackbarHostState(),
+                    onSelectExitNode = { _, _ -> },
+                    allowLanAccess = false,
+                    onToggleAllowLanAccess = {},
+                    onToggleAcceptPeerSubnets = { _, _ -> },
+                    onToggleRemoteSubnet = { _, _, _ -> },
+                    lifecycleState = ServiceLifecycleState.Running,
+                    searchQuery = "",
+                    onSearchQueryChange = {},
+                    selectedFilter = PeerFilterType.ALL,
+                    onFilterChange = {},
+                    onResetFilters = {},
+                    onOpenLogs = {},
+                    onRetry = {},
+                    onOpenNetworks = {},
+                )
+            }
+        }
+
+        composeRule
+            .onNodeWithContentDescription("Search")
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
+
+        composeRule
+            .onNodeWithText("Details")
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
+
+        composeRule
+            .onNodeWithText("10.0.0.1")
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
+    }
+
+    @Test
+    fun nodeInfoCardMultiNetworkIpCopyRows_meet48dpTouchTargets() {
+        val nodeA =
+            NetworkInstanceRunningInfo(
+                myNodeInfo =
+                    MyNodeInfo(
+                        virtualIpv4 = Ipv4Inet(address = Ipv4Addr((10L shl 24) or 1L)),
+                        hostname = "phone-a",
+                        peerId = 1L,
+                    ),
+                running = true,
+            )
+        val nodeB =
+            NetworkInstanceRunningInfo(
+                myNodeInfo =
+                    MyNodeInfo(
+                        virtualIpv4 = Ipv4Inet(address = Ipv4Addr((10L shl 24) or 2L)),
+                        hostname = "phone-b",
+                        peerId = 2L,
+                    ),
+                running = true,
+            )
+
+        composeRule.setContent {
+            EasyTierTheme(darkTheme = false) {
+                NodeInfoCard(
+                    running = listOf("office" to nodeA, "home" to nodeB),
+                    onCopyIp = {},
+                )
+            }
+        }
+
+        composeRule
+            .onNodeWithText("10.0.0.1")
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
+        composeRule
+            .onNodeWithText("10.0.0.2")
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
+    }
+
+    @Test
+    fun exitNodePickerSheetCloseButton_meets48dpTouchTarget() {
+        composeRule.setContent {
+            EasyTierTheme(darkTheme = false) {
+                ExitNodePickerSheet(
+                    exitNodes =
+                        listOf(
+                            NetworkExitNodeUiModel(
+                                network = "mesh",
+                                savedNetworkId = "id-1",
+                                activePeerHostname = null,
+                                activePeerIp = null,
+                                configuredExitNodes = emptyList(),
+                                manualRoutesActive = false,
+                                candidates = emptyList(),
+                            ),
+                        ),
+                    allowLanAccess = false,
+                    onToggleAllowLanAccess = {},
+                    onSelect = { _, _ -> },
+                    onDismiss = {},
+                )
+            }
+        }
+
+        composeRule
+            .onNodeWithContentDescription("Close")
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
+    }
+
+    @Test
+    fun rateChartAndLatencySparkline_exposeLocalizedContentDescriptions() {
+        composeRule.setContent {
+            EasyTierTheme(darkTheme = false) {
+                RateChart(
+                    rxHistory = listOf(1024L, 2048L),
+                    txHistory = listOf(512L, 1024L),
+                )
+                LatencySparkline(
+                    samples = listOf(15L, 25L, 20L),
+                    lineColor = Primary,
+                )
+            }
+        }
+
+        composeRule
+            .onNodeWithContentDescription("Traffic rate chart, download", substring = true)
+            .assertExists()
+        composeRule
+            .onNodeWithContentDescription("Latency trend chart, latest 20 ms, range 15 to 25 ms")
+            .assertExists()
+    }
+
+    @Test
+    fun rateChartAndLatencySparkline_exposeEmptyContentDescriptions() {
+        composeRule.setContent {
+            EasyTierTheme(darkTheme = false) {
+                RateChart(
+                    rxHistory = emptyList(),
+                    txHistory = emptyList(),
+                )
+                LatencySparkline(
+                    samples = emptyList(),
+                    lineColor = Primary,
+                )
+            }
+        }
+
+        composeRule
+            .onNodeWithContentDescription("Traffic rate chart, no data yet")
+            .assertExists()
+        composeRule
+            .onNodeWithContentDescription("Latency trend chart, no data yet")
+            .assertExists()
+    }
+
+    @Test
+    fun serviceHeroCard_exposesTxAndRxDirectionDescriptions() {
+        composeRule.setContent {
+            EasyTierTheme(darkTheme = false) {
+                ServiceHeroCard(
+                    lifecycleState = ServiceLifecycleState.Running,
+                    statusText = "Running",
+                    headline = "10.0.0.1",
+                    stats = listOf("3 nodes", "1.2 MB", "4.5 MB"),
+                    onToggle = {},
+                )
+            }
+        }
+
+        composeRule
+            .onNodeWithContentDescription("Upload", substring = true)
+            .assertExists()
+        composeRule
+            .onNodeWithContentDescription("Download", substring = true)
+            .assertExists()
+    }
+
+    @Test
+    fun exitNodeOptionRow_exposesRadioButtonRoleAndSelectedState() {
+        composeRule.setContent {
+            EasyTierTheme(darkTheme = false) {
+                ExitNodeOptionRow(
+                    title = "Exit A",
+                    subtitle = "10.0.0.2",
+                    selected = true,
+                    enabled = true,
+                    monospaceSubtitle = true,
+                    onClick = {},
+                )
+                ExitNodeOptionRow(
+                    title = "Exit B",
+                    subtitle = "10.0.0.3",
+                    selected = false,
+                    enabled = true,
+                    monospaceSubtitle = true,
+                    onClick = {},
+                )
+            }
+        }
+
+        composeRule
+            .onNodeWithText("Exit A")
+            .assertIsSelectable()
+            .assertIsSelected()
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton))
+            .assertHeightIsAtLeast(48.dp)
+
+        composeRule
+            .onNodeWithText("Exit B")
+            .assertIsSelectable()
+            .assertIsNotSelected()
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton))
+            .assertHeightIsAtLeast(48.dp)
+    }
+
+    @Test
+    fun roundCheckbox_whenReadOnly_exposesCheckboxRoleAndToggleableState() {
+        composeRule.setContent {
+            EasyTierTheme(darkTheme = false) {
+                RoundCheckbox(
+                    checked = true,
+                    onCheckedChange = null,
+                    modifier = Modifier.testTag("ro_checked"),
+                )
+                RoundCheckbox(
+                    checked = false,
+                    onCheckedChange = null,
+                    modifier = Modifier.testTag("ro_unchecked"),
+                )
+            }
+        }
+
+        composeRule
+            .onNodeWithTag("ro_checked")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Checkbox))
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.ToggleableState, ToggleableState.On))
+
+        composeRule
+            .onNodeWithTag("ro_unchecked")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Checkbox))
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.ToggleableState, ToggleableState.Off))
+    }
+
+    @Test
+    fun dnsServerRow_exposesTalkBackReorderCustomActions() {
+        var movedUp = 0
+        var movedDown = 0
+
+        composeRule.setContent {
+            EasyTierTheme(darkTheme = false) {
+                ServerRow(
+                    server = "udp://8.8.8.8:53",
+                    isDragging = false,
+                    dragOffsetY = 0f,
+                    dragHandleModifier = Modifier,
+                    onMeasured = {},
+                    onEdit = {},
+                    onDelete = {},
+                    onMoveUp = { movedUp++ },
+                    onMoveDown = { movedDown++ },
+                )
+            }
+        }
+
+        val node = composeRule.onNodeWithText("udp://8.8.8.8:53").fetchSemanticsNode()
+        val actions = node.config.getOrElseNullable(SemanticsActions.CustomActions) { null }
+        assertNotNull("Expected custom reorder actions on DNS ServerRow", actions)
+
+        val moveUpAction = actions!!.firstOrNull { it.label == "Move up" }
+        val moveDownAction = actions.firstOrNull { it.label == "Move down" }
+        assertNotNull("Expected 'Move up' custom action", moveUpAction)
+        assertNotNull("Expected 'Move down' custom action", moveDownAction)
+
+        assertTrue(moveUpAction!!.action())
+        assertTrue(moveDownAction!!.action())
+        assertEquals(1, movedUp)
+        assertEquals(1, movedDown)
     }
 
     private fun contrastRatio(

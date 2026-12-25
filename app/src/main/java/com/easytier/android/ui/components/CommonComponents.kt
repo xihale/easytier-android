@@ -94,6 +94,9 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
 import com.easytier.android.R
 import com.easytier.android.ui.icons.AppIcons
+import com.easytier.android.ui.theme.OnSurfaceDark
+import com.easytier.android.ui.theme.SwitchUncheckedTrack
+import com.easytier.android.ui.theme.SwitchUncheckedTrackDark
 
 /**
  * 触感反馈封装：只保留有信息量的三类（开关拨动、拒绝告警、阈值越过），兼容 API 24+。
@@ -193,7 +196,7 @@ fun AppCard(
 
 /**
  * 统一 Switch 配色：去掉 Material 默认关闭态生硬的死灰描边，
- * 采用轻盈无边框轨道 + 纯白滑块（iOS / Things 3 风格），浅深双主题自然通透。
+ * 采用轻盈无边框轨道 + 纯白/高亮滑块（iOS / Things 3 风格），浅深双主题均满足 WCAG 2.1 AA 3.0:1 轨道对比度。
  */
 @Composable
 fun appSwitchColors(): SwitchColors {
@@ -203,8 +206,8 @@ fun appSwitchColors(): SwitchColors {
             checkedThumbColor = Color.White,
             checkedTrackColor = MaterialTheme.colorScheme.primary,
             checkedBorderColor = Color.Transparent,
-            uncheckedThumbColor = Color(0xFFD1D5DB),
-            uncheckedTrackColor = Color(0xFF2A2E39),
+            uncheckedThumbColor = OnSurfaceDark,
+            uncheckedTrackColor = SwitchUncheckedTrackDark,
             uncheckedBorderColor = Color.Transparent,
             disabledCheckedThumbColor = Color.White.copy(alpha = 0.6f),
             disabledCheckedTrackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.4f),
@@ -218,7 +221,7 @@ fun appSwitchColors(): SwitchColors {
             checkedTrackColor = MaterialTheme.colorScheme.primary,
             checkedBorderColor = Color.Transparent,
             uncheckedThumbColor = Color.White,
-            uncheckedTrackColor = Color(0xFFE3E7EF),
+            uncheckedTrackColor = SwitchUncheckedTrack,
             uncheckedBorderColor = Color.Transparent,
             disabledCheckedThumbColor = Color.White.copy(alpha = 0.8f),
             disabledCheckedTrackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
@@ -228,6 +231,14 @@ fun appSwitchColors(): SwitchColors {
         )
     }
 }
+
+/** 满足 WCAG 2.1 AA（>= 3.0:1）的次级交互图标着色，替代低透明度的 onSurfaceVariant。 */
+@Composable
+fun appSecondaryIconTint(): Color = MaterialTheme.colorScheme.onSurfaceVariant
+
+/** 满足 WCAG 2.1 AA（>= 4.5:1）的全局 Snackbar 操作按钮着色。 */
+@Composable
+fun appSnackbarActionColor(): Color = MaterialTheme.colorScheme.onPrimaryContainer
 
 private val GroupedListItemSingleShape = RoundedCornerShape(16.dp)
 private val GroupedListItemFirstShape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
@@ -466,8 +477,8 @@ private fun PulsingStatusDot(
 @Composable
 fun PillBadge(
     text: String,
-    containerColor: Color,
-    labelColor: Color,
+    containerColor: Color = MaterialTheme.colorScheme.primaryContainer,
+    labelColor: Color = MaterialTheme.colorScheme.onPrimaryContainer,
     modifier: Modifier = Modifier,
     icon: ImageVector? = null,
 ) {
@@ -514,7 +525,7 @@ fun SectionHeader(
         )
     } else {
         Row(
-            modifier.padding(top = 20.dp, bottom = 8.dp),
+            modifier.padding(top = 8.dp, bottom = 0.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
@@ -597,7 +608,7 @@ fun AppSnackbarHost(
             snackbarData = data,
             containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
             contentColor = MaterialTheme.colorScheme.onSurface,
-            actionColor = MaterialTheme.colorScheme.primary,
+            actionColor = appSnackbarActionColor(),
         )
     }
 }

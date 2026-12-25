@@ -71,7 +71,10 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -934,7 +937,7 @@ private fun NetworkRow(
  * 未选：1.5dp outline 描边透明底；选中：primary 实心 + 白色 14dp 对勾，弹性缩放反馈。
  */
 @Composable
-private fun RoundCheckbox(
+internal fun RoundCheckbox(
     checked: Boolean,
     onCheckedChange: ((Boolean) -> Unit)?,
     modifier: Modifier = Modifier,
@@ -964,7 +967,10 @@ private fun RoundCheckbox(
                         },
                     )
                 } else {
-                    Modifier
+                    Modifier.semantics {
+                        role = Role.Checkbox
+                        toggleableState = ToggleableState(checked)
+                    }
                 },
             ),
         contentAlignment = Alignment.Center,
