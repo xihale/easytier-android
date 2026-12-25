@@ -17,6 +17,7 @@ import androidx.core.app.NotificationCompat
 import com.easytier.android.EasyTierApp
 import com.easytier.android.R
 import com.easytier.android.core.clash.ClashRouteGenerator
+import com.easytier.android.core.clash.ParsedCidr
 import com.easytier.android.core.diagnostics.DiagnosticLogStore
 import com.easytier.android.data.store.SplitTunnelMode
 import com.easytier.jni.EasyTierJNI
@@ -104,7 +105,12 @@ class EasyTierVpnService : VpnService() {
 
         val name = intent?.getStringExtra(EXTRA_INSTANCE_NAME)
         val ipv4 = intent?.getStringExtra(EXTRA_IPV4)
-        val cidrs = intent?.getStringArrayListExtra(EXTRA_PROXY_CIDRS).orEmpty()
+        val routes =
+            extractRoutesFromIntent(intent) { invalidCidr ->
+                val msg = "跳过无效路由: $invalidCidr"
+                Log.w(TAG, msg)
+                logDiagnosticW(msg)
+            }
         val magicDns = intent?.getBooleanExtra(EXTRA_MAGIC_DNS, false) ?: false
         val dnsZone = intent?.getStringExtra(EXTRA_DNS_ZONE)
         val mtu =
@@ -170,7 +176,7 @@ class EasyTierVpnService : VpnService() {
             TunSpec(
                 instanceName = name,
                 ipv4Cidr = ipv4,
-                routes = cidrs,
+                routes = routes,
                 magicDns = magicDns,
                 dnsZone = dnsZone,
                 mtu = mtu.coerceIn(TunRoutePlanner.MIN_MTU, TunRoutePlanner.MAX_MTU),
@@ -309,25 +315,17 @@ class EasyTierVpnService : VpnService() {
             },
         )
 
-        spec.routes.forEach { rawCidr ->
-            val normalized = ClashRouteGenerator.normalizeCidr(rawCidr)
-            if (normalized == null) {
-                val msg = "跳过无效路由: $rawCidr"
-                Log.w(TAG, msg)
-                logDiagnosticW(msg)
-                return@forEach
-            }
-            if (TunRoutePlanner.isReservedNonRoutableCidr(normalized)) {
-                val msg = "跳过保留或不可路由网段: $normalized"
+        spec.routes.forEach { route ->
+            if (TunRoutePlanner.isReservedNonRoutableCidr(route)) {
+                val msg = "跳过保留或不可路由网段: ${route.format()}"
                 Log.w(TAG, msg)
                 logDiagnosticW(msg)
                 return@forEach
             }
             runCatching {
-                val (routeIp, routePrefix) = splitCidr(normalized, 24)
-                builder.addRoute(routeIp, routePrefix)
+                builder.addRoute(route.formatNetworkAddress(), route.prefixLen)
             }.onFailure {
-                val msg = "无效路由 $rawCidr: ${it.message}"
+                val msg = "无效路由 ${route.format()}: ${it.message}"
                 Log.w(TAG, msg)
                 logDiagnosticW(msg)
             }
@@ -697,6 +695,7 @@ class EasyTierVpnService : VpnService() {
         const val EXTRA_INSTANCE_NAME = "instance_name"
         const val EXTRA_IPV4 = "ipv4_address"
         const val EXTRA_PROXY_CIDRS = "proxy_cidrs"
+        const val EXTRA_PACKED_ROUTES = "packed_routes"
         const val EXTRA_MAGIC_DNS = "magic_dns"
         const val EXTRA_DNS_ZONE = "dns_zone"
         const val EXTRA_MTU = "mtu"
@@ -712,22 +711,58 @@ class EasyTierVpnService : VpnService() {
 
         private val startGate = ForegroundStartGate()
 
-        /** 按 [TunSpec] 启动或平滑热更新系统 TUN。 */
+        /** 按 [TunSpec] 启动或平滑热更新系统 TUN（通过压缩原始数组透传 [ParsedCidr]）。 */
         internal fun start(
             context: Context,
             spec: TunSpec,
         ) {
-            start(
-                context = context,
-                instanceName = spec.instanceName,
-                ipv4Cidr = spec.ipv4Cidr,
-                proxyCidrs = spec.routes,
-                magicDns = spec.magicDns,
-                dnsZone = spec.dnsZone,
-                mtu = spec.mtu,
-                splitTunnelMode = spec.splitTunnelMode,
-                splitTunnelApps = spec.splitTunnelApps,
-            )
+            val intent =
+                Intent(context, EasyTierVpnService::class.java)
+                    .putExtra(EXTRA_INSTANCE_NAME, spec.instanceName)
+                    .putExtra(EXTRA_IPV4, spec.ipv4Cidr)
+                    .putExtra(EXTRA_MAGIC_DNS, spec.magicDns)
+                    .putExtra(EXTRA_DNS_ZONE, spec.dnsZone)
+                    .putExtra(EXTRA_MTU, spec.mtu)
+                    .putExtra(EXTRA_SPLIT_TUNNEL_MODE, spec.splitTunnelMode.wireValue)
+                    .putStringArrayListExtra(EXTRA_SPLIT_TUNNEL_APPS, ArrayList(spec.splitTunnelApps))
+                    .putExtra(EXTRA_PACKED_ROUTES, packRoutes(spec.routes))
+            startGate.startForegroundService(context, intent) {
+                Log.e(TAG, "启动 EasyTierVpnService 失败: ${it.message}", it)
+            }
+        }
+
+        internal fun packRoutes(routes: List<ParsedCidr>): LongArray = LongArray(routes.size) { routes[it].pack() }
+
+        internal fun unpackRoutes(packed: LongArray): List<ParsedCidr> {
+            if (packed.isEmpty()) return emptyList()
+            val out = ArrayList<ParsedCidr>(packed.size)
+            for (entry in packed) {
+                ParsedCidr.unpack(entry)?.let(out::add)
+            }
+            return out
+        }
+
+        internal fun extractRoutesFromIntent(
+            intent: Intent?,
+            onInvalidLegacyCidr: (String) -> Unit = {},
+        ): List<ParsedCidr> {
+            if (intent == null) return emptyList()
+            val packed = intent.getLongArrayExtra(EXTRA_PACKED_ROUTES)
+            if (packed != null) {
+                return unpackRoutes(packed)
+            }
+            val legacyCidrs = intent.getStringArrayListExtra(EXTRA_PROXY_CIDRS) ?: return emptyList()
+            if (legacyCidrs.isEmpty()) return emptyList()
+            val out = ArrayList<ParsedCidr>(legacyCidrs.size)
+            for (rawCidr in legacyCidrs) {
+                val parsed = ClashRouteGenerator.parseNormalizedCidr(rawCidr)
+                if (parsed == null) {
+                    onInvalidLegacyCidr(rawCidr)
+                } else {
+                    out.add(parsed)
+                }
+            }
+            return out
         }
 
         /** 便捷启动。 */

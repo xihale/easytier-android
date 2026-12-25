@@ -1,6 +1,7 @@
 package com.easytier.android.core.vpn
 
 import com.easytier.android.core.clash.ClashRouteGenerator
+import com.easytier.android.core.clash.ParsedCidr
 import com.easytier.android.data.model.Ipv4Addr
 import com.easytier.android.data.model.Ipv4Inet
 import com.easytier.android.data.model.MyNodeInfo
@@ -28,6 +29,10 @@ class TunRoutePlannerTest {
         val addr = (parts[0] shl 24) or (parts[1] shl 16) or (parts[2] shl 8) or parts[3]
         return Ipv4Inet(address = Ipv4Addr(addr), networkLength = len)
     }
+
+    private fun parsed(cidr: String): ParsedCidr = ClashRouteGenerator.parseNormalizedCidr(cidr)!!
+
+    private fun List<ParsedCidr>.formatted(): List<String> = map { it.format() }
 
     @Test
     fun `returns null when virtual ip is not yet assigned or noTun is enabled`() {
@@ -69,8 +74,8 @@ class TunRoutePlannerTest {
         val spec = TunRoutePlanner.plan("home", cfg, info)!!
         assertEquals("10.144.144.2/24", spec.ipv4Cidr)
         assertEquals(
-            listOf("10.144.144.0/24", "10.199.0.0/24", "10.20.30.0/24", "192.168.50.0/24"),
-            spec.routes,
+            listOf("10.20.30.0/24", "10.144.144.0/24", "10.199.0.0/24", "192.168.50.0/24"),
+            spec.routes.formatted(),
         )
         assertEquals(1420, spec.mtu)
         assertEquals(true, spec.magicDns)
@@ -136,7 +141,7 @@ class TunRoutePlannerTest {
         assertEquals(TunRoutePlanner.MAX_MTU, spec.mtu)
         assertEquals(false, spec.magicDns)
         assertNull(spec.dnsZone)
-        assertEquals(listOf("10.144.0.0/24", "10.88.1.0/24"), spec.routes)
+        assertEquals(listOf("10.88.1.0/24", "10.144.0.0/24"), spec.routes.formatted())
     }
 
     @Test
@@ -178,11 +183,12 @@ class TunRoutePlannerTest {
         val spec = TunRoutePlanner.plan("shared-mesh", config, info)!!
         val clashCidrs = ClashRouteGenerator.collectCidrs(listOf(info), listOf(config))
 
+        val specRoutes = spec.routes.formatted()
         for (cidr in blocked) {
-            assertFalse("VPN routes must not include $cidr", cidr in spec.routes)
+            assertFalse("VPN routes must not include $cidr", cidr in specRoutes)
             assertFalse("Clash CIDRs must not include $cidr", cidr in clashCidrs)
         }
-        assertEquals(listOf("10.144.144.0/24", "192.168.50.0/24"), spec.routes)
+        assertEquals(listOf("10.144.144.0/24", "192.168.50.0/24"), specRoutes)
         assertEquals(listOf("10.144.144.0/24", "192.168.50.0/24"), clashCidrs)
     }
 
@@ -221,7 +227,7 @@ class TunRoutePlannerTest {
         val spec = TunRoutePlanner.plan("mesh", config, info)!!
         assertEquals(
             listOf("0.0.0.0/0", "0.0.0.0/1", "10.144.144.0/24", "128.0.0.0/1", "192.168.60.0/24"),
-            spec.routes,
+            spec.routes.formatted(),
         )
     }
 
@@ -256,10 +262,11 @@ class TunRoutePlannerTest {
         assertFalse(TunRoutePlanner.matchesExitNode(noIpSpoofRoute, setOf("10.144.144.1")))
 
         val spec = TunRoutePlanner.plan("mesh", config, info)!!
-        assertFalse("0.0.0.0/0" in spec.routes)
-        assertFalse("0.0.0.0/1" in spec.routes)
-        assertFalse("128.0.0.0/1" in spec.routes)
-        assertEquals(listOf("10.144.144.0/24"), spec.routes)
+        val specRoutes = spec.routes.formatted()
+        assertFalse("0.0.0.0/0" in specRoutes)
+        assertFalse("0.0.0.0/1" in specRoutes)
+        assertFalse("128.0.0.0/1" in specRoutes)
+        assertEquals(listOf("10.144.144.0/24"), specRoutes)
     }
 
     @Test
@@ -277,7 +284,7 @@ class TunRoutePlannerTest {
             )
 
         val spec = TunRoutePlanner.plan("manual", config, info)!!
-        assertEquals(listOf("0.0.0.0/0", "10.144.144.0/24", "192.168.50.0/24"), spec.routes)
+        assertEquals(listOf("0.0.0.0/0", "10.144.144.0/24", "192.168.50.0/24"), spec.routes.formatted())
     }
 
     @Test
@@ -520,17 +527,18 @@ class TunRoutePlannerTest {
             )
 
         val fullTunnel = TunRoutePlanner.plan("mesh", config, info, allowLanAccess = false)!!
-        assertTrue("0.0.0.0/0" in fullTunnel.routes)
+        assertTrue(parsed("0.0.0.0/0") in fullTunnel.routes)
 
         val lanBypass = TunRoutePlanner.plan("mesh", config, info, allowLanAccess = true)!!
-        assertFalse("0.0.0.0/0" in lanBypass.routes)
-        assertFalse("0.0.0.0/1" in lanBypass.routes)
-        assertFalse("128.0.0.0/1" in lanBypass.routes)
+        val lanBypassRoutes = lanBypass.routes.formatted()
+        assertFalse("0.0.0.0/0" in lanBypassRoutes)
+        assertFalse("0.0.0.0/1" in lanBypassRoutes)
+        assertFalse("128.0.0.0/1" in lanBypassRoutes)
 
         // Local virtual subnet, peer virtual subnet, and explicit remote proxyCidrs are retained
-        assertTrue("10.126.126.0/24" in lanBypass.routes)
-        assertTrue("10.199.0.0/24" in lanBypass.routes)
-        assertTrue("192.168.50.0/24" in lanBypass.routes)
+        assertTrue("10.126.126.0/24" in lanBypassRoutes)
+        assertTrue("10.199.0.0/24" in lanBypassRoutes)
+        assertTrue("192.168.50.0/24" in lanBypassRoutes)
 
         // Every planned route passes EasyTierVpnService's reserved/non-routable check
         for (route in lanBypass.routes) {
@@ -573,9 +581,9 @@ class TunRoutePlannerTest {
         }
 
         // Local Wi-Fi (192.168.1.1) must not match any planned route, while mesh & remote proxy do
-        assertFalse(lanBypass.routes.any { cidrContains(it, "192.168.1.1") })
-        assertTrue(lanBypass.routes.any { cidrContains(it, "10.126.126.2") })
-        assertTrue(lanBypass.routes.any { cidrContains(it, "192.168.50.10") })
+        assertFalse(lanBypassRoutes.any { cidrContains(it, "192.168.1.1") })
+        assertTrue(lanBypassRoutes.any { cidrContains(it, "10.126.126.2") })
+        assertTrue(lanBypassRoutes.any { cidrContains(it, "192.168.50.10") })
 
         // Public internet IPs adjacent to every excluded boundary must still match
         val publicIps =
@@ -598,7 +606,7 @@ class TunRoutePlannerTest {
         for (ip in publicIps) {
             assertTrue(
                 "Public IP $ip must be matched by LAN-bypass exit routes",
-                lanBypass.routes.any { cidrContains(it, ip) },
+                lanBypassRoutes.any { cidrContains(it, ip) },
             )
         }
     }
@@ -662,7 +670,7 @@ class TunRoutePlannerTest {
             )
         val specOff = TunRoutePlanner.plan("manual", cfg, info, allowLanAccess = false)!!
         val specOn = TunRoutePlanner.plan("manual", cfg, info, allowLanAccess = true)!!
-        assertEquals(listOf("0.0.0.0/0", "10.126.126.0/24", "192.168.10.0/24"), specOff.routes)
+        assertEquals(listOf("0.0.0.0/0", "10.126.126.0/24", "192.168.10.0/24"), specOff.routes.formatted())
         assertEquals(specOff, specOn)
     }
 
@@ -703,7 +711,7 @@ class TunRoutePlannerTest {
         val spec = TunRoutePlanner.plan("mesh", config, info)!!
         assertEquals(
             listOf("0.0.0.0/0", "0.0.0.0/1", "10.144.144.0/24", "10.199.0.0/24", "128.0.0.0/1"),
-            spec.routes,
+            spec.routes.formatted(),
         )
     }
 
@@ -746,8 +754,8 @@ class TunRoutePlannerTest {
 
         val spec = TunRoutePlanner.plan("mesh", config, info)!!
         assertEquals(
-            listOf("10.144.144.0/24", "10.50.0.0/16", "172.16.20.0/24"),
-            spec.routes,
+            listOf("10.50.0.0/16", "10.144.144.0/24", "172.16.20.0/24"),
+            spec.routes.formatted(),
         )
     }
 
@@ -760,5 +768,56 @@ class TunRoutePlannerTest {
             )
         assertTrue(decoded.acceptPeerSubnets)
         assertEquals(emptyList<String>(), decoded.excludedPeerSubnets)
+    }
+
+    @Test
+    fun `ParsedCidr pack and unpack round-trips boundary values and rejects corrupt entries`() {
+        val samples =
+            listOf(
+                ParsedCidr.of(0x00000000L, 0),
+                ParsedCidr.of(0x00000000L, 1),
+                ParsedCidr.of(0x80000000L, 1),
+                ParsedCidr.of(0x0A909000L, 24),
+                ParsedCidr.of(0xC0A80100L, 24),
+                ParsedCidr.of(0xFFFFFFFFL, 32),
+            )
+        val packed = EasyTierVpnService.packRoutes(samples)
+        assertEquals(samples, EasyTierVpnService.unpackRoutes(packed))
+        assertEquals("10.144.144.0", ParsedCidr.of(0x0A909005L, 24).formatNetworkAddress())
+
+        // Corrupt prefix length > 32 or non-zero upper bits rejected safely
+        assertNull(ParsedCidr.unpack(33L))
+        assertNull(ParsedCidr.unpack(0xFFL))
+        assertNull(ParsedCidr.unpack(1L shl 40))
+        assertEquals(emptyList<ParsedCidr>(), EasyTierVpnService.unpackRoutes(longArrayOf()))
+        assertEquals(
+            listOf(ParsedCidr.of(0x0A909000L, 24)),
+            EasyTierVpnService.unpackRoutes(longArrayOf(33L, ParsedCidr.of(0x0A909000L, 24).pack(), 1L shl 42)),
+        )
+    }
+
+    @Test
+    fun `ExitNodeIndex matches plain IPv4 and CIDR entries in O(1) while rejecting malformed or spoofed entries`() {
+        val index =
+            TunRoutePlanner.ExitNodeIndex.from(
+                listOf(
+                    " 10.144.144.5 ",
+                    "10.144.144.6/24",
+                    "",
+                    "   ",
+                    "not-an-ip",
+                    "010.144.144.7",
+                    "10.144.144.8/33",
+                ),
+            )
+        assertTrue(TunRoutePlanner.matchesExitNode(Route(peerId = 1, ipv4Addr = inet("10.144.144.5", 24)), index))
+        assertTrue(TunRoutePlanner.matchesExitNode(Route(peerId = 2, ipv4Addr = inet("10.144.144.5", 16)), index))
+        assertTrue(TunRoutePlanner.matchesExitNode(Route(peerId = 3, ipv4Addr = inet("10.144.144.6", 24)), index))
+        assertFalse(TunRoutePlanner.matchesExitNode(Route(peerId = 4, ipv4Addr = inet("10.144.144.6", 16)), index))
+        assertFalse(TunRoutePlanner.matchesExitNode(Route(peerId = 5, ipv4Addr = inet("10.144.144.7", 24)), index))
+        assertFalse(TunRoutePlanner.matchesExitNode(Route(peerId = 6, ipv4Addr = null, hostname = "10.144.144.5"), index))
+        assertFalse(
+            TunRoutePlanner.matchesExitNode(Route(peerId = 7, ipv4Addr = inet("10.144.144.5", 24)), TunRoutePlanner.ExitNodeIndex.EMPTY),
+        )
     }
 }
