@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.shareIn
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import java.io.IOException
@@ -97,9 +98,10 @@ class SettingsRepository(
     private val context: Context,
     scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
 ) : SettingsSource {
-    private val bootPrefs =
+    private val bootPrefs by lazy {
         context.applicationContext
-            .getSharedPreferences("settings_boot_cache", Context.MODE_PRIVATE)
+            .getSharedPreferences(BOOT_PREFS_NAME, Context.MODE_PRIVATE)
+    }
 
     @Volatile
     private var latestSnapshot: AppSettings? = null
@@ -187,19 +189,20 @@ class SettingsRepository(
             }.distinctUntilChanged()
             .onEach { snapshot ->
                 latestSnapshot = snapshot
-                if (bootPrefs.getString("theme_mode", "system") != snapshot.themeMode) {
-                    bootPrefs.edit().putString("theme_mode", snapshot.themeMode).apply()
+                cachedBootThemeMode = snapshot.themeMode
+                if (bootPrefs.getString(BOOT_THEME_KEY, DEFAULT_THEME_MODE) != snapshot.themeMode) {
+                    bootPrefs.edit().putString(BOOT_THEME_KEY, snapshot.themeMode).apply()
                 }
             }.flowOn(Dispatchers.IO)
             .shareIn(scope, SharingStarted.Eagerly, replay = 1)
 
     /**
-     * 非阻塞获取首帧初始设置：优先内存最新快照，其次轻量缓存的主题模式，
-     * 避免 MainActivity.onCreate 主线程 runBlocking 阻塞等待 DataStore I/O。
+     * 非阻塞获取首帧初始设置：优先内存最新快照，其次后台 IO 预热的主题模式缓存，
+     * 避免 MainActivity.onCreate 主线程触发 SharedPreferences 或 DataStore 磁盘 I/O。
      */
     fun initialSettings(): AppSettings =
         latestSnapshot ?: AppSettings(
-            themeMode = bootPrefs.getString("theme_mode", "system") ?: "system",
+            themeMode = cachedBootThemeMode ?: DEFAULT_THEME_MODE,
         )
 
     suspend fun setVpnEnabled(enabled: Boolean) = context.settingsDataStore.edit { it[Keys.ENABLE_VPN] = enabled }
@@ -238,7 +241,10 @@ class SettingsRepository(
     suspend fun setAllowLanAccess(enabled: Boolean) = context.settingsDataStore.edit { it[Keys.ALLOW_LAN_ACCESS] = enabled }
 
     suspend fun setThemeMode(mode: String) {
-        bootPrefs.edit().putString("theme_mode", mode).apply()
+        cachedBootThemeMode = mode
+        withContext(Dispatchers.IO) {
+            bootPrefs.edit().putString(BOOT_THEME_KEY, mode).apply()
+        }
         context.settingsDataStore.edit { it[Keys.THEME] = mode }
     }
 
@@ -328,6 +334,32 @@ class SettingsRepository(
                 it.remove(Keys.PENDING_APK_SHA256)
                 it.remove(Keys.PENDING_APK_CHECKSUM_URL)
             }
+        }
+    }
+
+    companion object {
+        internal const val BOOT_PREFS_NAME = "settings_boot_cache"
+        internal const val BOOT_THEME_KEY = "theme_mode"
+        private const val DEFAULT_THEME_MODE = "system"
+
+        @Volatile
+        private var cachedBootThemeMode: String? = null
+
+        /**
+         * 在 IO 线程预热主题模式缓存，避免主线程首帧读取 SharedPreferences 触发磁盘 I/O。
+         */
+        fun preloadBootTheme(context: Context) {
+            val prefs =
+                context.applicationContext
+                    .getSharedPreferences(BOOT_PREFS_NAME, Context.MODE_PRIVATE)
+            val theme = prefs.getString(BOOT_THEME_KEY, DEFAULT_THEME_MODE) ?: DEFAULT_THEME_MODE
+            if (cachedBootThemeMode == null) {
+                cachedBootThemeMode = theme
+            }
+        }
+
+        internal fun clearBootThemeCacheForTest() {
+            cachedBootThemeMode = null
         }
     }
 }

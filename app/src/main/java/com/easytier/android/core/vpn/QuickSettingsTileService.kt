@@ -32,13 +32,14 @@ class QuickSettingsTileService : TileService() {
         super.onStartListening()
         val app = applicationContext as? EasyTierApp ?: return
         observeJob?.cancel()
-        update(app.container.vpnController.serviceRunning.value)
-        // 面板展开期间实时跟随状态变化
+        // 面板展开期间实时跟随状态变化；不在主线程同步触发容器与服务构造
         observeJob =
             app.applicationScope.launch {
+                val container = app.container
+                update(container.vpnController.serviceRunning.value)
                 combine(
-                    app.container.vpnController.serviceRunning,
-                    app.container.networksRepository.networks,
+                    container.vpnController.serviceRunning,
+                    container.networksRepository.networks,
                 ) { running, networks -> running to networks.any { it.enabled } }
                     .distinctUntilChanged()
                     .collect { (running, hasEnabled) -> update(running, hasEnabled) }
@@ -58,15 +59,16 @@ class QuickSettingsTileService : TileService() {
 
     private fun handleToggleClick() {
         val app = applicationContext as? EasyTierApp ?: return
-        val controller = app.container.vpnController
-        Log.d(TAG, "onClick: running=${controller.serviceRunning.value}")
-        if (controller.serviceRunning.value) {
-            controller.stopService()
-            return
-        }
         app.applicationScope.launch {
+            val container = app.container
+            val controller = container.vpnController
+            Log.d(TAG, "onClick: running=${controller.serviceRunning.value}")
+            if (controller.serviceRunning.value) {
+                controller.stopService()
+                return@launch
+            }
             val enabled =
-                app.container.networksRepository.networks
+                container.networksRepository.networks
                     .first()
                     .filter { it.enabled }
             if (enabled.isEmpty()) {
@@ -80,7 +82,7 @@ class QuickSettingsTileService : TileService() {
             // VPN 被其他应用抢占或授权被回收后 establish 会静默失败，而磁贴弹不了系统授权框：
             // 转交内部跳板 VpnGrantTrampolineActivity 申请授权、通过后自动启动服务（仅引擎模式无需授权）
             val vpnEnabled =
-                app.container.settingsRepository.settings
+                container.settingsRepository.settings
                     .first()
                     .enableVpn
             if (vpnEnabled && controller.needsPermission() != null) {
