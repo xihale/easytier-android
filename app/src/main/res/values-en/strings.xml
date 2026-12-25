@@ -410,6 +410,12 @@
     <string name="settings_vpn_permission_denied_snackbar">VPN permission denied; VPN mode stays off</string>
     <string name="settings_start_on_boot">Start on boot</string>
     <string name="settings_start_on_boot_subtitle">Resume automatically after device reboot</string>
+    <string name="settings_quick_tile">Add Quick Settings tile</string>
+    <string name="settings_quick_tile_subtitle">Toggle EasyTier from the Quick Settings shade</string>
+    <string name="settings_quick_tile_added">Quick Settings tile added</string>
+    <string name="settings_quick_tile_already_added">Quick Settings tile is already added</string>
+    <string name="settings_quick_tile_not_added">Quick Settings tile not added</string>
+    <string name="settings_quick_tile_failed">Couldn\'t open the tile prompt. Add EasyTier manually from Quick Settings.</string>
     <string name="settings_sleep_entry">Sleep</string>
     <string name="settings_sleep_summary_off">Off</string>
     <string name="settings_sleep_summary_always">On</string>
@@ -498,6 +504,7 @@
     <string name="settings_keywords_auto_start">boot autostart startup</string>
     <string name="settings_keywords_automation">automation intent tasker macrodroid samsung routines control_vpn broadcast</string>
     <string name="settings_keywords_sleep">sleep idle screen schedule night bedtime battery power adb debug wireless</string>
+    <string name="settings_keywords_quick_tile">quick settings tile qs panel shade shortcut toggle</string>
     <string name="settings_keywords_theme">theme dark light system</string>
     <string name="settings_keywords_diagnostic_logs">log logs diagnostic debug error export bug</string>
     <string name="settings_keywords_check_update">update version release</string>

@@ -218,4 +218,19 @@ class SettingsRepositoryTest {
                 freshScope.cancel()
             }
         }
+
+    @Test
+    fun `quickTileAdded defaults to false and persists changes`() =
+        runBlocking {
+            val initial = withTimeout(5_000) { repo.settings.first() }
+            assertFalse(initial.quickTileAdded)
+
+            repo.setQuickTileAdded(true)
+            val added = withTimeout(5_000) { repo.settings.first { it.quickTileAdded } }
+            assertTrue(added.quickTileAdded)
+
+            repo.setQuickTileAdded(false)
+            val removed = withTimeout(5_000) { repo.settings.first { !it.quickTileAdded } }
+            assertFalse(removed.quickTileAdded)
+        }
 }

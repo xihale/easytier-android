@@ -28,6 +28,22 @@ class QuickSettingsTileService : TileService() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var observeJob: Job? = null
 
+    override fun onTileAdded() {
+        super.onTileAdded()
+        val app = applicationContext as? EasyTierApp ?: return
+        app.applicationScope.launch {
+            app.container.settingsRepository.setQuickTileAdded(true)
+        }
+    }
+
+    override fun onTileRemoved() {
+        val app = applicationContext as? EasyTierApp
+        app?.applicationScope?.launch {
+            app.container.settingsRepository.setQuickTileAdded(false)
+        }
+        super.onTileRemoved()
+    }
+
     override fun onStartListening() {
         super.onStartListening()
         val app = applicationContext as? EasyTierApp ?: return
@@ -37,6 +53,13 @@ class QuickSettingsTileService : TileService() {
             app.applicationScope.launch {
                 val container = app.container
                 update(container.vpnController.serviceRunning.value)
+                // 已手动添加磁贴的老用户在升级后首次展开快捷设置时自动同步标记
+                if (!container.settingsRepository.settings
+                        .first()
+                        .quickTileAdded
+                ) {
+                    container.settingsRepository.setQuickTileAdded(true)
+                }
                 combine(
                     container.vpnController.serviceRunning,
                     container.networksRepository.networks,
