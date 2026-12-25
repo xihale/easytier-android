@@ -613,6 +613,16 @@
     <string name="networks_batch_import_total">已导入 %1$d 个网络</string>
     <string name="networks_batch_import_partial">已导入 %1$d 个网络，跳过 %2$d 个重名网络</string>
     <string name="networks_batch_import_none">未导入新网络，所有选中网络均已存在</string>
+    <string name="toml_secret_locked_title">网络密钥已隐藏</string>
+    <string name="toml_secret_locked_subtitle">验证身份以查看或导出明文密钥</string>
+    <string name="toml_secret_unlocked_title">网络密钥已显示</string>
+    <string name="toml_secret_unlocked_subtitle">明文密钥可见期间已禁止截屏</string>
+    <string name="toml_secret_unlock">解锁</string>
+    <string name="toml_secret_hide">隐藏</string>
+    <string name="biometric_reveal_secret_title">查看网络密钥</string>
+    <string name="biometric_reveal_secret_subtitle">验证身份以显示明文密钥</string>
+    <string name="biometric_export_title">解锁配置导出</string>
+    <string name="biometric_export_subtitle">验证身份以查看或导出明文密钥</string>
 
     <!-- VPN 前台服务通知 -->
     <string name="vpn_channel_name">EasyTier VPN</string>
