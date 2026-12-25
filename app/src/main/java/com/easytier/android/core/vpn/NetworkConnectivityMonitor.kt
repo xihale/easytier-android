@@ -289,6 +289,8 @@ internal class NetworkConnectivityMonitor internal constructor(
                 if (prev?.key == network) {
                     activeDefaultNetwork = null
                     hasObservedDefaultNetworkState = true
+                    debounceJob?.cancel()
+                    debounceJob = null
                     true
                 } else {
                     false
@@ -297,7 +299,6 @@ internal class NetworkConnectivityMonitor internal constructor(
         if (!wasActiveDefault) return
         _hasPhysicalNetwork.value = false
         cancelDiscoveryBurst()
-        scheduleNotify(triggerMulticastBurst = false)
     }
 
     internal fun handleCapabilitiesChanged(
@@ -324,6 +325,8 @@ internal class NetworkConnectivityMonitor internal constructor(
                 } else if (prev.key == key) {
                     activeDefaultNetwork = null
                     hasObservedDefaultNetworkState = false
+                    debounceJob?.cancel()
+                    debounceJob = null
                     shouldFallbackQuery = true
                     shouldReleaseMulticast = true
                 }
@@ -350,7 +353,11 @@ internal class NetworkConnectivityMonitor internal constructor(
                     hasPhysicalNow = true
                     val wifiChanged = prev.isWifi != isWifi
                     val becameValidated = !prev.isValidated && isValidated
-                    shouldNotify = true
+                    shouldNotify = wifiChanged || becameValidated
+                    if (prev.isValidated && !isValidated && !wifiChanged) {
+                        debounceJob?.cancel()
+                        debounceJob = null
+                    }
                     triggerMulticastBurst = isWifi && (wifiChanged || becameValidated)
                     shouldReleaseMulticast = wifiChanged && !isWifi
                 }
@@ -532,12 +539,14 @@ internal class NetworkConnectivityMonitor internal constructor(
             triggerDiscoveryBurst()
         }
         synchronized(lockGuard) {
+            if (!monitoring || activeDefaultNetwork == null) return
             debounceJob?.cancel()
             debounceJob =
                 scope.launch {
                     // 合并同一物理切网过程中 IPv4 / IPv6 双栈连续触发的多次回调
                     delay(HANDOFF_DEBOUNCE_MS)
-                    if (monitoring) {
+                    val shouldInvoke = synchronized(lockGuard) { monitoring && activeDefaultNetwork != null }
+                    if (shouldInvoke) {
                         onPhysicalNetworkChanged()
                     }
                 }

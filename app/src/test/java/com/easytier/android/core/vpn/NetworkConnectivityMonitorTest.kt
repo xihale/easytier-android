@@ -1449,6 +1449,159 @@ class NetworkConnectivityMonitorTest {
     }
 
     @Test
+    fun `onLost does not trigger onPhysicalNetworkChanged and cancels pending debounced notification`() =
+        runTest {
+            val notifyCount = AtomicInteger(0)
+            val bridge = RecordingBridge()
+            val monitor =
+                NetworkConnectivityMonitor(
+                    scope = backgroundScope,
+                    onPhysicalNetworkChanged = { notifyCount.incrementAndGet() },
+                    bridge = bridge,
+                )
+            runCurrent()
+            monitor.start()
+            val callback = requireNotNull(bridge.registeredCallback)
+
+            // 1. New physical network followed by onLost before debounce expires: zero callbacks.
+            val wifiNet = ShadowNetwork.newInstance(800)
+            callback.onAvailable(wifiNet)
+            callback.onCapabilitiesChanged(wifiNet, physicalWifiCaps(validated = true))
+            advanceTimeBy(NetworkConnectivityMonitor.HANDOFF_DEBOUNCE_MS / 2)
+            runCurrent()
+            assertEquals(0, notifyCount.get())
+
+            callback.onLost(wifiNet)
+            advanceTimeBy(NetworkConnectivityMonitor.HANDOFF_DEBOUNCE_MS + 100L)
+            runCurrent()
+
+            assertEquals(0, notifyCount.get())
+            assertFalse(monitor.hasPhysicalNetwork.value)
+            assertFalse(monitor.querySnapshot().hasPhysicalNetwork)
+            assertFalse(bridge.lock.isHeld)
+
+            // 2. Settled physical network later lost: zero additional callbacks.
+            val cellNet = ShadowNetwork.newInstance(801)
+            callback.onAvailable(cellNet)
+            callback.onCapabilitiesChanged(cellNet, physicalCellCaps(validated = true))
+            advanceTimeBy(NetworkConnectivityMonitor.HANDOFF_DEBOUNCE_MS + 100L)
+            runCurrent()
+            assertEquals(1, notifyCount.get())
+
+            callback.onLost(cellNet)
+            advanceTimeBy(NetworkConnectivityMonitor.HANDOFF_DEBOUNCE_MS + 100L)
+            runCurrent()
+
+            assertEquals(1, notifyCount.get())
+            assertFalse(monitor.hasPhysicalNetwork.value)
+            assertFalse(monitor.querySnapshot().hasPhysicalNetwork)
+
+            monitor.stop()
+        }
+
+    @Test
+    fun `validation loss suppresses onPhysicalNetworkChanged and cancels pending debounce while recovery notifies`() =
+        runTest {
+            val notifyCount = AtomicInteger(0)
+            val bridge = RecordingBridge()
+            val monitor =
+                NetworkConnectivityMonitor(
+                    scope = backgroundScope,
+                    onPhysicalNetworkChanged = { notifyCount.incrementAndGet() },
+                    bridge = bridge,
+                )
+            runCurrent()
+            monitor.start()
+            val callback = requireNotNull(bridge.registeredCallback)
+
+            // Establish settled validated Wi-Fi network.
+            val wifiNet = ShadowNetwork.newInstance(810)
+            callback.onAvailable(wifiNet)
+            callback.onCapabilitiesChanged(wifiNet, physicalWifiCaps(validated = true))
+            advanceTimeBy(NetworkConnectivityMonitor.HANDOFF_DEBOUNCE_MS + 100L)
+            runCurrent()
+            assertEquals(1, notifyCount.get())
+            assertTrue(monitor.querySnapshot().hasValidatedInternet)
+            val acquiresBeforeLoss = bridge.lock.acquireCalls.get()
+
+            // Validation drops (true -> false): zero callbacks, zero new multicast acquires, snapshot updated.
+            callback.onCapabilitiesChanged(wifiNet, physicalWifiCaps(validated = false))
+            advanceTimeBy(NetworkConnectivityMonitor.HANDOFF_DEBOUNCE_MS + 100L)
+            runCurrent()
+            assertEquals(1, notifyCount.get())
+            assertEquals(acquiresBeforeLoss, bridge.lock.acquireCalls.get())
+            assertTrue(monitor.hasPhysicalNetwork.value)
+            assertTrue(monitor.querySnapshot().hasPhysicalNetwork)
+            assertFalse(monitor.querySnapshot().hasValidatedInternet)
+
+            // Rapid false -> true -> false flap within HANDOFF_DEBOUNCE_MS cancels pending debounce.
+            callback.onCapabilitiesChanged(wifiNet, physicalWifiCaps(validated = true))
+            advanceTimeBy(NetworkConnectivityMonitor.HANDOFF_DEBOUNCE_MS / 2)
+            runCurrent()
+            callback.onCapabilitiesChanged(wifiNet, physicalWifiCaps(validated = false))
+            advanceTimeBy(NetworkConnectivityMonitor.HANDOFF_DEBOUNCE_MS + 100L)
+            runCurrent()
+            assertEquals(1, notifyCount.get())
+            assertFalse(monitor.querySnapshot().hasValidatedInternet)
+
+            // Validation recovers (false -> true): triggers one debounced callback.
+            callback.onCapabilitiesChanged(wifiNet, physicalWifiCaps(validated = true))
+            advanceTimeBy(NetworkConnectivityMonitor.HANDOFF_DEBOUNCE_MS + 100L)
+            runCurrent()
+            assertEquals(2, notifyCount.get())
+            assertTrue(monitor.querySnapshot().hasValidatedInternet)
+
+            monitor.stop()
+        }
+
+    @Test
+    fun `active network becoming non-physical cancels pending debounce and unvalidated new network still notifies`() =
+        runTest {
+            val notifyCount = AtomicInteger(0)
+            val bridge = RecordingBridge()
+            val monitor =
+                NetworkConnectivityMonitor(
+                    scope = backgroundScope,
+                    onPhysicalNetworkChanged = { notifyCount.incrementAndGet() },
+                    bridge = bridge,
+                )
+            runCurrent()
+            monitor.start()
+            val callback = requireNotNull(bridge.registeredCallback)
+
+            // Active physical network downgraded to non-physical (!isPhysical) before debounce expires: zero callbacks.
+            val wifiNet = ShadowNetwork.newInstance(820)
+            callback.onAvailable(wifiNet)
+            callback.onCapabilitiesChanged(wifiNet, physicalWifiCaps(validated = true))
+            advanceTimeBy(NetworkConnectivityMonitor.HANDOFF_DEBOUNCE_MS / 2)
+            runCurrent()
+            callback.onCapabilitiesChanged(wifiNet, vpnCaps(includeNotVpn = false, includeTransportVpn = true))
+            advanceTimeBy(NetworkConnectivityMonitor.HANDOFF_DEBOUNCE_MS + 100L)
+            runCurrent()
+            assertEquals(0, notifyCount.get())
+            assertFalse(bridge.lock.isHeld)
+
+            // New physical default network starting unvalidated still notifies (LAN / captive-portal support).
+            val lanWifiNet = ShadowNetwork.newInstance(821)
+            callback.onAvailable(lanWifiNet)
+            callback.onCapabilitiesChanged(lanWifiNet, physicalWifiCaps(validated = false))
+            advanceTimeBy(NetworkConnectivityMonitor.HANDOFF_DEBOUNCE_MS + 100L)
+            runCurrent()
+            assertEquals(1, notifyCount.get())
+            assertTrue(monitor.hasPhysicalNetwork.value)
+            assertFalse(monitor.querySnapshot().hasValidatedInternet)
+
+            // Subsequent validation recovery on that network notifies once more.
+            callback.onCapabilitiesChanged(lanWifiNet, physicalWifiCaps(validated = true))
+            advanceTimeBy(NetworkConnectivityMonitor.HANDOFF_DEBOUNCE_MS + 100L)
+            runCurrent()
+            assertEquals(2, notifyCount.get())
+            assertTrue(monitor.querySnapshot().hasValidatedInternet)
+
+            monitor.stop()
+        }
+
+    @Test
     fun `cancelDiscoveryBurst returns immediately and runs MulticastLock release on IO scope`() {
         val callerThread = Thread.currentThread().name
         val releaseThread = AtomicReference<String?>(null)
