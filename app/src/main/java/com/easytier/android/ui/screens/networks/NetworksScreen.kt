@@ -1,5 +1,7 @@
 package com.easytier.android.ui.screens.networks
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
@@ -40,10 +42,12 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
@@ -81,8 +85,10 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.easytier.android.AppContainer
 import com.easytier.android.R
+import com.easytier.android.core.toml.TomlImporter
 import com.easytier.android.core.vpn.ServiceLifecycleState
 import com.easytier.android.data.model.SavedNetwork
+import com.easytier.android.data.store.NetworksRepository
 import com.easytier.android.ui.components.AppSnackbarHost
 import com.easytier.android.ui.components.EmptyState
 import com.easytier.android.ui.components.GroupedListItemSurface
@@ -92,9 +98,13 @@ import com.easytier.android.ui.components.rememberFirstStartNotificationRequeste
 import com.easytier.android.ui.components.rememberHaptics
 import com.easytier.android.ui.components.rememberWithVpnPermission
 import com.easytier.android.ui.icons.AppIcons
+import com.easytier.android.ui.screens.toml.TomlQrScannerDialog
+import com.easytier.android.ui.screens.toml.readTomlFromStream
 import com.easytier.android.ui.theme.LocalStatusColors
 import com.easytier.android.util.Format
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -104,6 +114,53 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+internal enum class DirectImportReviewReason {
+    ParseError,
+    Warnings,
+    DuplicateName,
+}
+
+internal sealed interface DirectImportOutcome {
+    data class Saved(
+        val network: SavedNetwork,
+    ) : DirectImportOutcome
+
+    data class NeedsReview(
+        val rawToml: String,
+        val reason: DirectImportReviewReason,
+    ) : DirectImportOutcome
+}
+
+internal suspend fun directImportToml(
+    rawToml: String,
+    networksRepository: NetworksRepository,
+    parseDispatcher: CoroutineDispatcher = Dispatchers.Default,
+): DirectImportOutcome {
+    val parsed =
+        withContext(parseDispatcher) {
+            TomlImporter.parseWithWarnings(rawToml.trim())
+        }
+    val output =
+        parsed.getOrElse {
+            return DirectImportOutcome.NeedsReview(rawToml, DirectImportReviewReason.ParseError)
+        }
+    if (output.warnings.isNotEmpty()) {
+        return DirectImportOutcome.NeedsReview(rawToml, DirectImportReviewReason.Warnings)
+    }
+    val normalizedName =
+        output.config.networkName
+            .trim()
+            .ifBlank { "default" }
+    val existing = networksRepository.getAll()
+    if (existing.any { it.config.networkName.trim() == normalizedName }) {
+        return DirectImportOutcome.NeedsReview(rawToml, DirectImportReviewReason.DuplicateName)
+    }
+    val saved = NetworksRepository.newNetwork(output.config.copy(networkName = normalizedName))
+    networksRepository.save(saved)
+    return DirectImportOutcome.Saved(saved)
+}
 
 /** 首页 ViewModel：网络列表 + 投影状态 + 服务开关状态。 */
 class NetworksViewModel(
@@ -175,11 +232,18 @@ class NetworksViewModel(
             container.vpnController.stopNetwork(network)
             container.networksRepository.delete(network.id)
         }
+
+    /** 尝试直接导入二维码或文件 TOML；无警告且无重名时立即保存，否则交由 TOML 编辑器人工复核。 */
+    internal suspend fun tryDirectImport(rawToml: String): DirectImportOutcome =
+        directImportToml(
+            rawToml = rawToml,
+            networksRepository = container.networksRepository,
+        )
 }
 
 /**
  * 网络（首页）：Calm Instrument 分组清单。
- * 顶栏大标题「网络」+「导入/导出」入口 + 扁平服务面板 + 单一零分割线网络分组列表。
+ * 顶栏大标题「网络」+ 扁平服务面板 + 单一零分割线网络分组列表 + 统一添加网络底部弹窗。
  */
 @Composable
 fun NetworksScreen(
@@ -187,7 +251,7 @@ fun NetworksScreen(
     onCreateNetwork: () -> Unit,
     onEditNetwork: (String) -> Unit,
     onOpenStatus: () -> Unit,
-    onOpenTomlIo: (() -> Unit)? = null,
+    onOpenTomlIo: ((String?) -> Unit)? = null,
     onRequestNotificationPermission: (() -> Unit)? = null,
 ) {
     val vm: NetworksViewModel = viewModel { NetworksViewModel(container) }
@@ -198,13 +262,72 @@ fun NetworksScreen(
     val context = LocalContext.current
     val haptics = rememberHaptics()
     var pendingDelete by remember { mutableStateOf<SavedNetwork?>(null) }
+    var showAddSheet by remember { mutableStateOf(false) }
+    var showQrScanner by remember { mutableStateOf(false) }
+    val importJobHolder =
+        remember {
+            object {
+                var job: Job? = null
+            }
+        }
 
     fun showSnack(message: String) {
         scope.launch { snackbar.showSnackbar(message) }
     }
 
+    suspend fun performDirectImport(rawToml: String) {
+        when (val outcome = vm.tryDirectImport(rawToml)) {
+            is DirectImportOutcome.Saved -> {
+                val result =
+                    snackbar.showSnackbar(
+                        message =
+                            context.getString(
+                                R.string.networks_direct_imported,
+                                outcome.network.config.networkName,
+                            ),
+                        actionLabel = context.getString(R.string.common_edit),
+                        duration = SnackbarDuration.Long,
+                    )
+                if (result == SnackbarResult.ActionPerformed) {
+                    onEditNetwork(outcome.network.id)
+                }
+            }
+
+            is DirectImportOutcome.NeedsReview -> {
+                onOpenTomlIo?.invoke(outcome.rawToml)
+            }
+        }
+    }
+
+    val openFileLauncher =
+        rememberLauncherForActivityResult(
+            ActivityResultContracts.OpenDocument(),
+        ) { uri ->
+            if (uri == null) return@rememberLauncherForActivityResult
+            importJobHolder.job?.cancel()
+            importJobHolder.job =
+                scope.launch {
+                    readTomlFromStream {
+                        context.contentResolver.openInputStream(uri)
+                    }.fold(
+                        onSuccess = { content ->
+                            if (content.isNullOrBlank()) {
+                                haptics.reject()
+                                showSnack(context.getString(R.string.toml_file_empty))
+                            } else {
+                                performDirectImport(content)
+                            }
+                        },
+                        onFailure = { e ->
+                            haptics.reject()
+                            showSnack(context.getString(R.string.toml_file_read_failed, e.message ?: ""))
+                        },
+                    )
+                }
+        }
+
     val openTomlIoOrFallback = {
-        onOpenTomlIo?.invoke()
+        onOpenTomlIo?.invoke(null)
         Unit
     }
 
@@ -267,12 +390,40 @@ fun NetworksScreen(
                 onOpenStatus = onOpenStatus,
             )
         },
+        onOpenAddSheet = { showAddSheet = true },
+        onScanQr = { showQrScanner = true },
         onCreateNetwork = onCreateNetwork,
         onImportToml = openTomlIoOrFallback,
         onToggleEnabled = { network, enabled -> vm.setEnabled(network, enabled) },
         onEditNetwork = onEditNetwork,
         onRequestDelete = { pendingDelete = it },
     )
+
+    if (showAddSheet) {
+        AddNetworkSheet(
+            onDismiss = { showAddSheet = false },
+            onScanQr = { showQrScanner = true },
+            onImportFile = {
+                openFileLauncher.launch(arrayOf("text/*", "application/toml", "application/octet-stream", "*/*"))
+            },
+            onCreateManual = onCreateNetwork,
+            onPasteToml = openTomlIoOrFallback,
+        )
+    }
+
+    if (showQrScanner) {
+        TomlQrScannerDialog(
+            onDismiss = { showQrScanner = false },
+            onDecodedToml = { decoded ->
+                showQrScanner = false
+                importJobHolder.job?.cancel()
+                importJobHolder.job =
+                    scope.launch {
+                        performDirectImport(decoded)
+                    }
+            },
+        )
+    }
 
     // 左滑删除需确认，误滑可撤销（不落库）
     pendingDelete?.let { target ->
@@ -327,6 +478,8 @@ internal fun NetworksScreenContent(
     rowStatuses: Map<String, NetworkRowStatus>,
     snackbar: SnackbarHostState,
     heroContent: @Composable () -> Unit,
+    onOpenAddSheet: () -> Unit,
+    onScanQr: () -> Unit,
     onCreateNetwork: () -> Unit,
     onImportToml: () -> Unit,
     onToggleEnabled: (SavedNetwork, Boolean) -> Unit,
@@ -338,20 +491,18 @@ internal fun NetworksScreenContent(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = { AppSnackbarHost(snackbar) },
         floatingActionButton = {
-            if (networks.isNotEmpty()) {
-                // 唯一悬浮元素：56dp 圆形 primary FAB
-                FloatingActionButton(
-                    onClick = onCreateNetwork,
-                    shape = CircleShape,
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                    modifier = Modifier.size(56.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Add,
-                        contentDescription = stringResource(R.string.networks_new),
-                    )
-                }
+            // 唯一悬浮元素：56dp 圆形 primary FAB（空列表与非空列表均显示，拉起统一添加弹窗）
+            FloatingActionButton(
+                onClick = onOpenAddSheet,
+                shape = CircleShape,
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+                modifier = Modifier.size(56.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Add,
+                    contentDescription = stringResource(R.string.networks_add_sheet_title),
+                )
             }
         },
     ) { innerPadding ->
@@ -372,23 +523,6 @@ internal fun NetworksScreenContent(
             item(key = "header") {
                 SectionHeader(
                     title = stringResource(R.string.networks_mine),
-                    trailing =
-                        if (networks.isNotEmpty()) {
-                            {
-                                IconButton(
-                                    onClick = onImportToml,
-                                ) {
-                                    Icon(
-                                        imageVector = AppIcons.Upload,
-                                        contentDescription = stringResource(R.string.common_import),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                }
-                            }
-                        } else {
-                            null
-                        },
                 )
                 Spacer(Modifier.height(4.dp))
             }
@@ -415,6 +549,14 @@ internal fun NetworksScreenContent(
                             )
                         }
                         Spacer(Modifier.height(8.dp))
+                        OutlinedButton(onClick = onScanQr) {
+                            Icon(AppIcons.QrCodeScanner, null, Modifier.size(18.dp))
+                            Text(
+                                text = stringResource(R.string.networks_add_scan_qr),
+                                modifier = Modifier.padding(start = 6.dp),
+                            )
+                        }
+                        Spacer(Modifier.height(4.dp))
                         TextButton(onClick = onImportToml) {
                             Icon(AppIcons.Upload, null, Modifier.size(18.dp))
                             Text(

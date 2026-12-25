@@ -24,6 +24,7 @@
     <string name="common_collapsed">Collapsed</string>
     <string name="common_copy_ip">Copy IP address</string>
     <string name="common_delete_item">Delete %1$s</string>
+    <string name="common_edit">Edit</string>
     <string name="common_edit_item">Edit %1$s</string>
     <string name="common_search">Search</string>
     <string name="common_clear">Clear</string>
@@ -44,6 +45,16 @@
     <string name="networks_empty_hint">Create your first mesh network,\nor import one from a TOML config file</string>
     <string name="networks_import_toml">Import TOML config</string>
     <string name="networks_new">New network</string>
+    <string name="networks_add_sheet_title">Add network</string>
+    <string name="networks_add_scan_qr">Scan QR code</string>
+    <string name="networks_add_scan_qr_subtitle">Scan a camera QR or pick a QR image to import instantly</string>
+    <string name="networks_add_import_file">Import from file</string>
+    <string name="networks_add_import_file_subtitle">Choose a .toml config file from device storage</string>
+    <string name="networks_add_create_manual">Create manually</string>
+    <string name="networks_add_create_manual_subtitle">Configure network name, secret, and peers</string>
+    <string name="networks_add_paste_toml">Paste TOML config</string>
+    <string name="networks_add_paste_toml_subtitle">Open the TOML editor to paste or inspect raw text</string>
+    <string name="networks_direct_imported">Imported \"%1$s\"</string>
     <string name="networks_hero_not_running_no_selection">Not running · No network selected</string>
     <string name="networks_hero_not_running">Not running · %1$d selected</string>
     <string name="networks_hero_connecting">Connecting…</string>
