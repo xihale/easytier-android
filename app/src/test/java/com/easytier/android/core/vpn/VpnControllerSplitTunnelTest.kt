@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.CopyOnWriteArrayList
@@ -140,6 +141,7 @@ class VpnControllerSplitTunnelTest {
 
     private class RunningInfoNativeBridge(
         private val instanceName: String,
+        private val routesJson: String = "[]",
     ) : NativeEngineBridge {
         val runCalls = AtomicInteger(0)
         val retainCalls = AtomicInteger(0)
@@ -157,7 +159,7 @@ class VpnControllerSplitTunnelTest {
                       "network_length": 24
                     }
                   },
-                  "routes": [],
+                  "routes": $routesJson,
                   "peers": []
                 }
               }
@@ -295,6 +297,103 @@ class VpnControllerSplitTunnelTest {
                     platform.tunSpecs.lastOrNull()?.splitTunnelMode == SplitTunnelMode.Off
                 }
                 assertEquals(emptyList<String>(), platform.tunSpecs.last().splitTunnelApps)
+                assertEquals(0, nativeBridge.runCalls.get())
+                assertEquals(0, nativeBridge.retainCalls.get())
+            } finally {
+                controller.shutdown()
+                engine.shutdown()
+            }
+        }
+
+    @Test
+    fun `allowLanAccess toggle hot-rebuilds TUN routes without restarting Rust core instances`() =
+        runBlocking {
+            // 10.144.144.5 = (10<<24)|(144<<16)|(144<<8)|5 = 177246213
+            val exitRouteJson =
+                """
+                [
+                  {
+                    "peer_id": 2,
+                    "ipv4_addr": {
+                      "address": { "addr": 177246213 },
+                      "network_length": 24
+                    },
+                    "proxy_cidrs": ["0.0.0.0/0", "192.168.50.0/24"]
+                  }
+                ]
+                """.trimIndent()
+            val net =
+                SavedNetwork(
+                    id = "mesh",
+                    config =
+                        NetworkConfig(
+                            networkName = "mesh",
+                            networkingMethod = NetworkingMethod.Standalone,
+                            listenerUrls = listOf("tcp://0.0.0.0:11010"),
+                            exitNodes = listOf("10.144.144.5"),
+                        ),
+                    enabled = true,
+                )
+            val nativeBridge = RunningInfoNativeBridge("mesh", routesJson = exitRouteJson)
+            val engine =
+                EasyTierEngine(
+                    appContext = null,
+                    nativeBridge = nativeBridge,
+                    ioDispatcher = Dispatchers.IO,
+                )
+            val settingsSource =
+                FakeSettingsSource(
+                    AppSettings(
+                        enableVpn = true,
+                        allowLanAccess = false,
+                        idleSleepMinutes = 0,
+                    ),
+                )
+            val platform = RecordingPlatformBridge()
+            val controller =
+                VpnController(
+                    engine = engine,
+                    settingsSource = settingsSource,
+                    networksSource = FakeNetworksSource(listOf(net)),
+                    platform = platform,
+                    connectivityMonitorFactory = { _, _ -> FakeConnectivityMonitor() },
+                    screenSleepMonitorFactory = { _ -> FakeScreenSleepMonitor() },
+                    dispatcher = Dispatchers.IO,
+                    globalNetReloadDebounceMs = 30L,
+                    selfPackageName = "com.easytier.android.native",
+                )
+            try {
+                assertTrue(controller.startServiceWithNetworksAndAwait(listOf(net)).isSuccess)
+                awaitCondition { platform.tunSpecs.isNotEmpty() }
+
+                val initialSpec = platform.tunSpecs.last()
+                assertTrue("0.0.0.0/0" in initialSpec.routes)
+
+                nativeBridge.runCalls.set(0)
+                nativeBridge.retainCalls.set(0)
+                val countBeforeToggle = platform.tunSpecs.size
+
+                // Enable Allow LAN access -> hot-rebuilds TUN with subtracted CIDRs, zero Rust restarts
+                settingsSource.state.value = settingsSource.state.value.copy(allowLanAccess = true)
+                awaitCondition {
+                    platform.tunSpecs.size > countBeforeToggle &&
+                        "0.0.0.0/0" !in platform.tunSpecs.last().routes
+                }
+                val lanSpec = platform.tunSpecs.last()
+                assertFalse("0.0.0.0/0" in lanSpec.routes)
+                assertTrue("10.144.144.0/24" in lanSpec.routes)
+                assertTrue("192.168.50.0/24" in lanSpec.routes)
+                assertTrue("1.0.0.0/8" in lanSpec.routes)
+                assertEquals("Rust core must not restart on allowLanAccess toggle", 0, nativeBridge.runCalls.get())
+                assertEquals("Rust core must not stop on allowLanAccess toggle", 0, nativeBridge.retainCalls.get())
+
+                // Disable Allow LAN access -> restores full 0.0.0.0/0 route without Rust restarts
+                val countAfterEnable = platform.tunSpecs.size
+                settingsSource.state.value = settingsSource.state.value.copy(allowLanAccess = false)
+                awaitCondition {
+                    platform.tunSpecs.size > countAfterEnable &&
+                        "0.0.0.0/0" in platform.tunSpecs.last().routes
+                }
                 assertEquals(0, nativeBridge.runCalls.get())
                 assertEquals(0, nativeBridge.retainCalls.get())
             } finally {

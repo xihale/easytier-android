@@ -819,6 +819,103 @@ class StatusScreenComposeTest {
         composeRule.onNode(hasText(noneSubtitle) and hasAnyAncestor(isDialog())).assertIsNotEnabled()
         assertEquals(2, selections.size)
     }
+
+    @Test
+    fun `exit node picker toggles Allow LAN access without dismissing and summary card shows LAN allowed badge when active`() {
+        val rxHistory = MutableStateFlow(listOf(0L))
+        val txHistory = MutableStateFlow(listOf(0L))
+        val info =
+            NetworkInstanceRunningInfo(
+                myNodeInfo =
+                    MyNodeInfo(
+                        virtualIpv4 = Ipv4Inet(address = Ipv4Addr(0x0A9000FFL), networkLength = 24),
+                        hostname = "local-android",
+                        peerId = 9999L,
+                    ),
+                routes =
+                    listOf(
+                        Route(
+                            peerId = 2L,
+                            ipv4Addr = Ipv4Inet(address = Ipv4Addr(0x0A900005L), networkLength = 24),
+                            hostname = "home-nas-exit",
+                            proxyCidrs = listOf("0.0.0.0/0"),
+                        ),
+                    ),
+                running = true,
+            )
+        val states = mapOf("mesh" to InstanceState.Running(info))
+        val savedNoExit = SavedNetwork(id = "n1", config = NetworkConfig(networkName = "mesh"))
+        val savedWithExit =
+            SavedNetwork(
+                id = "n1",
+                config = NetworkConfig(networkName = "mesh", exitNodes = listOf("10.144.0.5")),
+            )
+
+        var uiState by mutableStateOf(projectStatusUiState(states, listOf(savedNoExit)))
+        var allowLanAccess by mutableStateOf(false)
+        val toggledValues = mutableListOf<Boolean>()
+
+        composeRule.setContent {
+            EasyTierTheme {
+                androidx.compose.foundation.layout.Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    StatusScreenContent(
+                        uiState = uiState,
+                        serviceRunning = true,
+                        isNetworkAvailable = true,
+                        rxRateHistory = rxHistory,
+                        txRateHistory = txHistory,
+                        allowLanAccess = allowLanAccess,
+                        onToggleAllowLanAccess = { next ->
+                            toggledValues.add(next)
+                            allowLanAccess = next
+                        },
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val exitNodeTitle = ctx.getString(R.string.status_exit_node)
+        val pickerTitle = ctx.getString(R.string.status_exit_node_picker_title)
+        val allowLanTitle = ctx.getString(R.string.status_exit_node_allow_lan)
+        val lanAllowedBadge = ctx.getString(R.string.status_exit_node_lan_allowed_badge)
+
+        // Initially no active exit node and allowLanAccess = false -> no LAN allowed badge
+        composeRule.onNodeWithText(lanAllowedBadge).assertDoesNotExist()
+
+        // Open picker and toggle Allow LAN access ON -> sheet stays open and callback fires
+        composeRule.onNodeWithText(exitNodeTitle).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(allowLanTitle).assertIsDisplayed()
+        composeRule
+            .onNode(hasText(allowLanTitle) and hasAnyAncestor(isDialog()))
+            .performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+
+        assertEquals(listOf(true), toggledValues)
+        assertTrue(allowLanAccess)
+        composeRule.onNodeWithText(pickerTitle).assertIsDisplayed()
+
+        // Dismiss sheet via close button
+        composeRule
+            .onNodeWithContentDescription(ctx.getString(R.string.common_close))
+            .performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+
+        // Still no active exit node -> LAN allowed badge stays hidden
+        composeRule.onNodeWithText(lanAllowedBadge).assertDoesNotExist()
+
+        // Activate exit node -> LAN allowed badge appears on ExitNodeSummaryCard
+        uiState = projectStatusUiState(states, listOf(savedWithExit))
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(lanAllowedBadge).assertIsDisplayed()
+
+        // Turn Allow LAN access OFF -> badge disappears
+        allowLanAccess = false
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(lanAllowedBadge).assertDoesNotExist()
+    }
 }
 
 /** Reproduces pre-fix eager GroupedSection + unstable PeerRoutePair rendering for benchmark comparison. */

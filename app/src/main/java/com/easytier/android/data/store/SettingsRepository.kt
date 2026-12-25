@@ -46,6 +46,7 @@ data class AppSettings(
     val enableVpn: Boolean = true,
     val splitTunnelMode: SplitTunnelMode = SplitTunnelMode.Off,
     val splitTunnelApps: Set<String> = emptySet(),
+    val allowLanAccess: Boolean = false,
     val autoStartOnBoot: Boolean = false,
     val serviceDesiredRunning: Boolean = false,
     val notificationPermissionPrompted: Boolean = false,
@@ -99,6 +100,7 @@ class SettingsRepository(
         val ENABLE_VPN = booleanPreferencesKey("enable_vpn")
         val SPLIT_TUNNEL_MODE = stringPreferencesKey("split_tunnel_mode")
         val SPLIT_TUNNEL_APPS = stringSetPreferencesKey("split_tunnel_apps")
+        val ALLOW_LAN_ACCESS = booleanPreferencesKey("allow_lan_access")
         val AUTO_START = booleanPreferencesKey("auto_start_on_boot")
         val SERVICE_DESIRED_RUNNING = booleanPreferencesKey("service_desired_running")
         val NOTIFICATION_PERMISSION_PROMPTED = booleanPreferencesKey("notification_permission_prompted")
@@ -140,6 +142,7 @@ class SettingsRepository(
                             .orEmpty()
                             .mapNotNull { it.trim().takeIf(String::isNotEmpty) }
                             .toSet(),
+                    allowLanAccess = p[Keys.ALLOW_LAN_ACCESS] ?: false,
                     autoStartOnBoot = p[Keys.AUTO_START] ?: false,
                     serviceDesiredRunning = p[Keys.SERVICE_DESIRED_RUNNING] ?: false,
                     notificationPermissionPrompted = p[Keys.NOTIFICATION_PERMISSION_PROMPTED] ?: false,
@@ -220,6 +223,8 @@ class SettingsRepository(
                 .mapNotNull { pkg -> pkg.trim().takeIf(String::isNotEmpty) }
                 .toSet()
     }
+
+    suspend fun setAllowLanAccess(enabled: Boolean) = context.settingsDataStore.edit { it[Keys.ALLOW_LAN_ACCESS] = enabled }
 
     suspend fun setThemeMode(mode: String) {
         bootPrefs.edit().putString("theme_mode", mode).apply()

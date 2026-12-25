@@ -604,6 +604,9 @@ class VpnController internal constructor(
     @Volatile
     private var splitTunnelOptions = SplitTunnelOptions()
 
+    @Volatile
+    private var allowLanAccess = false
+
     /** 是否需要用户授权 VPN（返回非 null 的 Intent 需交给 Activity 发起）。 */
     fun needsPermission(): Intent? = platform.prepareVpn()
 
@@ -643,8 +646,9 @@ class VpnController internal constructor(
             var prevSleepOptions: ScreenSleepOptions? = null
             var prevGlobalNetOptions: GlobalNetOptions? = null
             var prevSplitTunnelOptions: SplitTunnelOptions? = null
+            var prevAllowLanAccess: Boolean? = null
             var globalNetReloadJob: Job? = null
-            var splitTunnelReloadJob: Job? = null
+            var tunPolicyReloadJob: Job? = null
             settingsSource.settings.collect { settings ->
                 // VPN 开关变化实时生效：关闭即拆 TUN；开启且服务运行中则补建
                 val enabled = settings.enableVpn
@@ -673,16 +677,19 @@ class VpnController internal constructor(
                         }
                     }
                 }
-                // 分应用代理设置变更时防抖热重建 TUN（不重启 Rust 核心实例）
+                // 分应用代理或局域网直连设置变更时防抖热重建 TUN（不重启 Rust 核心实例）
                 val splitTunnel =
                     SplitTunnelOptions(
                         mode = settings.splitTunnelMode,
                         apps = settings.splitTunnelApps,
                     )
-                if (prevSplitTunnelOptions == null) {
+                val lanAccess = settings.allowLanAccess
+                if (prevSplitTunnelOptions == null || prevAllowLanAccess == null) {
                     prevSplitTunnelOptions = splitTunnel
-                    val changedFromDefault = splitTunnelOptions != splitTunnel
+                    prevAllowLanAccess = lanAccess
+                    val changedFromDefault = splitTunnelOptions != splitTunnel || allowLanAccess != lanAccess
                     splitTunnelOptions = splitTunnel
+                    allowLanAccess = lanAccess
                     if (changedFromDefault) {
                         lastTunPlanInputs.clear()
                         if (_serviceRunning.value && !_isSleeping.value && vpnEnabled && establishedTunSpecs.isNotEmpty()) {
@@ -695,12 +702,14 @@ class VpnController internal constructor(
                             }
                         }
                     }
-                } else if (splitTunnel != prevSplitTunnelOptions) {
+                } else if (splitTunnel != prevSplitTunnelOptions || lanAccess != prevAllowLanAccess) {
                     prevSplitTunnelOptions = splitTunnel
+                    prevAllowLanAccess = lanAccess
                     splitTunnelOptions = splitTunnel
+                    allowLanAccess = lanAccess
                     lastTunPlanInputs.clear()
-                    splitTunnelReloadJob?.cancel()
-                    splitTunnelReloadJob =
+                    tunPolicyReloadJob?.cancel()
+                    tunPolicyReloadJob =
                         scope.launch {
                             delay(globalNetReloadDebounceMs)
                             if (!_serviceRunning.value || _isSleeping.value || !vpnEnabled) return@launch
@@ -886,6 +895,7 @@ class VpnController internal constructor(
         val routes: List<Route>,
         val planned: TunSpec?,
         val splitTunnel: SplitTunnelOptions = SplitTunnelOptions(),
+        val allowLanAccess: Boolean = false,
     ) {
         private data class RoutePlanKey(
             val ipv4Addr: Ipv4Inet?,
@@ -897,8 +907,10 @@ class VpnController internal constructor(
             config: NetworkConfig,
             info: NetworkInstanceRunningInfo,
             splitTunnel: SplitTunnelOptions = SplitTunnelOptions(),
+            allowLanAccess: Boolean = false,
         ): Boolean {
             if (this.splitTunnel != splitTunnel) return false
+            if (this.allowLanAccess != allowLanAccess) return false
             if (this.config != config) return false
             if (this.virtualIpv4 != info.myNodeInfo?.virtualIpv4) return false
             if (config.enableManualRoutes == true && !config.routes.isNullOrEmpty()) return true
@@ -945,12 +957,13 @@ class VpnController internal constructor(
     private fun collectPendingTunUpdates(states: Map<String, InstanceState>): List<PendingTunUpdate>? {
         var pending: MutableList<PendingTunUpdate>? = null
         val currentSplitTunnel = splitTunnelOptions
+        val currentAllowLanAccess = allowLanAccess
         for ((name, state) in states) {
             val info = (state as? InstanceState.Running)?.info ?: continue
             val config = runningConfigs[name] ?: continue
             val cached = lastTunPlanInputs[name]
             val planned =
-                if (cached != null && cached.matches(config, info, currentSplitTunnel)) {
+                if (cached != null && cached.matches(config, info, currentSplitTunnel, currentAllowLanAccess)) {
                     cached.planned
                 } else {
                     TunRoutePlanner
@@ -961,6 +974,7 @@ class VpnController internal constructor(
                             splitTunnelMode = currentSplitTunnel.mode,
                             splitTunnelApps = currentSplitTunnel.apps,
                             selfPackageName = selfPackageName,
+                            allowLanAccess = currentAllowLanAccess,
                         ).also {
                             lastTunPlanInputs[name] =
                                 TunPlanInputSnapshot(
@@ -969,6 +983,7 @@ class VpnController internal constructor(
                                     routes = info.routes,
                                     planned = it,
                                     splitTunnel = currentSplitTunnel,
+                                    allowLanAccess = currentAllowLanAccess,
                                 )
                         }
                 }
@@ -988,6 +1003,7 @@ class VpnController internal constructor(
         if (!vpnEnabled) return
         val config = runningConfigs[name] ?: return
         val currentSplitTunnel = splitTunnelOptions
+        val currentAllowLanAccess = allowLanAccess
         val planned =
             TunRoutePlanner.plan(
                 instanceName = name,
@@ -996,6 +1012,7 @@ class VpnController internal constructor(
                 splitTunnelMode = currentSplitTunnel.mode,
                 splitTunnelApps = currentSplitTunnel.apps,
                 selfPackageName = selfPackageName,
+                allowLanAccess = currentAllowLanAccess,
             ) ?: return
         lastTunPlanInputs[name] =
             TunPlanInputSnapshot(
@@ -1004,6 +1021,7 @@ class VpnController internal constructor(
                 routes = info.routes,
                 planned = planned,
                 splitTunnel = currentSplitTunnel,
+                allowLanAccess = currentAllowLanAccess,
             )
         applyTunSpecLocked(name, planned)
     }
