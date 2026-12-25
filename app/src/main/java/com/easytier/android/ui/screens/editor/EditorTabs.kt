@@ -1176,29 +1176,19 @@ private fun PeerUrlsField(
     validation: EditorValidationCallbacks,
 ) {
     val invalidPeerMsg = stringResource(R.string.editor_err_peer_url_invalid)
-    val listError = validation.fieldErrors[ConfigValidator.PEER_URLS]
-    Column(CardInnerModifier) {
-        StringListEditor(
-            label = stringResource(R.string.editor_initial_peers),
-            items = peerUrls,
-            onChange = { list -> update { it.copy(peerUrls = list) } },
-            placeholder = "tcp://203.0.113.10:11010",
-            emptyHint = stringResource(R.string.editor_peers_empty),
-            addButtonText = stringResource(R.string.editor_peers_add),
-            quickPrefixes = PEER_PROTOCOL_PREFIXES,
-            validator = { raw -> if (ConfigValidator.isValidUri(raw)) null else invalidPeerMsg },
-            embedded = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        if (listError != null) {
-            Text(
-                text = listError,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.padding(top = 4.dp),
-            )
-        }
-    }
+    StringListEditor(
+        label = stringResource(R.string.editor_initial_peers),
+        items = peerUrls,
+        onChange = { list -> update { it.copy(peerUrls = list) } },
+        placeholder = "tcp://203.0.113.10:11010",
+        emptyHint = stringResource(R.string.editor_peers_empty),
+        addButtonText = stringResource(R.string.editor_peers_add),
+        quickPrefixes = PEER_PROTOCOL_PREFIXES,
+        validator = { raw -> if (ConfigValidator.isValidUri(raw)) null else invalidPeerMsg },
+        embedded = true,
+        error = validation.fieldErrors[ConfigValidator.PEER_URLS],
+        modifier = CardInnerModifier,
+    )
 }
 
 @Composable
@@ -1271,29 +1261,19 @@ private fun ListenerUrlsField(
     validation: EditorValidationCallbacks,
 ) {
     val invalidListenerMsg = stringResource(R.string.editor_err_listener_url_invalid)
-    val listError = validation.fieldErrors[ConfigValidator.LISTENER_URLS]
-    Column(CardInnerModifier) {
-        StringListEditor(
-            label = stringResource(R.string.editor_listeners),
-            items = listenerUrls,
-            onChange = { list -> update { it.copy(listenerUrls = list) } },
-            placeholder = "tcp://0.0.0.0:11010",
-            emptyHint = stringResource(R.string.editor_listeners_empty),
-            addButtonText = stringResource(R.string.editor_listeners_add),
-            quickPrefixes = LISTENER_PROTOCOL_PREFIXES,
-            validator = { raw -> if (ConfigValidator.isValidUri(raw)) null else invalidListenerMsg },
-            embedded = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        if (listError != null) {
-            Text(
-                text = listError,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.padding(top = 4.dp),
-            )
-        }
-    }
+    StringListEditor(
+        label = stringResource(R.string.editor_listeners),
+        items = listenerUrls,
+        onChange = { list -> update { it.copy(listenerUrls = list) } },
+        placeholder = "tcp://0.0.0.0:11010",
+        emptyHint = stringResource(R.string.editor_listeners_empty),
+        addButtonText = stringResource(R.string.editor_listeners_add),
+        quickPrefixes = LISTENER_PROTOCOL_PREFIXES,
+        validator = { raw -> if (ConfigValidator.isValidUri(raw)) null else invalidListenerMsg },
+        embedded = true,
+        error = validation.fieldErrors[ConfigValidator.LISTENER_URLS],
+        modifier = CardInnerModifier,
+    )
 }
 
 @Composable
@@ -1584,34 +1564,67 @@ private fun ProxyForwardBySystemSwitch(
 ) { v -> update { it.copy(proxyForwardBySystem = v) } }
 
 @Composable
+private fun ToggleableStringListControl(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    listLabel: String,
+    items: List<String>,
+    onItemsChange: (List<String>) -> Unit,
+    placeholder: String,
+    emptyHint: String,
+    addButtonText: String,
+    validator: (String) -> String?,
+    error: String?,
+) {
+    Column {
+        SwitchRow(
+            title = title,
+            subtitle = subtitle,
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+        )
+        AnimatedVisibility(
+            visible = checked,
+            enter = expandVertically(tween(220, easing = FastOutSlowInEasing)) + fadeIn(tween(180)),
+            exit = shrinkVertically(tween(180, easing = FastOutSlowInEasing)) + fadeOut(tween(120)),
+        ) {
+            StringListEditor(
+                label = listLabel,
+                items = items,
+                onChange = onItemsChange,
+                placeholder = placeholder,
+                emptyHint = emptyHint,
+                addButtonText = addButtonText,
+                validator = validator,
+                embedded = true,
+                error = error,
+                modifier = CardInnerModifier.padding(top = 4.dp, bottom = 8.dp),
+            )
+        }
+    }
+}
+
+@Composable
 private fun ProxyCidrsField(
     proxyCidrs: List<String>,
     update: ((NetworkConfig) -> NetworkConfig) -> Unit,
     validation: EditorValidationCallbacks,
 ) {
     val invalidProxyCidrMsg = stringResource(R.string.editor_err_proxy_cidr_invalid)
-    val listError = validation.fieldErrors[ConfigValidator.PROXY_CIDRS]
-    Column(CardInnerModifier) {
-        StringListEditor(
-            label = stringResource(R.string.editor_proxy_cidrs),
-            items = proxyCidrs,
-            onChange = { list -> update { it.copy(proxyCidrs = list) } },
-            placeholder = "10.0.0.0/24",
-            emptyHint = stringResource(R.string.editor_proxy_cidrs_empty),
-            addButtonText = stringResource(R.string.editor_proxy_cidrs_add),
-            validator = { raw -> if (ConfigValidator.isValidProxyCidr(raw)) null else invalidProxyCidrMsg },
-            embedded = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        if (listError != null) {
-            Text(
-                text = listError,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.padding(top = 4.dp),
-            )
-        }
-    }
+    StringListEditor(
+        label = stringResource(R.string.editor_proxy_cidrs),
+        items = proxyCidrs,
+        onChange = { list -> update { it.copy(proxyCidrs = list) } },
+        placeholder = "10.0.0.0/24",
+        emptyHint = stringResource(R.string.editor_proxy_cidrs_empty),
+        addButtonText = stringResource(R.string.editor_proxy_cidrs_add),
+        validator = { raw -> if (ConfigValidator.isValidProxyCidr(raw)) null else invalidProxyCidrMsg },
+        embedded = true,
+        error = validation.fieldErrors[ConfigValidator.PROXY_CIDRS],
+        modifier = CardInnerModifier,
+    )
 }
 
 @Composable
@@ -1622,41 +1635,20 @@ private fun ManualRoutesControl(
     validation: EditorValidationCallbacks,
 ) {
     val invalidCidrMsg = stringResource(R.string.editor_err_cidr_invalid)
-    val listError = validation.fieldErrors[ConfigValidator.ROUTES]
-    Column {
-        SwitchRow(
-            title = stringResource(R.string.flag_manual_routes),
-            subtitle = stringResource(R.string.flag_manual_routes_subtitle),
-            checked = enableManualRoutes ?: false,
-        ) { v -> update { it.copy(enableManualRoutes = v) } }
-        AnimatedVisibility(
-            visible = enableManualRoutes == true,
-            enter = expandVertically(tween(220, easing = FastOutSlowInEasing)) + fadeIn(tween(180)),
-            exit = shrinkVertically(tween(180, easing = FastOutSlowInEasing)) + fadeOut(tween(120)),
-        ) {
-            Column(CardInnerModifier.padding(top = 4.dp, bottom = 8.dp)) {
-                StringListEditor(
-                    label = stringResource(R.string.editor_route_table),
-                    items = routes ?: emptyList(),
-                    onChange = { list -> update { it.copy(routes = list) } },
-                    placeholder = "10.147.0.0/16",
-                    emptyHint = stringResource(R.string.editor_routes_empty),
-                    addButtonText = stringResource(R.string.editor_routes_add),
-                    validator = { raw -> if (ConfigValidator.isValidCidr(raw)) null else invalidCidrMsg },
-                    embedded = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                if (listError != null) {
-                    Text(
-                        text = listError,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.padding(top = 4.dp),
-                    )
-                }
-            }
-        }
-    }
+    ToggleableStringListControl(
+        title = stringResource(R.string.flag_manual_routes),
+        subtitle = stringResource(R.string.flag_manual_routes_subtitle),
+        checked = enableManualRoutes ?: false,
+        onCheckedChange = { v -> update { it.copy(enableManualRoutes = v) } },
+        listLabel = stringResource(R.string.editor_route_table),
+        items = routes ?: emptyList(),
+        onItemsChange = { list -> update { it.copy(routes = list) } },
+        placeholder = "10.147.0.0/16",
+        emptyHint = stringResource(R.string.editor_routes_empty),
+        addButtonText = stringResource(R.string.editor_routes_add),
+        validator = { raw -> if (ConfigValidator.isValidCidr(raw)) null else invalidCidrMsg },
+        error = validation.fieldErrors[ConfigValidator.ROUTES],
+    )
 }
 
 @Composable
@@ -1667,41 +1659,20 @@ private fun RelayWhitelistControl(
     validation: EditorValidationCallbacks,
 ) {
     val invalidWhitelistMsg = stringResource(R.string.editor_err_whitelist_invalid)
-    val listError = validation.fieldErrors[ConfigValidator.RELAY_WHITELIST]
-    Column {
-        SwitchRow(
-            title = stringResource(R.string.flag_relay_whitelist),
-            subtitle = stringResource(R.string.flag_relay_whitelist_subtitle),
-            checked = enableRelayNetworkWhitelist ?: false,
-        ) { v -> update { it.copy(enableRelayNetworkWhitelist = v) } }
-        AnimatedVisibility(
-            visible = enableRelayNetworkWhitelist == true,
-            enter = expandVertically(tween(220, easing = FastOutSlowInEasing)) + fadeIn(tween(180)),
-            exit = shrinkVertically(tween(180, easing = FastOutSlowInEasing)) + fadeOut(tween(120)),
-        ) {
-            Column(CardInnerModifier.padding(top = 4.dp, bottom = 8.dp)) {
-                StringListEditor(
-                    label = stringResource(R.string.editor_whitelist_cidrs),
-                    items = relayNetworkWhitelist ?: emptyList(),
-                    onChange = { list -> update { it.copy(relayNetworkWhitelist = list) } },
-                    placeholder = "172.16.0.0/12",
-                    emptyHint = stringResource(R.string.editor_whitelist_empty),
-                    addButtonText = stringResource(R.string.editor_whitelist_add),
-                    validator = { raw -> if (ConfigValidator.isValidRelayWhitelistEntry(raw)) null else invalidWhitelistMsg },
-                    embedded = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                if (listError != null) {
-                    Text(
-                        text = listError,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.padding(top = 4.dp),
-                    )
-                }
-            }
-        }
-    }
+    ToggleableStringListControl(
+        title = stringResource(R.string.flag_relay_whitelist),
+        subtitle = stringResource(R.string.flag_relay_whitelist_subtitle),
+        checked = enableRelayNetworkWhitelist ?: false,
+        onCheckedChange = { v -> update { it.copy(enableRelayNetworkWhitelist = v) } },
+        listLabel = stringResource(R.string.editor_whitelist_cidrs),
+        items = relayNetworkWhitelist ?: emptyList(),
+        onItemsChange = { list -> update { it.copy(relayNetworkWhitelist = list) } },
+        placeholder = "172.16.0.0/12",
+        emptyHint = stringResource(R.string.editor_whitelist_empty),
+        addButtonText = stringResource(R.string.editor_whitelist_add),
+        validator = { raw -> if (ConfigValidator.isValidRelayWhitelistEntry(raw)) null else invalidWhitelistMsg },
+        error = validation.fieldErrors[ConfigValidator.RELAY_WHITELIST],
+    )
 }
 
 @Composable
@@ -1711,28 +1682,18 @@ private fun ExitNodesField(
     validation: EditorValidationCallbacks,
 ) {
     val invalidIpMsg = stringResource(R.string.editor_err_ip_invalid)
-    val listError = validation.fieldErrors[ConfigValidator.EXIT_NODES]
-    Column(CardInnerModifier) {
-        StringListEditor(
-            label = stringResource(R.string.editor_exit_nodes),
-            items = exitNodes ?: emptyList(),
-            onChange = { list -> update { it.copy(exitNodes = list) } },
-            placeholder = "10.126.126.1",
-            emptyHint = stringResource(R.string.editor_exit_nodes_empty),
-            addButtonText = stringResource(R.string.editor_exit_nodes_add),
-            validator = { raw -> if (ConfigValidator.isValidIp(raw)) null else invalidIpMsg },
-            embedded = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        if (listError != null) {
-            Text(
-                text = listError,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.padding(top = 4.dp),
-            )
-        }
-    }
+    StringListEditor(
+        label = stringResource(R.string.editor_exit_nodes),
+        items = exitNodes ?: emptyList(),
+        onChange = { list -> update { it.copy(exitNodes = list) } },
+        placeholder = "10.126.126.1",
+        emptyHint = stringResource(R.string.editor_exit_nodes_empty),
+        addButtonText = stringResource(R.string.editor_exit_nodes_add),
+        validator = { raw -> if (ConfigValidator.isValidIp(raw)) null else invalidIpMsg },
+        embedded = true,
+        error = validation.fieldErrors[ConfigValidator.EXIT_NODES],
+        modifier = CardInnerModifier,
+    )
 }
 
 @Composable
