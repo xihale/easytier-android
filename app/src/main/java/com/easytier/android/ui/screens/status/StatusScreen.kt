@@ -88,6 +88,7 @@ import com.easytier.android.AppContainer
 import com.easytier.android.R
 import com.easytier.android.core.engine.EasyTierEngine
 import com.easytier.android.core.engine.InstanceState
+import com.easytier.android.core.toml.TomlGenerator
 import com.easytier.android.core.vpn.ServiceLifecycleState
 import com.easytier.android.core.vpn.TunRoutePlanner
 import com.easytier.android.data.model.LatencyTier
@@ -201,6 +202,7 @@ enum class PeerFilterType {
 @Immutable
 data class StatusUiState(
     val running: List<Pair<String, NetworkInstanceRunningInfo>> = emptyList(),
+    val magicDnsZones: Map<String, String> = emptyMap(),
     val peers: List<PeerRowUiModel> = emptyList(),
     val exitNodes: List<NetworkExitNodeUiModel> = emptyList(),
     val filteredPeers: List<PeerRowUiModel> = peers,
@@ -217,6 +219,7 @@ internal data class PeerDetailData(
     val network: String,
     val pair: PeerRoutePair,
     val hostnames: Map<Long, String>,
+    val magicDnsFqdn: String? = null,
 )
 
 internal fun projectStatusUiState(
@@ -244,11 +247,15 @@ internal fun projectStatusUiState(
     var hasDirectPeer = false
     var rxTotal = 0L
     var txTotal = 0L
+    val magicDnsZones = LinkedHashMap<String, String>()
     val peers = ArrayList<PeerRowUiModel>()
     val exitNodes = ArrayList<NetworkExitNodeUiModel>(running.size)
     for ((network, info) in running) {
         val saved = savedByName[network]
         val config = saved?.config
+        if (config?.enableMagicDns == true) {
+            magicDnsZones[network] = TomlGenerator.effectiveDnsZone(config)
+        }
         val manualRoutesActive = config?.enableManualRoutes == true && !config.routes.isNullOrEmpty()
         val configuredExitNodes =
             config
@@ -339,6 +346,7 @@ internal fun projectStatusUiState(
     }
     return StatusUiState(
         running = running,
+        magicDnsZones = magicDnsZones,
         peers = peers,
         exitNodes = exitNodes,
         filteredPeers = peers,
@@ -410,6 +418,7 @@ internal fun resolvePeerDetail(
     running: List<Pair<String, NetworkInstanceRunningInfo>>,
     network: String,
     peerId: Long,
+    magicDnsZones: Map<String, String> = emptyMap(),
 ): PeerDetailData? {
     val info = running.firstOrNull { it.first == network }?.second ?: return null
     val route = info.routes.firstOrNull { it.peerId == peerId } ?: return null
@@ -418,11 +427,37 @@ internal fun resolvePeerDetail(
         info.routes.associate { r ->
             r.peerId to (r.hostname.takeIf { it.isNotBlank() } ?: "peer-${r.peerId}")
         }
+    val magicDnsFqdn =
+        resolveMagicDnsFqdn(
+            hostname = route.hostname,
+            dnsZone = magicDnsZones[network],
+            isPublicServer = route.isPublicServer,
+            hasIpv4 = route.ipv4Addr != null,
+        )
     return PeerDetailData(
         network = network,
         pair = PeerRoutePair(route = route, peer = peer),
         hostnames = hostnames,
+        magicDnsFqdn = magicDnsFqdn,
     )
+}
+
+internal fun resolveMagicDnsFqdn(
+    hostname: String,
+    dnsZone: String?,
+    isPublicServer: Boolean,
+    hasIpv4: Boolean,
+): String? {
+    if (isPublicServer || !hasIpv4) return null
+    val normalizedZone = dnsZone?.trim()?.trimEnd('.').orEmpty()
+    if (normalizedZone.isEmpty()) return null
+    val normalizedHost = hostname.trim().trimEnd('.')
+    if (normalizedHost.isEmpty()) return null
+    return if (normalizedHost.endsWith(".$normalizedZone", ignoreCase = true)) {
+        normalizedHost
+    } else {
+        "$normalizedHost.$normalizedZone"
+    }
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -1118,14 +1153,15 @@ internal fun StatusScreenContent(
 
         selectedPeerKey?.let { (network, peerId) ->
             val detail =
-                remember(uiState.running, network, peerId) {
-                    resolvePeerDetail(uiState.running, network, peerId)
+                remember(uiState.running, uiState.magicDnsZones, network, peerId) {
+                    resolvePeerDetail(uiState.running, network, peerId, uiState.magicDnsZones)
                 }
             if (detail != null) {
                 PeerDetailDialog(
                     network = detail.network,
                     pair = detail.pair,
                     hostnames = detail.hostnames,
+                    magicDnsFqdn = detail.magicDnsFqdn,
                     onCopyIp = copyIpToClipboard,
                     onDismiss = {
                         selectedPeerKey = null
@@ -1791,6 +1827,7 @@ private fun PeerDetailDialog(
     network: String,
     pair: PeerRoutePair,
     hostnames: Map<Long, String>,
+    magicDnsFqdn: String?,
     onCopyIp: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -1818,6 +1855,7 @@ private fun PeerDetailDialog(
     val connIdLabel = stringResource(R.string.status_conn_id)
     val latencyFmt = stringResource(R.string.status_peer_latency)
     val copyIpLabel = stringResource(R.string.common_copy_ip)
+    val copyMagicDnsLabel = stringResource(R.string.common_copy_magic_dns)
 
     val dotColor =
         when {
@@ -1956,6 +1994,34 @@ private fun PeerDetailDialog(
                             Icon(
                                 AppIcons.ContentCopy,
                                 contentDescription = copyIpLabel,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(start = 6.dp).size(14.dp),
+                            )
+                        }
+                    }
+                    if (magicDnsFqdn != null) {
+                        Row(
+                            Modifier
+                                .padding(top = if (ip != null) 4.dp else 6.dp)
+                                .clip(MaterialTheme.shapes.small)
+                                .clickable(onClickLabel = copyMagicDnsLabel) { onCopyIp(magicDnsFqdn) }
+                                .padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                magicDnsFqdn,
+                                style =
+                                    MaterialTheme.typography.bodyMedium.copy(
+                                        fontFamily = FontFamily.Monospace,
+                                    ),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            Icon(
+                                AppIcons.ContentCopy,
+                                contentDescription = copyMagicDnsLabel,
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(start = 6.dp).size(14.dp),
                             )

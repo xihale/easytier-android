@@ -744,4 +744,136 @@ class StatusProjectionTest {
                 Dispatchers.resetMain()
             }
         }
+
+    @Test
+    fun `projectStatusUiState populates magicDnsZones only for enabled networks with default and custom zones`() {
+        val info =
+            NetworkInstanceRunningInfo(
+                routes = listOf(makeRoute(peerId = 1L, hostname = "home-nas")),
+                running = true,
+            )
+        val defaultZoneNet =
+            SavedNetwork(
+                id = "n1",
+                config =
+                    NetworkConfig(
+                        networkName = "homelab",
+                        enableMagicDns = true,
+                    ),
+            )
+        val customZoneNet =
+            SavedNetwork(
+                id = "n2",
+                config =
+                    NetworkConfig(
+                        networkName = "corp",
+                        enableMagicDns = true,
+                        tldDnsZone = "corp.internal.",
+                    ),
+            )
+        val disabledNet =
+            SavedNetwork(
+                id = "n3",
+                config =
+                    NetworkConfig(
+                        networkName = "guest",
+                        enableMagicDns = false,
+                        tldDnsZone = "guest.local",
+                    ),
+            )
+
+        val projected =
+            projectStatusUiState(
+                states =
+                    mapOf(
+                        "homelab" to InstanceState.Running(info),
+                        "corp" to InstanceState.Running(info),
+                        "guest" to InstanceState.Running(info),
+                        "unsaved" to InstanceState.Running(info),
+                    ),
+                savedNetworks = listOf(defaultZoneNet, customZoneNet, disabledNet),
+            )
+
+        assertEquals(
+            mapOf(
+                "homelab" to "homelab.et.net",
+                "corp" to "corp.internal",
+            ),
+            projected.magicDnsZones,
+        )
+    }
+
+    @Test
+    fun `resolvePeerDetail builds magicDnsFqdn with zone deduplication and excludes ineligible peers`() {
+        val info =
+            NetworkInstanceRunningInfo(
+                routes =
+                    listOf(
+                        makeRoute(peerId = 1L, hostname = "home-nas"),
+                        makeRoute(peerId = 2L, hostname = "trailing-dot."),
+                        makeRoute(peerId = 3L, hostname = "already.homelab.et.net."),
+                        makeRoute(peerId = 4L, hostname = "UPPER.HOMELAB.ET.NET"),
+                        makeRoute(peerId = 5L, hostname = "   "),
+                        makeRoute(peerId = 6L, hostname = "..."),
+                        makeRoute(peerId = 7L, hostname = "public-relay", isPublicServer = true),
+                        makeRoute(peerId = 8L, ipAddr = null, hostname = "no-ip-node"),
+                    ),
+                running = true,
+            )
+        val states = mapOf("homelab" to InstanceState.Running(info))
+
+        val defaultSaved =
+            SavedNetwork(
+                id = "n1",
+                config = NetworkConfig(networkName = "homelab", enableMagicDns = true),
+            )
+        val enabledState = projectStatusUiState(states, listOf(defaultSaved))
+
+        assertEquals(
+            "home-nas.homelab.et.net",
+            resolvePeerDetail(enabledState.running, "homelab", 1L, enabledState.magicDnsZones)?.magicDnsFqdn,
+        )
+        assertEquals(
+            "trailing-dot.homelab.et.net",
+            resolvePeerDetail(enabledState.running, "homelab", 2L, enabledState.magicDnsZones)?.magicDnsFqdn,
+        )
+        assertEquals(
+            "already.homelab.et.net",
+            resolvePeerDetail(enabledState.running, "homelab", 3L, enabledState.magicDnsZones)?.magicDnsFqdn,
+        )
+        assertEquals(
+            "UPPER.HOMELAB.ET.NET",
+            resolvePeerDetail(enabledState.running, "homelab", 4L, enabledState.magicDnsZones)?.magicDnsFqdn,
+        )
+        assertNull(resolvePeerDetail(enabledState.running, "homelab", 5L, enabledState.magicDnsZones)?.magicDnsFqdn)
+        assertNull(resolvePeerDetail(enabledState.running, "homelab", 6L, enabledState.magicDnsZones)?.magicDnsFqdn)
+        assertNull(resolvePeerDetail(enabledState.running, "homelab", 7L, enabledState.magicDnsZones)?.magicDnsFqdn)
+        assertNull(resolvePeerDetail(enabledState.running, "homelab", 8L, enabledState.magicDnsZones)?.magicDnsFqdn)
+
+        // Custom tldDnsZone
+        val customSaved =
+            SavedNetwork(
+                id = "n2",
+                config =
+                    NetworkConfig(
+                        networkName = "homelab",
+                        enableMagicDns = true,
+                        tldDnsZone = "lan.example",
+                    ),
+            )
+        val customState = projectStatusUiState(states, listOf(customSaved))
+        assertEquals(
+            "home-nas.lan.example",
+            resolvePeerDetail(customState.running, "homelab", 1L, customState.magicDnsZones)?.magicDnsFqdn,
+        )
+
+        // Disabled MagicDNS returns null
+        val disabledSaved =
+            SavedNetwork(
+                id = "n3",
+                config = NetworkConfig(networkName = "homelab", enableMagicDns = false),
+            )
+        val disabledState = projectStatusUiState(states, listOf(disabledSaved))
+        assertNull(resolvePeerDetail(disabledState.running, "homelab", 1L, disabledState.magicDnsZones)?.magicDnsFqdn)
+    }
 }

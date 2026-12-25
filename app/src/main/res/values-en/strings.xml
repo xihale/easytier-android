@@ -23,6 +23,7 @@
     <string name="common_expanded">Expanded</string>
     <string name="common_collapsed">Collapsed</string>
     <string name="common_copy_ip">Copy IP address</string>
+    <string name="common_copy_magic_dns">Copy Magic DNS name</string>
     <string name="common_delete_item">Delete %1$s</string>
     <string name="common_edit_item">Edit %1$s</string>
     <string name="common_search">Search</string>
