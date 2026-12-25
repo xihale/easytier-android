@@ -22,24 +22,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -54,8 +48,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
@@ -66,11 +58,8 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -81,11 +70,13 @@ import com.easytier.android.R
 import com.easytier.android.ui.components.AppSnackbarHost
 import com.easytier.android.ui.components.BackTopBar
 import com.easytier.android.ui.components.GroupedSection
-import com.easytier.android.ui.components.applyQuickPrefix
+import com.easytier.android.ui.components.ListItemEditDialog
 import com.easytier.android.ui.components.rememberHaptics
 import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.util.DnsServers
 import kotlinx.coroutines.launch
+
+private val DNS_QUICK_PREFIXES = listOf("tls://", "https://", "udp://", "tcp://")
 
 /**
  * DNS 上游独立设置页（DESIGN.md v3）：
@@ -350,27 +341,55 @@ fun DnsSettingsScreen(onBack: () -> Unit) {
             Spacer(Modifier.height(24.dp))
         }
 
+        val dnsDupMsg = stringResource(R.string.dns_dup_snack)
+        val dnsInvalidMsg = stringResource(R.string.dns_invalid_snack)
+        val dnsFieldLabel = stringResource(R.string.dns_add)
+        val dnsDialogTitleStyle =
+            MaterialTheme.typography.titleMedium.copy(
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.sp,
+            )
+
         if (showAddDialog) {
-            DnsEditDialog(
+            ListItemEditDialog(
                 title = stringResource(R.string.dns_add_server),
+                label = dnsFieldLabel,
                 initialValue = "",
-                existingServers = settings.dnsServers,
+                placeholder = DnsServers.DEFAULT_SERVER,
+                quickPrefixes = DNS_QUICK_PREFIXES,
+                monospace = true,
+                existingItems = settings.dnsServers,
                 editingIndex = -1,
+                validator = { value -> if (!DnsServers.isValid(value)) dnsInvalidMsg else null },
                 onDismiss = { showAddDialog = false },
                 onConfirm = { newUrl ->
                     vm.setDnsServers(settings.dnsServers + newUrl)
                     showAddDialog = false
                 },
+                duplicateError = dnsDupMsg,
+                shape = RoundedCornerShape(16.dp),
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                tonalElevation = 0.dp,
+                titleStyle = dnsDialogTitleStyle,
+                fieldSpacing = 12.dp,
+                textFieldShape = RoundedCornerShape(12.dp),
+                placeholderFontFamily = FontFamily.Monospace,
+                fontFeatureSettings = "tnum",
             )
         }
 
         val activeIndex = editingIndex
         if (activeIndex != null && activeIndex in settings.dnsServers.indices) {
-            DnsEditDialog(
+            ListItemEditDialog(
                 title = stringResource(R.string.dns_edit_title),
+                label = dnsFieldLabel,
                 initialValue = settings.dnsServers[activeIndex],
-                existingServers = settings.dnsServers,
+                placeholder = DnsServers.DEFAULT_SERVER,
+                quickPrefixes = DNS_QUICK_PREFIXES,
+                monospace = true,
+                existingItems = settings.dnsServers,
                 editingIndex = activeIndex,
+                validator = { value -> if (!DnsServers.isValid(value)) dnsInvalidMsg else null },
                 onDismiss = { editingIndex = null },
                 onConfirm = { newUrl ->
                     vm.setDnsServers(
@@ -378,6 +397,15 @@ fun DnsSettingsScreen(onBack: () -> Unit) {
                     )
                     editingIndex = null
                 },
+                duplicateError = dnsDupMsg,
+                shape = RoundedCornerShape(16.dp),
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                tonalElevation = 0.dp,
+                titleStyle = dnsDialogTitleStyle,
+                fieldSpacing = 12.dp,
+                textFieldShape = RoundedCornerShape(12.dp),
+                placeholderFontFamily = FontFamily.Monospace,
+                fontFeatureSettings = "tnum",
             )
         }
     }
@@ -503,136 +531,6 @@ private fun ServerRow(
             }
         }
     }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun DnsEditDialog(
-    title: String,
-    initialValue: String,
-    existingServers: List<String>,
-    editingIndex: Int,
-    onDismiss: () -> Unit,
-    onConfirm: (String) -> Unit,
-) {
-    var fieldValue by remember(initialValue) {
-        mutableStateOf(TextFieldValue(initialValue, selection = TextRange(initialValue.length)))
-    }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
-    val focusRequester = remember { FocusRequester() }
-    val haptics = rememberHaptics()
-    val dupMsg = stringResource(R.string.dns_dup_snack)
-    val invalidMsg = stringResource(R.string.dns_invalid_snack)
-
-    LaunchedEffect(Unit) {
-        focusRequester.requestFocus()
-    }
-
-    fun validate(raw: String): String? {
-        val v = raw.trim()
-        if (v.isEmpty()) return null
-        val isDup = existingServers.withIndex().any { (idx, item) -> idx != editingIndex && item == v }
-        return when {
-            isDup -> dupMsg
-            !DnsServers.isValid(v) -> invalidMsg
-            else -> null
-        }
-    }
-
-    fun trySubmit() {
-        val v = fieldValue.text.trim()
-        if (v.isEmpty()) {
-            haptics.reject()
-            return
-        }
-        val err = validate(v)
-        if (err != null) {
-            errorMessage = err
-            haptics.reject()
-            return
-        }
-        onConfirm(v)
-    }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(16.dp),
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-        tonalElevation = 0.dp,
-        title = {
-            Text(
-                text = title,
-                style =
-                    MaterialTheme.typography.titleMedium.copy(
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = 0.sp,
-                    ),
-            )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedTextField(
-                    value = fieldValue,
-                    onValueChange = { next ->
-                        fieldValue = next
-                        errorMessage = validate(next.text)
-                    },
-                    label = { Text(stringResource(R.string.dns_add)) },
-                    placeholder = {
-                        Text(
-                            text = DnsServers.DEFAULT_SERVER,
-                            fontFamily = FontFamily.Monospace,
-                        )
-                    },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    isError = errorMessage != null,
-                    supportingText = errorMessage?.let { err -> { Text(err) } },
-                    textStyle =
-                        MaterialTheme.typography.bodyLarge.copy(
-                            fontFamily = FontFamily.Monospace,
-                            fontFeatureSettings = "tnum",
-                        ),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { trySubmit() }),
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .focusRequester(focusRequester),
-                )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    listOf("tls://", "https://", "udp://", "tcp://").forEach { prefix ->
-                        AssistChip(
-                            onClick = {
-                                val updated = applyQuickPrefix(fieldValue.text, prefix)
-                                fieldValue = TextFieldValue(updated, selection = TextRange(updated.length))
-                                errorMessage = validate(updated)
-                            },
-                            label = {
-                                Text(
-                                    prefix,
-                                    fontFamily = FontFamily.Monospace,
-                                    style = MaterialTheme.typography.labelMedium,
-                                )
-                            },
-                        )
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = ::trySubmit,
-                enabled = fieldValue.text.isNotBlank(),
-            ) { Text(stringResource(R.string.common_ok)) }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) }
-        },
-    )
 }
 
 /**
