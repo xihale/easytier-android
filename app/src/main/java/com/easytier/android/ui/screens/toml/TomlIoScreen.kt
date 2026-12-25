@@ -1978,7 +1978,13 @@ internal fun ImportContent(
         // Bottom full-width primary button
         Button(
             onClick = onConfirmImport,
-            enabled = if (isBatchMode) selectedReadyCount > 0 else validation is ImportValidation.Valid || validation is ImportValidation.Duplicate,
+            enabled =
+                if (isBatchMode) {
+                    selectedReadyCount > 0
+                } else {
+                    validation is ImportValidation.Valid ||
+                        validation is ImportValidation.Duplicate
+                },
             shape = RoundedCornerShape(12.dp),
             colors =
                 ButtonDefaults.buttonColors(
