@@ -772,27 +772,9 @@ private fun NetworkRow(
 
     val currentOnEdit by rememberUpdatedState(onEdit)
     val currentOnDelete by rememberUpdatedState(onDelete)
-    // 确认阈值即触发动作；返回 false 表示不停留在 dismissed，松手自动回弹
-    val dismissState =
-        rememberSwipeToDismissBoxState(
-            confirmValueChange = { v ->
-                when (v) {
-                    SwipeToDismissBoxValue.StartToEnd -> {
-                        currentOnEdit()
-                        false
-                    }
-
-                    SwipeToDismissBoxValue.EndToStart -> {
-                        currentOnDelete()
-                        false
-                    }
-
-                    else -> {
-                        false
-                    }
-                }
-            },
-        )
+    val scope = rememberCoroutineScope()
+    // 滑动越过阈值触发动作后立即 reset，松手自动回弹到 Settled
+    val dismissState = rememberSwipeToDismissBoxState()
     LaunchedEffect(dismissState) {
         snapshotFlow { dismissState.targetValue }
             .filter { it != SwipeToDismissBoxValue.Settled }
@@ -819,6 +801,14 @@ private fun NetworkRow(
     ) {
         SwipeToDismissBox(
             state = dismissState,
+            onDismiss = { direction ->
+                when (direction) {
+                    SwipeToDismissBoxValue.StartToEnd -> currentOnEdit()
+                    SwipeToDismissBoxValue.EndToStart -> currentOnDelete()
+                    SwipeToDismissBoxValue.Settled -> return@SwipeToDismissBox
+                }
+                scope.launch { dismissState.reset() }
+            },
             backgroundContent = {
                 val direction = dismissState.dismissDirection
                 val isSwiping =
