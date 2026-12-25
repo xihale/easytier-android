@@ -434,7 +434,7 @@
     <string name="settings_sleep_schedule_invalid_notice">当前开始与结束时间相同，定时休眠未生效。请选择不同的时间，或关闭「仅在时段内生效」以全天生效。</string>
     <string name="settings_keep_awake_charging">充电时不休眠</string>
     <string name="settings_keep_awake_wireless_debug">无线调试时不休眠</string>
-    <string name="settings_keep_awake_wireless_debug_subtitle">检测到系统无线调试已开启时保持唤醒</string>
+    <string name="settings_keep_awake_wireless_debug_subtitle">开启后，只要系统无线调试处于打开状态，即使使用电池也会阻止空闲休眠</string>
     <string name="settings_dns_upstream">DNS 上游</string>
     <string name="settings_dns_default_subtitle">核心内置默认（纯 UDP）</string>
     <string name="settings_dns_count_subtitle">已配置 %1$d 个上游服务器</string>

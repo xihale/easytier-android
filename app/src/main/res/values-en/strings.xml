@@ -433,7 +433,7 @@
     <string name="settings_sleep_schedule_invalid_notice">Start and end times are the same, so scheduled sleep is currently inactive. Choose different times or turn off "Limit to window" for all-day sleep.</string>
     <string name="settings_keep_awake_charging">Keep awake while charging</string>
     <string name="settings_keep_awake_wireless_debug">Keep awake during wireless debugging</string>
-    <string name="settings_keep_awake_wireless_debug_subtitle">Stay awake while system wireless debugging is enabled</string>
+    <string name="settings_keep_awake_wireless_debug_subtitle">When enabled, blocks idle sleep on battery whenever system wireless debugging is on</string>
     <string name="settings_dns_upstream">DNS upstream</string>
     <string name="settings_dns_default_subtitle">Core built-in defaults (plain UDP)</string>
     <string name="settings_dns_count_subtitle">%1$d upstream servers configured</string>

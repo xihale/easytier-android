@@ -189,4 +189,33 @@ class SettingsRepositoryTest {
             withTimeout(5_000) { repo.settings.first { it.themeMode == "system" } }
             Unit
         }
+
+    @Test
+    fun `keepAwakeOnWirelessDebugging defaults to false and persists explicit overrides`() =
+        runBlocking {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val freshScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val freshRepo = SettingsRepository(context, scope = freshScope)
+            try {
+                val initialSnapshot = freshRepo.initialSettings()
+                assertFalse(initialSnapshot.keepAwakeOnWirelessDebugging)
+                assertTrue(initialSnapshot.keepAwakeWhileCharging)
+                assertEquals(10, initialSnapshot.idleSleepMinutes)
+
+                val initial = withTimeout(5_000) { repo.settings.first() }
+                assertFalse(initial.keepAwakeOnWirelessDebugging)
+                assertTrue(initial.keepAwakeWhileCharging)
+                assertEquals(10, initial.idleSleepMinutes)
+
+                repo.setKeepAwakeOnWirelessDebugging(true)
+                val enabled = withTimeout(5_000) { repo.settings.first { it.keepAwakeOnWirelessDebugging } }
+                assertTrue(enabled.keepAwakeOnWirelessDebugging)
+
+                repo.setKeepAwakeOnWirelessDebugging(false)
+                val disabled = withTimeout(5_000) { repo.settings.first { !it.keepAwakeOnWirelessDebugging } }
+                assertFalse(disabled.keepAwakeOnWirelessDebugging)
+            } finally {
+                freshScope.cancel()
+            }
+        }
 }

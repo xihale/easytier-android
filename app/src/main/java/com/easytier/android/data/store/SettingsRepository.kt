@@ -67,7 +67,7 @@ data class AppSettings(
     val sleepScheduleStartMinutes: Int = 23 * 60, // 23:00
     val sleepScheduleEndMinutes: Int = 7 * 60, // 07:00
     val keepAwakeWhileCharging: Boolean = true,
-    val keepAwakeOnWirelessDebugging: Boolean = true,
+    val keepAwakeOnWirelessDebugging: Boolean = false,
     val enableSocks5: Boolean = false,
     val socks5Port: Int = 1080,
     // Magic DNS 转发普通域名查询的上游服务器，支持 udp:// tcp:// tls://(DoT) https://(DoH)。
@@ -165,7 +165,7 @@ class SettingsRepository(
                     sleepScheduleStartMinutes = (p[Keys.SLEEP_SCHEDULE_START_MIN] ?: (23 * 60)).coerceIn(0 until 1440),
                     sleepScheduleEndMinutes = (p[Keys.SLEEP_SCHEDULE_END_MIN] ?: (7 * 60)).coerceIn(0 until 1440),
                     keepAwakeWhileCharging = p[Keys.KEEP_AWAKE_CHARGING] ?: true,
-                    keepAwakeOnWirelessDebugging = p[Keys.KEEP_AWAKE_WIRELESS_DEBUGGING] ?: true,
+                    keepAwakeOnWirelessDebugging = p[Keys.KEEP_AWAKE_WIRELESS_DEBUGGING] ?: false,
                     enableSocks5 = p[Keys.SOCKS5_ENABLED] ?: false,
                     socks5Port = p[Keys.SOCKS5_PORT] ?: 1080,
                     // 键缺失 = 用默认双 DoT 上游；键存在但为空串 = 用户显式清空，用核心内置回退
