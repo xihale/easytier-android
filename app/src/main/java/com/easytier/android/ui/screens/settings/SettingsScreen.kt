@@ -108,6 +108,7 @@ import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.util.BackgroundPermission
 import com.easytier.android.util.Format
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -134,6 +135,7 @@ class SettingsViewModel internal constructor(
         clearPending: Boolean,
     ) -> Unit,
     private val nowMillisProvider: () -> Long = System::currentTimeMillis,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : ViewModel() {
     constructor() : this(
         repoProvider = { EasyTierApp.get().container.settingsRepository },
@@ -166,21 +168,27 @@ class SettingsViewModel internal constructor(
     fun setTheme(mode: String) = launchIO { repo.setThemeMode(mode) }
 
     fun setAutoStart(
-        context: android.content.Context,
+        context: Context,
         enabled: Boolean,
-    ) = launchIO {
-        repo.setAutoStart(enabled)
-        // 同步启用/禁用开机广播接收器组件，否则开关只是存了个数字
-        BootCompletedReceiver.setEnabled(context, enabled)
+    ) {
+        val appContext = context.applicationContext
+        launchIO {
+            repo.setAutoStart(enabled)
+            // 同步启用/禁用开机广播接收器组件，否则开关只是存了个数字
+            BootCompletedReceiver.setEnabled(appContext, enabled)
+        }
     }
 
     fun setAllowAutomationIntents(
-        context: android.content.Context,
+        context: Context,
         enabled: Boolean,
-    ) = launchIO {
-        repo.setAllowAutomationIntents(enabled)
-        // 同步启用/禁用外部自动化广播接收器与透明跳板组件
-        AutomationComponents.setEnabled(context, enabled)
+    ) {
+        val appContext = context.applicationContext
+        launchIO {
+            repo.setAllowAutomationIntents(enabled)
+            // 同步启用/禁用外部自动化广播接收器与透明跳板组件
+            AutomationComponents.setEnabled(appContext, enabled)
+        }
     }
 
     fun setIdleSleepMinutes(minutes: Int) = launchIO { repo.setIdleSleepMinutes(minutes) }
@@ -298,7 +306,7 @@ class SettingsViewModel internal constructor(
     }
 
     private fun launchIO(block: suspend () -> Unit) {
-        viewModelScope.launch { block() }
+        viewModelScope.launch(ioDispatcher) { block() }
     }
 }
 
@@ -598,25 +606,31 @@ fun SettingsScreen(
     }
 
     var showBatteryDialog by remember { mutableStateOf(false) }
+    var vpnToggleJob by remember { mutableStateOf<Job?>(null) }
 
     val batteryLauncher =
         rememberLauncherForActivityResult(
             ActivityResultContracts.StartActivityForResult(),
         ) {
-            val whitelisted = BackgroundPermission.isIgnoringBatteryOptimizations(context)
-            if (whitelisted || BackgroundPermission.hasCustomBatteryPolicy()) {
+            if (BackgroundPermission.hasCustomBatteryPolicy()) {
                 vm.disableVpnWithSocks5()
             } else {
+                val appContext = context.applicationContext
                 scope.launch {
-                    snackbar.currentSnackbarData?.dismiss()
-                    val res =
-                        snackbar.showSnackbar(
-                            message = context.getString(R.string.settings_battery_not_whitelisted_snackbar),
-                            actionLabel = context.getString(R.string.settings_battery_continue_anyway),
-                            duration = SnackbarDuration.Long,
-                        )
-                    if (res == SnackbarResult.ActionPerformed) {
+                    val whitelisted = BackgroundPermission.isIgnoringBatteryOptimizationsAsync(appContext)
+                    if (whitelisted) {
                         vm.disableVpnWithSocks5()
+                    } else {
+                        snackbar.currentSnackbarData?.dismiss()
+                        val res =
+                            snackbar.showSnackbar(
+                                message = context.getString(R.string.settings_battery_not_whitelisted_snackbar),
+                                actionLabel = context.getString(R.string.settings_battery_continue_anyway),
+                                duration = SnackbarDuration.Long,
+                            )
+                        if (res == SnackbarResult.ActionPerformed) {
+                            vm.disableVpnWithSocks5()
+                        }
                     }
                 }
             }
@@ -842,30 +856,46 @@ fun SettingsScreen(
                         icon = AppIcons.Shield,
                         checked = s.enableVpn,
                         onCheckedChange = { want ->
-                            handleVpnModeToggle(
-                                want = want,
-                                isIgnoringBatteryOptimizations = BackgroundPermission.isIgnoringBatteryOptimizations(context),
-                                isCustomBatteryPolicyRom = BackgroundPermission.hasCustomBatteryPolicy(),
-                                batteryOptimizationPrompted = s.batteryOptimizationPrompted,
-                                prepareVpn = { VpnService.prepare(context) },
-                                onEnableVpn = { vm.setVpnEnabled(true) },
-                                onRequestVpnPermission = { prepareIntent ->
-                                    pendingVpnEnable = true
-                                    runCatching {
-                                        vpnPermLauncher.launch(prepareIntent)
-                                    }.onFailure {
-                                        pendingVpnEnable = false
-                                        showVpnPermissionDeniedSnackbar()
+                            if (vpnToggleJob?.isActive != true) {
+                                val appContext = context.applicationContext
+                                vpnToggleJob =
+                                    scope.launch {
+                                        try {
+                                            handleVpnModeToggle(
+                                                want = want,
+                                                isIgnoringBatteryOptimizations = {
+                                                    BackgroundPermission.isIgnoringBatteryOptimizationsAsync(appContext)
+                                                },
+                                                isCustomBatteryPolicyRom = BackgroundPermission.hasCustomBatteryPolicy(),
+                                                batteryOptimizationPrompted = s.batteryOptimizationPrompted,
+                                                prepareVpn = {
+                                                    withContext(Dispatchers.IO) { VpnService.prepare(appContext) }
+                                                },
+                                                onEnableVpn = { vm.setVpnEnabled(true) },
+                                                onRequestVpnPermission = { prepareIntent ->
+                                                    pendingVpnEnable = true
+                                                    runCatching {
+                                                        vpnPermLauncher.launch(prepareIntent)
+                                                    }.onFailure {
+                                                        pendingVpnEnable = false
+                                                        showVpnPermissionDeniedSnackbar()
+                                                    }
+                                                },
+                                                onDisableVpnWithSocks5 = { vm.disableVpnWithSocks5() },
+                                                onShowBatteryDialog = {
+                                                    if (BackgroundPermission.hasCustomBatteryPolicy()) {
+                                                        vm.setBatteryOptimizationPrompted(true)
+                                                    }
+                                                    showBatteryDialog = true
+                                                },
+                                            )
+                                        } finally {
+                                            if (vpnToggleJob === coroutineContext[Job]) {
+                                                vpnToggleJob = null
+                                            }
+                                        }
                                     }
-                                },
-                                onDisableVpnWithSocks5 = { vm.disableVpnWithSocks5() },
-                                onShowBatteryDialog = {
-                                    if (BackgroundPermission.hasCustomBatteryPolicy()) {
-                                        vm.setBatteryOptimizationPrompted(true)
-                                    }
-                                    showBatteryDialog = true
-                                },
-                            )
+                            }
                         },
                     )
                 }
@@ -1337,10 +1367,10 @@ internal fun vpnModeSubtitle(settings: AppSettings): String =
         else -> stringResource(R.string.settings_vpn_mode_off_no_socks5_subtitle)
     }
 
-internal fun handleVpnModeToggle(
+internal suspend fun handleVpnModeToggle(
     want: Boolean,
-    isIgnoringBatteryOptimizations: Boolean,
-    prepareVpn: () -> Intent?,
+    isIgnoringBatteryOptimizations: suspend () -> Boolean,
+    prepareVpn: suspend () -> Intent?,
     onEnableVpn: () -> Unit,
     onRequestVpnPermission: (Intent) -> Unit,
     onDisableVpnWithSocks5: () -> Unit,
@@ -1355,7 +1385,7 @@ internal fun handleVpnModeToggle(
         } else {
             onRequestVpnPermission(prepareIntent)
         }
-    } else if (isIgnoringBatteryOptimizations || (isCustomBatteryPolicyRom && batteryOptimizationPrompted)) {
+    } else if ((isCustomBatteryPolicyRom && batteryOptimizationPrompted) || isIgnoringBatteryOptimizations()) {
         onDisableVpnWithSocks5()
     } else {
         onShowBatteryDialog()

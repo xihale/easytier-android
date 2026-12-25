@@ -2,21 +2,31 @@ package com.easytier.android.ui.screens.settings
 
 import com.easytier.android.data.update.ReleaseInfo
 import com.easytier.android.data.update.UpdateCheckResult
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SettingsViewModelTest {
@@ -33,16 +43,21 @@ class SettingsViewModelTest {
     }
 
     private fun createViewModel(
-        checkUpdateAction: suspend () -> UpdateCheckResult,
+        repoProvider: () -> com.easytier.android.data.store.SettingsRepository = {
+            error("repoProvider not used in test")
+        },
+        checkUpdateAction: suspend () -> UpdateCheckResult = { UpdateCheckResult.UpToDate },
         recordUpdateCheckAction: suspend (Long, ReleaseInfo?, Boolean) -> Unit = { _, _, _ -> },
         nowMillisProvider: () -> Long = { 123_456L },
+        ioDispatcher: CoroutineDispatcher = testDispatcher,
     ): SettingsViewModel =
         SettingsViewModel(
-            repoProvider = { error("repoProvider not used in test") },
+            repoProvider = repoProvider,
             apkUpdaterProvider = { error("apkUpdaterProvider not used in test") },
             checkUpdateAction = checkUpdateAction,
             recordUpdateCheckAction = recordUpdateCheckAction,
             nowMillisProvider = nowMillisProvider,
+            ioDispatcher = ioDispatcher,
         )
 
     @Test
@@ -124,4 +139,60 @@ class SettingsViewModelTest {
                 recordedCalls,
             )
         }
+
+    @Test
+    fun `launchIO dispatches on injected ioDispatcher instead of Dispatchers Main`() {
+        val ioScheduler = TestCoroutineScheduler()
+        val dedicatedIoDispatcher = StandardTestDispatcher(ioScheduler)
+        val invoked = AtomicBoolean(false)
+        val vm =
+            createViewModel(
+                repoProvider = {
+                    invoked.set(true)
+                    throw CancellationException("stop after recording dispatch")
+                },
+                ioDispatcher = dedicatedIoDispatcher,
+            )
+
+        vm.setTheme("dark")
+
+        // Advancing Dispatchers.Main must NOT execute launchIO work.
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertFalse("launchIO must not run on Dispatchers.Main", invoked.get())
+
+        // Advancing the dedicated ioDispatcher executes the launchIO block.
+        ioScheduler.advanceUntilIdle()
+        assertTrue("launchIO must run on injected ioDispatcher", invoked.get())
+    }
+
+    @Test
+    fun `launchIO runs off the main thread on background dispatcher`() {
+        val threadName = AtomicReference<String?>(null)
+        val latch = CountDownLatch(1)
+        val executor = Executors.newSingleThreadExecutor { r -> Thread(r, "settings-vm-io-test") }
+        val backgroundDispatcher = executor.asCoroutineDispatcher()
+        try {
+            val vm =
+                createViewModel(
+                    repoProvider = {
+                        threadName.set(Thread.currentThread().name)
+                        latch.countDown()
+                        throw CancellationException("stop after recording thread")
+                    },
+                    ioDispatcher = backgroundDispatcher,
+                )
+
+            vm.setVpnEnabled(true)
+
+            assertTrue("Timed out waiting for launchIO execution", latch.await(5, TimeUnit.SECONDS))
+            val actualThread = threadName.get().orEmpty()
+            assertTrue(
+                "Expected launchIO on settings-vm-io-test thread, got $actualThread",
+                actualThread.startsWith("settings-vm-io-test"),
+            )
+        } finally {
+            backgroundDispatcher.close()
+            executor.shutdownNow()
+        }
+    }
 }
