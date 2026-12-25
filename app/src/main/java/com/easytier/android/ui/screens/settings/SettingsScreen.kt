@@ -1,13 +1,19 @@
 package com.easytier.android.ui.screens.settings
 
+import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.StatusBarManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.graphics.drawable.Icon
 import android.net.Uri
 import android.net.VpnService
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.RequiresApi
 import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -82,6 +88,7 @@ import com.easytier.android.EasyTierApp
 import com.easytier.android.R
 import com.easytier.android.core.vpn.AutomationComponents
 import com.easytier.android.core.vpn.BootCompletedReceiver
+import com.easytier.android.core.vpn.QuickSettingsTileService
 import com.easytier.android.core.vpn.formatMinutesOfDay
 import com.easytier.android.data.store.AppSettings
 import com.easytier.android.data.store.SettingsRepository
@@ -208,6 +215,8 @@ class SettingsViewModel internal constructor(
     fun disableVpnWithSocks5() = launchIO { repo.disableVpnWithSocks5() }
 
     fun setBatteryOptimizationPrompted(prompted: Boolean) = launchIO { repo.setBatteryOptimizationPrompted(prompted) }
+
+    fun setQuickTileAdded(added: Boolean) = launchIO { repo.setQuickTileAdded(added) }
 
     fun setSplitTunnelMode(mode: SplitTunnelMode) = launchIO { repo.setSplitTunnelMode(mode) }
 
@@ -336,6 +345,7 @@ internal enum class AppSettingId {
     AutoStart,
     ExternalAutomation,
     Sleep,
+    QuickSettingsTile,
     Theme,
     DiagnosticLogs,
     CheckUpdate,
@@ -414,6 +424,12 @@ internal val APP_SETTINGS_META =
             R.string.settings_keywords_sleep,
         ),
         AppSettingMeta(
+            AppSettingId.QuickSettingsTile,
+            AppSettingSection.General,
+            R.string.settings_quick_tile,
+            R.string.settings_keywords_quick_tile,
+        ),
+        AppSettingMeta(
             AppSettingId.Theme,
             AppSettingSection.General,
             R.string.settings_theme,
@@ -456,11 +472,79 @@ internal fun buildAppSettingHaystacks(context: Context): Map<AppSettingId, Strin
         meta.id to "${context.getString(meta.titleRes)} ${context.getString(meta.keywordsRes)}".lowercase()
     }
 
+internal fun shouldShowQuickSettingsTilePrompt(
+    sdkInt: Int = Build.VERSION.SDK_INT,
+    quickTileAdded: Boolean,
+): Boolean = sdkInt >= Build.VERSION_CODES.TIRAMISU && !quickTileAdded
+
+internal data class QuickTileAddOutcome(
+    val markTileAdded: Boolean,
+    @StringRes val messageRes: Int,
+)
+
+@SuppressLint("InlinedApi")
+internal fun resolveQuickTileAddResult(resultCode: Int): QuickTileAddOutcome =
+    when (resultCode) {
+        StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED -> {
+            QuickTileAddOutcome(
+                markTileAdded = true,
+                messageRes = R.string.settings_quick_tile_added,
+            )
+        }
+
+        StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED -> {
+            QuickTileAddOutcome(
+                markTileAdded = true,
+                messageRes = R.string.settings_quick_tile_already_added,
+            )
+        }
+
+        StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_NOT_ADDED -> {
+            QuickTileAddOutcome(
+                markTileAdded = false,
+                messageRes = R.string.settings_quick_tile_not_added,
+            )
+        }
+
+        else -> {
+            QuickTileAddOutcome(
+                markTileAdded = false,
+                messageRes = R.string.settings_quick_tile_failed,
+            )
+        }
+    }
+
+@RequiresApi(Build.VERSION_CODES.TIRAMISU)
+private fun requestAddQuickSettingsTile(
+    context: Context,
+    onResult: (Int) -> Unit,
+    onUnavailable: () -> Unit,
+) {
+    val statusBarManager = context.getSystemService(StatusBarManager::class.java)
+    if (statusBarManager == null) {
+        onUnavailable()
+        return
+    }
+    runCatching {
+        statusBarManager.requestAddTileService(
+            ComponentName(context, QuickSettingsTileService::class.java),
+            context.getString(R.string.tile_label),
+            Icon.createWithResource(context, R.drawable.ic_tile_easytier),
+            context.mainExecutor,
+        ) { resultCode ->
+            onResult(resultCode)
+        }
+    }.onFailure {
+        onUnavailable()
+    }
+}
+
 internal fun filterAppSettings(
     query: String,
     enableSocks5: Boolean,
     staticHaystacks: Map<AppSettingId, String>,
     dynamicExtras: Map<AppSettingId, String> = emptyMap(),
+    showQuickSettingsTile: Boolean = false,
 ): List<AppSettingMeta> {
     val tokens =
         query
@@ -468,8 +552,13 @@ internal fun filterAppSettings(
             .lowercase()
             .split(WHITESPACE_REGEX)
             .filter { it.isNotEmpty() }
-    if (tokens.isEmpty()) return APP_SETTINGS_META
-    return APP_SETTINGS_META.filter { meta ->
+    val visibleMetas =
+        APP_SETTINGS_META.filter { meta ->
+            if (meta.id == AppSettingId.QuickSettingsTile && !showQuickSettingsTile) return@filter false
+            true
+        }
+    if (tokens.isEmpty()) return visibleMetas
+    return visibleMetas.filter { meta ->
         if (meta.id == AppSettingId.Socks5Port && !enableSocks5) return@filter false
         val extra = dynamicExtras[meta.id].orEmpty()
         val base = staticHaystacks[meta.id].orEmpty()
@@ -702,7 +791,12 @@ fun SettingsScreen(
     val clashSubtitle = stringResource(R.string.settings_clash_help_subtitle)
     val tomlIoSubtitle = stringResource(R.string.settings_toml_io_subtitle)
     val bootSubtitle = stringResource(R.string.settings_start_on_boot_subtitle)
+    val quickTileSubtitle = stringResource(R.string.settings_quick_tile_subtitle)
     val logsSubtitle = stringResource(R.string.settings_diagnostic_logs_subtitle)
+    val showQuickTilePrompt =
+        shouldShowQuickSettingsTilePrompt(
+            quickTileAdded = s.quickTileAdded,
+        )
     val sleepEntrySubtitle =
         when {
             s.idleSleepMinutes <= 0 -> {
@@ -753,6 +847,8 @@ fun SettingsScreen(
             bootSubtitle,
             automationSubtitle,
             sleepEntrySubtitle,
+            quickTileSubtitle,
+            showQuickTilePrompt,
             themeLabel,
             logsSubtitle,
             updateIntervalLabel,
@@ -776,10 +872,12 @@ fun SettingsScreen(
                             AppSettingId.AutoStart to bootSubtitle,
                             AppSettingId.ExternalAutomation to automationSubtitle,
                             AppSettingId.Sleep to sleepEntrySubtitle,
+                            AppSettingId.QuickSettingsTile to quickTileSubtitle,
                             AppSettingId.Theme to themeLabel,
                             AppSettingId.DiagnosticLogs to logsSubtitle,
                             AppSettingId.AutoCheckInterval to updateIntervalLabel,
                         ),
+                    showQuickSettingsTile = showQuickTilePrompt,
                 )
             }
         }
@@ -970,6 +1068,40 @@ fun SettingsScreen(
                     )
                 }
 
+                AppSettingId.QuickSettingsTile -> {
+                    SettingRow(
+                        title = stringResource(R.string.settings_quick_tile),
+                        subtitle = quickTileSubtitle,
+                        icon = AppIcons.DashboardCustomize,
+                        onClick = {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                requestAddQuickSettingsTile(
+                                    context = context,
+                                    onResult = { resultCode ->
+                                        val outcome = resolveQuickTileAddResult(resultCode)
+                                        if (outcome.markTileAdded) {
+                                            vm.setQuickTileAdded(true)
+                                        }
+                                        scope.launch {
+                                            snackbar.currentSnackbarData?.dismiss()
+                                            snackbar.showSnackbar(context.getString(outcome.messageRes))
+                                        }
+                                    },
+                                    onUnavailable = {
+                                        scope.launch {
+                                            snackbar.currentSnackbarData?.dismiss()
+                                            snackbar.showSnackbar(
+                                                context.getString(R.string.settings_quick_tile_failed),
+                                            )
+                                        }
+                                    },
+                                )
+                            }
+                        },
+                        trailing = { Chevron() },
+                    )
+                }
+
                 AppSettingId.Theme -> {
                     ChoiceRow(
                         title = stringResource(R.string.settings_theme),
@@ -1115,6 +1247,13 @@ fun SettingsScreen(
                         RenderSettingRow(AppSettingId.AutoStart)
                         RenderSettingRow(AppSettingId.ExternalAutomation)
                         RenderSettingRow(AppSettingId.Sleep)
+                        AnimatedVisibility(
+                            visible = showQuickTilePrompt,
+                            enter = expandVertically(tween(220, easing = FastOutSlowInEasing)) + fadeIn(tween(180)),
+                            exit = shrinkVertically(tween(180, easing = FastOutSlowInEasing)) + fadeOut(tween(120)),
+                        ) {
+                            RenderSettingRow(AppSettingId.QuickSettingsTile)
+                        }
                         RenderSettingRow(AppSettingId.Theme)
                         RenderSettingRow(AppSettingId.DiagnosticLogs)
                     }

@@ -341,6 +341,36 @@ class QuickSettingsTileServiceTest {
             assertTrue(testController.serviceRunning.value)
         }
 
+    @Test
+    fun onTileAddedAndRemovedUpdateQuickTileAddedSetting() =
+        runBlocking {
+            val settingsRepo = app.container.settingsRepository
+            settingsRepo.setQuickTileAdded(false)
+            withTimeout(5_000) { settingsRepo.settings.first { !it.quickTileAdded } }
+
+            service.onTileAdded()
+            val added = withTimeout(5_000) { settingsRepo.settings.first { it.quickTileAdded } }
+            assertTrue(added.quickTileAdded)
+
+            service.onTileRemoved()
+            val removed = withTimeout(5_000) { settingsRepo.settings.first { !it.quickTileAdded } }
+            assertFalse(removed.quickTileAdded)
+        }
+
+    @Test
+    fun onStartListeningMarksQuickTileAddedForExistingUsers() =
+        runBlocking {
+            val settingsRepo = app.container.settingsRepository
+            settingsRepo.setQuickTileAdded(false)
+            withTimeout(5_000) { settingsRepo.settings.first { !it.quickTileAdded } }
+
+            service.onStartListening()
+            val synced = withTimeout(5_000) { settingsRepo.settings.first { it.quickTileAdded } }
+            assertTrue(synced.quickTileAdded)
+
+            service.onStopListening()
+        }
+
     private suspend fun awaitCondition(
         timeoutMs: Long = 5_000,
         predicate: () -> Boolean,

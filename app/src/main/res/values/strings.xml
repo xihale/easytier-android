@@ -401,6 +401,12 @@
     <string name="settings_vpn_permission_denied_snackbar">未授予 VPN 权限，已保持关闭</string>
     <string name="settings_start_on_boot">开机自启</string>
     <string name="settings_start_on_boot_subtitle">设备重启后自动恢复运行</string>
+    <string name="settings_quick_tile">添加快捷设置磁贴</string>
+    <string name="settings_quick_tile_subtitle">在系统下拉快捷设置中一键开关 EasyTier</string>
+    <string name="settings_quick_tile_added">已添加快捷设置磁贴</string>
+    <string name="settings_quick_tile_already_added">快捷设置磁贴已添加</string>
+    <string name="settings_quick_tile_not_added">未添加快捷设置磁贴</string>
+    <string name="settings_quick_tile_failed">无法打开添加弹窗，请下拉快捷设置手动添加 EasyTier 磁贴</string>
     <string name="settings_sleep_entry">休眠设置</string>
     <string name="settings_sleep_summary_off">关闭</string>
     <string name="settings_sleep_summary_always">已开启</string>
@@ -487,6 +493,7 @@
     <string name="settings_keywords_auto_start">boot autostart 开机 自启</string>
     <string name="settings_keywords_automation">automation intent tasker macrodroid samsung routines control_vpn broadcast 自动化 快捷指令 广播 外部控制</string>
     <string name="settings_keywords_sleep">sleep idle screen schedule night bedtime battery power adb debug wireless 休眠 省电 息屏 空闲 定时 睡觉 夜间 无线调试 调试</string>
+    <string name="settings_keywords_quick_tile">quick settings tile qs panel shade shortcut toggle 快捷设置 磁贴 下拉 开关 面板</string>
     <string name="settings_keywords_theme">theme dark light system 主题 深色 浅色</string>
     <string name="settings_keywords_diagnostic_logs">log logs diagnostic debug error export bug 日志 诊断 排障 排查 导出 故障</string>
     <string name="settings_keywords_check_update">update version release 更新 版本</string>
