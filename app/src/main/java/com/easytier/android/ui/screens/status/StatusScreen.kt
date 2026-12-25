@@ -42,6 +42,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -111,6 +112,7 @@ import com.easytier.android.ui.components.RateChart
 import com.easytier.android.ui.components.SectionHeader
 import com.easytier.android.ui.components.SharedPulseProvider
 import com.easytier.android.ui.components.StatusDot
+import com.easytier.android.ui.components.SwitchRow
 import com.easytier.android.ui.components.rememberHaptics
 import com.easytier.android.ui.components.rememberWithVpnPermission
 import com.easytier.android.ui.icons.AppIcons
@@ -717,6 +719,13 @@ class StatusViewModel(
         _selectedFilter.value = PeerFilterType.ALL
     }
 
+    /** 切换全局「允许局域网访问」开关并持久化到 DataStore，由 VpnController 自动防抖热重建 TUN。 */
+    fun setAllowLanAccess(enabled: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            container.settingsRepository.setAllowLanAccess(enabled)
+        }
+    }
+
     private val rateTracker = TrafficRateTracker()
 
     val rxRateHistory: StateFlow<List<Long>> = rateTracker.rxRateHistory
@@ -773,6 +782,12 @@ fun StatusScreen(
             .distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = true)
 
+    val allowLanAccess by remember(container) {
+        container.settingsRepository.settings
+            .map { it.allowLanAccess }
+            .distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = container.settingsRepository.initialSettings().allowLanAccess)
+
     val retryWithPermission =
         rememberWithVpnPermission(enabled = enableVpn) {
             vm.retry { message ->
@@ -814,6 +829,8 @@ fun StatusScreen(
                 }
             }
         },
+        allowLanAccess = allowLanAccess,
+        onToggleAllowLanAccess = vm::setAllowLanAccess,
         lifecycleState = lifecycleState,
         searchQuery = searchQuery,
         onSearchQueryChange = vm::setSearchQuery,
@@ -835,6 +852,8 @@ internal fun StatusScreenContent(
     txRateHistory: StateFlow<List<Long>>,
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
     onSelectExitNode: (networkName: String, peerIp: String?) -> Unit = { _, _ -> },
+    allowLanAccess: Boolean = false,
+    onToggleAllowLanAccess: (Boolean) -> Unit = {},
     lifecycleState: ServiceLifecycleState =
         if (serviceRunning) {
             ServiceLifecycleState.Running
@@ -999,6 +1018,7 @@ internal fun StatusScreenContent(
                             Box(Modifier.padding(bottom = 20.dp)) {
                                 ExitNodeSummaryCard(
                                     exitNodes = uiState.exitNodes,
+                                    allowLanAccess = allowLanAccess,
                                     onClick = { showExitNodePicker = true },
                                 )
                             }
@@ -1173,6 +1193,8 @@ internal fun StatusScreenContent(
         if (showExitNodePicker && uiState.exitNodes.isNotEmpty()) {
             ExitNodePickerSheet(
                 exitNodes = uiState.exitNodes,
+                allowLanAccess = allowLanAccess,
+                onToggleAllowLanAccess = onToggleAllowLanAccess,
                 onSelect = { networkName, peerIp ->
                     showExitNodePicker = false
                     onSelectExitNode(networkName, peerIp)
@@ -2137,6 +2159,7 @@ private fun PeerDetailDialog(
 @Composable
 private fun ExitNodeSummaryCard(
     exitNodes: List<NetworkExitNodeUiModel>,
+    allowLanAccess: Boolean = false,
     onClick: () -> Unit,
 ) {
     val statusColors = LocalStatusColors.current
@@ -2144,6 +2167,7 @@ private fun ExitNodeSummaryCard(
     val manualShortLabel = stringResource(R.string.status_exit_node_manual_routes_short)
     val pickLabel = stringResource(R.string.status_a11y_pick_exit_node)
     val single = exitNodes.singleOrNull()
+    val showLanAllowedBadge = allowLanAccess && exitNodes.any { it.status == ExitNodeEffectiveStatus.ACTIVE }
 
     AppCard {
         Column(
@@ -2174,12 +2198,24 @@ private fun ExitNodeSummaryCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                Icon(
-                    AppIcons.ExpandMore,
-                    contentDescription = pickLabel,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp),
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (showLanAllowedBadge) {
+                        PillBadge(
+                            text = stringResource(R.string.status_exit_node_lan_allowed_badge),
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            labelColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                    }
+                    Icon(
+                        AppIcons.ExpandMore,
+                        contentDescription = pickLabel,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
 
             if (single != null) {
@@ -2352,6 +2388,8 @@ private fun ExitNodeSummaryCard(
 @Composable
 private fun ExitNodePickerSheet(
     exitNodes: List<NetworkExitNodeUiModel>,
+    allowLanAccess: Boolean,
+    onToggleAllowLanAccess: (Boolean) -> Unit,
     onSelect: (networkName: String, peerIp: String?) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -2414,6 +2452,24 @@ private fun ExitNodePickerSheet(
             }
 
             Spacer(Modifier.height(16.dp))
+
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                SwitchRow(
+                    title = stringResource(R.string.status_exit_node_allow_lan),
+                    subtitle = stringResource(R.string.status_exit_node_allow_lan_subtitle),
+                    checked = allowLanAccess,
+                    onCheckedChange = onToggleAllowLanAccess,
+                )
+            }
+
+            HorizontalDivider(
+                modifier = Modifier.padding(top = 16.dp, bottom = 12.dp),
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+            )
 
             exitNodes.forEachIndexed { groupIndex, group ->
                 if (groupIndex > 0) {

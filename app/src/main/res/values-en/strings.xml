@@ -156,6 +156,9 @@
     <string name="status_exit_node_manual_routes_notice">Manual routes are enabled for this network and override exit nodes. Disable manual routes to switch exit nodes automatically.</string>
     <string name="status_exit_node_manual_routes_short">Overridden by manual routes</string>
     <string name="status_exit_node_empty_peers">No live peers with a valid IPv4 address</string>
+    <string name="status_exit_node_allow_lan">Allow LAN access</string>
+    <string name="status_exit_node_allow_lan_subtitle">Keep local Wi-Fi routers, printers, and NAS reachable when using an exit node</string>
+    <string name="status_exit_node_lan_allowed_badge">LAN allowed</string>
     <string name="status_a11y_pick_exit_node">Select exit node</string>
 
     <!-- Network editor -->

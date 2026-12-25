@@ -40,6 +40,7 @@ internal object TunRoutePlanner {
         splitTunnelMode: SplitTunnelMode = SplitTunnelMode.Off,
         splitTunnelApps: Collection<String> = emptyList(),
         selfPackageName: String? = null,
+        allowLanAccess: Boolean = false,
     ): TunSpec? {
         if (config.noTun == true) return null
         val ipv4Cidr = info.myNodeInfo?.virtualIpv4?.toCidrString() ?: return null
@@ -70,7 +71,11 @@ internal object TunRoutePlanner {
                     val target = extractTargetCidr(proxy)
                     val normalized = ClashRouteGenerator.normalizeCidr(target) ?: continue
                     if (isSafePeerProxyCidr(normalized, allowDefaultRoute = allowDefaultRoute)) {
-                        rawRoutes.add(normalized)
+                        if (allowLanAccess && isDefaultRoute(normalized)) {
+                            rawRoutes.addAll(subtractLanRanges(normalized))
+                        } else {
+                            rawRoutes.add(normalized)
+                        }
                     }
                 }
             }
@@ -144,8 +149,87 @@ internal object TunRoutePlanner {
             Ipv4Range(0x7F000000L, 0x7FFFFFFFL), // 127.0.0.0/8 (loopback)
             Ipv4Range(0xA9FE0000L, 0xA9FEFFFFL), // 169.254.0.0/16 (link-local)
             Ipv4Range(0xE0000000L, 0xEFFFFFFFL), // 224.0.0.0/4 (multicast)
-            Ipv4Range(0xF0000000L, 0xFFFFFFFFL), // 240.0.0.0/4 (reserved / broadcast)
+            Ipv4Range(0xF0000000L, 0xFFFFFFFFL), // 240.0.0.0/4 (reserved / broadcast, incl. 255.255.255.255/32)
         )
+
+    /**
+     * 开启「允许局域网访问」时从默认路由中扣除的网段：
+     * - RFC1918 私网（10.0.0.0/8、172.16.0.0/12、192.168.0.0/16）
+     * - 链路本地 / 组播 / 广播及保留不可路由网段（0.0.0.0/8、127.0.0.0/8、169.254.0.0/16、224.0.0.0/4、240.0.0.0/4），
+     *   保证拆分出的每个最小 CIDR 均可直接通过 [isReservedNonRoutableCidr] 校验而不误丢公网路由。
+     */
+    private val LAN_BYPASS_EXCLUDED_RANGES =
+        listOf(
+            Ipv4Range(0x00000000L, 0x00FFFFFFL), // 0.0.0.0/8
+            Ipv4Range(0x0A000000L, 0x0AFFFFFFL), // 10.0.0.0/8 (RFC1918)
+            Ipv4Range(0x7F000000L, 0x7FFFFFFFL), // 127.0.0.0/8 (loopback)
+            Ipv4Range(0xA9FE0000L, 0xA9FEFFFFL), // 169.254.0.0/16 (link-local)
+            Ipv4Range(0xAC100000L, 0xAC1FFFFFL), // 172.16.0.0/12 (RFC1918)
+            Ipv4Range(0xC0A80000L, 0xC0A8FFFFL), // 192.168.0.0/16 (RFC1918)
+            Ipv4Range(0xE0000000L, 0xEFFFFFFFL), // 224.0.0.0/4 (multicast)
+            Ipv4Range(0xF0000000L, 0xFFFFFFFFL), // 240.0.0.0/4 (reserved & 255.255.255.255/32 broadcast)
+        )
+
+    private fun isDefaultRoute(normalizedCidr: String): Boolean =
+        normalizedCidr == "0.0.0.0/0" || normalizedCidr == "0.0.0.0/1" || normalizedCidr == "128.0.0.0/1"
+
+    /**
+     * 将默认路由（`0.0.0.0/0`、`0.0.0.0/1` 或 `128.0.0.0/1`）扣除局域网与保留网段，
+     * 拆分为最小不重叠的 IPv4 CIDR 列表（纯 JVM，兼容 Android API 24+）。
+     */
+    internal fun subtractLanRanges(defaultCidr: String): List<String> {
+        val parsed = parseNormalizedCidr(defaultCidr) ?: return emptyList()
+        val (baseStart, prefixLen) = parsed
+        val hostMask = if (prefixLen == 32) 0L else (1L shl (32 - prefixLen)) - 1L
+        val baseEnd = baseStart or hostMask
+
+        val result = ArrayList<String>(48)
+        var cursor = baseStart
+        for (excluded in LAN_BYPASS_EXCLUDED_RANGES) {
+            if (excluded.end < baseStart || excluded.start > baseEnd) continue
+            val exStart = maxOf(excluded.start, baseStart)
+            val exEnd = minOf(excluded.end, baseEnd)
+            if (exStart > cursor) {
+                appendMinimalCidrs(cursor, exStart - 1L, result)
+            }
+            val nextCursor = exEnd + 1L
+            if (nextCursor > cursor) {
+                cursor = nextCursor
+            }
+        }
+        if (cursor <= baseEnd) {
+            appendMinimalCidrs(cursor, baseEnd, result)
+        }
+        return result
+    }
+
+    private fun appendMinimalCidrs(
+        rangeStart: Long,
+        rangeEnd: Long,
+        out: MutableList<String>,
+    ) {
+        var current = rangeStart
+        while (current <= rangeEnd) {
+            val maxSizeByAlignment =
+                if (current == 0L) {
+                    1L shl 32
+                } else {
+                    current and -current
+                }
+            val remaining = rangeEnd - current + 1L
+            var blockSize = maxSizeByAlignment
+            while (blockSize > remaining) {
+                blockSize = blockSize ushr 1
+            }
+            val hostBits = java.lang.Long.numberOfTrailingZeros(blockSize)
+            val prefixLen = 32 - hostBits
+            out.add("${formatIpv4(current)}/$prefixLen")
+            current += blockSize
+        }
+    }
+
+    private fun formatIpv4(addr: Long): String =
+        "${(addr ushr 24) and 0xFF}.${(addr ushr 16) and 0xFF}.${(addr ushr 8) and 0xFF}.${addr and 0xFF}"
 
     private const val MIN_PEER_PREFIX_LENGTH = 8
 

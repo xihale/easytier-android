@@ -473,4 +473,196 @@ class TunRoutePlannerTest {
         assertFalse(TunRoutePlanner.isValidExitNodeIpv4("2001:db8::1"))
         assertFalse(TunRoutePlanner.isValidExitNodeIpv4("256.1.1.1"))
     }
+
+    private fun cidrContains(
+        cidr: String,
+        ip: String,
+    ): Boolean {
+        val slash = cidr.indexOf('/')
+        val net = ClashRouteGenerator.parseIpv4(cidr.take(slash))!!
+        val prefix = cidr.substring(slash + 1).toInt()
+        val mask = if (prefix == 0) 0L else (0xFFFFFFFFL shl (32 - prefix)) and 0xFFFFFFFFL
+        val target = ClashRouteGenerator.parseIpv4(ip)!!
+        return (target and mask) == (net and mask)
+    }
+
+    private fun cidrRange(cidr: String): Pair<Long, Long> {
+        val slash = cidr.indexOf('/')
+        val net = ClashRouteGenerator.parseIpv4(cidr.take(slash))!!
+        val prefix = cidr.substring(slash + 1).toInt()
+        val hostMask = if (prefix == 32) 0L else (1L shl (32 - prefix)) - 1L
+        return net to (net or hostMask)
+    }
+
+    @Test
+    fun `allowLanAccess subtracts private LAN and local ranges from default route while retaining mesh and proxyCidrs`() {
+        val config =
+            NetworkConfig(
+                networkName = "mesh",
+                exitNodes = listOf("10.126.126.2"),
+            )
+        val info =
+            NetworkInstanceRunningInfo(
+                myNodeInfo = MyNodeInfo(virtualIpv4 = inet("10.126.126.1", 24)),
+                routes =
+                    listOf(
+                        Route(
+                            peerId = 2,
+                            ipv4Addr = inet("10.126.126.2", 24),
+                            proxyCidrs = listOf("0.0.0.0/0"),
+                        ),
+                        Route(
+                            peerId = 3,
+                            ipv4Addr = inet("10.199.0.5", 24),
+                            proxyCidrs = listOf("192.168.50.0/24"),
+                        ),
+                    ),
+            )
+
+        val fullTunnel = TunRoutePlanner.plan("mesh", config, info, allowLanAccess = false)!!
+        assertTrue("0.0.0.0/0" in fullTunnel.routes)
+
+        val lanBypass = TunRoutePlanner.plan("mesh", config, info, allowLanAccess = true)!!
+        assertFalse("0.0.0.0/0" in lanBypass.routes)
+        assertFalse("0.0.0.0/1" in lanBypass.routes)
+        assertFalse("128.0.0.0/1" in lanBypass.routes)
+
+        // Local virtual subnet, peer virtual subnet, and explicit remote proxyCidrs are retained
+        assertTrue("10.126.126.0/24" in lanBypass.routes)
+        assertTrue("10.199.0.0/24" in lanBypass.routes)
+        assertTrue("192.168.50.0/24" in lanBypass.routes)
+
+        // Every planned route passes EasyTierVpnService's reserved/non-routable check
+        for (route in lanBypass.routes) {
+            assertFalse("Route $route must not be rejected as reserved", TunRoutePlanner.isReservedNonRoutableCidr(route))
+        }
+
+        val subtractedOnly = TunRoutePlanner.subtractLanRanges("0.0.0.0/0")
+        // Verify subtracted CIDRs are non-overlapping
+        val ranges = subtractedOnly.map(::cidrRange).sortedBy { it.first }
+        for (i in 1 until ranges.size) {
+            assertTrue(
+                "Subtracted CIDRs must not overlap: ${ranges[i - 1]} vs ${ranges[i]}",
+                ranges[i - 1].second < ranges[i].first,
+            )
+        }
+
+        // Local LAN, link-local, multicast, broadcast, loopback IPs must NOT match subtracted routes
+        val excludedIps =
+            listOf(
+                "0.0.0.1",
+                "10.0.0.1",
+                "10.126.126.2",
+                "10.255.255.254",
+                "127.0.0.1",
+                "169.254.1.1",
+                "172.16.0.1",
+                "172.31.255.254",
+                "192.168.0.1",
+                "192.168.1.100",
+                "192.168.255.254",
+                "224.0.0.251",
+                "239.255.255.250",
+                "255.255.255.255",
+            )
+        for (ip in excludedIps) {
+            assertFalse(
+                "Excluded IP $ip must not be matched by subtracted default routes",
+                subtractedOnly.any { cidrContains(it, ip) },
+            )
+        }
+
+        // Local Wi-Fi (192.168.1.1) must not match any planned route, while mesh & remote proxy do
+        assertFalse(lanBypass.routes.any { cidrContains(it, "192.168.1.1") })
+        assertTrue(lanBypass.routes.any { cidrContains(it, "10.126.126.2") })
+        assertTrue(lanBypass.routes.any { cidrContains(it, "192.168.50.10") })
+
+        // Public internet IPs adjacent to every excluded boundary must still match
+        val publicIps =
+            listOf(
+                "1.1.1.1",
+                "8.8.8.8",
+                "9.255.255.255",
+                "11.0.0.1",
+                "100.64.0.1",
+                "126.255.255.254",
+                "128.0.0.1",
+                "169.253.255.254",
+                "169.255.0.1",
+                "172.15.255.254",
+                "172.32.0.1",
+                "192.167.255.254",
+                "192.169.0.1",
+                "223.255.255.254",
+            )
+        for (ip in publicIps) {
+            assertTrue(
+                "Public IP $ip must be matched by LAN-bypass exit routes",
+                lanBypass.routes.any { cidrContains(it, ip) },
+            )
+        }
+    }
+
+    @Test
+    fun `allowLanAccess produces identical route set for 0-0-0-0-0 and split-default 0-0-0-0-1 plus 128-0-0-0-1`() {
+        val config =
+            NetworkConfig(
+                networkName = "mesh",
+                exitNodes = listOf("10.126.126.2"),
+            )
+        val infoFullDefault =
+            NetworkInstanceRunningInfo(
+                myNodeInfo = MyNodeInfo(virtualIpv4 = inet("10.126.126.1", 24)),
+                routes =
+                    listOf(
+                        Route(
+                            peerId = 2,
+                            ipv4Addr = inet("10.126.126.2", 24),
+                            proxyCidrs = listOf("0.0.0.0/0"),
+                        ),
+                    ),
+            )
+        val infoSplitDefault =
+            infoFullDefault.copy(
+                routes =
+                    listOf(
+                        Route(
+                            peerId = 2,
+                            ipv4Addr = inet("10.126.126.2", 24),
+                            proxyCidrs = listOf("0.0.0.0/1", "128.0.0.0/1"),
+                        ),
+                    ),
+            )
+
+        val specFull = TunRoutePlanner.plan("mesh", config, infoFullDefault, allowLanAccess = true)!!
+        val specSplit = TunRoutePlanner.plan("mesh", config, infoSplitDefault, allowLanAccess = true)!!
+        assertEquals(specFull.routes, specSplit.routes)
+    }
+
+    @Test
+    fun `allowLanAccess does not alter explicit manual routes`() {
+        val cfg =
+            NetworkConfig(
+                networkName = "manual",
+                enableManualRoutes = true,
+                routes = listOf("0.0.0.0/0", "192.168.10.0/24"),
+                exitNodes = listOf("10.126.126.2"),
+            )
+        val info =
+            NetworkInstanceRunningInfo(
+                myNodeInfo = MyNodeInfo(virtualIpv4 = inet("10.126.126.1", 24)),
+                routes =
+                    listOf(
+                        Route(
+                            peerId = 2,
+                            ipv4Addr = inet("10.126.126.2", 24),
+                            proxyCidrs = listOf("0.0.0.0/0"),
+                        ),
+                    ),
+            )
+        val specOff = TunRoutePlanner.plan("manual", cfg, info, allowLanAccess = false)!!
+        val specOn = TunRoutePlanner.plan("manual", cfg, info, allowLanAccess = true)!!
+        assertEquals(listOf("0.0.0.0/0", "10.126.126.0/24", "192.168.10.0/24"), specOff.routes)
+        assertEquals(specOff, specOn)
+    }
 }
