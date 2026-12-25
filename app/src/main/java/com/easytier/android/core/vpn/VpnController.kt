@@ -304,6 +304,9 @@ class VpnController internal constructor(
     private val stopAllEngineInstances: suspend (() -> Boolean) -> Unit = { shouldProceed ->
         engine.stopAll(shouldProceed = shouldProceed)
     },
+    private val restartEngineInstance: suspend (SavedNetwork, String) -> Result<Unit> = { net, toml ->
+        engine.restart(net, toml)
+    },
 ) {
     constructor(
         context: Context,
@@ -340,6 +343,9 @@ class VpnController internal constructor(
         stopEngineInstance: suspend (String) -> Unit = { name -> engine.stop(name) },
         stopAllEngineInstances: suspend () -> Unit = { engine.stopAll() },
         stringProvider: (Int) -> String = { resId -> context.getString(resId) },
+        restartEngineInstance: suspend (SavedNetwork, String) -> Result<Unit> = { net, toml ->
+            engine.restart(net, toml)
+        },
     ) : this(
         engine = engine,
         settingsSource =
@@ -463,6 +469,7 @@ class VpnController internal constructor(
                 stopAllEngineInstances()
             }
         },
+        restartEngineInstance = restartEngineInstance,
     )
 
     private val exceptionHandler =
@@ -1268,21 +1275,33 @@ class VpnController internal constructor(
             }
             return
         }
-        if (alreadyRunning && configChanged) {
-            stopEngineInstance(name)
-        }
         runningNetworks[name] = network
         if (!alreadyRunning || configChanged) {
             val resetIdleClock = !isBackgroundRecovery
             val enableFastBootstrap = !isBackgroundRecovery || screenSleepMonitor.screenInteractive
-            startEngineInstance(
-                effective,
-                TomlGenerator.generate(finalConfig),
-                resetIdleClock,
-                enableFastBootstrap,
-            ).onFailure { err ->
+            val toml = TomlGenerator.generate(finalConfig)
+            val result =
+                if (alreadyRunning) {
+                    restartEngineInstance(effective, toml)
+                } else {
+                    startEngineInstance(
+                        effective,
+                        toml,
+                        resetIdleClock,
+                        enableFastBootstrap,
+                    )
+                }
+            result.onFailure { err ->
                 runningNetworks.remove(name)
+                if (alreadyRunning) {
+                    runningConfigs.remove(name)
+                    establishedTunSpecs.remove(name)
+                    lastTunPlanInputs.remove(name)
+                }
                 reportInstanceStartFailure(name, err)
+                if (alreadyRunning) {
+                    reconcileLifecycleStateLocked()
+                }
                 return
             }
             runningConfigs[name] = finalConfig

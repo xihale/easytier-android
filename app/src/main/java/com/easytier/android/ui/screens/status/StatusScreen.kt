@@ -2498,6 +2498,68 @@ private fun PeerDetailDialog(
     }
 }
 
+@Composable
+private fun ExitNodeStatusBadge(
+    status: ExitNodeEffectiveStatus,
+    modifier: Modifier = Modifier,
+) {
+    val statusColors = LocalStatusColors.current
+    when (status) {
+        ExitNodeEffectiveStatus.OVERRIDDEN_BY_MANUAL_ROUTES -> {
+            PillBadge(
+                text = stringResource(R.string.status_exit_node_manual_routes_short),
+                containerColor = statusColors.warningContainer,
+                labelColor = statusColors.onWarningContainer,
+                modifier = modifier,
+            )
+        }
+
+        ExitNodeEffectiveStatus.ACTIVE -> {
+            PillBadge(
+                text = stringResource(R.string.status_exit_node_status_active),
+                containerColor = statusColors.successContainer,
+                labelColor = statusColors.onSuccessContainer,
+                modifier = modifier,
+            )
+        }
+
+        ExitNodeEffectiveStatus.WAITING_ADVERTISE,
+        ExitNodeEffectiveStatus.OFFLINE,
+        -> {
+            PillBadge(
+                text = stringResource(R.string.status_exit_node_status_waiting),
+                containerColor = statusColors.warningContainer,
+                labelColor = statusColors.onWarningContainer,
+                modifier = modifier,
+            )
+        }
+
+        ExitNodeEffectiveStatus.NONE -> {}
+    }
+}
+
+@Composable
+private fun ExitNodeWarningHint(
+    status: ExitNodeEffectiveStatus,
+    modifier: Modifier = Modifier,
+) {
+    if (status != ExitNodeEffectiveStatus.WAITING_ADVERTISE && status != ExitNodeEffectiveStatus.OFFLINE) {
+        return
+    }
+    val statusColors = LocalStatusColors.current
+    Text(
+        text =
+            if (status == ExitNodeEffectiveStatus.OFFLINE) {
+                stringResource(R.string.status_exit_node_offline_hint)
+            } else {
+                stringResource(R.string.status_exit_node_waiting_hint)
+            },
+        style = MaterialTheme.typography.bodySmall,
+        color = statusColors.onWarningContainer,
+        modifier = modifier,
+    )
+}
+
 /** 出口节点摘要卡：展示当前激活的出口节点主机名与 IPv4（或「无」），点击打开底部选择器。 */
 @Composable
 private fun ExitNodeSummaryCard(
@@ -2505,9 +2567,7 @@ private fun ExitNodeSummaryCard(
     allowLanAccess: Boolean = false,
     onClick: () -> Unit,
 ) {
-    val statusColors = LocalStatusColors.current
     val noneLabel = stringResource(R.string.status_exit_node_none)
-    val manualShortLabel = stringResource(R.string.status_exit_node_manual_routes_short)
     val pickLabel = stringResource(R.string.status_a11y_pick_exit_node)
     val single = exitNodes.singleOrNull()
     val showLanAllowedBadge = allowLanAccess && exitNodes.any { it.status == ExitNodeEffectiveStatus.ACTIVE }
@@ -2565,7 +2625,7 @@ private fun ExitNodeSummaryCard(
                 Spacer(Modifier.height(10.dp))
                 Row(
                     Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f)) {
@@ -2616,60 +2676,16 @@ private fun ExitNodeSummaryCard(
                             }
                         }
                     }
-                    when (single.status) {
-                        ExitNodeEffectiveStatus.OVERRIDDEN_BY_MANUAL_ROUTES -> {
-                            Spacer(Modifier.width(8.dp))
-                            PillBadge(
-                                text = manualShortLabel,
-                                containerColor = statusColors.warningContainer,
-                                labelColor = statusColors.onWarningContainer,
-                            )
-                        }
-
-                        ExitNodeEffectiveStatus.ACTIVE -> {
-                            Spacer(Modifier.width(8.dp))
-                            PillBadge(
-                                text = stringResource(R.string.status_exit_node_status_active),
-                                containerColor = statusColors.successContainer,
-                                labelColor = statusColors.onSuccessContainer,
-                            )
-                        }
-
-                        ExitNodeEffectiveStatus.WAITING_ADVERTISE,
-                        ExitNodeEffectiveStatus.OFFLINE,
-                        -> {
-                            Spacer(Modifier.width(8.dp))
-                            PillBadge(
-                                text = stringResource(R.string.status_exit_node_status_waiting),
-                                containerColor = statusColors.warningContainer,
-                                labelColor = statusColors.onWarningContainer,
-                            )
-                        }
-
-                        ExitNodeEffectiveStatus.NONE -> {
-                            Unit
-                        }
-                    }
+                    ExitNodeStatusBadge(status = single.status)
                 }
-                if (single.status == ExitNodeEffectiveStatus.WAITING_ADVERTISE ||
-                    single.status == ExitNodeEffectiveStatus.OFFLINE
-                ) {
-                    Text(
-                        text =
-                            if (single.status == ExitNodeEffectiveStatus.OFFLINE) {
-                                stringResource(R.string.status_exit_node_offline_hint)
-                            } else {
-                                stringResource(R.string.status_exit_node_waiting_hint)
-                            },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = statusColors.onWarningContainer,
-                        modifier = Modifier.padding(top = 8.dp),
-                    )
-                }
+                ExitNodeWarningHint(
+                    status = single.status,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
             } else {
                 Column(
                     Modifier.padding(top = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     exitNodes.forEach { entry ->
                         val summaryText =
@@ -2687,20 +2703,25 @@ private fun ExitNodeSummaryCard(
                                 }
                             }
                         val hasActive = entry.activePeerIp != null || entry.configuredExitNodes.isNotEmpty()
-                        Row(
+                        Column(
                             Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
-                            Text(
-                                entry.network,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Spacer(Modifier.width(12.dp))
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    entry.network,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                ExitNodeStatusBadge(status = entry.status)
+                            }
                             Text(
                                 summaryText,
                                 style =
@@ -2717,6 +2738,11 @@ private fun ExitNodeSummaryCard(
                                     },
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            ExitNodeWarningHint(
+                                status = entry.status,
+                                modifier = Modifier.padding(top = 2.dp),
                             )
                         }
                     }

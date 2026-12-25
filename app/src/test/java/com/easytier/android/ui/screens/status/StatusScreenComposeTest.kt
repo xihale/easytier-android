@@ -1624,4 +1624,327 @@ private fun LegacyUnstablePeerRow(
         text = "${route.hostname} ${badge.latencyMs ?: 0}ms",
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
     )
+
+    @Test
+    fun `single-network exit node switch via atomic restart never flashes EmptyState`() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val emptyNoneTitle = ctx.getString(R.string.status_empty_none)
+        val startingTitle = ctx.getString(R.string.state_starting)
+        val rxHistory = MutableStateFlow(emptyList<Long>())
+        val txHistory = MutableStateFlow(emptyList<Long>())
+
+        val bridge =
+            object : NativeEngineBridge {
+                override fun runNetworkInstance(config: String): Int = 0
+
+                override fun retainNetworkInstance(instanceNames: Array<String>?): Int = 0
+
+                override fun collectNetworkInfos(maxLength: Int): String? = null
+
+                override fun getLastError(): String? = null
+            }
+        val engine = EasyTierEngine(appContext = null, nativeBridge = bridge, ioDispatcher = Dispatchers.Default)
+        try {
+            engine.setForeground(true)
+            engine.setLiveTelemetryActive(true)
+            val savedInitial =
+                SavedNetwork(
+                    id = "solo-1",
+                    config = NetworkConfig(networkName = "solo-mesh", exitNodes = listOf("10.144.0.5")),
+                )
+            val savedSwitched =
+                savedInitial.copy(
+                    config = savedInitial.config.copy(exitNodes = listOf("10.144.0.6")),
+                )
+            val runningInfo =
+                NetworkInstanceRunningInfo(
+                    myNodeInfo =
+                        MyNodeInfo(
+                            virtualIpv4 = Ipv4Inet(address = Ipv4Addr(0x0A900002L), networkLength = 24),
+                            hostname = "android-phone",
+                        ),
+                    routes =
+                        listOf(
+                            Route(
+                                peerId = 2L,
+                                ipv4Addr = Ipv4Inet(address = Ipv4Addr(0x0A900005L), networkLength = 24),
+                                hostname = "gw-tokyo",
+                                proxyCidrs = listOf("0.0.0.0/0"),
+                            ),
+                            Route(
+                                peerId = 3L,
+                                ipv4Addr = Ipv4Inet(address = Ipv4Addr(0x0A900006L), networkLength = 24),
+                                hostname = "gw-singapore",
+                                proxyCidrs = listOf("0.0.0.0/0"),
+                            ),
+                        ),
+                    running = true,
+                )
+
+            runBlocking {
+                assertTrue(engine.start(savedInitial, "instance_name = \"solo-mesh\"").isSuccess)
+            }
+            engine.applyPolledInfos(mapOf("solo-mesh" to runningInfo), nowElapsed = 2_000L)
+
+            var uiState by mutableStateOf(projectStatusUiState(engine.states.value, listOf(savedInitial)))
+            composeRule.setContent {
+                EasyTierTheme {
+                    androidx.compose.foundation.layout.Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                        StatusScreenContent(
+                            uiState = uiState,
+                            serviceRunning = true,
+                            lifecycleState = ServiceLifecycleState.Running,
+                            isNetworkAvailable = true,
+                            rxRateHistory = rxHistory,
+                            txRateHistory = txHistory,
+                        )
+                    }
+                }
+            }
+            val pickLabel = ctx.getString(R.string.status_a11y_pick_exit_node)
+            composeRule.waitForIdle()
+            composeRule
+                .onNode(
+                    androidx.compose.ui.test
+                        .hasContentDescription(pickLabel) and hasText("gw-tokyo"),
+                ).assertIsDisplayed()
+            composeRule.onNodeWithText(emptyNoneTitle).assertDoesNotExist()
+            composeRule.onNodeWithText(startingTitle).assertDoesNotExist()
+
+            // Atomic engine restart keeps running snapshot visible -> EmptyState never appears.
+            runBlocking {
+                assertTrue(
+                    engine.restart(savedSwitched, "instance_name = \"solo-mesh\"\nexit_nodes = [\"10.144.0.6\"]").isSuccess,
+                )
+            }
+            uiState = projectStatusUiState(engine.states.value, listOf(savedSwitched))
+            composeRule.waitForIdle()
+
+            assertTrue(uiState.running.isNotEmpty())
+            composeRule.onNodeWithText(emptyNoneTitle).assertDoesNotExist()
+            composeRule.onNodeWithText(startingTitle).assertDoesNotExist()
+            composeRule
+                .onNode(
+                    androidx.compose.ui.test
+                        .hasContentDescription(pickLabel) and hasText("gw-singapore"),
+                ).assertIsDisplayed()
+        } finally {
+            engine.shutdown()
+        }
+    }
+
+    @Test
+    fun `multi-network ExitNodeSummaryCard renders all status badges, warning hints, and unclipped network names`() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val activeBadge = ctx.getString(R.string.status_exit_node_status_active)
+        val waitingBadge = ctx.getString(R.string.status_exit_node_status_waiting)
+        val manualBadge = ctx.getString(R.string.status_exit_node_manual_routes_short)
+        val waitingHint = ctx.getString(R.string.status_exit_node_waiting_hint)
+        val offlineHint = ctx.getString(R.string.status_exit_node_offline_hint)
+        val rxHistory = MutableStateFlow(emptyList<Long>())
+        val txHistory = MutableStateFlow(emptyList<Long>())
+
+        val netActive =
+            SavedNetwork(
+                id = "n1",
+                config = NetworkConfig(networkName = "alpha-office-mesh", exitNodes = listOf("10.144.0.5")),
+            )
+        val netWaiting =
+            SavedNetwork(
+                id = "n2",
+                config = NetworkConfig(networkName = "beta-home-mesh", exitNodes = listOf("10.144.1.5")),
+            )
+        val netOffline =
+            SavedNetwork(
+                id = "n3",
+                config =
+                    NetworkConfig(
+                        networkName = "gamma-lab-mesh",
+                        exitNodes = listOf("10.144.2.99", "10.144.2.100", "10.144.2.101"),
+                    ),
+            )
+        val netManual =
+            SavedNetwork(
+                id = "n4",
+                config =
+                    NetworkConfig(
+                        networkName = "delta-corp-mesh",
+                        exitNodes = listOf("10.144.3.5"),
+                        enableManualRoutes = true,
+                        routes = listOf("10.0.0.0/8"),
+                    ),
+            )
+
+        val states =
+            mapOf(
+                "alpha-office-mesh" to
+                    InstanceState.Running(
+                        NetworkInstanceRunningInfo(
+                            myNodeInfo = MyNodeInfo(virtualIpv4 = Ipv4Inet(Ipv4Addr(0x0A900002L), 24)),
+                            routes =
+                                listOf(
+                                    Route(
+                                        peerId = 10L,
+                                        ipv4Addr = Ipv4Inet(Ipv4Addr(0x0A900005L), 24),
+                                        hostname = "very-long-tokyo-production-exit-gateway-node-01",
+                                        proxyCidrs = listOf("0.0.0.0/0"),
+                                    ),
+                                ),
+                            running = true,
+                        ),
+                    ),
+                "beta-home-mesh" to
+                    InstanceState.Running(
+                        NetworkInstanceRunningInfo(
+                            myNodeInfo = MyNodeInfo(virtualIpv4 = Ipv4Inet(Ipv4Addr(0x0A900102L), 24)),
+                            routes =
+                                listOf(
+                                    Route(
+                                        peerId = 20L,
+                                        ipv4Addr = Ipv4Inet(Ipv4Addr(0x0A900105L), 24),
+                                        hostname = "home-nas-without-default-route-advertisement",
+                                        proxyCidrs = emptyList(),
+                                    ),
+                                ),
+                            running = true,
+                        ),
+                    ),
+                "gamma-lab-mesh" to
+                    InstanceState.Running(
+                        NetworkInstanceRunningInfo(
+                            myNodeInfo = MyNodeInfo(virtualIpv4 = Ipv4Inet(Ipv4Addr(0x0A900202L), 24)),
+                            routes = emptyList(),
+                            running = true,
+                        ),
+                    ),
+                "delta-corp-mesh" to
+                    InstanceState.Running(
+                        NetworkInstanceRunningInfo(
+                            myNodeInfo = MyNodeInfo(virtualIpv4 = Ipv4Inet(Ipv4Addr(0x0A900302L), 24)),
+                            routes =
+                                listOf(
+                                    Route(
+                                        peerId = 40L,
+                                        ipv4Addr = Ipv4Inet(Ipv4Addr(0x0A900305L), 24),
+                                        hostname = "corp-exit-gw",
+                                        proxyCidrs = listOf("0.0.0.0/0"),
+                                    ),
+                                ),
+                            running = true,
+                        ),
+                    ),
+            )
+
+        val uiState = projectStatusUiState(states, listOf(netActive, netWaiting, netOffline, netManual))
+
+        composeRule.setContent {
+            EasyTierTheme {
+                androidx.compose.foundation.layout.Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    StatusScreenContent(
+                        uiState = uiState,
+                        serviceRunning = true,
+                        lifecycleState = ServiceLifecycleState.Running,
+                        isNetworkAvailable = true,
+                        rxRateHistory = rxHistory,
+                        txRateHistory = txHistory,
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // All 4 status badges appear in the unmerged tree: 1 ACTIVE, 2 WAITING/OFFLINE, 1 OVERRIDDEN_BY_MANUAL_ROUTES
+        composeRule.onAllNodesWithText(activeBadge, useUnmergedTree = true).assertCountEquals(1)
+        composeRule.onAllNodesWithText(waitingBadge, useUnmergedTree = true).assertCountEquals(2)
+        composeRule.onAllNodesWithText(manualBadge, useUnmergedTree = true).assertCountEquals(1)
+
+        // Warning hints appear for WAITING_ADVERTISE and OFFLINE entries
+        composeRule.onNodeWithText(waitingHint, useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText(offlineHint, useUnmergedTree = true).assertIsDisplayed()
+
+        // Network names remain visible and unclipped on their own top row above the long exit node summary
+        val exitNodeTitle = ctx.getString(R.string.status_exit_node)
+        val inExitCard =
+            hasAnyAncestor(
+                androidx.compose.ui.test
+                    .hasClickAction() and
+                    androidx.compose.ui.test
+                        .hasAnyDescendant(hasText(exitNodeTitle)),
+            )
+        val activeNameNode = composeRule.onNode(inExitCard and hasText("alpha-office-mesh"), useUnmergedTree = true)
+        val activeSummaryNode =
+            composeRule.onNode(
+                inExitCard and hasText("very-long-tokyo-production-exit-gateway-node-01 · 10.144.0.5"),
+                useUnmergedTree = true,
+            )
+        activeNameNode.assertIsDisplayed()
+        activeSummaryNode.assertIsDisplayed()
+        val nameBounds = activeNameNode.getUnclippedBoundsInRoot()
+        val summaryBounds = activeSummaryNode.getUnclippedBoundsInRoot()
+        assertTrue(
+            "Expected network name width (${nameBounds.width}) to remain generous rather than clipped by long summary",
+            nameBounds.width >= 100.dp,
+        )
+        assertTrue(
+            "Expected exit node summary (${summaryBounds.top}) to stack below network name (${nameBounds.bottom})",
+            summaryBounds.top >= nameBounds.bottom,
+        )
+
+        composeRule.onNode(inExitCard and hasText("gamma-lab-mesh"), useUnmergedTree = true).assertIsDisplayed()
+        composeRule
+            .onNode(inExitCard and hasText("10.144.2.99, 10.144.2.100, 10.144.2.101"), useUnmergedTree = true)
+            .assertIsDisplayed()
+    }
+}
+
+/** Reproduces pre-fix eager GroupedSection + unstable PeerRoutePair rendering for benchmark comparison. */
+@Composable
+private fun LegacyEagerPeerList(
+    states: Map<String, InstanceState>,
+    onRowComposed: (String) -> Unit,
+) {
+    val running =
+        remember(states) {
+            states.entries
+                .mapNotNull { (name, state) -> (state as? InstanceState.Running)?.let { name to it.info } }
+                .sortedBy { it.first }
+        }
+    val taggedPeers =
+        remember(running) {
+            running.flatMap { (name, info) -> info.peerRoutePairs().map { name to it } }
+        }
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 28.dp),
+    ) {
+        item(key = "peers_section") {
+            Column(Modifier.fillMaxWidth()) {
+                GroupedSection(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest) {
+                    taggedPeers.forEach { (network, pair) ->
+                        val rowKey = "$network-${pair.route.peerId}"
+                        key(rowKey) {
+                            LegacyUnstablePeerRow(
+                                pair = pair,
+                                onRowComposed = { onRowComposed(rowKey) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LegacyUnstablePeerRow(
+    pair: PeerRoutePair,
+    onRowComposed: () -> Unit,
+) {
+    onRowComposed()
+    val route = pair.route
+    val badge = peerLatencyBadge(pair.defaultConn?.stats?.latencyMs, route.pathLatency)
+    androidx.compose.material3.Text(
+        text = "${route.hostname} ${badge.latencyMs ?: 0}ms",
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+    )
 }
