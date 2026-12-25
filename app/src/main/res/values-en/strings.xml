@@ -56,6 +56,7 @@
     <string name="networks_deleted">Deleted %1$s</string>
     <string name="networks_import_dup">A network named "%1$s" already exists. Rename it or delete it first.</string>
     <string name="networks_imported">Imported "%1$s". Tap the card to edit.</string>
+    <string name="networks_import_replaced">Replaced "%1$s". Tap the card to edit.</string>
     <string name="networks_state_running">Running</string>
     <string name="networks_state_running_ip">Running · %1$s</string>
     <string name="state_starting">Starting…</string>
@@ -515,6 +516,14 @@
     <string name="toml_export_empty">No configurations to export</string>
     <string name="toml_import_placeholder"># Paste TOML config here\n[network_identity]\nnetwork_name = \"office-mesh\"\nnetwork_secret = \"\"</string>
     <string name="toml_detected_network">Detected network: %1$s</string>
+    <string name="toml_duplicate_banner">Network "%1$s" already exists. Tap Import to replace or rename.</string>
+    <string name="toml_duplicate_dialog_title">Network already exists</string>
+    <string name="toml_duplicate_dialog_body">A saved network named "%1$s" already exists. Replace it to stay in the same mesh, or import with a new name.</string>
+    <string name="toml_duplicate_replace_title">Replace existing "%1$s"</string>
+    <string name="toml_duplicate_replace_subtitle">Updates the saved config and keeps its enabled state</string>
+    <string name="toml_duplicate_rename_title">Rename and import</string>
+    <string name="toml_duplicate_rename_hint">Enter a unique network name</string>
+    <string name="toml_duplicate_name_exists">A network named "%1$s" already exists</string>
     <string name="toml_parse_failed">Failed to parse</string>
     <string name="toml_import_warnings">Skipped %1$d invalid entries: %2$s</string>
     <string name="toml_file_empty">Selected file is empty or unreadable</string>

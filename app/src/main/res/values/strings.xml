@@ -57,6 +57,7 @@
     <string name="networks_deleted">已删除 %1$s</string>
     <string name="networks_import_dup">已存在同名网络「%1$s」，请先修改其名称或删除</string>
     <string name="networks_imported">已导入网络「%1$s」，点击卡片可编辑</string>
+    <string name="networks_import_replaced">已替换网络「%1$s」，点击卡片可编辑</string>
     <string name="networks_state_running">运行中</string>
     <string name="networks_state_running_ip">运行中 · %1$s</string>
     <string name="state_starting">正在启动…</string>
@@ -516,6 +517,14 @@
     <string name="toml_export_empty">暂无可导出配置</string>
     <string name="toml_import_placeholder"># 在此粘贴 TOML 配置\n[network_identity]\nnetwork_name = \"office-mesh\"\nnetwork_secret = \"\"</string>
     <string name="toml_detected_network">已识别网络：%1$s</string>
+    <string name="toml_duplicate_banner">已存在同名网络「%1$s」，点击导入可替换或重命名。</string>
+    <string name="toml_duplicate_dialog_title">网络已存在</string>
+    <string name="toml_duplicate_dialog_body">已存在名为「%1$s」的已保存网络。可替换它以保留原有组网，或使用新名称导入。</string>
+    <string name="toml_duplicate_replace_title">替换现有「%1$s」</string>
+    <string name="toml_duplicate_replace_subtitle">更新已保存的配置并保留其启用状态</string>
+    <string name="toml_duplicate_rename_title">重命名并导入</string>
+    <string name="toml_duplicate_rename_hint">请输入唯一的网络名称</string>
+    <string name="toml_duplicate_name_exists">已存在同名网络「%1$s」</string>
     <string name="toml_parse_failed">解析失败</string>
     <string name="toml_import_warnings">已跳过 %1$d 条无效配置：%2$s</string>
     <string name="toml_file_empty">所选文件为空或无法读取</string>
