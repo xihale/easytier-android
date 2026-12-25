@@ -406,7 +406,7 @@
     <string name="settings_sleep_summary_window">%1$s – %2$s</string>
     <string name="sleep_section_rules">Rules</string>
     <string name="sleep_section_window">Active window</string>
-    <string name="sleep_description">Automatically sleeps after the screen is off with no traffic for the set duration to save battery; wakes automatically on traffic or screen on.</string>
+    <string name="sleep_description">Stops the VPN after the screen is off with no traffic for the set duration to save battery, and resumes automatically when you unlock the device.</string>
     <string name="sleep_section_policy">Sleep policy</string>
     <string name="sleep_section_exemptions">Exemptions</string>
     <string name="sleep_delay_5m">5 min</string>
@@ -422,6 +422,8 @@
     <string name="settings_sleep_schedule_off_subtitle">All day</string>
     <string name="settings_sleep_schedule_start">Start</string>
     <string name="settings_sleep_schedule_end">End</string>
+    <string name="settings_sleep_schedule_same_time_error">Start and end times must be different. Turn off "Limit to window" for all-day sleep.</string>
+    <string name="settings_sleep_schedule_invalid_notice">Start and end times are the same, so scheduled sleep is currently inactive. Choose different times or turn off "Limit to window" for all-day sleep.</string>
     <string name="settings_keep_awake_charging">Keep awake while charging</string>
     <string name="settings_keep_awake_wireless_debug">Keep awake during wireless debugging</string>
     <string name="settings_keep_awake_wireless_debug_subtitle">Stay awake while system wireless debugging is enabled</string>
@@ -660,7 +662,7 @@
     <string name="fg_channel_name">EasyTier Background Service</string>
     <string name="fg_channel_desc">EasyTier core engine and SOCKS5 proxy keep-alive status</string>
     <string name="fg_state_running_default">Core engine running</string>
-    <string name="fg_state_sleeping">Sleeping · resumes on screen on</string>
+    <string name="fg_state_sleeping">Sleeping · resumes on unlock</string>
     <string name="fg_state_no_tun">Running (no-TUN mode)</string>
     <string name="fg_state_no_tun_networks">Running (no-TUN) · %1$s</string>
 

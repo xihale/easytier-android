@@ -145,6 +145,41 @@ class LocalizationParityTest {
         )
     }
 
+    @Test
+    fun `sleep copy reflects unlock wakeup and schedule validation strings exist in both locales`() {
+        val moduleDir = resolveAppModuleDir()
+        val (defaultStrings, _) = parseStringResources(File(moduleDir, "src/main/res/values/strings.xml"))
+        val (englishStrings, _) = parseStringResources(File(moduleDir, "src/main/res/values-en/strings.xml"))
+
+        val enSleepDesc = englishStrings["sleep_description"].orEmpty()
+        val zhSleepDesc = defaultStrings["sleep_description"].orEmpty()
+        assertTrue("English sleep_description should mention unlock: $enSleepDesc", enSleepDesc.contains("unlock", ignoreCase = true))
+        assertTrue(
+            "English sleep_description should not claim wakeup on traffic or screen on: $enSleepDesc",
+            !enSleepDesc.contains("on traffic", ignoreCase = true) && !enSleepDesc.contains("screen on", ignoreCase = true),
+        )
+        assertTrue("Chinese sleep_description should mention 解锁: $zhSleepDesc", zhSleepDesc.contains("解锁"))
+        assertTrue(
+            "Chinese sleep_description should not claim wakeup on traffic or screen on: $zhSleepDesc",
+            !zhSleepDesc.contains("有流量") && !zhSleepDesc.contains("唤醒屏幕"),
+        )
+
+        val enFgSleep = englishStrings["fg_state_sleeping"].orEmpty()
+        val zhFgSleep = defaultStrings["fg_state_sleeping"].orEmpty()
+        assertTrue("English fg_state_sleeping should mention unlock: $enFgSleep", enFgSleep.contains("unlock", ignoreCase = true))
+        assertTrue(
+            "English fg_state_sleeping should not mention screen on: $enFgSleep",
+            !enFgSleep.contains("screen on", ignoreCase = true),
+        )
+        assertTrue("Chinese fg_state_sleeping should mention 解锁: $zhFgSleep", zhFgSleep.contains("解锁"))
+        assertTrue("Chinese fg_state_sleeping should not mention 亮屏: $zhFgSleep", !zhFgSleep.contains("亮屏"))
+
+        for (key in listOf("settings_sleep_schedule_same_time_error", "settings_sleep_schedule_invalid_notice")) {
+            assertTrue("Missing or blank default string for $key", !defaultStrings[key].isNullOrBlank())
+            assertTrue("Missing or blank English string for $key", !englishStrings[key].isNullOrBlank())
+        }
+    }
+
     private fun extractFormatSpecifiers(value: String): Set<String> {
         val withoutEscapedPercent = value.replace("%%", "")
         return formatSpecifierRegex
