@@ -152,6 +152,13 @@ private class AppContainerEditorGateway(
         container.vpnController.startService(enabledNetworks)
 }
 
+/** 是否存在未保存的草稿变更（含尚未提交到模型的非法数值输入框暂存文本）。 */
+internal fun hasUnsavedChanges(
+    network: SavedNetwork?,
+    original: SavedNetwork?,
+    rawFieldTexts: Map<String, String>,
+): Boolean = network != null && (network != original || rawFieldTexts.isNotEmpty())
+
 /** 校验错误与字段名本地化格式化接口（生产用 Android Context，单测可注入纯 Kotlin 实现）。 */
 internal interface EditorErrorFormatter {
     fun formatError(error: ValidationError): String
@@ -164,6 +171,8 @@ internal interface EditorErrorFormatter {
     ): String
 
     fun startFailedFallback(): String
+
+    fun invalidNumberFallback(): String = "Invalid number"
 }
 
 private class AndroidEditorErrorFormatter(
@@ -181,6 +190,10 @@ private class AndroidEditorErrorFormatter(
 
             ValidationError.EmptyVirtualIpv4 -> {
                 context.getString(R.string.editor_err_virtual_ipv4_empty)
+            }
+
+            ValidationError.StandaloneDhcpNotAllowed -> {
+                context.getString(R.string.editor_standalone_dhcp_warn)
             }
 
             ValidationError.InvalidIpv4 -> {
@@ -263,6 +276,7 @@ private class AndroidEditorErrorFormatter(
         }
         return when (fieldKey) {
             ConfigValidator.NETWORK_NAME -> context.getString(R.string.editor_name)
+            ConfigValidator.DHCP -> context.getString(R.string.editor_dhcp)
             ConfigValidator.VIRTUAL_IPV4 -> context.getString(R.string.editor_virtual_ipv4)
             ConfigValidator.NETWORK_LENGTH -> context.getString(R.string.editor_prefix_len)
             ConfigValidator.PUBLIC_SERVER_URL -> context.getString(R.string.editor_public_server_url)
@@ -284,6 +298,8 @@ private class AndroidEditorErrorFormatter(
     ): String = context.getString(R.string.editor_err_field_summary, formatFieldLabel(fieldKey), errorMessage)
 
     override fun startFailedFallback(): String = context.getString(R.string.editor_err_start_failed)
+
+    override fun invalidNumberFallback(): String = context.getString(R.string.number_err_nan)
 }
 
 /** 编辑页 ViewModel。 */
@@ -381,6 +397,10 @@ class EditorViewModel internal constructor(
     val pfRevision: StateFlow<Int> = _pfRevision.asStateFlow()
 
     val serviceRunning = gateway.serviceRunning
+
+    /** 是否存在未保存变更（模型修改或数值输入框仍有未修正的非法文本）。 */
+    val hasUnsavedChanges: Boolean
+        get() = hasUnsavedChanges(_network.value, _original.value, _rawFieldTexts.value)
 
     private var hasLoaded = false
     private var loadedKey: String? = null
@@ -560,6 +580,11 @@ class EditorViewModel internal constructor(
         val merged = LinkedHashMap<String, String>()
         merged.putAll(modelFieldErrors)
         merged.putAll(liveFieldErrors)
+        for (fieldKey in _rawFieldTexts.value.keys) {
+            if (fieldKey !in merged) {
+                merged[fieldKey] = formatter.invalidNumberFallback()
+            }
+        }
         val sorted =
             merged.entries
                 .sortedWith(compareBy({ ConfigValidator.fieldSortOrder(it.key).first }, { ConfigValidator.fieldSortOrder(it.key).second }))
@@ -567,6 +592,35 @@ class EditorViewModel internal constructor(
         _fieldErrors.value = sorted
         _publicServerError.value = sorted[ConfigValidator.PUBLIC_SERVER_URL]
         return sorted
+    }
+
+    /**
+     * 保存前统一校验：执行 [ConfigValidator.validate]（含重名检查）并合并 `rawFieldTexts` / 实时字段错误，
+     * 不合法时更新 [_saveError] 与 [_focusTab] 并返回 false。
+     */
+    fun validateForSave(existingNetworkNames: Set<String> = emptySet()): Boolean {
+        val current = _network.value ?: return false
+        return validateConfigForSave(current, existingNetworkNames)
+    }
+
+    private fun validateConfigForSave(
+        current: SavedNetwork,
+        existingNetworkNames: Set<String>,
+    ): Boolean {
+        val validationErrors = ConfigValidator.validate(current.config, existingNetworkNames)
+        modelFieldErrors.clear()
+        validationErrors.forEach { (key, err) ->
+            modelFieldErrors[key] = formatter.formatError(err)
+        }
+        val merged = publishFieldErrors()
+        if (merged.isNotEmpty()) {
+            val (firstKey, firstMsg) = merged.entries.first()
+            _saveError.value = formatter.formatFieldSummary(firstKey, firstMsg)
+            _focusTab.value = ConfigValidator.tabIndexForField(firstKey)
+            return false
+        }
+        _saveError.value = null
+        return true
     }
 
     /**
@@ -586,17 +640,7 @@ class EditorViewModel internal constructor(
                     .filter { it.id != current.id }
                     .map { it.config.networkName }
                     .toSet()
-
-            val validationErrors = ConfigValidator.validate(current.config, existingNames)
-            modelFieldErrors.clear()
-            validationErrors.forEach { (key, err) ->
-                modelFieldErrors[key] = formatter.formatError(err)
-            }
-            val merged = publishFieldErrors()
-            if (merged.isNotEmpty()) {
-                val (firstKey, firstMsg) = merged.entries.first()
-                _saveError.value = formatter.formatFieldSummary(firstKey, firstMsg)
-                _focusTab.value = ConfigValidator.tabIndexForField(firstKey)
+            if (!validateConfigForSave(current, existingNames)) {
                 return@launch
             }
 
@@ -715,7 +759,7 @@ fun NetworkEditorScreen(
             )
         }
 
-    val dirty = network != null && network != original
+    val dirty = hasUnsavedChanges(network = network, original = original, rawFieldTexts = rawFieldTexts)
 
     fun attemptBack() {
         if (dirty) {
@@ -798,6 +842,11 @@ fun NetworkEditorScreen(
         vm.updateSplitTunnelOverride(current.copy(apps = emptySet()))
     }
 
+    fun restoreSplitTunnelApps(apps: Set<String>) {
+        val current = network?.splitTunnelOverride ?: return
+        vm.updateSplitTunnelOverride(current.copy(apps = apps))
+    }
+
     val splitTunnelState =
         remember(
             network?.splitTunnelOverride,
@@ -824,9 +873,11 @@ fun NetworkEditorScreen(
             selectedApps = network?.splitTunnelOverride?.apps.orEmpty(),
             allowUseGlobalDefault = true,
             globalDefaultSummary = globalSummary,
+            vpnEnabled = enableVpn,
             onSelectMode = ::selectSplitTunnelMode,
             onToggleApp = ::toggleSplitTunnelApp,
             onClearApps = ::clearSplitTunnelApps,
+            onRestoreApps = ::restoreSplitTunnelApps,
             onBack = { showSplitTunnelPicker = false },
         )
         return
@@ -849,6 +900,19 @@ fun NetworkEditorScreen(
                 onSaved(id)
             }
         }
+
+    fun saveAndEnable() {
+        val currentId = network?.id
+        val existingNames =
+            allNetworks
+                .asSequence()
+                .filter { it.id != currentId }
+                .map { it.config.networkName }
+                .toSet()
+        if (vm.validateForSave(existingNames)) {
+            saveAndEnableWithPermission()
+        }
+    }
 
     fun saveOnly() {
         vm.save(false) { id -> onSaved(id) }
@@ -1121,7 +1185,7 @@ fun NetworkEditorScreen(
                                 Text(stringResource(R.string.editor_save), Modifier.padding(start = 6.dp))
                             }
                             Button(
-                                onClick = saveAndEnableWithPermission,
+                                onClick = ::saveAndEnable,
                                 modifier = Modifier.weight(1f),
                             ) {
                                 Icon(Icons.Filled.PlayArrow, null, Modifier.size(18.dp))

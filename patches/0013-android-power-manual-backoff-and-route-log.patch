@@ -1,5 +1,5 @@
 diff --git a/easytier-core/src/connectivity/manual/mod.rs b/easytier-core/src/connectivity/manual/mod.rs
-index 20f8469..7452c37 100644
+index 20f8469..09daa8d 100644
 --- a/easytier-core/src/connectivity/manual/mod.rs
 +++ b/easytier-core/src/connectivity/manual/mod.rs
 @@ -1,7 +1,7 @@
@@ -28,29 +28,141 @@ index 20f8469..7452c37 100644
  
  fn manual_default_port(url: &Url) -> u16 {
      crate::connectivity::protocol::protocol_default_port(url.scheme()).unwrap_or(11010)
-@@ -500,12 +510,21 @@ where
+@@ -320,6 +330,11 @@ struct ManualConnectorState {
+     reconnecting: DashSet<Url>,
+     removed: DashSet<Url>,
+     state_lock: Mutex<()>,
++    notify: tokio::sync::Notify,
++    #[cfg(test)]
++    timer_wakeups: std::sync::atomic::AtomicUsize,
++    #[cfg(test)]
++    last_sleep_duration: Mutex<Option<Duration>>,
+ }
+ 
+ struct ManualConnectorData<H>
+@@ -436,33 +451,45 @@ where
+ 
+     pub fn add_connector(&self, url: Url) -> anyhow::Result<()> {
+         validate_manual_url(&url)?;
+-        let _state_guard = self.data.state.state_lock.lock().unwrap();
+-        self.data.state.removed.remove(&url);
+-        if !self.data.state.reconnecting.contains(&url) {
+-            self.data.state.connectors.insert(url);
++        {
++            let _state_guard = self.data.state.state_lock.lock().unwrap();
++            self.data.state.removed.remove(&url);
++            if !self.data.state.reconnecting.contains(&url) {
++                self.data.state.connectors.insert(url);
++            }
+         }
++        self.data.state.notify.notify_one();
+         Ok(())
+     }
+ 
+     pub fn remove_connector(&self, url: &Url) -> bool {
+-        let _state_guard = self.data.state.state_lock.lock().unwrap();
+-        if self.data.state.connectors.remove(url).is_some() {
+-            tracing::warn!(%url, "manual connector removed");
+-            return true;
+-        }
+-        if self.data.state.reconnecting.contains(url) {
+-            self.data.state.removed.insert(url.clone());
+-            return true;
++        let removed = {
++            let _state_guard = self.data.state.state_lock.lock().unwrap();
++            if self.data.state.connectors.remove(url).is_some() {
++                tracing::warn!(%url, "manual connector removed");
++                true
++            } else if self.data.state.reconnecting.contains(url) {
++                self.data.state.removed.insert(url.clone());
++                true
++            } else {
++                false
++            }
++        };
++        if removed {
++            self.data.state.notify.notify_one();
+         }
+-        false
++        removed
+     }
+ 
+     pub fn clear_connectors(&self) {
+-        let _state_guard = self.data.state.state_lock.lock().unwrap();
+-        self.data.state.connectors.clear();
+-        for url in self.data.state.reconnecting.iter() {
+-            self.data.state.removed.insert(url.key().clone());
++        {
++            let _state_guard = self.data.state.state_lock.lock().unwrap();
++            self.data.state.connectors.clear();
++            for url in self.data.state.reconnecting.iter() {
++                self.data.state.removed.insert(url.key().clone());
++            }
+         }
++        self.data.state.notify.notify_one();
+     }
+ 
+     pub fn list_connectors(&self) -> Vec<ManualConnectorSnapshot> {
+@@ -498,31 +525,88 @@ where
+     }
+ 
      async fn run(data: Arc<ManualConnectorData<H>>, cancel: CancellationToken) {
-         let mut interval = crate::foundation::time::interval(data.options.reconnect_interval);
+-        let mut interval = crate::foundation::time::interval(data.options.reconnect_interval);
          let mut reconnect_tasks = JoinSet::new();
-+        let mut backoff_state: HashMap<Url, (u32, Instant)> = HashMap::new();
++        let mut backoff_state: HashMap<Url, (u32, crate::foundation::time::Instant)> =
++            HashMap::new();
  
          loop {
++            if cancel.is_cancelled() {
++                break;
++            }
++
++            let now = crate::foundation::time::Instant::now();
++            let scan = take_dead_connectors_for_reconnect(&data, &mut backoff_state, now);
++            let sleep_duration =
++                next_reconnect_sleep_duration(&scan, data.options.reconnect_interval, now);
++            for url in scan.due_urls {
++                let task_data = data.clone();
++                let reservation = ReconnectReservation::new(data.state.clone(), url.clone());
++                reconnect_tasks.spawn(async move {
++                    let result = reconnect(task_data, url.clone()).await;
++                    drop(reservation);
++                    (url, result)
++                });
++            }
++
++            let sleep_fut = sleep_duration.map(crate::foundation::time::sleep);
++            tokio::pin!(sleep_fut);
++            #[cfg(test)]
++            {
++                *data.state.last_sleep_duration.lock().unwrap() = sleep_duration;
++            }
++
              tokio::select! {
                  _ = cancel.cancelled() => break,
-                 _ = interval.tick() => {
-+                    let now = Instant::now();
-                     for url in take_dead_connectors_for_reconnect(&data) {
-+                        if let Some((_, next_allowed)) = backoff_state.get(&url)
-+                            && now < *next_allowed
-+                        {
-+                            let _state_guard = data.state.state_lock.lock().unwrap();
-+                            finish_reconnect_attempt(&data.state, &url);
-+                            continue;
-+                        }
-                         let task_data = data.clone();
-                         let reservation =
-                             ReconnectReservation::new(data.state.clone(), url.clone());
-@@ -521,8 +540,37 @@ where
+-                _ = interval.tick() => {
+-                    for url in take_dead_connectors_for_reconnect(&data) {
+-                        let task_data = data.clone();
+-                        let reservation =
+-                            ReconnectReservation::new(data.state.clone(), url.clone());
+-                        reconnect_tasks.spawn(async move {
+-                            let result = reconnect(task_data, url.clone()).await;
+-                            drop(reservation);
+-                            (url, result)
+-                        });
++                _ = data.state.notify.notified() => {},
++                _ = async {
++                    if let Some(sleep) = sleep_fut.as_mut().as_pin_mut() {
++                        sleep.await;
+                     }
++                }, if sleep_duration.is_some() => {
++                    #[cfg(test)]
++                    data.state
++                        .timer_wakeups
++                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                 }
+                 result = reconnect_tasks.join_next(), if !reconnect_tasks.is_empty() => {
+                     let Some(result) = result else {
                          continue;
                      };
                      match result {
@@ -69,7 +181,10 @@ index 20f8469..7452c37 100644
 +                                data.options.reconnect_interval,
 +                                attempts,
 +                            );
-+                            backoff_state.insert(url.clone(), (attempts, Instant::now() + delay));
++                            backoff_state.insert(
++                                url.clone(),
++                                (attempts, crate::foundation::time::Instant::now() + delay),
++                            );
 +                            if attempts <= 2 {
 +                                tracing::warn!(
 +                                    ?url,
@@ -90,7 +205,92 @@ index 20f8469..7452c37 100644
                          }
                          Err(error) => {
                              tracing::error!(?error, "manual reconnect task failed");
-@@ -1442,4 +1490,17 @@ mod tests {
+@@ -562,31 +646,71 @@ fn restore_interrupted_connectors(state: &ManualConnectorState) {
+     }
+ }
+ 
+-fn take_dead_connectors_for_reconnect<H>(data: &ManualConnectorData<H>) -> BTreeSet<Url>
++#[derive(Debug, Default)]
++struct ReconnectScan {
++    due_urls: BTreeSet<Url>,
++    earliest_backoff_deadline: Option<crate::foundation::time::Instant>,
++    has_alive_connector: bool,
++}
++
++fn next_reconnect_sleep_duration(
++    scan: &ReconnectScan,
++    reconnect_interval: Duration,
++    now: crate::foundation::time::Instant,
++) -> Option<Duration> {
++    let backoff_wait = scan
++        .earliest_backoff_deadline
++        .map(|deadline| deadline.saturating_duration_since(now));
++    match (scan.has_alive_connector, backoff_wait) {
++        (true, Some(wait)) => Some(reconnect_interval.min(wait)),
++        (true, None) => Some(reconnect_interval),
++        (false, Some(wait)) => Some(wait),
++        (false, None) => None,
++    }
++}
++
++fn take_dead_connectors_for_reconnect<H>(
++    data: &ManualConnectorData<H>,
++    backoff_state: &mut HashMap<Url, (u32, crate::foundation::time::Instant)>,
++    now: crate::foundation::time::Instant,
++) -> ReconnectScan
+ where
+     H: ManualConnectorHost,
+ {
+     let _state_guard = data.state.state_lock.lock().unwrap();
++    backoff_state.retain(|url, _| {
++        data.state.connectors.contains(url) || data.state.reconnecting.contains(url)
++    });
+     let Some(peer_manager) = data.peer_manager.upgrade() else {
+         tracing::warn!("peer manager is gone, skip manual reconnect");
+-        return BTreeSet::new();
++        return ReconnectScan::default();
+     };
+-    let dead_connectors = data
+-        .state
+-        .connectors
+-        .iter()
+-        .filter_map(|entry| {
+-            let url = entry.key();
+-            (!client_url_is_alive(&peer_manager, url)).then(|| url.clone())
+-        })
+-        .collect::<BTreeSet<_>>();
+-    for url in &dead_connectors {
++    let mut scan = ReconnectScan::default();
++    for entry in data.state.connectors.iter() {
++        let url = entry.key();
++        if client_url_is_alive(&peer_manager, url) {
++            scan.has_alive_connector = true;
++            backoff_state.remove(url);
++            continue;
++        }
++        if let Some((_, next_allowed)) = backoff_state.get(url)
++            && now < *next_allowed
++        {
++            scan.earliest_backoff_deadline = Some(match scan.earliest_backoff_deadline {
++                Some(current) => current.min(*next_allowed),
++                None => *next_allowed,
++            });
++            continue;
++        }
++        scan.due_urls.insert(url.clone());
++    }
++    for url in &scan.due_urls {
+         let removed = data.state.connectors.remove(url);
+         debug_assert!(removed.is_some());
+         let inserted = data.state.reconnecting.insert(url.clone());
+         debug_assert!(inserted);
+     }
+-    dead_connectors
++    scan
+ }
+ 
+ fn client_url_is_alive(peer_manager: &PeerManagerCore, url: &Url) -> bool {
+@@ -1442,4 +1566,417 @@ mod tests {
          assert!(!state.reconnecting.contains(&url));
          assert!(!state.removed.contains(&url));
      }
@@ -106,6 +306,406 @@ index 20f8469..7452c37 100644
 +        assert_eq!(manual_reconnect_backoff_delay(base, 5), Duration::from_secs(16));
 +        assert_eq!(manual_reconnect_backoff_delay(base, 6), Duration::from_secs(30));
 +        assert_eq!(manual_reconnect_backoff_delay(base, 20), Duration::from_secs(30));
++    }
++
++    struct PassThroughEndpointResolver;
++
++    #[async_trait]
++    impl ManualEndpointResolver for PassThroughEndpointResolver {
++        async fn resolve_endpoint(&self, url: &Url) -> anyhow::Result<Url> {
++            Ok(url.clone())
++        }
++    }
++
++    struct UnusedProtocolUpgrader;
++
++    #[async_trait]
++    impl ClientProtocolUpgrader<<crate::host::testkit::TestHost as VirtualTcpSocketFactory>::Socket>
++        for UnusedProtocolUpgrader
++    {
++        fn supports_scheme(&self, _scheme: &str) -> bool {
++            false
++        }
++
++        async fn upgrade_client(
++            &self,
++            _connected: ConnectedTransport<
++                <crate::host::testkit::TestHost as VirtualTcpSocketFactory>::Socket,
++            >,
++            _requested_url: Url,
++        ) -> anyhow::Result<Box<dyn Tunnel>> {
++            unreachable!()
++        }
++    }
++
++    #[derive(Default)]
++    struct RecordingManualEvents {
++        connect_errors: Mutex<Vec<Url>>,
++    }
++
++    impl RecordingManualEvents {
++        fn error_count_for(&self, url: &Url) -> usize {
++            self.connect_errors
++                .lock()
++                .unwrap()
++                .iter()
++                .filter(|item| *item == url)
++                .count()
++        }
++    }
++
++    impl CoreEventSink for RecordingManualEvents {
++        fn emit(&self, event: CoreEvent) {
++            if let CoreEvent::ManualConnectError { url, .. } = event {
++                self.connect_errors.lock().unwrap().push(url);
++            }
++        }
++    }
++
++    fn test_manual_peer_manager() -> Arc<PeerManagerCore> {
++        let (packet_tx, _packet_rx) = crate::host::packet::host_packet_channel();
++        Arc::new(
++            PeerManagerCore::new_portable_for_test(
++                crate::peers::peer_manager::PortablePeerManagerConfig::new(
++                    crate::config::peers::PeerRuntimeConfig {
++                        core: crate::config::CoreConfig {
++                            node: crate::config::NodeConfig {
++                                peer_id: Some(1),
++                                network_name: "manual-reconnect-test".to_owned(),
++                                ..Default::default()
++                            },
++                            ..Default::default()
++                        },
++                        network_identity: crate::config::NetworkIdentity {
++                            network_name: "manual-reconnect-test".to_owned(),
++                            network_secret: Some("secret".to_owned()),
++                            network_secret_digest: None,
++                        },
++                        stun_info: Default::default(),
++                        feature_flags: Default::default(),
++                        secure_mode: None,
++                        host_routing: crate::config::peers::HostRoutingPolicy::default(),
++                    },
++                ),
++                packet_tx,
++            )
++            .unwrap(),
++        )
++    }
++
++    fn test_manual_connector_manager(
++        reconnect_interval: Duration,
++    ) -> (
++        ManualConnectorManager<crate::host::testkit::TestHost>,
++        Arc<PeerManagerCore>,
++        Arc<RecordingManualEvents>,
++    ) {
++        let peer_manager = test_manual_peer_manager();
++        let events = Arc::new(RecordingManualEvents::default());
++        let options = ManualConnectorOptions {
++            reconnect_interval,
++            ..ManualConnectorOptions::default()
++        };
++        let manager = ManualConnectorManager::new(
++            peer_manager.clone(),
++            Arc::new(crate::host::testkit::TestHost::default()),
++            Arc::new(StaticDnsResolver {
++                ips: Vec::new(),
++                queries: Mutex::new(Vec::new()),
++            }),
++            Arc::new(PassThroughEndpointResolver),
++            Arc::new(UnusedProtocolUpgrader),
++            Arc::new(RingTunnelRegistry::default()),
++            options,
++            events.clone(),
++        );
++        (manager, peer_manager, events)
++    }
++
++    async fn settle_tasks() {
++        for _ in 0..16 {
++            tokio::task::yield_now().await;
++        }
++    }
++
++    async fn wait_for_error_count(events: &RecordingManualEvents, url: &Url, expected: usize) {
++        crate::foundation::time::timeout(Duration::from_secs(2), async {
++            while events.error_count_for(url) < expected {
++                tokio::task::yield_now().await;
++            }
++        })
++        .await
++        .expect("timed out waiting for manual reconnect attempt");
++        settle_tasks().await;
++    }
++
++    #[tokio::test(flavor = "current_thread")]
++    async fn take_dead_connectors_filters_backoff_and_prunes_removed_in_one_lock() {
++        let (manager, _peer_manager, _events) =
++            test_manual_connector_manager(Duration::from_secs(1));
++        let due_url: Url = "ring://10".parse().unwrap();
++        let backed_off_late: Url = "ring://11".parse().unwrap();
++        let backed_off_early: Url = "ring://12".parse().unwrap();
++        let stale_removed: Url = "ring://13".parse().unwrap();
++
++        manager.data.state.connectors.insert(due_url.clone());
++        manager
++            .data
++            .state
++            .connectors
++            .insert(backed_off_late.clone());
++        manager
++            .data
++            .state
++            .connectors
++            .insert(backed_off_early.clone());
++
++        let now = crate::foundation::time::Instant::now();
++        let early_deadline = now + Duration::from_secs(5);
++        let late_deadline = now + Duration::from_secs(16);
++        let mut backoff_state = HashMap::from([
++            (backed_off_late.clone(), (5, late_deadline)),
++            (backed_off_early.clone(), (3, early_deadline)),
++            (stale_removed.clone(), (6, now + Duration::from_secs(30))),
++        ]);
++
++        let scan = take_dead_connectors_for_reconnect(&manager.data, &mut backoff_state, now);
++
++        assert_eq!(scan.due_urls, BTreeSet::from([due_url.clone()]));
++        assert_eq!(scan.earliest_backoff_deadline, Some(early_deadline));
++        assert!(!scan.has_alive_connector);
++        assert!(manager.data.state.reconnecting.contains(&due_url));
++        assert!(!manager.data.state.reconnecting.contains(&backed_off_early));
++        assert!(!manager.data.state.reconnecting.contains(&backed_off_late));
++        assert!(manager.data.state.connectors.contains(&backed_off_early));
++        assert!(manager.data.state.connectors.contains(&backed_off_late));
++        assert!(!backoff_state.contains_key(&stale_removed));
++        assert!(backoff_state.contains_key(&backed_off_early));
++        assert!(backoff_state.contains_key(&backed_off_late));
++    }
++
++    #[tokio::test(flavor = "current_thread")]
++    async fn thirty_second_backoff_window_drops_from_30_ticks_to_1_deadline_wakeup() {
++        let (manager, _peer_manager, _events) =
++            test_manual_connector_manager(Duration::from_secs(1));
++        let url: Url = "ring://30".parse().unwrap();
++        manager.data.state.connectors.insert(url.clone());
++
++        let base_interval = Duration::from_secs(1);
++        let backoff_window = manual_reconnect_backoff_delay(base_interval, 6);
++        assert_eq!(backoff_window, Duration::from_secs(30));
++
++        let start = crate::foundation::time::Instant::now();
++        let deadline = start + backoff_window;
++        let mut backoff_state = HashMap::from([(url.clone(), (6, deadline))]);
++
++        // Before: fixed 1s interval ticked 30 times over a 30s backoff window.
++        let fixed_interval_ticks = backoff_window.as_secs() / base_interval.as_secs();
++        assert_eq!(fixed_interval_ticks, 30);
++
++        // After: deadline-driven sleep computes a single 30s sleep and never churns reconnecting.
++        let mut deadline_wakeups = 0usize;
++        let mut cursor = start;
++        loop {
++            let scan =
++                take_dead_connectors_for_reconnect(&manager.data, &mut backoff_state, cursor);
++            if !scan.due_urls.is_empty() {
++                assert_eq!(scan.due_urls, BTreeSet::from([url.clone()]));
++                assert_eq!(cursor, deadline);
++                break;
++            }
++            assert!(manager.data.state.reconnecting.is_empty());
++            let sleep_for = next_reconnect_sleep_duration(&scan, base_interval, cursor)
++                .expect("backed-off peer should schedule a single deadline sleep");
++            assert_eq!(sleep_for, backoff_window);
++            cursor += sleep_for;
++            deadline_wakeups += 1;
++        }
++        assert_eq!(deadline_wakeups, 1);
++    }
++
++    #[test]
++    fn next_reconnect_sleep_duration_covers_alive_and_backoff_cases() {
++        let now = crate::foundation::time::Instant::now();
++        let interval = Duration::from_secs(1);
++
++        let alive_and_short_backoff = ReconnectScan {
++            due_urls: BTreeSet::new(),
++            earliest_backoff_deadline: Some(now + Duration::from_millis(250)),
++            has_alive_connector: true,
++        };
++        assert_eq!(
++            next_reconnect_sleep_duration(&alive_and_short_backoff, interval, now),
++            Some(Duration::from_millis(250))
++        );
++
++        let alive_and_long_backoff = ReconnectScan {
++            due_urls: BTreeSet::new(),
++            earliest_backoff_deadline: Some(now + Duration::from_secs(10)),
++            has_alive_connector: true,
++        };
++        assert_eq!(
++            next_reconnect_sleep_duration(&alive_and_long_backoff, interval, now),
++            Some(interval)
++        );
++
++        let alive_only = ReconnectScan {
++            due_urls: BTreeSet::new(),
++            earliest_backoff_deadline: None,
++            has_alive_connector: true,
++        };
++        assert_eq!(
++            next_reconnect_sleep_duration(&alive_only, interval, now),
++            Some(interval)
++        );
++
++        let backoff_only = ReconnectScan {
++            due_urls: BTreeSet::new(),
++            earliest_backoff_deadline: Some(now + Duration::from_secs(30)),
++            has_alive_connector: false,
++        };
++        assert_eq!(
++            next_reconnect_sleep_duration(&backoff_only, interval, now),
++            Some(Duration::from_secs(30))
++        );
++
++        let idle = ReconnectScan::default();
++        assert_eq!(next_reconnect_sleep_duration(&idle, interval, now), None);
++    }
++
++    #[tokio::test(flavor = "current_thread")]
++    async fn manual_connector_backoff_sleeps_until_deadline_without_reconnecting_churn() {
++        let base_interval = Duration::from_millis(25);
++        let (manager, _peer_manager, events) = test_manual_connector_manager(base_interval);
++        settle_tasks().await;
++
++        let domain = 42_101;
++        let _domain = crate::wasi::time::enter_domain(domain);
++        let url: Url = "ring://1001".parse().unwrap();
++
++        manager.start();
++        settle_tasks().await;
++        assert_eq!(
++            *manager.data.state.last_sleep_duration.lock().unwrap(),
++            None,
++            "empty manual connector manager should park without a periodic polling timer"
++        );
++        assert!(
++            crate::wasi::time::next_deadline_millis(domain).is_none_or(|ms| ms > 10_000),
++            "empty manual connector manager must not schedule a 1s polling timer"
++        );
++
++        manager.add_connector(url.clone()).unwrap();
++        wait_for_error_count(&events, &url, 1).await;
++
++        // Verify exponential backoff deadlines (25ms -> 50ms -> 100ms -> 200ms) without reconnecting churn.
++        for (attempt, expected_ms) in [(1usize, 25u64), (2, 50), (3, 100), (4, 200)] {
++            assert_eq!(events.error_count_for(&url), attempt);
++            assert!(
++                manager.data.state.reconnecting.is_empty(),
++                "backed-off peer must not remain in reconnecting after failure {attempt}"
++            );
++            assert!(manager.data.state.connectors.contains(&url));
++            let deadline_ms = crate::wasi::time::next_deadline_millis(domain)
++                .expect("backed-off peer should schedule a deadline sleep");
++            assert!(
++                deadline_ms <= expected_ms && deadline_ms >= expected_ms.saturating_sub(15),
++                "attempt {attempt}: expected backoff deadline near {expected_ms}ms, got {deadline_ms}ms"
++            );
++            if attempt < 4 {
++                wait_for_error_count(&events, &url, attempt + 1).await;
++            }
++        }
++
++        // Over the 200ms backoff window (8x base_interval), only 1 deadline wakeup should occur.
++        let wakeups_before = manager
++            .data
++            .state
++            .timer_wakeups
++            .load(std::sync::atomic::Ordering::SeqCst);
++        wait_for_error_count(&events, &url, 5).await;
++        let wakeups_after = manager
++            .data
++            .state
++            .timer_wakeups
++            .load(std::sync::atomic::Ordering::SeqCst);
++        assert_eq!(
++            wakeups_after - wakeups_before,
++            1,
++            "200ms backoff window should incur 1 deadline wakeup instead of 8 interval ticks"
++        );
++
++        manager.stop().await;
++        crate::wasi::time::clear_domain(domain);
++    }
++
++    #[tokio::test(flavor = "current_thread")]
++    async fn manual_connector_wakes_on_add_and_clears_backoff_on_remove() {
++        let (manager, _peer_manager, events) =
++            test_manual_connector_manager(Duration::from_secs(5));
++        settle_tasks().await;
++
++        let domain = 42_102;
++        let _domain = crate::wasi::time::enter_domain(domain);
++        let peer_a: Url = "ring://2001".parse().unwrap();
++        let peer_b: Url = "ring://2002".parse().unwrap();
++
++        manager.start();
++        settle_tasks().await;
++        assert_eq!(
++            *manager.data.state.last_sleep_duration.lock().unwrap(),
++            None
++        );
++        assert!(crate::wasi::time::next_deadline_millis(domain).is_none_or(|ms| ms > 10_000));
++
++        // Adding peer_a wakes immediately and schedules a 5s backoff sleep after failure.
++        manager.add_connector(peer_a.clone()).unwrap();
++        wait_for_error_count(&events, &peer_a, 1).await;
++        let deadline_ms = crate::wasi::time::next_deadline_millis(domain)
++            .expect("backed-off peer_a should schedule 5s deadline");
++        assert!(
++            (4_500..=5_000).contains(&deadline_ms),
++            "expected ~5s backoff deadline, got {deadline_ms}ms"
++        );
++        assert!(manager.data.state.reconnecting.is_empty());
++
++        // Adding peer_b while peer_a is backed off for 5s wakes immediately for peer_b only.
++        manager.add_connector(peer_b.clone()).unwrap();
++        wait_for_error_count(&events, &peer_b, 1).await;
++        assert_eq!(events.error_count_for(&peer_a), 1);
++        assert!(manager.data.state.reconnecting.is_empty());
++
++        // Removing both peers prunes backoff_state and parks the manager with no reconnect timer.
++        assert!(manager.remove_connector(&peer_a));
++        assert!(manager.remove_connector(&peer_b));
++        settle_tasks().await;
++        assert_eq!(
++            *manager.data.state.last_sleep_duration.lock().unwrap(),
++            None
++        );
++        assert!(
++            crate::wasi::time::next_deadline_millis(domain).is_none_or(|ms| ms > 10_000),
++            "removed peers should not leave a 5s manual reconnect timer scheduled"
++        );
++
++        // Re-adding peer_a must reconnect immediately without stale 5s backoff.
++        manager.add_connector(peer_a.clone()).unwrap();
++        wait_for_error_count(&events, &peer_a, 2).await;
++
++        // Clearing connectors also wakes and parks cleanly without a reconnect timer.
++        manager.clear_connectors();
++        settle_tasks().await;
++        assert_eq!(
++            *manager.data.state.last_sleep_duration.lock().unwrap(),
++            None
++        );
++        assert!(
++            crate::wasi::time::next_deadline_millis(domain).is_none_or(|ms| ms > 10_000),
++            "cleared peers should not leave a 5s manual reconnect timer scheduled"
++        );
++
++        manager.stop().await;
++        crate::wasi::time::clear_domain(domain);
 +    }
  }
 diff --git a/easytier-core/src/gateway/proxy/wrapped_transport.rs b/easytier-core/src/gateway/proxy/wrapped_transport.rs

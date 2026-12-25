@@ -151,6 +151,25 @@ class ScreenSleepPolicyTest {
             ),
         )
 
+        // Wireless debugging ignored by default when keepAwakeOnWirelessDebugging is omitted
+        assertEquals(
+            SleepDecision.SleepNow,
+            computeSleepDecision(
+                serviceRunning = true,
+                screenInteractive = false,
+                keepAwakeWhileCharging = true,
+                isCharging = false,
+                isWirelessDebugging = true,
+                idleSleepMinutes = 10,
+                lastActiveTrafficAtMs = 1_000L,
+                nowElapsedMs = 1_000L + 10 * 60_000L,
+                sleepScheduleEnabled = false,
+                sleepScheduleStartMinutes = 23 * 60,
+                sleepScheduleEndMinutes = 7 * 60,
+                minuteOfDay = 12 * 60,
+            ),
+        )
+
         // Wireless debugging overrides when keepAwakeOnWirelessDebugging is true
         assertEquals(
             SleepDecision.Awake,

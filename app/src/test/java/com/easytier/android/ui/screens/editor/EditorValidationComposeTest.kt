@@ -1,6 +1,7 @@
 package com.easytier.android.ui.screens.editor
 
 import android.content.Context
+import android.content.res.Configuration
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.size
@@ -12,25 +13,35 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
+import com.easytier.android.EasyTierApp
 import com.easytier.android.R
 import com.easytier.android.core.validation.ConfigValidator
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.PortForwardEntry
+import com.easytier.android.data.store.NetworksRepository
 import com.easytier.android.ui.components.IntField
 import com.easytier.android.ui.components.LongField
 import com.easytier.android.ui.theme.EasyTierTheme
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.util.Locale
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w411dp-h891dp-xhdpi")
@@ -193,5 +204,138 @@ class EditorValidationComposeTest {
 
         composeRule.onNodeWithText(dstIpErr).assertIsDisplayed()
         composeRule.onNodeWithText(portErr).assertIsDisplayed()
+    }
+
+    @Test
+    fun `NetworkEditorScreen shows discard dialog on Back after typing invalid text in IntField`() {
+        val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
+        val saved =
+            NetworksRepository.newNetwork(
+                NetworkConfig(
+                    networkName = "mtu-test",
+                    publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+                    mtu = 1300,
+                ),
+            )
+        runBlocking {
+            app.container.networksRepository
+                .getAll()
+                .forEach { app.container.networksRepository.delete(it.id) }
+            app.container.networksRepository.save(saved)
+        }
+
+        var exited = false
+        composeRule.setContent {
+            EasyTierTheme {
+                NetworkEditorScreen(
+                    container = app.container,
+                    networkId = saved.id,
+                    onBack = { exited = true },
+                )
+            }
+        }
+
+        val advancedTab = app.getString(R.string.editor_tab_advanced)
+        composeRule.waitUntil(timeoutMillis = 3_000L) {
+            composeRule.onAllNodesWithText(advancedTab).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText(advancedTab).performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("1300").performScrollTo().performTextReplacement("9999")
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithContentDescription(app.getString(R.string.common_back)).performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(false, exited)
+        composeRule.onNodeWithText(app.getString(R.string.editor_discard_title)).assertIsDisplayed()
+    }
+
+    @Test
+    fun `NetworkEditorScreen shows discard dialog on Back after typing invalid text in LongField`() {
+        val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
+        val saved =
+            NetworksRepository.newNetwork(
+                NetworkConfig(
+                    networkName = "bps-test",
+                    publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+                    instanceRecvBpsLimit = 1_000_000L,
+                ),
+            )
+        runBlocking {
+            app.container.networksRepository
+                .getAll()
+                .forEach { app.container.networksRepository.delete(it.id) }
+            app.container.networksRepository.save(saved)
+        }
+
+        var exited = false
+        composeRule.setContent {
+            EasyTierTheme {
+                NetworkEditorScreen(
+                    container = app.container,
+                    networkId = saved.id,
+                    onBack = { exited = true },
+                )
+            }
+        }
+
+        val advancedTab = app.getString(R.string.editor_tab_advanced)
+        composeRule.waitUntil(timeoutMillis = 3_000L) {
+            composeRule.onAllNodesWithText(advancedTab).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText(advancedTab).performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("1000000").performScrollTo().performTextReplacement("abc")
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithContentDescription(app.getString(R.string.common_back)).performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(false, exited)
+        composeRule.onNodeWithText(app.getString(R.string.editor_discard_title)).assertIsDisplayed()
+    }
+
+    @Test
+    fun `RelayWhitelistControl displays unified labels and placeholder copy across locales`() {
+        val base = ApplicationProvider.getApplicationContext<Context>()
+        val enCtx = base.createConfigurationContext(Configuration(base.resources.configuration).apply { setLocale(Locale.ENGLISH) })
+        val zhCtx =
+            base.createConfigurationContext(
+                Configuration(base.resources.configuration).apply { setLocale(Locale.SIMPLIFIED_CHINESE) },
+            )
+
+        // Verify English & Chinese copy consistently describe network names, wildcards, and CIDRs
+        assertFalse(enCtx.getString(R.string.editor_whitelist_cidrs).contains("CIDR"))
+        assertFalse(enCtx.getString(R.string.editor_whitelist_empty).contains("CIDR"))
+        assertFalse(enCtx.getString(R.string.editor_whitelist_add).contains("CIDR"))
+        assertTrue(enCtx.getString(R.string.editor_whitelist_placeholder).contains("my-network"))
+        assertTrue(enCtx.getString(R.string.editor_whitelist_placeholder).contains("my-net-*"))
+        assertTrue(enCtx.getString(R.string.editor_whitelist_placeholder).contains("172.16.0.0/12"))
+
+        assertFalse(zhCtx.getString(R.string.editor_whitelist_cidrs).contains("网段"))
+        assertFalse(zhCtx.getString(R.string.editor_whitelist_empty).contains("网段"))
+        assertFalse(zhCtx.getString(R.string.editor_whitelist_add).contains("网段"))
+        assertTrue(zhCtx.getString(R.string.editor_whitelist_placeholder).contains("my-network"))
+        assertTrue(zhCtx.getString(R.string.editor_whitelist_placeholder).contains("my-net-*"))
+        assertTrue(zhCtx.getString(R.string.editor_whitelist_placeholder).contains("172.16.0.0/12"))
+
+        composeRule.setContent {
+            EasyTierTheme {
+                RelayWhitelistControl(
+                    enableRelayNetworkWhitelist = true,
+                    relayNetworkWhitelist = emptyList(),
+                    update = {},
+                    validation = EditorValidationCallbacks(),
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText(base.getString(R.string.editor_whitelist_cidrs)).assertIsDisplayed()
+        composeRule.onNodeWithText(base.getString(R.string.editor_whitelist_empty)).assertIsDisplayed()
+        composeRule.onNodeWithText(base.getString(R.string.editor_whitelist_add)).assertIsDisplayed()
     }
 }

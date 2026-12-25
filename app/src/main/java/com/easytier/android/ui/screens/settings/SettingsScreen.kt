@@ -1,13 +1,19 @@
 package com.easytier.android.ui.screens.settings
 
+import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.StatusBarManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.graphics.drawable.Icon
 import android.net.Uri
 import android.net.VpnService
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.RequiresApi
 import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -82,6 +88,7 @@ import com.easytier.android.EasyTierApp
 import com.easytier.android.R
 import com.easytier.android.core.vpn.AutomationComponents
 import com.easytier.android.core.vpn.BootCompletedReceiver
+import com.easytier.android.core.vpn.QuickSettingsTileService
 import com.easytier.android.core.vpn.formatMinutesOfDay
 import com.easytier.android.data.store.AppSettings
 import com.easytier.android.data.store.SettingsRepository
@@ -108,6 +115,7 @@ import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.util.BackgroundPermission
 import com.easytier.android.util.Format
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -134,6 +142,13 @@ class SettingsViewModel internal constructor(
         clearPending: Boolean,
     ) -> Unit,
     private val nowMillisProvider: () -> Long = System::currentTimeMillis,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val serviceRunningProvider: () -> StateFlow<Boolean> = {
+        EasyTierApp
+            .get()
+            .container.vpnController.serviceRunning
+    },
+    private val resetDnsServersAction: (suspend () -> Unit)? = null,
 ) : ViewModel() {
     constructor() : this(
         repoProvider = { EasyTierApp.get().container.settingsRepository },
@@ -163,24 +178,32 @@ class SettingsViewModel internal constructor(
         )
     }
 
+    val serviceRunning: StateFlow<Boolean> by lazy(serviceRunningProvider)
+
     fun setTheme(mode: String) = launchIO { repo.setThemeMode(mode) }
 
     fun setAutoStart(
-        context: android.content.Context,
+        context: Context,
         enabled: Boolean,
-    ) = launchIO {
-        repo.setAutoStart(enabled)
-        // 同步启用/禁用开机广播接收器组件，否则开关只是存了个数字
-        BootCompletedReceiver.setEnabled(context, enabled)
+    ) {
+        val appContext = context.applicationContext
+        launchIO {
+            repo.setAutoStart(enabled)
+            // 同步启用/禁用开机广播接收器组件，否则开关只是存了个数字
+            BootCompletedReceiver.setEnabled(appContext, enabled)
+        }
     }
 
     fun setAllowAutomationIntents(
-        context: android.content.Context,
+        context: Context,
         enabled: Boolean,
-    ) = launchIO {
-        repo.setAllowAutomationIntents(enabled)
-        // 同步启用/禁用外部自动化广播接收器与透明跳板组件
-        AutomationComponents.setEnabled(context, enabled)
+    ) {
+        val appContext = context.applicationContext
+        launchIO {
+            repo.setAllowAutomationIntents(enabled)
+            // 同步启用/禁用外部自动化广播接收器与透明跳板组件
+            AutomationComponents.setEnabled(appContext, enabled)
+        }
     }
 
     fun setIdleSleepMinutes(minutes: Int) = launchIO { repo.setIdleSleepMinutes(minutes) }
@@ -203,11 +226,15 @@ class SettingsViewModel internal constructor(
 
     fun setDnsServers(servers: List<String>) = launchIO { repo.setDnsServers(servers) }
 
+    fun resetDnsServers() = launchIO { resetDnsServersAction?.invoke() ?: repo.resetDnsServers() }
+
     fun setVpnEnabled(enabled: Boolean) = launchIO { repo.setVpnEnabled(enabled) }
 
     fun disableVpnWithSocks5() = launchIO { repo.disableVpnWithSocks5() }
 
     fun setBatteryOptimizationPrompted(prompted: Boolean) = launchIO { repo.setBatteryOptimizationPrompted(prompted) }
+
+    fun setQuickTileAdded(added: Boolean) = launchIO { repo.setQuickTileAdded(added) }
 
     fun setSplitTunnelMode(mode: SplitTunnelMode) = launchIO { repo.setSplitTunnelMode(mode) }
 
@@ -298,7 +325,7 @@ class SettingsViewModel internal constructor(
     }
 
     private fun launchIO(block: suspend () -> Unit) {
-        viewModelScope.launch { block() }
+        viewModelScope.launch(ioDispatcher) { block() }
     }
 }
 
@@ -336,6 +363,7 @@ internal enum class AppSettingId {
     AutoStart,
     ExternalAutomation,
     Sleep,
+    QuickSettingsTile,
     Theme,
     DiagnosticLogs,
     CheckUpdate,
@@ -414,6 +442,12 @@ internal val APP_SETTINGS_META =
             R.string.settings_keywords_sleep,
         ),
         AppSettingMeta(
+            AppSettingId.QuickSettingsTile,
+            AppSettingSection.General,
+            R.string.settings_quick_tile,
+            R.string.settings_keywords_quick_tile,
+        ),
+        AppSettingMeta(
             AppSettingId.Theme,
             AppSettingSection.General,
             R.string.settings_theme,
@@ -456,11 +490,79 @@ internal fun buildAppSettingHaystacks(context: Context): Map<AppSettingId, Strin
         meta.id to "${context.getString(meta.titleRes)} ${context.getString(meta.keywordsRes)}".lowercase()
     }
 
+internal fun shouldShowQuickSettingsTilePrompt(
+    sdkInt: Int = Build.VERSION.SDK_INT,
+    quickTileAdded: Boolean,
+): Boolean = sdkInt >= Build.VERSION_CODES.TIRAMISU && !quickTileAdded
+
+internal data class QuickTileAddOutcome(
+    val markTileAdded: Boolean,
+    @StringRes val messageRes: Int,
+)
+
+@SuppressLint("InlinedApi")
+internal fun resolveQuickTileAddResult(resultCode: Int): QuickTileAddOutcome =
+    when (resultCode) {
+        StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED -> {
+            QuickTileAddOutcome(
+                markTileAdded = true,
+                messageRes = R.string.settings_quick_tile_added,
+            )
+        }
+
+        StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED -> {
+            QuickTileAddOutcome(
+                markTileAdded = true,
+                messageRes = R.string.settings_quick_tile_already_added,
+            )
+        }
+
+        StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_NOT_ADDED -> {
+            QuickTileAddOutcome(
+                markTileAdded = false,
+                messageRes = R.string.settings_quick_tile_not_added,
+            )
+        }
+
+        else -> {
+            QuickTileAddOutcome(
+                markTileAdded = false,
+                messageRes = R.string.settings_quick_tile_failed,
+            )
+        }
+    }
+
+@RequiresApi(Build.VERSION_CODES.TIRAMISU)
+private fun requestAddQuickSettingsTile(
+    context: Context,
+    onResult: (Int) -> Unit,
+    onUnavailable: () -> Unit,
+) {
+    val statusBarManager = context.getSystemService(StatusBarManager::class.java)
+    if (statusBarManager == null) {
+        onUnavailable()
+        return
+    }
+    runCatching {
+        statusBarManager.requestAddTileService(
+            ComponentName(context, QuickSettingsTileService::class.java),
+            context.getString(R.string.tile_label),
+            Icon.createWithResource(context, R.drawable.ic_tile_easytier),
+            context.mainExecutor,
+        ) { resultCode ->
+            onResult(resultCode)
+        }
+    }.onFailure {
+        onUnavailable()
+    }
+}
+
 internal fun filterAppSettings(
     query: String,
     enableSocks5: Boolean,
     staticHaystacks: Map<AppSettingId, String>,
     dynamicExtras: Map<AppSettingId, String> = emptyMap(),
+    showQuickSettingsTile: Boolean = false,
 ): List<AppSettingMeta> {
     val tokens =
         query
@@ -468,8 +570,13 @@ internal fun filterAppSettings(
             .lowercase()
             .split(WHITESPACE_REGEX)
             .filter { it.isNotEmpty() }
-    if (tokens.isEmpty()) return APP_SETTINGS_META
-    return APP_SETTINGS_META.filter { meta ->
+    val visibleMetas =
+        APP_SETTINGS_META.filter { meta ->
+            if (meta.id == AppSettingId.QuickSettingsTile && !showQuickSettingsTile) return@filter false
+            true
+        }
+    if (tokens.isEmpty()) return visibleMetas
+    return visibleMetas.filter { meta ->
         if (meta.id == AppSettingId.Socks5Port && !enableSocks5) return@filter false
         val extra = dynamicExtras[meta.id].orEmpty()
         val base = staticHaystacks[meta.id].orEmpty()
@@ -598,25 +705,31 @@ fun SettingsScreen(
     }
 
     var showBatteryDialog by remember { mutableStateOf(false) }
+    var vpnToggleJob by remember { mutableStateOf<Job?>(null) }
 
     val batteryLauncher =
         rememberLauncherForActivityResult(
             ActivityResultContracts.StartActivityForResult(),
         ) {
-            val whitelisted = BackgroundPermission.isIgnoringBatteryOptimizations(context)
-            if (whitelisted || BackgroundPermission.hasCustomBatteryPolicy()) {
+            if (BackgroundPermission.hasCustomBatteryPolicy()) {
                 vm.disableVpnWithSocks5()
             } else {
+                val appContext = context.applicationContext
                 scope.launch {
-                    snackbar.currentSnackbarData?.dismiss()
-                    val res =
-                        snackbar.showSnackbar(
-                            message = context.getString(R.string.settings_battery_not_whitelisted_snackbar),
-                            actionLabel = context.getString(R.string.settings_battery_continue_anyway),
-                            duration = SnackbarDuration.Long,
-                        )
-                    if (res == SnackbarResult.ActionPerformed) {
+                    val whitelisted = BackgroundPermission.isIgnoringBatteryOptimizationsAsync(appContext)
+                    if (whitelisted) {
                         vm.disableVpnWithSocks5()
+                    } else {
+                        snackbar.currentSnackbarData?.dismiss()
+                        val res =
+                            snackbar.showSnackbar(
+                                message = context.getString(R.string.settings_battery_not_whitelisted_snackbar),
+                                actionLabel = context.getString(R.string.settings_battery_continue_anyway),
+                                duration = SnackbarDuration.Long,
+                            )
+                        if (res == SnackbarResult.ActionPerformed) {
+                            vm.disableVpnWithSocks5()
+                        }
                     }
                 }
             }
@@ -669,30 +782,7 @@ fun SettingsScreen(
             ?: stringResource(R.string.update_freq_off)
 
     val vpnSubtitle = vpnModeSubtitle(s)
-    val splitTunnelSubtitle =
-        when (s.splitTunnelMode) {
-            SplitTunnelMode.Off -> {
-                stringResource(R.string.settings_split_tunnel_summary_off)
-            }
-
-            SplitTunnelMode.Exclude -> {
-                stringResource(
-                    R.string.settings_split_tunnel_summary_exclude,
-                    s.splitTunnelApps.size,
-                )
-            }
-
-            SplitTunnelMode.Include -> {
-                if (s.splitTunnelApps.isEmpty()) {
-                    stringResource(R.string.settings_split_tunnel_summary_include_empty)
-                } else {
-                    stringResource(
-                        R.string.settings_split_tunnel_summary_include,
-                        s.splitTunnelApps.size,
-                    )
-                }
-            }
-        }
+    val splitTunnelSubtitle = splitTunnelSummarySubtitle(s)
     val socksSubtitle =
         if (s.enableSocks5) {
             stringResource(R.string.settings_socks5_on_subtitle, s.socks5Port)
@@ -702,7 +792,12 @@ fun SettingsScreen(
     val clashSubtitle = stringResource(R.string.settings_clash_help_subtitle)
     val tomlIoSubtitle = stringResource(R.string.settings_toml_io_subtitle)
     val bootSubtitle = stringResource(R.string.settings_start_on_boot_subtitle)
+    val quickTileSubtitle = stringResource(R.string.settings_quick_tile_subtitle)
     val logsSubtitle = stringResource(R.string.settings_diagnostic_logs_subtitle)
+    val showQuickTilePrompt =
+        shouldShowQuickSettingsTilePrompt(
+            quickTileAdded = s.quickTileAdded,
+        )
     val sleepEntrySubtitle =
         when {
             s.idleSleepMinutes <= 0 -> {
@@ -753,6 +848,8 @@ fun SettingsScreen(
             bootSubtitle,
             automationSubtitle,
             sleepEntrySubtitle,
+            quickTileSubtitle,
+            showQuickTilePrompt,
             themeLabel,
             logsSubtitle,
             updateIntervalLabel,
@@ -776,10 +873,12 @@ fun SettingsScreen(
                             AppSettingId.AutoStart to bootSubtitle,
                             AppSettingId.ExternalAutomation to automationSubtitle,
                             AppSettingId.Sleep to sleepEntrySubtitle,
+                            AppSettingId.QuickSettingsTile to quickTileSubtitle,
                             AppSettingId.Theme to themeLabel,
                             AppSettingId.DiagnosticLogs to logsSubtitle,
                             AppSettingId.AutoCheckInterval to updateIntervalLabel,
                         ),
+                    showQuickSettingsTile = showQuickTilePrompt,
                 )
             }
         }
@@ -842,30 +941,46 @@ fun SettingsScreen(
                         icon = AppIcons.Shield,
                         checked = s.enableVpn,
                         onCheckedChange = { want ->
-                            handleVpnModeToggle(
-                                want = want,
-                                isIgnoringBatteryOptimizations = BackgroundPermission.isIgnoringBatteryOptimizations(context),
-                                isCustomBatteryPolicyRom = BackgroundPermission.hasCustomBatteryPolicy(),
-                                batteryOptimizationPrompted = s.batteryOptimizationPrompted,
-                                prepareVpn = { VpnService.prepare(context) },
-                                onEnableVpn = { vm.setVpnEnabled(true) },
-                                onRequestVpnPermission = { prepareIntent ->
-                                    pendingVpnEnable = true
-                                    runCatching {
-                                        vpnPermLauncher.launch(prepareIntent)
-                                    }.onFailure {
-                                        pendingVpnEnable = false
-                                        showVpnPermissionDeniedSnackbar()
+                            if (vpnToggleJob?.isActive != true) {
+                                val appContext = context.applicationContext
+                                vpnToggleJob =
+                                    scope.launch {
+                                        try {
+                                            handleVpnModeToggle(
+                                                want = want,
+                                                isIgnoringBatteryOptimizations = {
+                                                    BackgroundPermission.isIgnoringBatteryOptimizationsAsync(appContext)
+                                                },
+                                                isCustomBatteryPolicyRom = BackgroundPermission.hasCustomBatteryPolicy(),
+                                                batteryOptimizationPrompted = s.batteryOptimizationPrompted,
+                                                prepareVpn = {
+                                                    withContext(Dispatchers.IO) { VpnService.prepare(appContext) }
+                                                },
+                                                onEnableVpn = { vm.setVpnEnabled(true) },
+                                                onRequestVpnPermission = { prepareIntent ->
+                                                    pendingVpnEnable = true
+                                                    runCatching {
+                                                        vpnPermLauncher.launch(prepareIntent)
+                                                    }.onFailure {
+                                                        pendingVpnEnable = false
+                                                        showVpnPermissionDeniedSnackbar()
+                                                    }
+                                                },
+                                                onDisableVpnWithSocks5 = { vm.disableVpnWithSocks5() },
+                                                onShowBatteryDialog = {
+                                                    if (BackgroundPermission.hasCustomBatteryPolicy()) {
+                                                        vm.setBatteryOptimizationPrompted(true)
+                                                    }
+                                                    showBatteryDialog = true
+                                                },
+                                            )
+                                        } finally {
+                                            if (vpnToggleJob === coroutineContext[Job]) {
+                                                vpnToggleJob = null
+                                            }
+                                        }
                                     }
-                                },
-                                onDisableVpnWithSocks5 = { vm.disableVpnWithSocks5() },
-                                onShowBatteryDialog = {
-                                    if (BackgroundPermission.hasCustomBatteryPolicy()) {
-                                        vm.setBatteryOptimizationPrompted(true)
-                                    }
-                                    showBatteryDialog = true
-                                },
-                            )
+                            }
                         },
                     )
                 }
@@ -966,6 +1081,40 @@ fun SettingsScreen(
                         subtitle = sleepEntrySubtitle,
                         icon = AppIcons.DarkMode,
                         onClick = onOpenSleep,
+                        trailing = { Chevron() },
+                    )
+                }
+
+                AppSettingId.QuickSettingsTile -> {
+                    SettingRow(
+                        title = stringResource(R.string.settings_quick_tile),
+                        subtitle = quickTileSubtitle,
+                        icon = AppIcons.DashboardCustomize,
+                        onClick = {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                requestAddQuickSettingsTile(
+                                    context = context,
+                                    onResult = { resultCode ->
+                                        val outcome = resolveQuickTileAddResult(resultCode)
+                                        if (outcome.markTileAdded) {
+                                            vm.setQuickTileAdded(true)
+                                        }
+                                        scope.launch {
+                                            snackbar.currentSnackbarData?.dismiss()
+                                            snackbar.showSnackbar(context.getString(outcome.messageRes))
+                                        }
+                                    },
+                                    onUnavailable = {
+                                        scope.launch {
+                                            snackbar.currentSnackbarData?.dismiss()
+                                            snackbar.showSnackbar(
+                                                context.getString(R.string.settings_quick_tile_failed),
+                                            )
+                                        }
+                                    },
+                                )
+                            }
+                        },
                         trailing = { Chevron() },
                     )
                 }
@@ -1115,6 +1264,13 @@ fun SettingsScreen(
                         RenderSettingRow(AppSettingId.AutoStart)
                         RenderSettingRow(AppSettingId.ExternalAutomation)
                         RenderSettingRow(AppSettingId.Sleep)
+                        AnimatedVisibility(
+                            visible = showQuickTilePrompt,
+                            enter = expandVertically(tween(220, easing = FastOutSlowInEasing)) + fadeIn(tween(180)),
+                            exit = shrinkVertically(tween(180, easing = FastOutSlowInEasing)) + fadeOut(tween(120)),
+                        ) {
+                            RenderSettingRow(AppSettingId.QuickSettingsTile)
+                        }
                         RenderSettingRow(AppSettingId.Theme)
                         RenderSettingRow(AppSettingId.DiagnosticLogs)
                     }
@@ -1337,10 +1493,28 @@ internal fun vpnModeSubtitle(settings: AppSettings): String =
         else -> stringResource(R.string.settings_vpn_mode_off_no_socks5_subtitle)
     }
 
-internal fun handleVpnModeToggle(
+@Composable
+internal fun splitTunnelSummarySubtitle(settings: AppSettings): String {
+    if (settings.enableVpn) {
+        return formatSplitTunnelSummary(settings.splitTunnelMode, settings.splitTunnelApps.size)
+    }
+    return when {
+        settings.splitTunnelMode == SplitTunnelMode.Off ||
+            (settings.splitTunnelMode == SplitTunnelMode.Include && settings.splitTunnelApps.isEmpty()) -> {
+            stringResource(R.string.settings_split_tunnel_summary_vpn_off)
+        }
+
+        else -> {
+            val baseSummary = formatSplitTunnelSummary(settings.splitTunnelMode, settings.splitTunnelApps.size)
+            stringResource(R.string.settings_split_tunnel_summary_vpn_off_with_rule, baseSummary)
+        }
+    }
+}
+
+internal suspend fun handleVpnModeToggle(
     want: Boolean,
-    isIgnoringBatteryOptimizations: Boolean,
-    prepareVpn: () -> Intent?,
+    isIgnoringBatteryOptimizations: suspend () -> Boolean,
+    prepareVpn: suspend () -> Intent?,
     onEnableVpn: () -> Unit,
     onRequestVpnPermission: (Intent) -> Unit,
     onDisableVpnWithSocks5: () -> Unit,
@@ -1355,7 +1529,7 @@ internal fun handleVpnModeToggle(
         } else {
             onRequestVpnPermission(prepareIntent)
         }
-    } else if (isIgnoringBatteryOptimizations || (isCustomBatteryPolicyRom && batteryOptimizationPrompted)) {
+    } else if ((isCustomBatteryPolicyRom && batteryOptimizationPrompted) || isIgnoringBatteryOptimizations()) {
         onDisableVpnWithSocks5()
     } else {
         onShowBatteryDialog()

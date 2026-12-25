@@ -2,6 +2,9 @@
 <resources>
     <string name="app_name">EasyTier</string>
     <string name="tile_label">EasyTier</string>
+    <string name="tile_subtitle_active">Running</string>
+    <string name="tile_subtitle_inactive">Off</string>
+    <string name="tile_subtitle_no_network">No network selected</string>
     <string name="tile_no_network">No network selected. Select one in the app first.</string>
     <string name="tile_need_vpn_permission">VPN not authorized. Grant permission in the prompt to connect.</string>
 
@@ -29,6 +32,7 @@
     <string name="common_edit_item">Edit %1$s</string>
     <string name="common_search">Search</string>
     <string name="common_clear">Clear</string>
+    <string name="common_undo">Undo</string>
     <string name="common_logo_cd">EasyTier logo</string>
     <string name="list_add_title">Add %1$s</string>
     <string name="list_edit_title">Edit %1$s</string>
@@ -216,7 +220,7 @@
     <string name="editor_err_listener_url_invalid">Use scheme://host:port (e.g. tcp://0.0.0.0:11010)</string>
     <string name="editor_err_proxy_cidr_invalid">Enter a CIDR (e.g. 10.0.0.0/24) or mapping (e.g. 10.0.0.0/24-&gt;192.168.1.0/24)</string>
     <string name="editor_err_cidr_invalid">Enter a valid CIDR subnet (e.g. 10.147.0.0/16)</string>
-    <string name="editor_err_whitelist_invalid">Enter a valid CIDR subnet or wildcard (e.g. * or corp-*)</string>
+    <string name="editor_err_whitelist_invalid">Enter a network name, wildcard (e.g. * or my-net-*), or CIDR (e.g. 172.16.0.0/12)</string>
     <string name="editor_err_ip_invalid">Enter a valid IPv4 or IPv6 address</string>
     <string name="editor_err_pf_bind_ip_empty">Bind IP cannot be empty</string>
     <string name="editor_err_pf_dst_ip_empty">Target IP cannot be empty</string>
@@ -323,10 +327,11 @@
     <string name="editor_routes_empty">No manual routes</string>
     <string name="editor_routes_add">Add route</string>
     <string name="flag_relay_whitelist">Relay network whitelist</string>
-    <string name="flag_relay_whitelist_subtitle">Relay traffic only for network names in the whitelist</string>
-    <string name="editor_whitelist_cidrs">Whitelist CIDRs</string>
-    <string name="editor_whitelist_empty">No whitelist CIDRs</string>
-    <string name="editor_whitelist_add">Add CIDR</string>
+    <string name="flag_relay_whitelist_subtitle">Relay traffic only for matching network names, wildcards, or CIDRs</string>
+    <string name="editor_whitelist_cidrs">Whitelist entries</string>
+    <string name="editor_whitelist_empty">No whitelist entries</string>
+    <string name="editor_whitelist_add">Add entry</string>
+    <string name="editor_whitelist_placeholder">my-network, my-net-*, or 172.16.0.0/12</string>
     <string name="editor_recv_bps_limit">Receive rate limit (bit/s)</string>
     <string name="editor_bps_support_empty">Leave empty for unlimited</string>
     <string name="editor_bps_support_preview">≈ %1$s</string>
@@ -359,6 +364,11 @@
     <string name="settings_split_tunnel_summary_exclude">Exclude · %1$d apps</string>
     <string name="settings_split_tunnel_summary_include">Include · %1$d apps</string>
     <string name="settings_split_tunnel_summary_include_empty">Include · 0 apps (inactive)</string>
+    <string name="settings_split_tunnel_summary_vpn_off">Inactive (VPN mode off)</string>
+    <string name="settings_split_tunnel_summary_vpn_off_with_rule">Inactive (VPN mode off) · %1$s</string>
+    <string name="split_tunnel_vpn_off_banner">VPN mode is off. You can still configure split-tunnel rules now; they will take effect once VPN mode is enabled.</string>
+    <string name="split_tunnel_live_rebuild_notice">Saved. The VPN tunnel will refresh automatically.</string>
+    <string name="split_tunnel_cleared_snackbar">Cleared selected apps</string>
     <string name="split_tunnel_mode_section">Mode</string>
     <string name="split_tunnel_mode_off">Off</string>
     <string name="split_tunnel_mode_off_desc">Route all apps through the VPN tunnel</string>
@@ -374,6 +384,7 @@
     <string name="split_tunnel_clear">Clear</string>
     <string name="split_tunnel_empty_title">No matching apps</string>
     <string name="split_tunnel_empty_hint">Try another keyword or enable "System apps"</string>
+    <string name="split_tunnel_empty_hint_with_system">Try another keyword</string>
     <string name="split_tunnel_system_badge">System</string>
     <string name="split_tunnel_mode_global">Use global default</string>
     <string name="split_tunnel_mode_global_hint">This network inherits the global split-tunnel policy (%1$s). You can change the global default in Settings → Split tunneling.</string>
@@ -400,13 +411,19 @@
     <string name="settings_vpn_permission_denied_snackbar">VPN permission denied; VPN mode stays off</string>
     <string name="settings_start_on_boot">Start on boot</string>
     <string name="settings_start_on_boot_subtitle">Resume automatically after device reboot</string>
+    <string name="settings_quick_tile">Add Quick Settings tile</string>
+    <string name="settings_quick_tile_subtitle">Toggle EasyTier from the Quick Settings shade</string>
+    <string name="settings_quick_tile_added">Quick Settings tile added</string>
+    <string name="settings_quick_tile_already_added">Quick Settings tile is already added</string>
+    <string name="settings_quick_tile_not_added">Quick Settings tile not added</string>
+    <string name="settings_quick_tile_failed">Couldn\'t open the tile prompt. Add EasyTier manually from Quick Settings.</string>
     <string name="settings_sleep_entry">Sleep</string>
     <string name="settings_sleep_summary_off">Off</string>
     <string name="settings_sleep_summary_always">On</string>
     <string name="settings_sleep_summary_window">%1$s – %2$s</string>
     <string name="sleep_section_rules">Rules</string>
     <string name="sleep_section_window">Active window</string>
-    <string name="sleep_description">Automatically sleeps after the screen is off with no traffic for the set duration to save battery; wakes automatically on traffic or screen on.</string>
+    <string name="sleep_description">Stops the VPN after the screen is off with no traffic for the set duration to save battery, and resumes automatically when you unlock the device.</string>
     <string name="sleep_section_policy">Sleep policy</string>
     <string name="sleep_section_exemptions">Exemptions</string>
     <string name="sleep_delay_5m">5 min</string>
@@ -422,9 +439,11 @@
     <string name="settings_sleep_schedule_off_subtitle">All day</string>
     <string name="settings_sleep_schedule_start">Start</string>
     <string name="settings_sleep_schedule_end">End</string>
+    <string name="settings_sleep_schedule_same_time_error">Start and end times must be different. Turn off "Limit to window" for all-day sleep.</string>
+    <string name="settings_sleep_schedule_invalid_notice">Start and end times are the same, so scheduled sleep is currently inactive. Choose different times or turn off "Limit to window" for all-day sleep.</string>
     <string name="settings_keep_awake_charging">Keep awake while charging</string>
     <string name="settings_keep_awake_wireless_debug">Keep awake during wireless debugging</string>
-    <string name="settings_keep_awake_wireless_debug_subtitle">Stay awake while system wireless debugging is enabled</string>
+    <string name="settings_keep_awake_wireless_debug_subtitle">When enabled, blocks idle sleep on battery whenever system wireless debugging is on</string>
     <string name="settings_dns_upstream">DNS upstream</string>
     <string name="settings_dns_default_subtitle">Core built-in defaults (plain UDP)</string>
     <string name="settings_dns_count_subtitle">%1$d upstream servers configured</string>
@@ -486,6 +505,7 @@
     <string name="settings_keywords_auto_start">boot autostart startup</string>
     <string name="settings_keywords_automation">automation intent tasker macrodroid samsung routines control_vpn broadcast</string>
     <string name="settings_keywords_sleep">sleep idle screen schedule night bedtime battery power adb debug wireless</string>
+    <string name="settings_keywords_quick_tile">quick settings tile qs panel shade shortcut toggle</string>
     <string name="settings_keywords_theme">theme dark light system</string>
     <string name="settings_keywords_diagnostic_logs">log logs diagnostic debug error export bug</string>
     <string name="settings_keywords_check_update">update version release</string>
@@ -529,6 +549,7 @@
     <string name="dns_add">Add upstream</string>
     <string name="dns_add_server">Add server</string>
     <string name="dns_reset_default">Reset to defaults</string>
+    <string name="dns_reset_done">Restored default DNS upstreams</string>
     <string name="dns_drag_reorder_cd">Drag to reorder</string>
     <string name="dns_edit_title">Edit DNS upstream</string>
     <string name="dns_dup_snack">Already added</string>
@@ -642,11 +663,10 @@
     <string name="vpn_alert_channel_name">Connection errors</string>
     <string name="vpn_alert_channel_desc">Errors that require attention, such as VPN setup failures</string>
     <string name="vpn_alert_title">EasyTier VPN setup failed</string>
-    <string name="vpn_alert_text">May not be authorized or is in use by another VPN. Tap to authorize and retry.</string>
-    <string name="vpn_alert_big_text">May not be authorized or is in use by another VPN. Tap to authorize and retry. (%1$s)</string>
+    <string name="vpn_alert_reason_permission_or_conflict">VPN permission may have been revoked or another VPN is currently active. Tap to authorize and retry.</string>
+    <string name="vpn_alert_reason_engine_attach_failed">Could not connect the VPN interface to the EasyTier engine. Tap to retry, or check Diagnostic logs for details.</string>
+    <string name="vpn_alert_reason_unknown">An unexpected error stopped VPN setup. Tap to retry, or check Diagnostic logs for details.</string>
     <string name="vpn_alert_unknown">Unknown reason</string>
-    <string name="vpn_err_establish_null">TUN setup returned null</string>
-    <string name="vpn_err_set_tun_fd">setTunFd failed: %1$s</string>
     <string name="engine_not_running">Instance not running</string>
     <string name="error_no_enabled_networks">No networks selected. Select the networks to join the service first.</string>
     <string name="error_no_network">No network connection. Turn on Wi-Fi or mobile data.</string>
@@ -660,9 +680,9 @@
     <string name="fg_channel_name">EasyTier Background Service</string>
     <string name="fg_channel_desc">EasyTier core engine and SOCKS5 proxy keep-alive status</string>
     <string name="fg_state_running_default">Core engine running</string>
-    <string name="fg_state_sleeping">Sleeping · resumes on screen on</string>
-    <string name="fg_state_no_tun">Running (no-TUN mode)</string>
-    <string name="fg_state_no_tun_networks">Running (no-TUN) · %1$s</string>
+    <string name="fg_state_sleeping">Sleeping · resumes on unlock</string>
+    <string name="fg_state_no_tun">Running (Engine-only mode)</string>
+    <string name="fg_state_no_tun_networks">Running (Engine-only mode) · %1$s</string>
 
     <!-- Diagnostic logs -->
     <string name="settings_diagnostic_logs">Diagnostic logs</string>
@@ -671,16 +691,21 @@
     <string name="logs_title">Diagnostic logs</string>
     <string name="logs_search_placeholder">Search logs or components…</string>
     <string name="logs_filter_all">All</string>
-    <string name="logs_filter_warning">Warning</string>
+    <string name="logs_filter_warning">Warning+</string>
     <string name="logs_filter_error">Error</string>
     <string name="logs_auto_scroll">Auto-scroll</string>
     <string name="logs_copy_all">Copy all</string>
     <string name="logs_clear">Clear logs</string>
+    <string name="logs_clear_confirm_title">Clear diagnostic logs?</string>
+    <string name="logs_clear_confirm_message">This will permanently remove all %1$d buffered log entries.</string>
     <string name="logs_export_share">Share as file</string>
     <string name="logs_share_subject">EasyTier diagnostic logs</string>
     <string name="logs_share_chooser">Share diagnostic logs</string>
     <string name="logs_copied">Copied %1$d log entries</string>
+    <string name="logs_copy_entry">Copy log entry</string>
+    <string name="logs_entry_copied">Log entry copied</string>
     <string name="logs_cleared">Diagnostic log buffer cleared</string>
+    <string name="logs_redaction_notice">Known network secrets and credentials are automatically redacted</string>
     <string name="logs_nothing_to_copy">No logs to copy</string>
     <string name="logs_nothing_to_export">No logs to export</string>
     <string name="logs_export_failed">Failed to export logs: %1$s</string>

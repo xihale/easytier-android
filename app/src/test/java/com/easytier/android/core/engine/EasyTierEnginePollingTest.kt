@@ -5,6 +5,7 @@ import com.easytier.android.core.diagnostics.DiagnosticLogStore
 import com.easytier.android.data.model.Ipv4Addr
 import com.easytier.android.data.model.Ipv4Inet
 import com.easytier.android.data.model.MyNodeInfo
+import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.NetworkInstanceRunningInfo
 import com.easytier.android.data.model.NetworkInstanceRunningInfoMap
 import com.easytier.android.data.model.PeerConnInfo
@@ -12,6 +13,7 @@ import com.easytier.android.data.model.PeerConnStats
 import com.easytier.android.data.model.PeerInfo
 import com.easytier.android.data.model.Route
 import com.easytier.android.data.model.RuntimeJson
+import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.data.model.peerRoutePairs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -727,4 +729,59 @@ class EasyTierEnginePollingTest {
             runtimeEngine.shutdown()
         }
     }
+
+    @Test
+    fun `start with enableFastBootstrap false skips 500ms fast polling in background`() =
+        runBlocking {
+            val bridge =
+                object : NativeEngineBridge {
+                    override fun runNetworkInstance(config: String): Int = 0
+
+                    override fun retainNetworkInstance(instanceNames: Array<String>?): Int = 0
+
+                    override fun collectNetworkInfos(maxLength: Int): String? = null
+
+                    override fun getLastError(): String? = null
+                }
+            var nowMs = 10_000L
+            val engine =
+                EasyTierEngine(
+                    appContext = null,
+                    nativeBridge = bridge,
+                    ioDispatcher = Dispatchers.Default,
+                    clockMs = { nowMs },
+                )
+            val net =
+                SavedNetwork(
+                    id = "bg-recover",
+                    config = NetworkConfig(networkName = "bg-recover"),
+                    enabled = true,
+                )
+            try {
+                engine.setForeground(false)
+                val result =
+                    engine.start(
+                        network = net,
+                        toml = "instance_name = \"bg-recover\"",
+                        resetIdleClock = false,
+                        enableFastBootstrap = false,
+                    )
+                assertTrue(result.isSuccess)
+                assertEquals(EasyTierEngine.BG_CONVERGING_POLL_INTERVAL_MS, engine.currentPollIntervalMs())
+                assertTrue(engine.currentPollIntervalMs() != EasyTierEngine.FAST_POLL_INTERVAL_MS)
+
+                // Default enableFastBootstrap = true still enters 500ms fast bootstrap window.
+                nowMs = 20_000L
+                engine.stop("bg-recover")
+                val normalStart =
+                    engine.start(
+                        network = net,
+                        toml = "instance_name = \"bg-recover\"",
+                    )
+                assertTrue(normalStart.isSuccess)
+                assertEquals(EasyTierEngine.FAST_POLL_INTERVAL_MS, engine.currentPollIntervalMs())
+            } finally {
+                engine.shutdown()
+            }
+        }
 }

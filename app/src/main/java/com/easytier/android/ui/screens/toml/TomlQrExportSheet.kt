@@ -43,7 +43,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -65,9 +64,72 @@ import com.easytier.android.R
 import com.easytier.android.core.toml.TomlQrCodec
 import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.util.SecureWindowEffect
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicReference
+
+internal sealed interface QrExportUiState {
+    data object Empty : QrExportUiState
+
+    data class TooLarge(
+        val plainBytes: Int,
+        val compressedBytes: Int,
+    ) : QrExportUiState
+
+    data class Success(
+        val compressed: Boolean,
+        val bitmapResult: Result<Bitmap>,
+    ) : QrExportUiState
+}
+
+internal suspend fun buildQrExportUiState(
+    toml: String,
+    dispatcher: CoroutineDispatcher = Dispatchers.Default,
+    encode: (String) -> TomlQrCodec.EncodeResult = TomlQrCodec::encode,
+    renderBitmap: (String) -> Result<Bitmap> = TomlQrImageHelper::renderQrBitmap,
+): QrExportUiState {
+    val createdBitmap = AtomicReference<Bitmap?>(null)
+    var delivered = false
+    try {
+        val state =
+            withContext(dispatcher) {
+                when (val encodeResult = encode(toml)) {
+                    TomlQrCodec.EncodeResult.Empty -> {
+                        QrExportUiState.Empty
+                    }
+
+                    is TomlQrCodec.EncodeResult.TooLarge -> {
+                        QrExportUiState.TooLarge(
+                            plainBytes = encodeResult.plainBytes,
+                            compressedBytes = encodeResult.compressedBytes,
+                        )
+                    }
+
+                    is TomlQrCodec.EncodeResult.Success -> {
+                        val bitmapResult = renderBitmap(encodeResult.payload)
+                        bitmapResult.getOrNull()?.let { bmp ->
+                            createdBitmap.set(bmp)
+                        }
+                        QrExportUiState.Success(
+                            compressed = encodeResult.compressed,
+                            bitmapResult = bitmapResult,
+                        )
+                    }
+                }
+            }
+        delivered = true
+        return state
+    } finally {
+        if (!delivered) {
+            createdBitmap.getAndSet(null)?.let { bmp ->
+                if (!bmp.isRecycled) bmp.recycle()
+            }
+        }
+    }
+}
 
 /**
  * 单网络配置二维码导出底部弹窗。
@@ -90,26 +152,27 @@ internal fun TomlQrExportSheet(
     val coroutineScope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    val encodeResult = remember(toml) { TomlQrCodec.encode(toml) }
-    val qrBitmapState by produceState<Result<Bitmap>?>(
+    val exportState by produceState<QrExportUiState?>(
         initialValue = null,
-        key1 = encodeResult,
+        key1 = toml,
     ) {
-        val success = encodeResult as? TomlQrCodec.EncodeResult.Success
-        value =
-            if (success == null) {
-                null
-            } else {
-                withContext(Dispatchers.Default) {
-                    TomlQrImageHelper.renderQrBitmap(success.payload)
-                }
+        value = null
+        val computed = buildQrExportUiState(toml)
+        if (!isActive) {
+            (computed as? QrExportUiState.Success)?.bitmapResult?.getOrNull()?.let { bmp ->
+                if (!bmp.isRecycled) bmp.recycle()
             }
+            return@produceState
+        }
+        value = computed
     }
 
-    val currentBitmap = qrBitmapState?.getOrNull()
+    val currentBitmap = (exportState as? QrExportUiState.Success)?.bitmapResult?.getOrNull()
     DisposableEffect(currentBitmap) {
         onDispose {
-            currentBitmap?.recycle()
+            currentBitmap?.let { bmp ->
+                if (!bmp.isRecycled) bmp.recycle()
+            }
         }
     }
 
@@ -220,8 +283,20 @@ internal fun TomlQrExportSheet(
             )
             Spacer(Modifier.height(16.dp))
 
-            when (encodeResult) {
-                is TomlQrCodec.EncodeResult.TooLarge -> {
+            when (val state = exportState) {
+                null -> {
+                    Box(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .height(200.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(32.dp))
+                    }
+                }
+
+                is QrExportUiState.TooLarge -> {
                     Box(
                         modifier =
                             Modifier
@@ -259,7 +334,7 @@ internal fun TomlQrExportSheet(
                     }
                 }
 
-                TomlQrCodec.EncodeResult.Empty -> {
+                QrExportUiState.Empty -> {
                     Text(
                         text = stringResource(R.string.toml_qr_export_render_failed),
                         style = MaterialTheme.typography.bodyMedium,
@@ -267,7 +342,7 @@ internal fun TomlQrExportSheet(
                     )
                 }
 
-                is TomlQrCodec.EncodeResult.Success -> {
+                is QrExportUiState.Success -> {
                     // 高对比度纯白二维码卡片（深色模式下也保持纯白静区）
                     Surface(
                         modifier =
@@ -287,28 +362,20 @@ internal fun TomlQrExportSheet(
                                     .padding(14.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            when {
-                                qrBitmapState == null -> {
-                                    CircularProgressIndicator(modifier = Modifier.size(32.dp))
-                                }
-
-                                currentBitmap != null -> {
-                                    Image(
-                                        bitmap = currentBitmap.asImageBitmap(),
-                                        contentDescription = stringResource(R.string.toml_qr_export_title),
-                                        contentScale = ContentScale.Fit,
-                                        modifier = Modifier.fillMaxSize(),
-                                    )
-                                }
-
-                                else -> {
-                                    Text(
-                                        text = stringResource(R.string.toml_qr_export_render_failed),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = palette.errorFg,
-                                        textAlign = TextAlign.Center,
-                                    )
-                                }
+                            if (currentBitmap != null) {
+                                Image(
+                                    bitmap = currentBitmap.asImageBitmap(),
+                                    contentDescription = stringResource(R.string.toml_qr_export_title),
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            } else {
+                                Text(
+                                    text = stringResource(R.string.toml_qr_export_render_failed),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.errorFg,
+                                    textAlign = TextAlign.Center,
+                                )
                             }
                         }
                     }
@@ -321,7 +388,7 @@ internal fun TomlQrExportSheet(
                         textAlign = TextAlign.Center,
                     )
 
-                    if (encodeResult.compressed) {
+                    if (state.compressed) {
                         Spacer(Modifier.height(6.dp))
                         Text(
                             text = stringResource(R.string.toml_qr_export_compressed_note),

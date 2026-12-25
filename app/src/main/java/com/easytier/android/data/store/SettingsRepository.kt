@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.shareIn
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import java.io.IOException
@@ -60,13 +61,14 @@ data class AppSettings(
     val serviceDesiredRunning: Boolean = false,
     val notificationPermissionPrompted: Boolean = false,
     val batteryOptimizationPrompted: Boolean = false,
+    val quickTileAdded: Boolean = false,
     // 空闲休眠：0 = 关闭；>0 表示无有效流量超过 N 分钟后自动暂停核心（默认 10 分钟，可限定生效时段）
     val idleSleepMinutes: Int = 10,
     val sleepScheduleEnabled: Boolean = false,
     val sleepScheduleStartMinutes: Int = 23 * 60, // 23:00
     val sleepScheduleEndMinutes: Int = 7 * 60, // 07:00
     val keepAwakeWhileCharging: Boolean = true,
-    val keepAwakeOnWirelessDebugging: Boolean = true,
+    val keepAwakeOnWirelessDebugging: Boolean = false,
     val enableSocks5: Boolean = false,
     val socks5Port: Int = 1080,
     // Magic DNS 转发普通域名查询的上游服务器，支持 udp:// tcp:// tls://(DoT) https://(DoH)。
@@ -97,9 +99,10 @@ class SettingsRepository(
     private val context: Context,
     scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
 ) : SettingsSource {
-    private val bootPrefs =
+    private val bootPrefs by lazy {
         context.applicationContext
-            .getSharedPreferences("settings_boot_cache", Context.MODE_PRIVATE)
+            .getSharedPreferences(BOOT_PREFS_NAME, Context.MODE_PRIVATE)
+    }
 
     @Volatile
     private var latestSnapshot: AppSettings? = null
@@ -115,6 +118,7 @@ class SettingsRepository(
         val SERVICE_DESIRED_RUNNING = booleanPreferencesKey("service_desired_running")
         val NOTIFICATION_PERMISSION_PROMPTED = booleanPreferencesKey("notification_permission_prompted")
         val BATTERY_OPTIMIZATION_PROMPTED = booleanPreferencesKey("battery_optimization_prompted")
+        val QUICK_TILE_ADDED = booleanPreferencesKey("quick_tile_added")
         val IDLE_SLEEP_MIN = intPreferencesKey("idle_sleep_minutes")
         val SLEEP_SCHEDULE_ENABLED = booleanPreferencesKey("sleep_schedule_enabled")
         val SLEEP_SCHEDULE_START_MIN = intPreferencesKey("sleep_schedule_start_minutes")
@@ -158,12 +162,13 @@ class SettingsRepository(
                     serviceDesiredRunning = p[Keys.SERVICE_DESIRED_RUNNING] ?: false,
                     notificationPermissionPrompted = p[Keys.NOTIFICATION_PERMISSION_PROMPTED] ?: false,
                     batteryOptimizationPrompted = p[Keys.BATTERY_OPTIMIZATION_PROMPTED] ?: false,
+                    quickTileAdded = p[Keys.QUICK_TILE_ADDED] ?: false,
                     idleSleepMinutes = (p[Keys.IDLE_SLEEP_MIN] ?: 10).coerceIn(0..240),
                     sleepScheduleEnabled = p[Keys.SLEEP_SCHEDULE_ENABLED] ?: false,
                     sleepScheduleStartMinutes = (p[Keys.SLEEP_SCHEDULE_START_MIN] ?: (23 * 60)).coerceIn(0 until 1440),
                     sleepScheduleEndMinutes = (p[Keys.SLEEP_SCHEDULE_END_MIN] ?: (7 * 60)).coerceIn(0 until 1440),
                     keepAwakeWhileCharging = p[Keys.KEEP_AWAKE_CHARGING] ?: true,
-                    keepAwakeOnWirelessDebugging = p[Keys.KEEP_AWAKE_WIRELESS_DEBUGGING] ?: true,
+                    keepAwakeOnWirelessDebugging = p[Keys.KEEP_AWAKE_WIRELESS_DEBUGGING] ?: false,
                     enableSocks5 = p[Keys.SOCKS5_ENABLED] ?: false,
                     socks5Port = p[Keys.SOCKS5_PORT] ?: 1080,
                     // 键缺失 = 用默认双 DoT 上游；键存在但为空串 = 用户显式清空，用核心内置回退
@@ -187,19 +192,20 @@ class SettingsRepository(
             }.distinctUntilChanged()
             .onEach { snapshot ->
                 latestSnapshot = snapshot
-                if (bootPrefs.getString("theme_mode", "system") != snapshot.themeMode) {
-                    bootPrefs.edit().putString("theme_mode", snapshot.themeMode).apply()
+                cachedBootThemeMode = snapshot.themeMode
+                if (bootPrefs.getString(BOOT_THEME_KEY, DEFAULT_THEME_MODE) != snapshot.themeMode) {
+                    bootPrefs.edit().putString(BOOT_THEME_KEY, snapshot.themeMode).apply()
                 }
             }.flowOn(Dispatchers.IO)
             .shareIn(scope, SharingStarted.Eagerly, replay = 1)
 
     /**
-     * 非阻塞获取首帧初始设置：优先内存最新快照，其次轻量缓存的主题模式，
-     * 避免 MainActivity.onCreate 主线程 runBlocking 阻塞等待 DataStore I/O。
+     * 非阻塞获取首帧初始设置：优先内存最新快照，其次后台 IO 预热的主题模式缓存，
+     * 避免 MainActivity.onCreate 主线程触发 SharedPreferences 或 DataStore 磁盘 I/O。
      */
     fun initialSettings(): AppSettings =
         latestSnapshot ?: AppSettings(
-            themeMode = bootPrefs.getString("theme_mode", "system") ?: "system",
+            themeMode = cachedBootThemeMode ?: DEFAULT_THEME_MODE,
         )
 
     suspend fun setVpnEnabled(enabled: Boolean) = context.settingsDataStore.edit { it[Keys.ENABLE_VPN] = enabled }
@@ -238,7 +244,10 @@ class SettingsRepository(
     suspend fun setAllowLanAccess(enabled: Boolean) = context.settingsDataStore.edit { it[Keys.ALLOW_LAN_ACCESS] = enabled }
 
     suspend fun setThemeMode(mode: String) {
-        bootPrefs.edit().putString("theme_mode", mode).apply()
+        cachedBootThemeMode = mode
+        withContext(Dispatchers.IO) {
+            bootPrefs.edit().putString(BOOT_THEME_KEY, mode).apply()
+        }
         context.settingsDataStore.edit { it[Keys.THEME] = mode }
     }
 
@@ -256,6 +265,10 @@ class SettingsRepository(
 
     suspend fun setBatteryOptimizationPrompted(prompted: Boolean) {
         context.settingsDataStore.edit { it[Keys.BATTERY_OPTIMIZATION_PROMPTED] = prompted }
+    }
+
+    suspend fun setQuickTileAdded(added: Boolean) {
+        context.settingsDataStore.edit { it[Keys.QUICK_TILE_ADDED] = added }
     }
 
     suspend fun setIdleSleepMinutes(minutes: Int) = context.settingsDataStore.edit { it[Keys.IDLE_SLEEP_MIN] = minutes.coerceIn(0..240) }
@@ -287,6 +300,11 @@ class SettingsRepository(
         context.settingsDataStore.edit {
             // 空列表也写键（空串）：区分「显式清空 = 核心内置回退」与「未设置 = 默认阿里 DoT」
             it[Keys.DNS_SERVERS] = servers.filter { s -> s.isNotBlank() }.joinToString("\n")
+        }
+
+    suspend fun resetDnsServers() =
+        context.settingsDataStore.edit {
+            it.remove(Keys.DNS_SERVERS)
         }
 
     suspend fun setUpdateInterval(mode: String) = context.settingsDataStore.edit { it[Keys.UPDATE_INTERVAL] = mode }
@@ -328,6 +346,32 @@ class SettingsRepository(
                 it.remove(Keys.PENDING_APK_SHA256)
                 it.remove(Keys.PENDING_APK_CHECKSUM_URL)
             }
+        }
+    }
+
+    companion object {
+        internal const val BOOT_PREFS_NAME = "settings_boot_cache"
+        internal const val BOOT_THEME_KEY = "theme_mode"
+        private const val DEFAULT_THEME_MODE = "system"
+
+        @Volatile
+        private var cachedBootThemeMode: String? = null
+
+        /**
+         * 在 IO 线程预热主题模式缓存，避免主线程首帧读取 SharedPreferences 触发磁盘 I/O。
+         */
+        fun preloadBootTheme(context: Context) {
+            val prefs =
+                context.applicationContext
+                    .getSharedPreferences(BOOT_PREFS_NAME, Context.MODE_PRIVATE)
+            val theme = prefs.getString(BOOT_THEME_KEY, DEFAULT_THEME_MODE) ?: DEFAULT_THEME_MODE
+            if (cachedBootThemeMode == null) {
+                cachedBootThemeMode = theme
+            }
+        }
+
+        internal fun clearBootThemeCacheForTest() {
+            cachedBootThemeMode = null
         }
     }
 }

@@ -1031,4 +1031,138 @@ class StatusProjectionTest {
         val disabledState = projectStatusUiState(states, listOf(disabledSaved))
         assertNull(resolvePeerDetail(disabledState.running, "homelab", 1L, disabledState.magicDnsZones)?.magicDnsFqdn)
     }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `deriveSelectedPeerDetailFlow skips route traversal when selectedPeerKey is null during polling`() =
+        runTest {
+            val forbiddenRoutes =
+                object : AbstractList<Route>() {
+                    override val size: Int
+                        get() = throw AssertionError("Must not allocate hostname map or read routes when selectedPeerKey is null")
+
+                    override fun get(index: Int): Route =
+                        throw AssertionError("Must not allocate hostname map or read routes when selectedPeerKey is null")
+                }
+            val uiState =
+                MutableStateFlow(
+                    StatusUiState(
+                        running = listOf("mesh" to NetworkInstanceRunningInfo(routes = forbiddenRoutes, running = true)),
+                    ),
+                )
+            val selectedPeerKey = MutableStateFlow<Pair<String, Long>?>(null)
+            val testDispatcher = StandardTestDispatcher(testScheduler)
+            val detailFlow =
+                deriveSelectedPeerDetailFlow(
+                    uiState = uiState,
+                    selectedPeerKey = selectedPeerKey,
+                    scope = backgroundScope,
+                    dispatcher = testDispatcher,
+                )
+
+            val job = backgroundScope.launch(testDispatcher) { detailFlow.collect {} }
+            runCurrent()
+            assertNull(detailFlow.value)
+
+            // Emit another poll tick while selectedPeerKey stays null
+            uiState.value =
+                StatusUiState(
+                    running = listOf("mesh" to NetworkInstanceRunningInfo(routes = forbiddenRoutes, running = true)),
+                    rxTotal = 1234L,
+                )
+            runCurrent()
+            assertNull(detailFlow.value)
+            assertNull(selectedPeerKey.value)
+            job.cancel()
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `deriveSelectedPeerDetailFlow clears selectedPeerKey on disconnect, restores pulse, and stays closed on reconnect`() =
+        runTest {
+            val infoWithBoth =
+                NetworkInstanceRunningInfo(
+                    routes =
+                        listOf(
+                            makeRoute(peerId = 1L, hostname = "gateway"),
+                            makeRoute(peerId = 2L, hostname = "laptop", cost = 2L, nextHopPeerId = 1L),
+                        ),
+                    peers = listOf(makePeer(peerId = 1L)),
+                    running = true,
+                )
+            val infoWithoutPeer2 =
+                NetworkInstanceRunningInfo(
+                    routes = listOf(makeRoute(peerId = 1L, hostname = "gateway")),
+                    peers = listOf(makePeer(peerId = 1L)),
+                    running = true,
+                )
+
+            val stateWithBoth = projectStatusUiState(mapOf("mesh" to InstanceState.Running(infoWithBoth)))
+            val stateWithoutPeer2 = projectStatusUiState(mapOf("mesh" to InstanceState.Running(infoWithoutPeer2)))
+
+            val uiState = MutableStateFlow(stateWithBoth)
+            val selectedPeerKey = MutableStateFlow<Pair<String, Long>?>(null)
+            val testDispatcher = StandardTestDispatcher(testScheduler)
+            val detailFlow =
+                deriveSelectedPeerDetailFlow(
+                    uiState = uiState,
+                    selectedPeerKey = selectedPeerKey,
+                    scope = backgroundScope,
+                    dispatcher = testDispatcher,
+                )
+
+            val job = backgroundScope.launch(testDispatcher) { detailFlow.collect {} }
+            runCurrent()
+            assertNull(detailFlow.value)
+            assertTrue(
+                shouldEnableSharedPulse(
+                    hasDirectPeer = uiState.value.hasDirectPeer,
+                    selectedPeerDetail = detailFlow.value,
+                    showExitNodePicker = false,
+                    showSubnetRoutesSheet = false,
+                ),
+            )
+
+            // Select peer 2 -> detail resolves and SharedPulseProvider pauses
+            selectedPeerKey.value = "mesh" to 2L
+            runCurrent()
+            assertNotNull(detailFlow.value)
+            assertEquals(
+                2L,
+                detailFlow.value
+                    ?.pair
+                    ?.route
+                    ?.peerId,
+            )
+            assertEquals("gateway", detailFlow.value?.hostnames?.get(1L))
+            assertFalse(
+                shouldEnableSharedPulse(
+                    hasDirectPeer = uiState.value.hasDirectPeer,
+                    selectedPeerDetail = detailFlow.value,
+                    showExitNodePicker = false,
+                    showSubnetRoutesSheet = false,
+                ),
+            )
+
+            // Peer 2 drops offline -> detail becomes null, selectedPeerKey clears, pulse resumes
+            uiState.value = stateWithoutPeer2
+            runCurrent()
+            assertNull(detailFlow.value)
+            assertNull(selectedPeerKey.value)
+            assertTrue(
+                shouldEnableSharedPulse(
+                    hasDirectPeer = uiState.value.hasDirectPeer,
+                    selectedPeerDetail = detailFlow.value,
+                    showExitNodePicker = false,
+                    showSubnetRoutesSheet = false,
+                ),
+            )
+
+            // Peer 2 reconnects -> detail stays null and does not reopen
+            uiState.value = stateWithBoth
+            runCurrent()
+            assertNull(detailFlow.value)
+            assertNull(selectedPeerKey.value)
+            job.cancel()
+        }
 }
