@@ -1,10 +1,14 @@
 package com.easytier.android.ui.screens.networks
 
 import android.content.Context
+import android.view.HapticFeedbackConstants
+import android.view.View
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHeightIsAtLeast
@@ -18,11 +22,15 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import com.easytier.android.R
 import com.easytier.android.core.vpn.ServiceLifecycleState
 import com.easytier.android.data.model.NetworkConfig
+import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.data.store.NetworksRepository
 import com.easytier.android.ui.components.ServiceHeroCard
 import com.easytier.android.ui.screens.toml.TomlIoMode
@@ -382,5 +390,127 @@ class NetworksScreenComposeTest {
         composeRule
             .onNodeWithText("proxy_network[1]", substring = true)
             .assertIsDisplayed()
+    }
+
+    @Test
+    fun `swiping network row right invokes onEditNetwork, fires haptic once, and resets to settled`() {
+        val snackbar = SnackbarHostState()
+        val saved =
+            NetworksRepository.newNetwork(
+                NetworkConfig(
+                    networkName = "office-mesh",
+                    publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+                ),
+            )
+        val editedIds = mutableListOf<String>()
+        val deletedNetworks = mutableListOf<SavedNetwork>()
+        val hapticsRecorded = mutableListOf<Int>()
+        val recordingView =
+            object : View(context) {
+                override fun performHapticFeedback(feedbackConstant: Int): Boolean {
+                    hapticsRecorded += feedbackConstant
+                    return true
+                }
+            }
+
+        composeRule.setContent {
+            EasyTierTheme {
+                CompositionLocalProvider(LocalView provides recordingView) {
+                    NetworksScreenContent(
+                        networks = listOf(saved),
+                        rowStatuses = mapOf(saved.id to NetworkRowStatus.Stopped),
+                        snackbar = snackbar,
+                        heroContent = {},
+                        onOpenAddSheet = {},
+                        onScanQr = {},
+                        onCreateNetwork = {},
+                        onImportToml = {},
+                        onToggleEnabled = { _, _ -> },
+                        onEditNetwork = { editedIds += it },
+                        onRequestDelete = { deletedNetworks += it },
+                    )
+                }
+            }
+        }
+
+        val rowNode = composeRule.onNodeWithText("office-mesh")
+        val initialBounds = rowNode.getBoundsInRoot()
+
+        rowNode.performTouchInput { swipeRight() }
+        composeRule.waitForIdle()
+
+        assertEquals(listOf(saved.id), editedIds)
+        assertTrue(deletedNetworks.isEmpty())
+        assertEquals(
+            listOf(HapticFeedbackConstants.GESTURE_THRESHOLD_ACTIVATE),
+            hapticsRecorded,
+        )
+
+        rowNode.assertIsDisplayed()
+        assertEquals(initialBounds, rowNode.getBoundsInRoot())
+        composeRule
+            .onAllNodesWithContentDescription(context.getString(R.string.networks_a11y_swipe_edit))
+            .assertCountEquals(0)
+    }
+
+    @Test
+    fun `swiping network row left invokes onRequestDelete, fires haptic once, and resets to settled`() {
+        val snackbar = SnackbarHostState()
+        val saved =
+            NetworksRepository.newNetwork(
+                NetworkConfig(
+                    networkName = "home-mesh",
+                    publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+                ),
+            )
+        val editedIds = mutableListOf<String>()
+        val deletedNetworks = mutableListOf<SavedNetwork>()
+        val hapticsRecorded = mutableListOf<Int>()
+        val recordingView =
+            object : View(context) {
+                override fun performHapticFeedback(feedbackConstant: Int): Boolean {
+                    hapticsRecorded += feedbackConstant
+                    return true
+                }
+            }
+
+        composeRule.setContent {
+            EasyTierTheme {
+                CompositionLocalProvider(LocalView provides recordingView) {
+                    NetworksScreenContent(
+                        networks = listOf(saved),
+                        rowStatuses = mapOf(saved.id to NetworkRowStatus.Stopped),
+                        snackbar = snackbar,
+                        heroContent = {},
+                        onOpenAddSheet = {},
+                        onScanQr = {},
+                        onCreateNetwork = {},
+                        onImportToml = {},
+                        onToggleEnabled = { _, _ -> },
+                        onEditNetwork = { editedIds += it },
+                        onRequestDelete = { deletedNetworks += it },
+                    )
+                }
+            }
+        }
+
+        val rowNode = composeRule.onNodeWithText("home-mesh")
+        val initialBounds = rowNode.getBoundsInRoot()
+
+        rowNode.performTouchInput { swipeLeft() }
+        composeRule.waitForIdle()
+
+        assertEquals(listOf(saved), deletedNetworks)
+        assertTrue(editedIds.isEmpty())
+        assertEquals(
+            listOf(HapticFeedbackConstants.GESTURE_THRESHOLD_ACTIVATE),
+            hapticsRecorded,
+        )
+
+        rowNode.assertIsDisplayed()
+        assertEquals(initialBounds, rowNode.getBoundsInRoot())
+        composeRule
+            .onAllNodesWithContentDescription(context.getString(R.string.networks_a11y_swipe_delete))
+            .assertCountEquals(0)
     }
 }
