@@ -59,9 +59,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.easytier.android.R
 import com.easytier.android.core.toml.TomlQrCodec
 import com.easytier.android.ui.icons.AppIcons
+import com.easytier.android.util.SecureWindowEffect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -81,6 +84,7 @@ internal fun TomlQrExportSheet(
     suggestedPngFileName: String,
     palette: TomlPalette,
     onDismiss: () -> Unit,
+    hostLifecycleOwner: LifecycleOwner = LocalLifecycleOwner.current,
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -183,6 +187,7 @@ internal fun TomlQrExportSheet(
             )
         },
     ) {
+        SecureWindowEffect(enabled = true, lifecycleOwner = hostLifecycleOwner)
         Column(
             modifier =
                 Modifier

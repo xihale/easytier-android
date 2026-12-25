@@ -1,6 +1,5 @@
 package com.easytier.android.ui.screens.toml
 
-import android.content.ClipData
 import android.content.Intent
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -12,6 +11,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -69,7 +69,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -87,6 +86,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.easytier.android.R
 import com.easytier.android.core.toml.TomlGenerator
 import com.easytier.android.core.toml.TomlImporter
@@ -95,6 +95,9 @@ import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.ui.components.rememberHaptics
 import com.easytier.android.ui.icons.AppIcons
+import com.easytier.android.util.LocalSecretAuthenticator
+import com.easytier.android.util.SecureWindowEffect
+import com.easytier.android.util.SensitiveClipboard
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -288,6 +291,8 @@ fun TomlIoScreen(
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboard.current
+    val secretAuthenticator = LocalSecretAuthenticator.current
+    val hostLifecycleOwner = LocalLifecycleOwner.current
     val haptics = rememberHaptics()
     val coroutineScope = rememberCoroutineScope()
     val importJobHolder =
@@ -302,6 +307,13 @@ fun TomlIoScreen(
     var mode by rememberSaveable { mutableStateOf(initialMode) }
     var showQrScanner by remember { mutableStateOf(false) }
     var showQrExport by remember { mutableStateOf(false) }
+    // 单次页面会话内解锁状态；退到后台（ON_STOP）自动重新锁定
+    var exportUnlocked by remember { mutableStateOf(false) }
+
+    SecureWindowEffect(
+        enabled = (mode == TomlIoMode.Export && exportUnlocked) || showQrExport,
+        onStop = { exportUnlocked = false },
+    )
 
     // --- Export state ---
     val effectiveNetworks =
@@ -361,17 +373,36 @@ fun TomlIoScreen(
 
     fun toast(message: String) = Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
 
+    fun runWithExportUnlock(action: () -> Unit) {
+        if (exportUnlocked) {
+            action()
+            return
+        }
+        secretAuthenticator.authenticate(
+            context = context,
+            title = context.getString(R.string.biometric_export_title),
+            subtitle = context.getString(R.string.biometric_export_subtitle),
+            onAuthenticated = {
+                exportUnlocked = true
+                action()
+            },
+            onCancelledOrFailed = {},
+        )
+    }
+
     fun shareExport() {
         if (exportPayload.toml.isBlank()) return
-        val send =
-            Intent(Intent.ACTION_SEND).apply {
-                type = "text/plain"
-                putExtra(Intent.EXTRA_SUBJECT, exportPayload.fileName)
-                putExtra(Intent.EXTRA_TEXT, exportPayload.toml)
-            }
-        context.startActivity(
-            Intent.createChooser(send, context.getString(R.string.toml_share_chooser)),
-        )
+        runWithExportUnlock {
+            val send =
+                Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_SUBJECT, exportPayload.fileName)
+                    putExtra(Intent.EXTRA_TEXT, exportPayload.toml)
+                }
+            context.startActivity(
+                Intent.createChooser(send, context.getString(R.string.toml_share_chooser)),
+            )
+        }
     }
 
     val saveFileLauncher =
@@ -473,26 +504,43 @@ fun TomlIoScreen(
                             lockMode = lockMode,
                             payload = exportPayload,
                             palette = palette,
+                            exportUnlocked = exportUnlocked,
                             onSelectScope = { selectedScope = it },
+                            onToggleUnlock = {
+                                if (exportUnlocked) {
+                                    exportUnlocked = false
+                                } else {
+                                    runWithExportUnlock {}
+                                }
+                            },
                             onShowQr = {
                                 if (!exportPayload.isSingleNetwork) {
                                     toast(context.getString(R.string.toml_qr_export_single_only))
                                 } else if (exportPayload.toml.isNotBlank()) {
-                                    showQrExport = true
+                                    runWithExportUnlock {
+                                        showQrExport = true
+                                    }
                                 }
                             },
-                            onCopy = {
+                            onCopy = { onCopied ->
                                 val toml = exportPayload.toml
                                 if (toml.isNotBlank()) {
-                                    coroutineScope.launch {
-                                        clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("toml", toml)))
-                                        toast(context.getString(R.string.toml_copied_clipboard))
+                                    runWithExportUnlock {
+                                        coroutineScope.launch {
+                                            clipboard.setClipEntry(
+                                                SensitiveClipboard.createSensitiveClipEntry("toml", toml),
+                                            )
+                                            onCopied()
+                                            toast(context.getString(R.string.toml_copied_clipboard))
+                                        }
                                     }
                                 }
                             },
                             onSave = {
                                 if (exportPayload.toml.isNotBlank()) {
-                                    saveFileLauncher.launch(exportPayload.fileName)
+                                    runWithExportUnlock {
+                                        saveFileLauncher.launch(exportPayload.fileName)
+                                    }
                                 }
                             },
                         )
@@ -561,6 +609,7 @@ fun TomlIoScreen(
             suggestedPngFileName = exportPayload.fileName.removeSuffix(".toml") + ".png",
             palette = palette,
             onDismiss = { showQrExport = false },
+            hostLifecycleOwner = hostLifecycleOwner,
         )
     }
 }
@@ -740,9 +789,11 @@ private fun ExportContent(
     lockMode: Boolean,
     payload: ExportPayload,
     palette: TomlPalette,
+    exportUnlocked: Boolean,
     onSelectScope: (String) -> Unit,
+    onToggleUnlock: () -> Unit,
     onShowQr: () -> Unit,
-    onCopy: () -> Unit,
+    onCopy: (onCopied: () -> Unit) -> Unit,
     onSave: () -> Unit,
 ) {
     var copied by remember { mutableStateOf(false) }
@@ -752,6 +803,11 @@ private fun ExportContent(
             copied = false
         }
     }
+
+    val previewToml =
+        remember(payload.toml, payload.redactedToml, exportUnlocked) {
+            if (exportUnlocked) payload.toml else payload.redactedToml
+        }
 
     Column(modifier = Modifier.fillMaxSize()) {
         if (!lockMode && networks.size > 1) {
@@ -808,6 +864,14 @@ private fun ExportContent(
         }
         Spacer(Modifier.height(10.dp))
 
+        if (payload.hasSecret) {
+            ExportSecretLockBanner(
+                unlocked = exportUnlocked,
+                onToggleUnlock = onToggleUnlock,
+            )
+            Spacer(Modifier.height(10.dp))
+        }
+
         // Full-height soft code surface
         Surface(
             modifier =
@@ -819,7 +883,7 @@ private fun ExportContent(
             tonalElevation = 0.dp,
             shadowElevation = 0.dp,
         ) {
-            if (payload.toml.isBlank()) {
+            if (previewToml.isBlank()) {
                 Box(
                     modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center,
@@ -831,11 +895,16 @@ private fun ExportContent(
                     )
                 }
             } else {
+                val primaryColor = MaterialTheme.colorScheme.primary
                 val highlighted =
-                    remember(payload.toml, palette) {
-                        highlightTomlThemed(payload.toml, palette)
+                    remember(previewToml, palette, exportUnlocked, primaryColor) {
+                        highlightTomlExport(
+                            text = previewToml,
+                            palette = palette,
+                            redactedHighlightColor = if (!exportUnlocked) primaryColor else null,
+                        )
                     }
-                val linesCount = remember(payload.toml) { payload.lineCount.coerceAtLeast(1) }
+                val linesCount = remember(previewToml) { payload.lineCount.coerceAtLeast(1) }
                 val gutterWidth =
                     remember(linesCount) {
                         (linesCount.toString().length * 9 + 14).coerceAtLeast(32).dp
@@ -946,8 +1015,7 @@ private fun ExportContent(
                         .height(48.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .clickable(enabled = payload.toml.isNotBlank()) {
-                            onCopy()
-                            copied = true
+                            onCopy { copied = true }
                         },
                 shape = RoundedCornerShape(12.dp),
                 color = palette.secondaryButtonBg,
@@ -1018,6 +1086,115 @@ private fun ExportContent(
                         ),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExportSecretLockBanner(
+    unlocked: Boolean,
+    onToggleUnlock: () -> Unit,
+) {
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val bannerBg = MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.14f else 0.09f)
+    val bannerBorder = MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.28f else 0.18f)
+    val iconBoxBg = MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = if (isDark) 0.9f else 0.85f)
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = bannerBg,
+        border = BorderStroke(1.dp, bannerBorder),
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+    ) {
+        Row(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Surface(
+                modifier = Modifier.size(36.dp),
+                shape = RoundedCornerShape(12.dp),
+                color = iconBoxBg,
+                border = BorderStroke(1.dp, bannerBorder),
+                tonalElevation = 0.dp,
+                shadowElevation = 0.dp,
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = if (unlocked) AppIcons.LockOpen else AppIcons.Lock,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text =
+                        stringResource(
+                            if (unlocked) R.string.toml_secret_unlocked_title else R.string.toml_secret_locked_title,
+                        ),
+                    style =
+                        MaterialTheme.typography.labelLarge.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.sp,
+                        ),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text =
+                        stringResource(
+                            if (unlocked) {
+                                R.string.toml_secret_unlocked_subtitle
+                            } else {
+                                R.string.toml_secret_locked_subtitle
+                            },
+                        ),
+                    style =
+                        MaterialTheme.typography.bodySmall.copy(
+                            lineHeight = 16.sp,
+                            letterSpacing = 0.sp,
+                        ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            Button(
+                onClick = onToggleUnlock,
+                shape = CircleShape,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                colors =
+                    ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                    ),
+                elevation =
+                    ButtonDefaults.buttonElevation(
+                        defaultElevation = 0.dp,
+                        pressedElevation = 0.dp,
+                    ),
+                modifier = Modifier.defaultMinSize(minHeight = 36.dp),
+            ) {
+                Text(
+                    text = stringResource(if (unlocked) R.string.toml_secret_hide else R.string.toml_secret_unlock),
+                    style =
+                        MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = FontWeight.Medium,
+                            letterSpacing = 0.sp,
+                        ),
+                    maxLines = 1,
                 )
             }
         }
@@ -1388,12 +1565,63 @@ private fun ValidationBanner(
 @Immutable
 internal data class ExportPayload(
     val toml: String,
+    val redactedToml: String,
+    val hasSecret: Boolean,
     val fileName: String,
     val byteCount: Int,
     val lineCount: Int,
     val isSingleNetwork: Boolean,
     val networkName: String,
 )
+
+internal const val REDACTED_SECRET_PLACEHOLDER = "••••••••••••"
+
+private val NETWORK_SECRET_LINE_REGEX =
+    Regex(
+        pattern = """^(\s*network_secret\s*=\s*)(?:"((?:\\.|[^"\\])*)"|'([^']*)')(.*)$""",
+        option = RegexOption.MULTILINE,
+    )
+
+internal fun hasTomlSecret(toml: String): Boolean =
+    NETWORK_SECRET_LINE_REGEX.findAll(toml).any { match ->
+        val doubleQuoted = match.groupValues[2]
+        val singleQuoted = match.groupValues[3]
+        doubleQuoted.isNotEmpty() || singleQuoted.isNotEmpty()
+    }
+
+internal fun redactTomlSecrets(toml: String): String =
+    NETWORK_SECRET_LINE_REGEX.replace(toml) { match ->
+        val prefix = match.groupValues[1]
+        val doubleQuoted = match.groupValues[2]
+        val singleQuoted = match.groupValues[3]
+        val suffix = match.groupValues[4]
+        if (doubleQuoted.isEmpty() && singleQuoted.isEmpty()) {
+            match.value
+        } else {
+            "$prefix\"$REDACTED_SECRET_PLACEHOLDER\"$suffix"
+        }
+    }
+
+private fun highlightTomlExport(
+    text: String,
+    palette: TomlPalette,
+    redactedHighlightColor: Color?,
+): AnnotatedString {
+    val base = highlightTomlThemed(text, palette)
+    if (redactedHighlightColor == null) return base
+    val placeholderToken = "\"$REDACTED_SECRET_PLACEHOLDER\""
+    if (!text.contains(placeholderToken)) return base
+    val builder = AnnotatedString.Builder(base)
+    val redactedSpan = SpanStyle(color = redactedHighlightColor, fontWeight = FontWeight.Medium)
+    var searchFrom = 0
+    while (true) {
+        val idx = text.indexOf(placeholderToken, searchFrom)
+        if (idx == -1) break
+        builder.addStyle(redactedSpan, idx, idx + placeholderToken.length)
+        searchFrom = idx + placeholderToken.length
+    }
+    return builder.toAnnotatedString()
+}
 
 internal fun mergeDraftNetwork(
     networks: List<SavedNetwork>,
@@ -1425,6 +1653,8 @@ internal fun buildExportPayload(
     if (networks.isEmpty()) {
         return ExportPayload(
             toml = "",
+            redactedToml = "",
+            hasSecret = false,
             fileName = "easytier.toml",
             byteCount = 0,
             lineCount = 0,
@@ -1434,8 +1664,11 @@ internal fun buildExportPayload(
     }
     val target = networks.firstOrNull { it.id == scope } ?: networks.first()
     val toml = TomlGenerator.generate(target.config, includeInstanceId = false).trimEnd()
+    val hasSecret = hasTomlSecret(toml)
     return ExportPayload(
         toml = toml,
+        redactedToml = if (hasSecret) redactTomlSecrets(toml) else toml,
+        hasSecret = hasSecret,
         fileName = suggestedTomlFileName(target.config.networkName),
         byteCount = toml.toByteArray(Charsets.UTF_8).size,
         lineCount = if (toml.isEmpty()) 0 else toml.count { it == '\n' } + 1,

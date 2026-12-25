@@ -1,17 +1,22 @@
 package com.easytier.android.ui.screens.settings
 
+import android.content.ClipDescription
+import android.content.ClipboardManager
+import android.content.Context
 import android.os.Looper
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.ui.platform.ClipboardManager
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.Clipboard
+import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.NativeClipboard
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.text.AnnotatedString
+import androidx.test.core.app.ApplicationProvider
 import com.easytier.android.core.diagnostics.DiagnosticLogEntry
 import com.easytier.android.core.diagnostics.DiagnosticLogLevel
 import com.easytier.android.core.diagnostics.DiagnosticLogStore
@@ -138,15 +143,21 @@ class DiagnosticLogsComposeTest {
 
         val expectedText = DiagnosticLogStore.formatEntries(store.snapshot(), store.currentKnownSecrets())
         val formattingThread = AtomicReference<Thread?>(null)
-        val copiedText = AtomicReference<String?>(null)
+        val copiedEntry = AtomicReference<ClipEntry?>(null)
 
         val fakeClipboard =
-            object : ClipboardManager {
-                override fun setText(annotatedString: AnnotatedString) {
-                    copiedText.set(annotatedString.text)
+            object : Clipboard {
+                override suspend fun getClipEntry(): ClipEntry? = copiedEntry.get()
+
+                override suspend fun setClipEntry(clipEntry: ClipEntry?) {
+                    copiedEntry.set(clipEntry)
                 }
 
-                override fun getText(): AnnotatedString? = copiedText.get()?.let(::AnnotatedString)
+                override val nativeClipboard: NativeClipboard
+                    get() =
+                        ApplicationProvider
+                            .getApplicationContext<Context>()
+                            .getSystemService(ClipboardManager::class.java)
             }
 
         val vm =
@@ -159,19 +170,24 @@ class DiagnosticLogsComposeTest {
 
         composeRule.setContent {
             EasyTierTheme {
-                CompositionLocalProvider(LocalClipboardManager provides fakeClipboard) {
+                CompositionLocalProvider(LocalClipboard provides fakeClipboard) {
                     DiagnosticLogsScreen(vm = vm, onBack = {})
                 }
             }
         }
 
         composeRule.onNodeWithContentDescription("Copy all").performClick()
-        composeRule.waitUntil(timeoutMillis = 5_000) { copiedText.get() != null }
+        composeRule.waitUntil(timeoutMillis = 5_000) { copiedEntry.get() != null }
 
         val mainThread = Looper.getMainLooper().thread
         val workerThread = formattingThread.get()
         assertNotNull("Expected formatVisibleForCopy to be invoked", workerThread)
         assertNotEquals("Copy All formatting must run off the main thread", mainThread, workerThread)
-        assertEquals(expectedText, copiedText.get())
+        val clipData = copiedEntry.get()!!.clipData
+        assertEquals(expectedText, clipData.getItemAt(0).text?.toString())
+        assertTrue(
+            "Diagnostic log copy must mark EXTRA_IS_SENSITIVE",
+            clipData.description.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE) == true,
+        )
     }
 }

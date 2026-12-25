@@ -50,10 +50,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -75,6 +74,7 @@ import com.easytier.android.ui.components.EmptyState
 import com.easytier.android.ui.components.InlineSearchBar
 import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.ui.theme.LocalStatusColors
+import com.easytier.android.util.SensitiveClipboard
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -181,7 +181,7 @@ internal fun DiagnosticLogsScreen(
 ) {
     val uiState by vm.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    val clipboard = LocalClipboardManager.current
+    val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
 
@@ -206,7 +206,9 @@ internal fun DiagnosticLogsScreen(
                         withContext(Dispatchers.Default) {
                             vm.formatVisibleForCopy(entries)
                         }
-                    clipboard.setText(AnnotatedString(text))
+                    clipboard.setClipEntry(
+                        SensitiveClipboard.createSensitiveClipEntry("diagnostic_logs", text),
+                    )
                     snackbar.showSnackbar(context.getString(R.string.logs_copied, entries.size))
                 }
             }

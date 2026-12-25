@@ -554,6 +554,16 @@
     <string name="toml_qr_share_failed">Failed to share QR image: %1$s</string>
     <string name="toml_save_as">Save as file</string>
     <string name="toml_choose_file">Choose file</string>
+    <string name="toml_secret_locked_title">Network secret hidden</string>
+    <string name="toml_secret_locked_subtitle">Verify identity to view or export plaintext secrets</string>
+    <string name="toml_secret_unlocked_title">Network secret visible</string>
+    <string name="toml_secret_unlocked_subtitle">Screenshots blocked while plaintext secrets are visible</string>
+    <string name="toml_secret_unlock">Unlock</string>
+    <string name="toml_secret_hide">Hide</string>
+    <string name="biometric_reveal_secret_title">Reveal network secret</string>
+    <string name="biometric_reveal_secret_subtitle">Verify identity to view plaintext secret</string>
+    <string name="biometric_export_title">Unlock configuration export</string>
+    <string name="biometric_export_subtitle">Verify identity to view or export plaintext secrets</string>
 
     <!-- VPN foreground service notifications -->
     <string name="vpn_channel_name">EasyTier VPN</string>

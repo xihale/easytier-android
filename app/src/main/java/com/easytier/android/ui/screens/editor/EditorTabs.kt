@@ -71,6 +71,8 @@ import com.easytier.android.ui.components.SectionHeader
 import com.easytier.android.ui.components.StringListEditor
 import com.easytier.android.ui.components.SwitchRow
 import com.easytier.android.ui.icons.AppIcons
+import com.easytier.android.util.LocalSecretAuthenticator
+import com.easytier.android.util.SecureWindowEffect
 
 private val PEER_PROTOCOL_PREFIXES = listOf("tcp://", "udp://", "wg://", "ws://", "wss://")
 private val LISTENER_PROTOCOL_PREFIXES = listOf("tcp://", "udp://", "wg://", "ws://", "wss://")
@@ -672,13 +674,23 @@ private fun NetworkNameField(
 }
 
 @Composable
-private fun NetworkSecretField(
+internal fun NetworkSecretField(
     networkSecret: String?,
     update: ((NetworkConfig) -> NetworkConfig) -> Unit,
 ) {
+    val context = LocalContext.current
+    val secretAuthenticator = LocalSecretAuthenticator.current
     var showSecret by remember { mutableStateOf(false) }
     val hideLabel = stringResource(R.string.editor_hide)
     val showLabel = stringResource(R.string.editor_show)
+    val authTitle = stringResource(R.string.biometric_reveal_secret_title)
+    val authSubtitle = stringResource(R.string.biometric_reveal_secret_subtitle)
+
+    SecureWindowEffect(
+        enabled = showSecret,
+        onStop = { showSecret = false },
+    )
+
     OutlinedTextField(
         value = networkSecret ?: "",
         onValueChange = { v -> update { it.copy(networkSecret = v.ifBlank { null }) } },
@@ -687,7 +699,23 @@ private fun NetworkSecretField(
         singleLine = true,
         visualTransformation = if (showSecret) VisualTransformation.None else PasswordVisualTransformation(),
         trailingIcon = {
-            IconButton(onClick = { showSecret = !showSecret }) {
+            IconButton(
+                onClick = {
+                    if (showSecret) {
+                        showSecret = false
+                    } else if (networkSecret.isNullOrEmpty()) {
+                        showSecret = true
+                    } else {
+                        secretAuthenticator.authenticate(
+                            context = context,
+                            title = authTitle,
+                            subtitle = authSubtitle,
+                            onAuthenticated = { showSecret = true },
+                            onCancelledOrFailed = {},
+                        )
+                    }
+                },
+            ) {
                 Icon(
                     imageVector = if (showSecret) AppIcons.Visibility else AppIcons.VisibilityOff,
                     contentDescription = if (showSecret) hideLabel else showLabel,
