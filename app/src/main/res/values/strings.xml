@@ -450,6 +450,7 @@
     <string name="settings_keywords_clash_help">clash mihomo 覆写 override 分流 回环</string>
     <string name="settings_keywords_toml_io">toml import export config 导入 导出 配置 备份 恢复</string>
     <string name="settings_keywords_auto_start">boot autostart 开机 自启</string>
+    <string name="settings_keywords_automation">automation intent tasker macrodroid samsung routines control_vpn broadcast 自动化 快捷指令 广播 外部控制</string>
     <string name="settings_keywords_sleep">sleep idle screen schedule night bedtime battery power adb debug wireless 休眠 省电 息屏 空闲 定时 睡觉 夜间 无线调试 调试</string>
     <string name="settings_keywords_theme">theme dark light system 主题 深色 浅色</string>
     <string name="settings_keywords_diagnostic_logs">log logs diagnostic debug error export bug 日志 诊断 排障 排查 导出 故障</string>
@@ -617,4 +618,27 @@
     <string name="logs_empty_hint">启动网络或触发连接事件后，引擎与 VPN 日志会实时显示在此处</string>
     <string name="logs_filter_empty_title">没有匹配的日志</string>
     <string name="logs_filter_empty_hint">请尝试切换日志级别或清除搜索关键词</string>
+
+    <!-- 外部自动化 -->
+    <string name="permission_control_vpn_label">控制 EasyTier VPN</string>
+    <string name="permission_control_vpn_desc">允许外部自动化应用（如 Tasker、MacroDroid）通过 Intent 连接、断开或切换 EasyTier VPN。</string>
+    <string name="settings_automation">外部自动化</string>
+    <string name="settings_automation_summary_on">已开启</string>
+    <string name="settings_automation_summary_off">关闭</string>
+    <string name="automation_enable_title">允许外部自动化</string>
+    <string name="automation_enable_subtitle">允许 Tasker、MacroDroid 和三星日常程序控制 VPN</string>
+    <string name="automation_security_notice_prefix">安全提示：外部应用必须持有 </string>
+    <string name="automation_security_notice_suffix"> 权限。关闭此开关将同时禁用广播接收器和透明跳板 Activity。</string>
+    <string name="automation_section_actions">Intent 动作</string>
+    <string name="automation_action_connect">连接</string>
+    <string name="automation_action_disconnect">断开</string>
+    <string name="automation_action_toggle">切换</string>
+    <string name="automation_section_optional_extra">可选附加参数</string>
+    <string name="automation_extra_network_title">目标网络</string>
+    <string name="automation_extra_network_value">network（已保存网络的精确名称）</string>
+    <string name="automation_extra_network_hint">留空则控制全部已勾选网络</string>
+    <string name="automation_copy_cd">复制 %1$s</string>
+    <string name="automation_copied_snackbar">已复制到剪贴板</string>
+    <string name="automation_vpn_consent_title">需要授予 EasyTier VPN 权限</string>
+    <string name="automation_vpn_consent_text">外部自动化请求启动 VPN，点按授予系统 VPN 权限并连接</string>
 </resources>

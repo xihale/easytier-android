@@ -449,6 +449,7 @@
     <string name="settings_keywords_clash_help">clash mihomo override routing loop</string>
     <string name="settings_keywords_toml_io">toml import export config backup restore</string>
     <string name="settings_keywords_auto_start">boot autostart startup</string>
+    <string name="settings_keywords_automation">automation intent tasker macrodroid samsung routines control_vpn broadcast</string>
     <string name="settings_keywords_sleep">sleep idle screen schedule night bedtime battery power adb debug wireless</string>
     <string name="settings_keywords_theme">theme dark light system</string>
     <string name="settings_keywords_diagnostic_logs">log logs diagnostic debug error export bug</string>
@@ -616,4 +617,27 @@
     <string name="logs_empty_hint">Engine, controller, and VPN events will appear here in real time</string>
     <string name="logs_filter_empty_title">No matching logs</string>
     <string name="logs_filter_empty_hint">Try a different severity level or clear your search query</string>
+
+    <!-- External automation -->
+    <string name="permission_control_vpn_label">Control EasyTier VPN</string>
+    <string name="permission_control_vpn_desc">Allows external automation apps (such as Tasker or MacroDroid) to connect, disconnect, or toggle EasyTier VPN via intents.</string>
+    <string name="settings_automation">External automation</string>
+    <string name="settings_automation_summary_on">On</string>
+    <string name="settings_automation_summary_off">Off</string>
+    <string name="automation_enable_title">Allow external automation</string>
+    <string name="automation_enable_subtitle">Let Tasker, MacroDroid, and Samsung Routines control the VPN</string>
+    <string name="automation_security_notice_prefix">Security: External apps must hold the </string>
+    <string name="automation_security_notice_suffix"> permission. Turning this off disables both the broadcast receiver and trampoline activity.</string>
+    <string name="automation_section_actions">Intent actions</string>
+    <string name="automation_action_connect">Connect</string>
+    <string name="automation_action_disconnect">Disconnect</string>
+    <string name="automation_action_toggle">Toggle</string>
+    <string name="automation_section_optional_extra">Optional extra</string>
+    <string name="automation_extra_network_title">Target network</string>
+    <string name="automation_extra_network_value">network (exact saved network name)</string>
+    <string name="automation_extra_network_hint">Omit to control all enabled networks</string>
+    <string name="automation_copy_cd">Copy %1$s</string>
+    <string name="automation_copied_snackbar">Copied to clipboard</string>
+    <string name="automation_vpn_consent_title">EasyTier VPN permission required</string>
+    <string name="automation_vpn_consent_text">External automation requested a VPN connection. Tap to grant permission and connect.</string>
 </resources>

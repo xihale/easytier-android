@@ -1621,6 +1621,36 @@ class VpnController internal constructor(
         requestStopServiceAsync(clearDesiredRunning = true)
     }
 
+    /** 挂起式停止服务：等待 [startMutex] 内的资源回收完成（供广播接收器 `goAsync()` 使用）。 */
+    suspend fun stopServiceAndAwait() {
+        requestStopServiceAsync(clearDesiredRunning = true).join()
+    }
+
+    /**
+     * 外部自动化挂起启动入口：按调用方指定的目标网络列表启动并等待完成，
+     * 保证广播接收器在 `PendingResult.finish()` 前已完成前景/VPN 服务拉起。
+     */
+    suspend fun startServiceAndAwait(targetNetworks: List<SavedNetwork>): Result<Unit> {
+        checkStartPreconditions(targetNetworks)?.let { message ->
+            return Result.failure(IllegalStateException(message))
+        }
+        val job =
+            startServiceAsync(
+                targetNetworks,
+                notifyBackgroundError = true,
+                persistentMode = false,
+            )
+                ?: return Result.failure(
+                    IllegalStateException(platform.getString(R.string.error_no_enabled_networks)),
+                )
+        job.join()
+        return if (_serviceRunning.value) {
+            Result.success(Unit)
+        } else {
+            Result.failure(IllegalStateException(platform.getString(R.string.editor_err_start_failed)))
+        }
+    }
+
     /**
      * 开机自启挂起入口：等待 [startMutex] 内的实例与前台/VPN 服务启动调用完成后再返回，
      * 确保 [BootCompletedReceiver] 在调用 `PendingResult.finish()` 前已完成 `startForegroundService`。

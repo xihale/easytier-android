@@ -91,6 +91,7 @@ fun SwitchRow(
     modifier: Modifier = Modifier,
     subtitle: String? = null,
     icon: ImageVector? = null,
+    iconTint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     onCheckedChange: (Boolean) -> Unit,
 ) {
     val haptics = rememberHaptics()
@@ -98,6 +99,7 @@ fun SwitchRow(
         title = title,
         subtitle = subtitle,
         icon = icon,
+        iconTint = iconTint,
         // 整行使用 toggleable 暴露 ToggleableState；Switch 只做展示（onCheckedChange = null），避免双触发
         modifier =
             modifier.toggleable(

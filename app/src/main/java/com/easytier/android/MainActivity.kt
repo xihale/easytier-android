@@ -54,6 +54,7 @@ import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.ui.nav.TopDestination
 import com.easytier.android.ui.screens.editor.NetworkEditorScreen
 import com.easytier.android.ui.screens.networks.NetworksScreen
+import com.easytier.android.ui.screens.settings.AutomationSettingsScreen
 import com.easytier.android.ui.screens.settings.ClashHelpScreen
 import com.easytier.android.ui.screens.settings.DiagnosticLogsScreen
 import com.easytier.android.ui.screens.settings.DnsSettingsScreen
@@ -260,6 +261,7 @@ private fun EasyTierAppNavHost(container: AppContainer) {
                     onOpenSplitTunnel = { navController.navigate("settings/split_tunnel") },
                     onOpenDns = { navController.navigate("settings/dns") },
                     onOpenClashHelp = { navController.navigate("settings/clash") },
+                    onOpenAutomation = { navController.navigate("settings/automation") },
                     onOpenSleep = { navController.navigate("settings/sleep") },
                     onOpenTomlIo = { navController.navigate("toml_io?mode=import") },
                     onOpenLogs = { navController.navigate("settings/logs") },
@@ -273,6 +275,9 @@ private fun EasyTierAppNavHost(container: AppContainer) {
             }
             composable("settings/clash") {
                 ClashHelpScreen(onBack = { navController.popBackStack() })
+            }
+            composable("settings/automation") {
+                AutomationSettingsScreen(onBack = { navController.popBackStack() })
             }
             composable("settings/sleep") {
                 SleepSettingsScreen(onBack = { navController.popBackStack() })

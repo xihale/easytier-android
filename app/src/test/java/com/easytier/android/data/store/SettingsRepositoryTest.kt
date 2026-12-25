@@ -108,4 +108,19 @@ class SettingsRepositoryTest {
             assertTrue(reenabled.enableVpn)
             assertTrue(reenabled.enableSocks5)
         }
+
+    @Test
+    fun `allowAutomationIntents defaults to false and persists changes`() =
+        runBlocking {
+            val initial = withTimeout(5_000) { repo.settings.first() }
+            assertFalse(initial.allowAutomationIntents)
+
+            repo.setAllowAutomationIntents(true)
+            val enabled = withTimeout(5_000) { repo.settings.first { it.allowAutomationIntents } }
+            assertTrue(enabled.allowAutomationIntents)
+
+            repo.setAllowAutomationIntents(false)
+            val disabled = withTimeout(5_000) { repo.settings.first { !it.allowAutomationIntents } }
+            assertFalse(disabled.allowAutomationIntents)
+        }
 }
