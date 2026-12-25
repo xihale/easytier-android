@@ -397,18 +397,6 @@ class DiagnosticLogStore(
             }
         }
 
-        /** 格式化单条日志为纯文本行（用于复制和文件导出）。 */
-        fun formatEntryLine(
-            entry: DiagnosticLogEntry,
-            additionalSecrets: Collection<String> = emptyList(),
-        ): String {
-            val formatter = requireNotNull(FULL_TIMESTAMP_FORMATTER.get())
-            val ts = formatter.format(Date(entry.timestampMs))
-            val preparedSecrets = LogRedactor.prepareSecrets(additionalSecrets)
-            val safeMessage = resolveFormattedMessage(entry, additionalSecrets, preparedSecrets)
-            return "$ts ${entry.level.shortLabel}/${entry.tag}: $safeMessage"
-        }
-
         /** 格式化多条日志为纯文本（用于剪贴板复制）。 */
         fun formatEntries(
             entries: List<DiagnosticLogEntry>,
