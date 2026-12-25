@@ -563,7 +563,7 @@ class VpnController internal constructor(
         val scheduleStartMinutes: Int = 23 * 60,
         val scheduleEndMinutes: Int = 7 * 60,
         val keepAwakeWhileCharging: Boolean = true,
-        val keepAwakeOnWirelessDebugging: Boolean = true,
+        val keepAwakeOnWirelessDebugging: Boolean = false,
     )
 
     @Volatile

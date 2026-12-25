@@ -148,6 +148,11 @@ class VpnControllerBatchAndSleepTest {
             isCharging = charging
             onStateChanged?.invoke(currentSnapshot())
         }
+
+        fun emitWirelessDebuggingChanged(enabled: Boolean) {
+            isWirelessDebugging = enabled
+            onStateChanged?.invoke(currentSnapshot())
+        }
     }
 
     private class FakePlatformBridge(
@@ -2517,6 +2522,142 @@ class VpnControllerBatchAndSleepTest {
                 assertEquals(0L, controller.idleSleepAlarmDeadlineSnapshot())
             } finally {
                 if (!allowSleepFgFinish.isCompleted) allowSleepFgFinish.complete(Unit)
+                controller.shutdown()
+                engine.shutdown()
+            }
+        }
+
+    @Test
+    fun `default settings enter idle sleep on battery even when wireless debugging is enabled`() =
+        runBlocking {
+            val bridge = CountingNativeBridge()
+            val elapsedMs = AtomicLong(10_000L)
+            val engine =
+                EasyTierEngine(
+                    appContext = null,
+                    nativeBridge = bridge,
+                    ioDispatcher = Dispatchers.IO,
+                    clockMs = { elapsedMs.get() },
+                )
+            val settingsSource =
+                FakeSettingsSource(
+                    AppSettings(
+                        enableVpn = false,
+                    ),
+                )
+            val networks = listOf(network("adb-default-1"))
+            val networksSource = FakeNetworksSource(networks)
+            val platform = FakePlatformBridge(elapsedMs = elapsedMs)
+            val connectivity = FakeConnectivityMonitor()
+            lateinit var sleepMonitor: FakeScreenSleepMonitor
+
+            val controller =
+                VpnController(
+                    engine = engine,
+                    settingsSource = settingsSource,
+                    networksSource = networksSource,
+                    platform = platform,
+                    connectivityMonitorFactory = { _, _ -> connectivity },
+                    screenSleepMonitorFactory = { onChanged ->
+                        FakeScreenSleepMonitor(
+                            initialInteractive = true,
+                            onStateChanged = onChanged,
+                        ).apply {
+                            isWirelessDebugging = true
+                        }.also { sleepMonitor = it }
+                    },
+                    dispatcher = Dispatchers.IO,
+                )
+            try {
+                delay(50L)
+                assertTrue(controller.startServiceWithNetworksAndAwait(networks).isSuccess)
+
+                // Screen turns off while wireless debugging is enabled on battery:
+                // default idleSleepMinutes (10 min) schedules normally.
+                sleepMonitor.emitScreenOff()
+                awaitCondition { platform.scheduledIdleAlarmElapsedMs == 10_000L + 10 * 60_000L }
+
+                elapsedMs.set(10_000L + 10 * 60_000L)
+                platform.fireIdleAlarm(controller)
+
+                awaitCondition { controller.isSleeping.value }
+                assertTrue(controller.isSleeping.value)
+            } finally {
+                controller.shutdown()
+                engine.shutdown()
+            }
+        }
+
+    @Test
+    fun `explicit keepAwakeOnWirelessDebugging holds awake and refreshes baseline when wireless debugging turns off`() =
+        runBlocking {
+            val bridge = CountingNativeBridge()
+            val elapsedMs = AtomicLong(10_000L)
+            val engine =
+                EasyTierEngine(
+                    appContext = null,
+                    nativeBridge = bridge,
+                    ioDispatcher = Dispatchers.IO,
+                    clockMs = { elapsedMs.get() },
+                )
+            val settingsSource =
+                FakeSettingsSource(
+                    AppSettings(
+                        enableVpn = false,
+                        idleSleepMinutes = 5,
+                        keepAwakeOnWirelessDebugging = true,
+                    ),
+                )
+            val networks = listOf(network("adb-optin-1"))
+            val networksSource = FakeNetworksSource(networks)
+            val platform = FakePlatformBridge(elapsedMs = elapsedMs)
+            val connectivity = FakeConnectivityMonitor()
+            lateinit var sleepMonitor: FakeScreenSleepMonitor
+
+            val controller =
+                VpnController(
+                    engine = engine,
+                    settingsSource = settingsSource,
+                    networksSource = networksSource,
+                    platform = platform,
+                    connectivityMonitorFactory = { _, _ -> connectivity },
+                    screenSleepMonitorFactory = { onChanged ->
+                        FakeScreenSleepMonitor(
+                            initialInteractive = true,
+                            onStateChanged = onChanged,
+                        ).apply {
+                            isWirelessDebugging = true
+                        }.also { sleepMonitor = it }
+                    },
+                    dispatcher = Dispatchers.IO,
+                )
+            try {
+                delay(50L)
+                assertTrue(controller.startServiceWithNetworksAndAwait(networks).isSuccess)
+
+                // Screen turns off while wireless debugging keep-awake is explicitly enabled:
+                // stays awake and does not arm idle sleep alarm.
+                sleepMonitor.emitScreenOff()
+                delay(100L)
+                assertFalse(controller.isSleeping.value)
+                assertNull(platform.scheduledIdleAlarmElapsedMs)
+
+                // Advance well past idleSleepMinutes while wireless debugging remains enabled.
+                val turnedOffAtMs = 10_000L + 20 * 60_000L
+                elapsedMs.set(turnedOffAtMs)
+                sleepMonitor.emitWirelessDebuggingChanged(false)
+
+                // Turning off wireless debugging refreshes countdown baseline to wait full 5 minutes.
+                val expectedDeadlineMs = turnedOffAtMs + 5 * 60_000L
+                awaitCondition { platform.scheduledIdleAlarmElapsedMs == expectedDeadlineMs }
+                assertFalse(controller.isSleeping.value)
+
+                elapsedMs.set(expectedDeadlineMs)
+                platform.fireIdleAlarm(controller)
+
+                awaitCondition { controller.isSleeping.value }
+                assertTrue(controller.isSleeping.value)
+            } finally {
                 controller.shutdown()
                 engine.shutdown()
             }
