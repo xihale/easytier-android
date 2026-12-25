@@ -25,8 +25,6 @@ import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.NetworkingMethod
 import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.ui.theme.EasyTierTheme
-import java.util.Random
-import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
@@ -42,6 +40,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import java.util.Random
+import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w411dp-h891dp")
@@ -332,6 +332,25 @@ class TomlIoScreenQrComposeTest {
                 )
             assertEquals(QrDecodeOutcome.InvalidPayload, invalidQrOutcome)
         }
+    }
+
+    private fun buildHugeNetwork(): SavedNetwork {
+        val rng = Random(7)
+        val alphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
+        val hugePeers =
+            (1..120).map { idx ->
+                val token = buildString(40) { repeat(40) { append(alphabet[rng.nextInt(alphabet.length)]) } }
+                "tcp://$token-$idx.example.com:11010"
+            }
+        return SavedNetwork(
+            id = "net-huge",
+            config =
+                NetworkConfig(
+                    networkName = "huge-mesh",
+                    networkingMethod = NetworkingMethod.Manual,
+                    peerUrls = hugePeers,
+                ),
+        )
     }
 
     @Test

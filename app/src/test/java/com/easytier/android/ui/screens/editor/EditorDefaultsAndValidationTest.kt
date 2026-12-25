@@ -182,7 +182,7 @@ class EditorDefaultsAndValidationTest {
         vm3.save(startEnabled = false) { savedId3 = it }
         waitForMainCondition { vm3.saveError.value != null }
         assertNull(savedId3)
-        assertNull(vm3.publicServerError.value)
+        assertNull(vm3.fieldErrors.value[ConfigValidator.PUBLIC_SERVER_URL])
         assertEquals(
             context.getString(R.string.editor_standalone_dhcp_warn),
             vm3.fieldErrors.value[com.easytier.android.core.validation.ConfigValidator.DHCP],
