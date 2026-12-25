@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.wifi.WifiManager
 import android.os.PowerManager
 import android.util.Log
@@ -82,6 +83,10 @@ internal class NetworkConnectivityMonitor internal constructor(
 
         fun unregisterNetworkCallback(callback: ConnectivityManager.NetworkCallback)
 
+        fun registerPhysicalFallbackCallback(callback: ConnectivityManager.NetworkCallback): Boolean = false
+
+        fun unregisterPhysicalFallbackCallback(callback: ConnectivityManager.NetworkCallback) = Unit
+
         fun isScreenInteractive(): Boolean
 
         fun createMulticastLock(): MulticastLockHandle?
@@ -130,6 +135,7 @@ internal class NetworkConnectivityMonitor internal constructor(
                 var hasValidated = false
                 @Suppress("DEPRECATION")
                 for (network in cm.allNetworks) {
+                    if (network == active) continue
                     val netCaps = cm.getNetworkCapabilities(network) ?: continue
                     if (!isPhysicalDefaultCapabilities(netCaps)) continue
                     if (!netCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) continue
@@ -155,6 +161,25 @@ internal class NetworkConnectivityMonitor internal constructor(
         }
 
         override fun unregisterNetworkCallback(callback: ConnectivityManager.NetworkCallback) {
+            runCatching { connectivityManager?.unregisterNetworkCallback(callback) }
+        }
+
+        override fun registerPhysicalFallbackCallback(callback: ConnectivityManager.NetworkCallback): Boolean {
+            val cm = connectivityManager ?: return false
+            val request =
+                NetworkRequest
+                    .Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                    .build()
+            return runCatching {
+                cm.registerNetworkCallback(request, callback)
+                true
+            }.onFailure { Log.w(TAG, "注册底层物理网络回退监听失败: ${it.message}") }
+                .getOrDefault(false)
+        }
+
+        override fun unregisterPhysicalFallbackCallback(callback: ConnectivityManager.NetworkCallback) {
             runCatching { connectivityManager?.unregisterNetworkCallback(callback) }
         }
 
@@ -199,6 +224,13 @@ internal class NetworkConnectivityMonitor internal constructor(
 
     private var activeDefaultNetwork: ActiveDefaultNetwork? = null
     private var hasObservedDefaultNetworkState = false
+    private var vpnFallbackActive = false
+    private var physicalFallbackRegistered = false
+    private var hasObservedPhysicalFallbackCallback = false
+    private var vpnFallbackGeneration = 0L
+    private var vpnFallbackSeedJob: Job? = null
+    private val physicalFallbackNetworks = mutableMapOf<Any, Boolean>()
+    private var vpnFallbackSnapshot: ConnectivitySnapshot? = null
     private val _hasPhysicalNetwork = MutableStateFlow(true)
     override val hasPhysicalNetwork: StateFlow<Boolean> = _hasPhysicalNetwork.asStateFlow()
 
@@ -281,6 +313,64 @@ internal class NetworkConnectivityMonitor internal constructor(
             }
         }
 
+    private val physicalFallbackCallback =
+        object : ConnectivityManager.NetworkCallback() {
+            override fun onCapabilitiesChanged(
+                network: Network,
+                networkCapabilities: NetworkCapabilities,
+            ) {
+                val isPhysicalInternet =
+                    isPhysicalDefaultCapabilities(networkCapabilities) &&
+                        networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                val isValidated =
+                    isPhysicalInternet &&
+                        networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                handlePhysicalFallbackCapabilitiesChanged(
+                    key = network,
+                    isPhysicalInternet = isPhysicalInternet,
+                    isValidated = isValidated,
+                )
+            }
+
+            override fun onLost(network: Network) {
+                handlePhysicalFallbackLost(network)
+            }
+        }
+
+    internal fun handlePhysicalFallbackCapabilitiesChanged(
+        key: Any,
+        isPhysicalInternet: Boolean,
+        isValidated: Boolean,
+    ) {
+        val hasPhysicalNow =
+            synchronized(lockGuard) {
+                if (!monitoring || !vpnFallbackActive) return
+                hasObservedPhysicalFallbackCallback = true
+                if (isPhysicalInternet) {
+                    physicalFallbackNetworks[key] = isValidated
+                } else {
+                    physicalFallbackNetworks.remove(key)
+                }
+                val snapshot = buildPhysicalFallbackSnapshotLocked()
+                vpnFallbackSnapshot = snapshot
+                snapshot.hasPhysicalNetwork
+            }
+        _hasPhysicalNetwork.value = hasPhysicalNow
+    }
+
+    internal fun handlePhysicalFallbackLost(key: Any) {
+        val hasPhysicalNow =
+            synchronized(lockGuard) {
+                if (!monitoring || !vpnFallbackActive) return
+                hasObservedPhysicalFallbackCallback = true
+                physicalFallbackNetworks.remove(key)
+                val snapshot = buildPhysicalFallbackSnapshotLocked()
+                vpnFallbackSnapshot = snapshot
+                snapshot.hasPhysicalNetwork
+            }
+        _hasPhysicalNetwork.value = hasPhysicalNow
+    }
+
     internal fun onNetworkLost(network: Any) {
         val wasActiveDefault =
             synchronized(lockGuard) {
@@ -310,7 +400,8 @@ internal class NetworkConnectivityMonitor internal constructor(
         var shouldNotify = false
         var triggerMulticastBurst = false
         var shouldReleaseMulticast = false
-        var shouldFallbackQuery = false
+        var fallbackGenerationToEnter: Long? = null
+        var shouldUnregisterPhysicalFallback = false
         var hasPhysicalNow: Boolean? = null
 
         synchronized(lockGuard) {
@@ -319,19 +410,24 @@ internal class NetworkConnectivityMonitor internal constructor(
             if (!isPhysical) {
                 if (prev == null) {
                     // 默认网络为 VPN 时，底层物理网络可能仍然在线（如 FlClash 等并行 VPN 场景），
-                    // 保持未观测到物理默认网络状态并回退查询系统快照，避免误报无网络。
+                    // 保持未观测到物理默认网络状态，并按需注册底层物理网络回退监听与一次性异步种子查询。
                     hasObservedDefaultNetworkState = false
-                    shouldFallbackQuery = true
+                    if (!vpnFallbackActive) {
+                        fallbackGenerationToEnter = beginVpnFallbackLocked()
+                    }
                 } else if (prev.key == key) {
                     activeDefaultNetwork = null
                     hasObservedDefaultNetworkState = false
                     debounceJob?.cancel()
                     debounceJob = null
-                    shouldFallbackQuery = true
                     shouldReleaseMulticast = true
+                    if (!vpnFallbackActive) {
+                        fallbackGenerationToEnter = beginVpnFallbackLocked()
+                    }
                 }
             } else {
                 hasObservedDefaultNetworkState = true
+                shouldUnregisterPhysicalFallback = clearVpnFallbackLocked()
                 if (prev == null || prev.key != key) {
                     activeDefaultNetwork =
                         ActiveDefaultNetwork(
@@ -365,12 +461,11 @@ internal class NetworkConnectivityMonitor internal constructor(
         }
 
         hasPhysicalNow?.let { _hasPhysicalNetwork.value = it }
-        if (shouldFallbackQuery) {
-            val fallbackHasPhysical = querySystemConnectivity().hasPhysicalNetwork
-            val shouldApply = synchronized(lockGuard) { monitoring && activeDefaultNetwork == null }
-            if (shouldApply) {
-                _hasPhysicalNetwork.value = fallbackHasPhysical
-            }
+        if (shouldUnregisterPhysicalFallback) {
+            bridge.unregisterPhysicalFallbackCallback(physicalFallbackCallback)
+        }
+        fallbackGenerationToEnter?.let { generation ->
+            enterVpnFallback(generation)
         }
         if (shouldReleaseMulticast) {
             cancelDiscoveryBurst()
@@ -385,15 +480,20 @@ internal class NetworkConnectivityMonitor internal constructor(
         isWifi: Boolean,
         isValidated: Boolean,
     ) {
-        synchronized(lockGuard) {
-            activeDefaultNetwork =
-                ActiveDefaultNetwork(
-                    key = key,
-                    isWifi = isWifi,
-                    isValidated = isValidated,
-                    routeFingerprint = null,
-                )
-            hasObservedDefaultNetworkState = true
+        val shouldUnregisterPhysicalFallback =
+            synchronized(lockGuard) {
+                activeDefaultNetwork =
+                    ActiveDefaultNetwork(
+                        key = key,
+                        isWifi = isWifi,
+                        isValidated = isValidated,
+                        routeFingerprint = null,
+                    )
+                hasObservedDefaultNetworkState = true
+                clearVpnFallbackLocked()
+            }
+        if (shouldUnregisterPhysicalFallback) {
+            bridge.unregisterPhysicalFallbackCallback(physicalFallbackCallback)
         }
         syncPhysicalNetworkFlag()
     }
@@ -402,7 +502,15 @@ internal class NetworkConnectivityMonitor internal constructor(
     override fun querySnapshot(): ConnectivitySnapshot {
         val tracked =
             synchronized(lockGuard) {
-                if (!monitoring || !hasObservedDefaultNetworkState) {
+                if (!monitoring) {
+                    null
+                } else if (vpnFallbackActive) {
+                    if (hasObservedPhysicalFallbackCallback) {
+                        buildPhysicalFallbackSnapshotLocked()
+                    } else {
+                        vpnFallbackSnapshot
+                    }
+                } else if (!hasObservedDefaultNetworkState) {
                     null
                 } else {
                     val active = activeDefaultNetwork
@@ -419,7 +527,22 @@ internal class NetworkConnectivityMonitor internal constructor(
                     }
                 }
             }
-        return tracked ?: querySystemConnectivity()
+        if (tracked != null) return tracked
+        val snapshot = querySystemConnectivity()
+        var hasPhysicalNow: Boolean? = null
+        synchronized(lockGuard) {
+            if (monitoring &&
+                vpnFallbackActive &&
+                activeDefaultNetwork == null &&
+                !hasObservedPhysicalFallbackCallback &&
+                vpnFallbackSnapshot == null
+            ) {
+                vpnFallbackSnapshot = snapshot
+                hasPhysicalNow = snapshot.hasPhysicalNetwork
+            }
+        }
+        hasPhysicalNow?.let { _hasPhysicalNetwork.value = it }
+        return snapshot
     }
 
     /** 开启物理网络监听并触发首轮局域网发现窗口（幂等）。 */
@@ -432,6 +555,7 @@ internal class NetworkConnectivityMonitor internal constructor(
                     monitoring = true
                     activeDefaultNetwork = null
                     hasObservedDefaultNetworkState = false
+                    clearVpnFallbackLocked()
                     true
                 }
             }
@@ -447,6 +571,7 @@ internal class NetworkConnectivityMonitor internal constructor(
 
     /** 停止物理网络监听并立即释放全部锁与定时协程。 */
     override fun stop() {
+        var shouldUnregisterPhysicalFallback = false
         val wasMonitoring =
             synchronized(lockGuard) {
                 if (!monitoring) {
@@ -461,11 +586,15 @@ internal class NetworkConnectivityMonitor internal constructor(
                     multicastBurstJob = null
                     activeDefaultNetwork = null
                     hasObservedDefaultNetworkState = false
+                    shouldUnregisterPhysicalFallback = clearVpnFallbackLocked()
                     true
                 }
             }
         if (!wasMonitoring) return
         bridge.unregisterNetworkCallback(networkCallback)
+        if (shouldUnregisterPhysicalFallback) {
+            bridge.unregisterPhysicalFallbackCallback(physicalFallbackCallback)
+        }
         val hasPhysical = querySystemConnectivity().hasPhysicalNetwork
         if (!monitoring) {
             _hasPhysicalNetwork.value = hasPhysical
@@ -551,6 +680,86 @@ internal class NetworkConnectivityMonitor internal constructor(
                     }
                 }
         }
+    }
+
+    private fun beginVpnFallbackLocked(): Long {
+        vpnFallbackActive = true
+        vpnFallbackGeneration++
+        hasObservedPhysicalFallbackCallback = false
+        physicalFallbackNetworks.clear()
+        vpnFallbackSnapshot = null
+        vpnFallbackSeedJob?.cancel()
+        vpnFallbackSeedJob = null
+        return vpnFallbackGeneration
+    }
+
+    private fun clearVpnFallbackLocked(): Boolean {
+        vpnFallbackActive = false
+        vpnFallbackGeneration++
+        hasObservedPhysicalFallbackCallback = false
+        physicalFallbackNetworks.clear()
+        vpnFallbackSnapshot = null
+        vpnFallbackSeedJob?.cancel()
+        vpnFallbackSeedJob = null
+        val wasRegistered = physicalFallbackRegistered
+        physicalFallbackRegistered = false
+        return wasRegistered
+    }
+
+    private fun buildPhysicalFallbackSnapshotLocked(): ConnectivitySnapshot =
+        ConnectivitySnapshot(
+            hasPhysicalNetwork = physicalFallbackNetworks.isNotEmpty(),
+            hasValidatedInternet = physicalFallbackNetworks.values.any { it },
+        )
+
+    private fun enterVpnFallback(generation: Long) {
+        val registered = bridge.registerPhysicalFallbackCallback(physicalFallbackCallback)
+        val shouldUnregisterNow =
+            synchronized(lockGuard) {
+                if (monitoring && vpnFallbackActive && vpnFallbackGeneration == generation) {
+                    physicalFallbackRegistered = registered
+                    if (!hasObservedPhysicalFallbackCallback && vpnFallbackSnapshot == null) {
+                        vpnFallbackSeedJob?.cancel()
+                        vpnFallbackSeedJob =
+                            scope.launch {
+                                seedVpnFallbackState(generation)
+                            }
+                    }
+                    false
+                } else {
+                    registered && (!monitoring || !vpnFallbackActive)
+                }
+            }
+        if (shouldUnregisterNow) {
+            bridge.unregisterPhysicalFallbackCallback(physicalFallbackCallback)
+        }
+    }
+
+    private fun seedVpnFallbackState(generation: Long) {
+        val shouldQuery =
+            synchronized(lockGuard) {
+                monitoring &&
+                    vpnFallbackActive &&
+                    vpnFallbackGeneration == generation &&
+                    activeDefaultNetwork == null &&
+                    !hasObservedPhysicalFallbackCallback &&
+                    vpnFallbackSnapshot == null
+            }
+        if (!shouldQuery) return
+        val snapshot = querySystemConnectivity()
+        var hasPhysicalNow: Boolean? = null
+        synchronized(lockGuard) {
+            if (monitoring &&
+                vpnFallbackActive &&
+                vpnFallbackGeneration == generation &&
+                activeDefaultNetwork == null &&
+                !hasObservedPhysicalFallbackCallback
+            ) {
+                vpnFallbackSnapshot = snapshot
+                hasPhysicalNow = snapshot.hasPhysicalNetwork
+            }
+        }
+        hasPhysicalNow?.let { _hasPhysicalNetwork.value = it }
     }
 
     private fun syncPhysicalNetworkFlag() {
