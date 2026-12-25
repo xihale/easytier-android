@@ -615,16 +615,6 @@ class ApkUpdater internal constructor(
             }
         }
 
-        /** 校验 APK 包名与签名证书后，通过 FileProvider 调起系统原生 APK 安装器。 */
-        fun installApk(
-            context: Context,
-            file: File,
-        ): Result<Unit> =
-            runCatching {
-                ApkVerifier.verifyApk(context, file)
-                context.startActivity(createInstallIntent(context, file))
-            }
-
         /** 在 IO 线程校验 APK 包名与签名证书并构造安装 Intent，再切回主线程调起系统原生 APK 安装器。 */
         suspend fun installApkAsync(
             context: Context,

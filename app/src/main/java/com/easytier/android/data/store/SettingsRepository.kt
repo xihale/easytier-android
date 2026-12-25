@@ -224,17 +224,6 @@ class SettingsRepository(
                     .toSet()
         }
 
-    suspend fun setSplitTunnel(
-        mode: SplitTunnelMode,
-        packages: Set<String>,
-    ) = context.settingsDataStore.edit {
-        it[Keys.SPLIT_TUNNEL_MODE] = mode.wireValue
-        it[Keys.SPLIT_TUNNEL_APPS] =
-            packages
-                .mapNotNull { pkg -> pkg.trim().takeIf(String::isNotEmpty) }
-                .toSet()
-    }
-
     suspend fun setAllowLanAccess(enabled: Boolean) = context.settingsDataStore.edit { it[Keys.ALLOW_LAN_ACCESS] = enabled }
 
     suspend fun setThemeMode(mode: String) {

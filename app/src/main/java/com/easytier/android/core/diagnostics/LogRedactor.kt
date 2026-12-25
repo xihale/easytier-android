@@ -61,26 +61,6 @@ object LogRedactor {
     }
 
     /**
-     * 对日志文本执行密钥脱敏并按需截断。
-     *
-     * @param input 原始日志文本
-     * @param knownSecrets 已知的明文密钥集合（如已保存网络的 `networkSecret`）
-     * @param maxLength 最大允许长度；传 <= 0 表示不截断（用于多行导出文本整体二次脱敏）
-     */
-    fun redact(
-        input: String,
-        knownSecrets: Collection<String> = emptyList(),
-        maxLength: Int = MAX_LINE_LENGTH,
-    ): String {
-        if (input.isEmpty()) return input
-        return redactPreSorted(
-            input = input,
-            sortedSecrets = prepareSecrets(knownSecrets),
-            maxLength = maxLength,
-        )
-    }
-
-    /**
      * 仅对已完成正则脱敏的日志消息执行预排序明文密钥替换并按需截断（用于历史缓冲二次脱敏）。
      */
     internal fun replacePreSortedSecrets(

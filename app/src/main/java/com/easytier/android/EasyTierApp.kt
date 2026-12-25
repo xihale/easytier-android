@@ -88,8 +88,6 @@ class EasyTierApp : Application() {
 
         /** 进程级单例访问（ViewModel 等无 Context 入口处使用）。 */
         fun get(): EasyTierApp = appInstance ?: error("EasyTierApp 未初始化")
-
-        val instance: EasyTierApp get() = get()
     }
 
     override fun onCreate() {

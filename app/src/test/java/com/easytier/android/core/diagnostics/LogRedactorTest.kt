@@ -12,50 +12,50 @@ class LogRedactorTest {
     fun `redacts closed double and single quoted secrets with escaped quotes and preserves delimiters`() {
         assertEquals(
             """secret="[REDACTED]"""",
-            LogRedactor.redact("""secret="a\"b""""),
+            LogRedactor.redactPreSorted("""secret="a\"b"""", emptyList()),
         )
         assertEquals(
             """secret='[REDACTED]'""",
-            LogRedactor.redact("""secret='a\'b'"""),
+            LogRedactor.redactPreSorted("""secret='a\'b'""", emptyList()),
         )
         assertEquals(
             """secret="[REDACTED]"""",
-            LogRedactor.redact("""secret="a\\""""),
+            LogRedactor.redactPreSorted("""secret="a\\"""", emptyList()),
         )
         assertEquals(
             """secret="[REDACTED]"""",
-            LogRedactor.redact("""secret="a\\\"b""""),
+            LogRedactor.redactPreSorted("""secret="a\\\"b"""", emptyList()),
         )
         assertEquals(
             """secret="[REDACTED]"""",
-            LogRedactor.redact("""secret="a'b""""),
+            LogRedactor.redactPreSorted("""secret="a'b"""", emptyList()),
         )
         assertEquals(
             """secret='[REDACTED]'""",
-            LogRedactor.redact("""secret='a"b'"""),
+            LogRedactor.redactPreSorted("""secret='a"b'""", emptyList()),
         )
         assertEquals(
             """secret="[REDACTED]"""",
-            LogRedactor.redact("""secret="""""),
+            LogRedactor.redactPreSorted("""secret=""""", emptyList()),
         )
         assertEquals(
             """secret='[REDACTED]'""",
-            LogRedactor.redact("""secret=''"""),
+            LogRedactor.redactPreSorted("""secret=''""", emptyList()),
         )
         assertEquals(
             """"network_secret": "[REDACTED]"""",
-            LogRedactor.redact(""""network_secret": "val\"ue""""),
+            LogRedactor.redactPreSorted(""""network_secret": "val\"ue"""", emptyList()),
         )
         assertEquals(
             """'api_key': '[REDACTED]'""",
-            LogRedactor.redact("""'api_key': 'val\'ue'"""),
+            LogRedactor.redactPreSorted("""'api_key': 'val\'ue'""", emptyList()),
         )
     }
 
     @Test
     fun `unclosed quoted secret does not swallow quotes on subsequent lines`() {
         val multiline = "secret=\"unclosed\nother=\"visible\""
-        val redacted = LogRedactor.redact(multiline, maxLength = 0)
+        val redacted = LogRedactor.redactPreSorted(multiline, emptyList(), maxLength = 0)
         assertTrue(redacted.contains("""other="visible""""))
     }
 
@@ -74,11 +74,11 @@ class LogRedactorTest {
             )
 
         // Warm up regex engine
-        LogRedactor.redact("""secret="warmup"""")
+        LogRedactor.redactPreSorted("""secret="warmup"""", emptyList())
 
         for (input in inputs) {
             val startNs = System.nanoTime()
-            val output = LogRedactor.redact(input)
+            val output = LogRedactor.redactPreSorted(input, emptyList())
             val elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0
             assertTrue(
                 "Expected linear-time redaction for input length ${input.length}, took ${elapsedMs}ms",
