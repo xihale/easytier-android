@@ -1,0 +1,105 @@
+diff --git a/easytier-core/src/listener/mod.rs b/easytier-core/src/listener/mod.rs
+index 4f6955d..3b82fc3 100644
+--- a/easytier-core/src/listener/mod.rs
++++ b/easytier-core/src/listener/mod.rs
+@@ -418,29 +418,26 @@ async fn run_accepted_task_runner(
+     handler_tasks: Arc<Mutex<JoinSet<()>>>,
+     cancel: CancellationToken,
+ ) {
++    let mut handler_tasks = handler_tasks.lock().await;
+     loop {
+         tokio::select! {
+             _ = cancel.cancelled() => break,
+             maybe_task = accepted_task_rx.recv() => {
+                 match maybe_task {
+                     Some(task) => {
+-                        handler_tasks.lock().await.spawn(task);
++                        handler_tasks.spawn(task);
+                     }
+                     None => break,
+                 }
+             }
+-            _ = crate::foundation::time::sleep(Duration::from_secs(1)) => {
+-                let mut handler_tasks = handler_tasks.lock().await;
+-                while let Some(task) = handler_tasks.try_join_next() {
+-                    if let Err(error) = task {
+-                        tracing::error!(?error, "accepted socket handler task failed");
+-                    }
++            Some(task) = handler_tasks.join_next(), if !handler_tasks.is_empty() => {
++                if let Err(error) = task {
++                    tracing::error!(?error, "accepted socket handler task failed");
+                 }
+             }
+         }
+     }
+ 
+-    let mut handler_tasks = handler_tasks.lock().await;
+     if cancel.is_cancelled() {
+         handler_tasks.abort_all();
+     }
+@@ -1013,4 +1010,65 @@ mod tests {
+             .unwrap()
+             .unwrap();
+     }
++
++    #[tokio::test(flavor = "current_thread")]
++    async fn accepted_task_runner_parks_without_timers_and_reaps_immediately() {
++        let domain = 42_002;
++        let _domain = crate::wasi::time::enter_domain(domain);
++
++        let (tx, rx) = mpsc::unbounded_channel();
++        let handler_tasks = Arc::new(tokio::sync::Mutex::new(JoinSet::new()));
++        let cancel = CancellationToken::new();
++
++        let runner = tokio::spawn(run_accepted_task_runner(
++            rx,
++            handler_tasks.clone(),
++            cancel.clone(),
++        ));
++
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        assert_eq!(
++            crate::wasi::time::next_deadline_millis(domain),
++            None,
++            "idle run_accepted_task_runner must not schedule any periodic timer"
++        );
++
++        let gate = Arc::new(tokio::sync::Notify::new());
++        let done = Arc::new(tokio::sync::Notify::new());
++        let gate_for_task = gate.clone();
++        let done_for_task = done.clone();
++        tx.send(Box::pin(async move {
++            gate_for_task.notified().await;
++            done_for_task.notify_one();
++        }))
++        .unwrap();
++
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        assert_eq!(
++            crate::wasi::time::next_deadline_millis(domain),
++            None,
++            "run_accepted_task_runner must not schedule timers while handler task is running"
++        );
++
++        gate.notify_one();
++        crate::foundation::time::timeout(Duration::from_secs(1), done.notified())
++            .await
++            .expect("accepted handler task did not complete");
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        assert_eq!(
++            crate::wasi::time::next_deadline_millis(domain),
++            None,
++            "run_accepted_task_runner must return to zero timers after reaping task"
++        );
++
++        cancel.cancel();
++        runner.await.unwrap();
++        assert!(handler_tasks.lock().await.is_empty());
++    }
+ }
