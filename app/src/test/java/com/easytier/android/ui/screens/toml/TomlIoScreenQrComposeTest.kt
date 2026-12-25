@@ -112,6 +112,9 @@ class TomlIoScreenQrComposeTest {
             }
         }
 
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("office-mesh.toml").fetchSemanticsNodes().isNotEmpty()
+        }
         composeRule
             .onNodeWithText(context.getString(R.string.toml_qr_export_action))
             .assertIsDisplayed()
@@ -158,6 +161,9 @@ class TomlIoScreenQrComposeTest {
             }
         }
 
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("huge-mesh.toml").fetchSemanticsNodes().isNotEmpty()
+        }
         composeRule
             .onNodeWithText(context.getString(R.string.toml_qr_export_action))
             .assertIsDisplayed()
@@ -434,14 +440,21 @@ class TomlIoScreenQrComposeTest {
             }
         }
 
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("office-mesh.toml").fetchSemanticsNodes().isNotEmpty()
+        }
         composeRule
             .onNodeWithText(context.getString(R.string.toml_qr_export_action))
             .performClick()
-        composeRule.onNodeWithText(context.getString(R.string.toml_qr_export_title)).assertIsDisplayed()
+        val qrExportTitle = context.getString(R.string.toml_qr_export_title)
+        composeRule.onNodeWithText(qrExportTitle).assertIsDisplayed()
 
         restorationTester.emulateSavedInstanceStateRestore()
 
-        composeRule.onNodeWithText(context.getString(R.string.toml_qr_export_title)).assertIsDisplayed()
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText(qrExportTitle).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText(qrExportTitle).assertIsDisplayed()
     }
 
     @Test
