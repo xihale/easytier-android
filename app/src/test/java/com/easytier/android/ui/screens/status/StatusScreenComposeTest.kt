@@ -821,6 +821,74 @@ class StatusScreenComposeTest {
     }
 
     @Test
+    fun `exit node picker virtualizes off-screen candidates and skips unchanged visible rows on latency tick`() {
+        val rxHistory = MutableStateFlow(listOf(0L, 100L))
+        val txHistory = MutableStateFlow(listOf(0L, 50L))
+        val composedCounts = ConcurrentHashMap<String, AtomicInteger>()
+
+        var uiState by mutableStateOf(
+            projectStatusUiState(
+                buildSyntheticMeshState(peerCount = 200, changedPeerIndex = 0, changedLatencyMs = 20L, tick = 0),
+            ),
+        )
+
+        composeRule.setContent {
+            EasyTierTheme {
+                CompositionLocalProvider(
+                    LocalExitNodeOptionRowCompositionObserver provides { key ->
+                        composedCounts.computeIfAbsent(key) { AtomicInteger(0) }.incrementAndGet()
+                    },
+                ) {
+                    androidx.compose.foundation.layout.Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                        StatusScreenContent(
+                            uiState = uiState,
+                            serviceRunning = true,
+                            isNetworkAvailable = true,
+                            rxRateHistory = rxHistory,
+                            txRateHistory = txHistory,
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val exitNodeTitle = ctx.getString(R.string.status_exit_node)
+        val pickerTitle = ctx.getString(R.string.status_exit_node_picker_title)
+
+        // Open exit node picker sheet
+        composeRule.onNodeWithText(exitNodeTitle).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(pickerTitle).assertIsDisplayed()
+
+        // 1. Virtualization: only visible (plus LazyColumn prefetch) candidate rows are composed; far off-screen rows are not.
+        val initialComposedCandidates = composedCounts.keys.filter { !it.startsWith("none-") }.toSet()
+        assertTrue(
+            "Expected far fewer than 200 composed ExitNodeOptionRows, got ${initialComposedCandidates.size}",
+            initialComposedCandidates.size in 1..25,
+        )
+        composeRule.onNode(hasText("peer-node-000") and hasAnyAncestor(isDialog())).assertIsDisplayed()
+        composeRule.onNode(hasText("peer-node-199") and hasAnyAncestor(isDialog())).assertDoesNotExist()
+
+        // Reset counters after initial composition and emit a poll tick where ONLY peer 0 changes latency.
+        composedCounts.clear()
+        uiState =
+            projectStatusUiState(
+                buildSyntheticMeshState(peerCount = 200, changedPeerIndex = 0, changedLatencyMs = 45L, tick = 1),
+            )
+        composeRule.waitForIdle()
+
+        // 2. Recomposition skipping: only peer 0 ("mesh-1") should recompose; unchanged visible rows (including None) must skip.
+        assertEquals(1, composedCounts["mesh-1"]?.get() ?: 0)
+        val otherRecomposed = composedCounts.filterKeys { it != "mesh-1" }
+        assertTrue(
+            "Expected unchanged visible ExitNodeOptionRows to skip recomposition, but recomposed: $otherRecomposed",
+            otherRecomposed.isEmpty(),
+        )
+    }
+
+    @Test
     fun `PeerDetailDialog renders MagicDNS FQDN when enabled and copies it on tap`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val rxHistory = MutableStateFlow(listOf(0L))

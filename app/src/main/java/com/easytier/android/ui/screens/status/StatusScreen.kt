@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -758,6 +759,9 @@ internal suspend fun runStatusRatePolling(
 /** 测试用重组观察点：生产环境恒为 null，无运行时订阅开销。 */
 internal val LocalPeerRowCompositionObserver = staticCompositionLocalOf<((String) -> Unit)?> { null }
 
+/** 测试用出口节点选项行重组观察点：生产环境恒为 null，无运行时订阅开销。 */
+internal val LocalExitNodeOptionRowCompositionObserver = staticCompositionLocalOf<((String) -> Unit)?> { null }
+
 /** 状态页 ViewModel：汇总全部运行中实例的流量并在后台线程投影不可变 UI 状态。 */
 class StatusViewModel(
     val container: AppContainer,
@@ -1381,15 +1385,23 @@ internal fun StatusScreenContent(
         }
 
         if (showExitNodePicker && uiState.exitNodes.isNotEmpty()) {
+            val handleSelectExitNode =
+                remember(onSelectExitNode) {
+                    { networkName: String, peerIp: String? ->
+                        showExitNodePicker = false
+                        onSelectExitNode(networkName, peerIp)
+                    }
+                }
+            val handleDismissExitNodePicker =
+                remember {
+                    { showExitNodePicker = false }
+                }
             ExitNodePickerSheet(
                 exitNodes = uiState.exitNodes,
                 allowLanAccess = allowLanAccess,
                 onToggleAllowLanAccess = onToggleAllowLanAccess,
-                onSelect = { networkName, peerIp ->
-                    showExitNodePicker = false
-                    onSelectExitNode(networkName, peerIp)
-                },
-                onDismiss = { showExitNodePicker = false },
+                onSelect = handleSelectExitNode,
+                onDismiss = handleDismissExitNodePicker,
             )
         }
 
@@ -2600,6 +2612,7 @@ private fun ExitNodePickerSheet(
     val capableBadge = stringResource(R.string.status_exit_node_capable_badge)
     val manualNotice = stringResource(R.string.status_exit_node_manual_routes_notice)
     val emptyPeersHint = stringResource(R.string.status_exit_node_empty_peers)
+    val notAdvertisedLabel = stringResource(R.string.status_exit_node_not_advertised)
     val latencyFmt = stringResource(R.string.status_peer_latency)
 
     ModalBottomSheet(
@@ -2615,120 +2628,148 @@ private fun ExitNodePickerSheet(
             )
         },
     ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 24.dp)
-                .verticalScroll(rememberScrollState()),
+        LazyColumn(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding(),
+            contentPadding = PaddingValues(start = 24.dp, end = 24.dp, bottom = 24.dp),
         ) {
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    stringResource(R.string.status_exit_node_picker_title),
-                    style =
-                        MaterialTheme.typography.titleLarge.copy(
-                            fontSize = 22.sp,
-                            lineHeight = 28.sp,
-                            fontWeight = FontWeight.Bold,
-                        ),
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                IconButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.size(36.dp),
+            item(key = "header", contentType = "header") {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(
-                        AppIcons.Close,
-                        contentDescription = stringResource(R.string.common_close),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp),
+                    Text(
+                        stringResource(R.string.status_exit_node_picker_title),
+                        style =
+                            MaterialTheme.typography.titleLarge.copy(
+                                fontSize = 22.sp,
+                                lineHeight = 28.sp,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                        color = MaterialTheme.colorScheme.onSurface,
                     )
-                }
-            }
-
-            Spacer(Modifier.height(16.dp))
-
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                SwitchRow(
-                    title = stringResource(R.string.status_exit_node_allow_lan),
-                    subtitle = stringResource(R.string.status_exit_node_allow_lan_subtitle),
-                    checked = allowLanAccess,
-                    onCheckedChange = onToggleAllowLanAccess,
-                )
-            }
-
-            HorizontalDivider(
-                modifier = Modifier.padding(top = 16.dp, bottom = 12.dp),
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
-            )
-
-            exitNodes.forEachIndexed { groupIndex, group ->
-                if (groupIndex > 0) {
-                    Spacer(Modifier.height(20.dp))
-                }
-                if (multiNetwork) {
-                    SheetSectionTitle(group.network)
-                }
-
-                if (group.manualRoutesActive) {
-                    Surface(
-                        color = statusColors.warningContainer,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 12.dp),
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.size(36.dp),
                     ) {
-                        Text(
-                            manualNotice,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = statusColors.onWarningContainer,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        Icon(
+                            AppIcons.Close,
+                            contentDescription = stringResource(R.string.common_close),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp),
                         )
                     }
                 }
+                Spacer(Modifier.height(16.dp))
+            }
 
+            item(key = "allow_lan", contentType = "allow_lan") {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    SwitchRow(
+                        title = stringResource(R.string.status_exit_node_allow_lan),
+                        subtitle = stringResource(R.string.status_exit_node_allow_lan_subtitle),
+                        checked = allowLanAccess,
+                        onCheckedChange = onToggleAllowLanAccess,
+                    )
+                }
+
+                HorizontalDivider(
+                    modifier = Modifier.padding(top = 16.dp, bottom = 12.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                )
+            }
+
+            exitNodes.forEachIndexed { groupIndex, group ->
                 val enabled = !group.manualRoutesActive
                 val isNoneSelected = group.configuredExitNodes.isEmpty()
 
-                ExitNodeOptionRow(
-                    title = noneLabel,
-                    subtitle = noneSubtitle,
-                    selected = isNoneSelected,
-                    enabled = enabled,
-                    monospaceSubtitle = false,
-                    onClick = { onSelect(group.network, null) },
-                )
+                if (groupIndex > 0) {
+                    item(key = "group-spacer-${group.network}", contentType = "group_spacer") {
+                        Spacer(Modifier.height(20.dp))
+                    }
+                }
+
+                if (multiNetwork) {
+                    item(key = "group-title-${group.network}", contentType = "group_title") {
+                        SheetSectionTitle(group.network)
+                    }
+                }
+
+                if (group.manualRoutesActive) {
+                    item(key = "group-manual-${group.network}", contentType = "manual_routes_notice") {
+                        Surface(
+                            color = statusColors.warningContainer,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 12.dp),
+                        ) {
+                            Text(
+                                manualNotice,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = statusColors.onWarningContainer,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            )
+                        }
+                    }
+                }
+
+                item(key = "none-${group.network}", contentType = "exit_node_option") {
+                    val onSelectNone =
+                        remember(onSelect, group.network) {
+                            { onSelect(group.network, null) }
+                        }
+                    ExitNodeOptionRow(
+                        observationKey = "none-${group.network}",
+                        title = noneLabel,
+                        subtitle = noneSubtitle,
+                        selected = isNoneSelected,
+                        enabled = enabled,
+                        monospaceSubtitle = false,
+                        onClick = onSelectNone,
+                    )
+                }
 
                 if (group.candidates.isEmpty()) {
-                    Text(
-                        emptyPeersHint,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(vertical = 12.dp, horizontal = 4.dp),
-                    )
+                    item(key = "empty-${group.network}", contentType = "empty_hint") {
+                        Text(
+                            emptyPeersHint,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 12.dp, horizontal = 4.dp),
+                        )
+                    }
                 } else {
-                    group.candidates.forEach { candidate ->
+                    items(
+                        items = group.candidates,
+                        key = { candidate -> "candidate-${candidate.key}" },
+                        contentType = { "exit_node_option" },
+                    ) { candidate ->
                         val latencyText =
                             candidate.latencyBadge
                                 .takeIf { !it.connecting }
                                 ?.latencyMs
                                 ?.let { latencyFmt.format(it) }
+                        val onSelectCandidate =
+                            remember(onSelect, group.network, candidate.ip) {
+                                { onSelect(group.network, candidate.ip) }
+                            }
                         ExitNodeOptionRow(
+                            observationKey = candidate.key,
                             title = candidate.hostname,
                             subtitle =
                                 if (candidate.isExitCapable) {
                                     candidate.ip
                                 } else {
-                                    "${candidate.ip} · ${stringResource(R.string.status_exit_node_not_advertised)}"
+                                    "${candidate.ip} · $notAdvertisedLabel"
                                 },
                             selected = candidate.isSelected,
                             enabled = enabled && candidate.isExitCapable,
@@ -2736,13 +2777,11 @@ private fun ExitNodePickerSheet(
                             badgeText = if (candidate.isExitCapable) capableBadge else null,
                             dotColor = if (candidate.isDirect) statusColors.success else statusColors.warning,
                             trailingMeta = latencyText,
-                            onClick = { onSelect(group.network, candidate.ip) },
+                            onClick = onSelectCandidate,
                         )
                     }
                 }
             }
-
-            Spacer(Modifier.height(24.dp))
         }
     }
 }
@@ -2757,8 +2796,12 @@ private fun ExitNodeOptionRow(
     badgeText: String? = null,
     dotColor: Color? = null,
     trailingMeta: String? = null,
+    observationKey: String? = null,
     onClick: () -> Unit,
 ) {
+    if (observationKey != null) {
+        LocalExitNodeOptionRowCompositionObserver.current?.invoke(observationKey)
+    }
     val rowBg =
         if (selected) {
             MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
