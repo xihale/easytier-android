@@ -216,13 +216,24 @@ class EasyTierEngine internal constructor(
     suspend fun start(
         network: SavedNetwork,
         toml: String,
-    ): Result<Unit> = startBatch(listOf(network to toml)).getValue(network.config.networkName)
+        resetIdleClock: Boolean = true,
+        enableFastBootstrap: Boolean = true,
+    ): Result<Unit> =
+        startBatch(
+            entries = listOf(network to toml),
+            resetIdleClock = resetIdleClock,
+            enableFastBootstrap = enableFastBootstrap,
+        ).getValue(network.config.networkName)
 
     /**
      * 批量启动网络实例：单次持锁，必要时仅在循环前同步一次核心实例集，
      * 串行调用 `runNetworkInstance` 并合并状态发射、轮询启动与单次唤醒信号。
      */
-    suspend fun startBatch(entries: List<Pair<SavedNetwork, String>>): Map<String, Result<Unit>> {
+    suspend fun startBatch(
+        entries: List<Pair<SavedNetwork, String>>,
+        resetIdleClock: Boolean = true,
+        enableFastBootstrap: Boolean = true,
+    ): Map<String, Result<Unit>> {
         if (entries.isEmpty()) return emptyMap()
         return mutex.withLock {
             withContext(ioDispatcher) {
@@ -275,8 +286,12 @@ class EasyTierEngine internal constructor(
                     idleBackoffSteps = 0
                     lastTotalTrafficBytes = -1L
                     lastTrafficSampleAtMs = 0L
-                    markTrafficActiveNow()
-                    markFastBootstrap(FAST_BOOTSTRAP_WINDOW_MS)
+                    if (resetIdleClock || _lastActiveTrafficAtMs.value <= 0L) {
+                        markTrafficActiveNow()
+                    }
+                    if (enableFastBootstrap) {
+                        markFastBootstrap(FAST_BOOTSTRAP_WINDOW_MS)
+                    }
                     startPolling()
                     wakePoll()
                 }

@@ -13,6 +13,7 @@ import com.easytier.android.data.store.NetworksSource
 import com.easytier.android.data.store.SettingsSource
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -21,6 +22,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -2519,6 +2524,241 @@ class VpnControllerBatchAndSleepTest {
                 if (!allowSleepFgFinish.isCompleted) allowSleepFgFinish.complete(Unit)
                 controller.shutdown()
                 engine.shutdown()
+            }
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `screen-off recovery restarts preserve idle clock, skip fast polling, reach SleepNow, and cancel recovery jobs`() =
+        runTest {
+            val testDispatcher = StandardTestDispatcher(testScheduler)
+            val bridge = CountingNativeBridge()
+            val elapsedMs = AtomicLong(10_000L)
+            val engine =
+                EasyTierEngine(
+                    appContext = null,
+                    nativeBridge = bridge,
+                    ioDispatcher = testDispatcher,
+                    clockMs = { elapsedMs.get() },
+                )
+            val settingsSource =
+                FakeSettingsSource(
+                    AppSettings(
+                        enableVpn = false,
+                        idleSleepMinutes = 10,
+                        keepAwakeWhileCharging = false,
+                        keepAwakeOnWirelessDebugging = false,
+                    ),
+                )
+            val publicNet =
+                SavedNetwork(
+                    id = "pub-recover",
+                    config =
+                        NetworkConfig(
+                            networkName = "pub-recover",
+                            networkingMethod = NetworkingMethod.PublicServer,
+                            listenerUrls = listOf("tcp://0.0.0.0:11010", "udp://0.0.0.0:11010"),
+                        ),
+                    enabled = true,
+                )
+            val networksSource = FakeNetworksSource(listOf(publicNet))
+            val platform = FakePlatformBridge(elapsedMs = elapsedMs)
+            val connectivity = FakeConnectivityMonitor()
+            lateinit var sleepMonitor: FakeScreenSleepMonitor
+
+            val controller =
+                VpnController(
+                    engine = engine,
+                    settingsSource = settingsSource,
+                    networksSource = networksSource,
+                    platform = platform,
+                    connectivityMonitorFactory = { _, _ -> connectivity },
+                    screenSleepMonitorFactory = { onChanged ->
+                        FakeScreenSleepMonitor(
+                            initialInteractive = true,
+                            onStateChanged = onChanged,
+                        ).also { sleepMonitor = it }
+                    },
+                    dispatcher = testDispatcher,
+                )
+            try {
+                runCurrent()
+                // persistentMode = true enables autoRecoverMode immediately (same as boot/always-on or post-connect).
+                val startDeferred = async { controller.startServiceWithNetworksAndAwait(listOf(publicNet)) }
+                runCurrent()
+                assertTrue(startDeferred.await().isSuccess)
+                assertEquals(10_000L, engine.lastActiveTrafficAtMs.value)
+                assertEquals(1, bridge.runCalls.get())
+
+                // Screen turns off and app is backgrounded: idle alarm armed for 10_000 + 600_000 = 610_000.
+                engine.setForeground(false)
+                sleepMonitor.emitScreenOff()
+                runCurrent()
+                assertEquals(610_000L, platform.scheduledIdleAlarmElapsedMs)
+
+                // Cycle 1: 10s watchdog timeout + 5s screen-off recovery backoff -> restart #1.
+                elapsedMs.addAndGet(10_000L)
+                advanceTimeBy(10_000L)
+                runCurrent()
+                assertEquals(setOf("pub-recover"), controller.activeRecoveryJobsSnapshot())
+
+                elapsedMs.addAndGet(5_000L)
+                advanceTimeBy(5_000L)
+                runCurrent()
+                assertEquals(2, bridge.runCalls.get())
+                assertEquals(10_000L, engine.lastActiveTrafficAtMs.value)
+                assertEquals(EasyTierEngine.BG_CONVERGING_POLL_INTERVAL_MS, engine.currentPollIntervalMs())
+                assertEquals(610_000L, platform.scheduledIdleAlarmElapsedMs)
+
+                // Cycle 2: 10s watchdog timeout + 10s screen-off recovery backoff -> restart #2.
+                elapsedMs.addAndGet(10_000L)
+                advanceTimeBy(10_000L)
+                runCurrent()
+                assertEquals(setOf("pub-recover"), controller.activeRecoveryJobsSnapshot())
+
+                elapsedMs.addAndGet(10_000L)
+                advanceTimeBy(10_000L)
+                runCurrent()
+                assertEquals(3, bridge.runCalls.get())
+                assertEquals(10_000L, engine.lastActiveTrafficAtMs.value)
+                assertEquals(EasyTierEngine.BG_CONVERGING_POLL_INTERVAL_MS, engine.currentPollIntervalMs())
+                assertEquals(610_000L, platform.scheduledIdleAlarmElapsedMs)
+
+                // Cycle 3: 10s watchdog timeout puts recovery job into backoff (20s), then idle deadline arrives.
+                elapsedMs.addAndGet(10_000L)
+                advanceTimeBy(10_000L)
+                runCurrent()
+                assertEquals(setOf("pub-recover"), controller.activeRecoveryJobsSnapshot())
+
+                elapsedMs.set(610_000L)
+                val decision =
+                    computeSleepDecision(
+                        serviceRunning = controller.serviceRunning.value,
+                        screenInteractive = sleepMonitor.screenInteractive,
+                        userUnlocked = sleepMonitor.userUnlocked,
+                        keepAwakeWhileCharging = false,
+                        isCharging = false,
+                        keepAwakeOnWirelessDebugging = false,
+                        isWirelessDebugging = false,
+                        idleSleepMinutes = 10,
+                        lastActiveTrafficAtMs = engine.lastActiveTrafficAtMs.value,
+                        nowElapsedMs = elapsedMs.get(),
+                        sleepScheduleEnabled = false,
+                        sleepScheduleStartMinutes = 23 * 60,
+                        sleepScheduleEndMinutes = 7 * 60,
+                        minuteOfDay = 0,
+                    )
+                assertEquals(SleepDecision.SleepNow, decision)
+
+                val fireDeferred = async { platform.fireIdleAlarm(controller) }
+                runCurrent()
+                fireDeferred.await()
+
+                assertTrue(controller.isSleeping.value)
+                assertTrue(controller.activeRecoveryJobsSnapshot().isEmpty())
+                assertNull(platform.scheduledIdleAlarmElapsedMs)
+                assertEquals(0L, controller.idleSleepAlarmDeadlineSnapshot())
+
+                // Further time passing while asleep must not re-arm wakeup alarms or restart instances.
+                val scheduleCallsAtSleep = platform.idleAlarmScheduleCalls.get()
+                val runCallsAtSleep = bridge.runCalls.get()
+                elapsedMs.addAndGet(600_000L)
+                advanceTimeBy(600_000L)
+                runCurrent()
+                assertEquals(scheduleCallsAtSleep, platform.idleAlarmScheduleCalls.get())
+                assertEquals(runCallsAtSleep, bridge.runCalls.get())
+                assertNull(platform.scheduledIdleAlarmElapsedMs)
+            } finally {
+                controller.shutdown()
+                engine.shutdown()
+                runCurrent()
+            }
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `exitSleep and user-initiated starts refresh lastActiveTrafficAtMs and reconnect normally`() =
+        runTest {
+            val testDispatcher = StandardTestDispatcher(testScheduler)
+            val bridge = CountingNativeBridge()
+            val elapsedMs = AtomicLong(10_000L)
+            val engine =
+                EasyTierEngine(
+                    appContext = null,
+                    nativeBridge = bridge,
+                    ioDispatcher = testDispatcher,
+                    clockMs = { elapsedMs.get() },
+                )
+            val settingsSource =
+                FakeSettingsSource(
+                    AppSettings(
+                        enableVpn = false,
+                        idleSleepMinutes = 5,
+                        keepAwakeWhileCharging = false,
+                        keepAwakeOnWirelessDebugging = false,
+                    ),
+                )
+            val netA = network("user-net-a")
+            val netB = network("user-net-b")
+            val networksSource = FakeNetworksSource(listOf(netA, netB))
+            val platform = FakePlatformBridge(elapsedMs = elapsedMs)
+            val connectivity = FakeConnectivityMonitor()
+            lateinit var sleepMonitor: FakeScreenSleepMonitor
+
+            val controller =
+                VpnController(
+                    engine = engine,
+                    settingsSource = settingsSource,
+                    networksSource = networksSource,
+                    platform = platform,
+                    connectivityMonitorFactory = { _, _ -> connectivity },
+                    screenSleepMonitorFactory = { onChanged ->
+                        FakeScreenSleepMonitor(
+                            initialInteractive = true,
+                            onStateChanged = onChanged,
+                        ).also { sleepMonitor = it }
+                    },
+                    dispatcher = testDispatcher,
+                )
+            try {
+                runCurrent()
+
+                // 1. User-initiated startService refreshes lastActiveTrafficAtMs.
+                assertTrue(controller.startService(listOf(netA)).isSuccess)
+                runCurrent()
+                assertEquals(10_000L, engine.lastActiveTrafficAtMs.value)
+                assertEquals(setOf("user-net-a"), controller.runningConfigsSnapshot().keys)
+
+                // 2. User-initiated startNetwork refreshes lastActiveTrafficAtMs and uses fast bootstrap.
+                elapsedMs.set(50_000L)
+                controller.startNetwork(netB)
+                runCurrent()
+                assertEquals(50_000L, engine.lastActiveTrafficAtMs.value)
+                assertEquals(setOf("user-net-a", "user-net-b"), controller.runningConfigsSnapshot().keys)
+                assertEquals(EasyTierEngine.FAST_POLL_INTERVAL_MS, engine.currentPollIntervalMs())
+
+                // 3. Screen off -> enter sleep after idleSleepMinutes.
+                sleepMonitor.emitScreenOff()
+                runCurrent()
+                elapsedMs.set(50_000L + 300_000L)
+                val fireDeferred = async { platform.fireIdleAlarm(controller) }
+                runCurrent()
+                fireDeferred.await()
+                assertTrue(controller.isSleeping.value)
+
+                // 4. Wakeup via exitSleep refreshes lastActiveTrafficAtMs and restarts enabled networks.
+                elapsedMs.set(500_000L)
+                sleepMonitor.emitUserPresent()
+                runCurrent()
+                assertFalse(controller.isSleeping.value)
+                assertEquals(500_000L, engine.lastActiveTrafficAtMs.value)
+                assertEquals(setOf("user-net-a", "user-net-b"), controller.runningConfigsSnapshot().keys)
+                assertTrue(engine.states.value["user-net-a"] is InstanceState.Running)
+                assertTrue(engine.states.value["user-net-b"] is InstanceState.Running)
+            } finally {
+                controller.shutdown()
+                engine.shutdown()
+                runCurrent()
             }
         }
 }
