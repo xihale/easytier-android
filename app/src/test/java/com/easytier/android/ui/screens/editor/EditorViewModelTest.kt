@@ -283,4 +283,150 @@ class EditorViewModelTest {
             )
             assertEquals(vm.original.value, vm.network.value)
         }
+
+    @Test
+    fun renameOnSaveAndApplyPreservesIdAndTriggersOnEnabledChanged() =
+        runTest(mainDispatcher) {
+            val persisted =
+                SavedNetwork(
+                    id = "uuid-net-1",
+                    config =
+                        NetworkConfig(
+                            instanceId = "uuid-net-1",
+                            networkName = "alpha",
+                            publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+                        ),
+                    enabled = true,
+                )
+            var savedNetwork: SavedNetwork? = null
+            val enabledCalls = mutableListOf<Pair<SavedNetwork, Boolean>>()
+            val gateway =
+                object : EditorGateway {
+                    override val serviceRunning: StateFlow<Boolean> = MutableStateFlow(true)
+
+                    override suspend fun getNetwork(id: String): SavedNetwork? = if (id == persisted.id) persisted else null
+
+                    override suspend fun allNetworks(): List<SavedNetwork> = listOf(persisted)
+
+                    override suspend fun saveNetwork(network: SavedNetwork) {
+                        savedNetwork = network
+                    }
+
+                    override suspend fun onEnabledChanged(
+                        network: SavedNetwork,
+                        enabled: Boolean,
+                    ) {
+                        enabledCalls.add(network to enabled)
+                    }
+
+                    override suspend fun startService(enabledNetworks: List<SavedNetwork>): Result<Unit> = Result.success(Unit)
+                }
+            val vm =
+                EditorViewModel(
+                    gateway = gateway,
+                    formatter =
+                        object : EditorErrorFormatter {
+                            override fun formatError(error: com.easytier.android.core.validation.ValidationError) = error.toString()
+
+                            override fun formatFieldLabel(fieldKey: String) = fieldKey
+
+                            override fun formatFieldSummary(
+                                fieldKey: String,
+                                errorMessage: String,
+                            ) = "$fieldKey: $errorMessage"
+
+                            override fun startFailedFallback() = "failed"
+                        },
+                )
+
+            vm.load(persisted.id)
+            advanceUntilIdle()
+            vm.update { it.copy(networkName = "alpha-renamed") }
+
+            var savedId: String? = null
+            vm.save(startEnabled = true) { savedId = it }
+            advanceUntilIdle()
+
+            assertEquals("uuid-net-1", savedId)
+            assertEquals("uuid-net-1", savedNetwork?.id)
+            assertEquals("alpha-renamed", savedNetwork?.config?.networkName)
+            assertEquals(1, enabledCalls.size)
+            assertEquals("uuid-net-1", enabledCalls.single().first.id)
+            assertEquals(
+                "alpha-renamed",
+                enabledCalls
+                    .single()
+                    .first.config.networkName,
+            )
+            assertEquals(true, enabledCalls.single().second)
+        }
+
+    @Test
+    fun renameOnSaveWithoutApplyPreservesIdAndSkipsRestart() =
+        runTest(mainDispatcher) {
+            val persisted =
+                SavedNetwork(
+                    id = "uuid-net-2",
+                    config =
+                        NetworkConfig(
+                            instanceId = "uuid-net-2",
+                            networkName = "beta",
+                            publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+                        ),
+                    enabled = true,
+                )
+            var savedNetwork: SavedNetwork? = null
+            var enabledCallCount = 0
+            val gateway =
+                object : EditorGateway {
+                    override val serviceRunning: StateFlow<Boolean> = MutableStateFlow(true)
+
+                    override suspend fun getNetwork(id: String): SavedNetwork? = if (id == persisted.id) persisted else null
+
+                    override suspend fun allNetworks(): List<SavedNetwork> = listOf(persisted)
+
+                    override suspend fun saveNetwork(network: SavedNetwork) {
+                        savedNetwork = network
+                    }
+
+                    override suspend fun onEnabledChanged(
+                        network: SavedNetwork,
+                        enabled: Boolean,
+                    ) {
+                        enabledCallCount++
+                    }
+
+                    override suspend fun startService(enabledNetworks: List<SavedNetwork>): Result<Unit> = Result.success(Unit)
+                }
+            val vm =
+                EditorViewModel(
+                    gateway = gateway,
+                    formatter =
+                        object : EditorErrorFormatter {
+                            override fun formatError(error: com.easytier.android.core.validation.ValidationError) = error.toString()
+
+                            override fun formatFieldLabel(fieldKey: String) = fieldKey
+
+                            override fun formatFieldSummary(
+                                fieldKey: String,
+                                errorMessage: String,
+                            ) = "$fieldKey: $errorMessage"
+
+                            override fun startFailedFallback() = "failed"
+                        },
+                )
+
+            vm.load(persisted.id)
+            advanceUntilIdle()
+            vm.update { it.copy(networkName = "beta-renamed") }
+
+            var savedId: String? = null
+            vm.save(startEnabled = false) { savedId = it }
+            advanceUntilIdle()
+
+            assertEquals("uuid-net-2", savedId)
+            assertEquals("uuid-net-2", savedNetwork?.id)
+            assertEquals("beta-renamed", savedNetwork?.config?.networkName)
+            assertEquals(0, enabledCallCount)
+        }
 }

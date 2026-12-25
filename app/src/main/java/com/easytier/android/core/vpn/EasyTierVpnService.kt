@@ -103,6 +103,9 @@ class EasyTierVpnService : VpnService() {
         }
 
         val name = intent?.getStringExtra(EXTRA_INSTANCE_NAME)
+        val displayName =
+            intent?.getStringExtra(EXTRA_DISPLAY_NAME)?.takeIf { it.isNotBlank() }
+                ?: name
         val ipv4 = intent?.getStringExtra(EXTRA_IPV4)
         val cidrs = intent?.getStringArrayListExtra(EXTRA_PROXY_CIDRS).orEmpty()
         val magicDns = intent?.getBooleanExtra(EXTRA_MAGIC_DNS, false) ?: false
@@ -140,7 +143,7 @@ class EasyTierVpnService : VpnService() {
                         .container.vpnController.serviceRunning.value
                 }.getOrDefault(false)
             if (alreadyRunning && activeSpec != null) {
-                enterForeground(getString(R.string.vpn_state_running, activeSpec.instanceName))
+                enterForeground(getString(R.string.vpn_state_running, activeSpec.displayName))
                 return START_STICKY
             }
             stopped = false
@@ -176,6 +179,7 @@ class EasyTierVpnService : VpnService() {
                 mtu = mtu.coerceIn(TunRoutePlanner.MIN_MTU, TunRoutePlanner.MAX_MTU),
                 splitTunnelMode = splitMode,
                 splitTunnelApps = splitApps,
+                displayName = displayName ?: name,
             )
         // 服务已建立相同规格 TUN 且处于前台运行时，跳过重复重建与通知 IPC；冷启动仍立即调用 startForeground
         val alreadyApplied =
@@ -187,7 +191,7 @@ class EasyTierVpnService : VpnService() {
         }
 
         stopped = false
-        enterForeground(getString(R.string.vpn_state_running, name))
+        enterForeground(getString(R.string.vpn_state_running, targetSpec.displayName))
 
         applyJob?.cancel()
         applyJob =
@@ -702,6 +706,7 @@ class EasyTierVpnService : VpnService() {
         const val EXTRA_MTU = "mtu"
         const val EXTRA_SPLIT_TUNNEL_MODE = "split_tunnel_mode"
         const val EXTRA_SPLIT_TUNNEL_APPS = "split_tunnel_apps"
+        const val EXTRA_DISPLAY_NAME = "display_name"
 
         /** 核心 Magic DNS 的固定 fake IP（MAGIC_DNS_FAKE_IP），查询由 TUN 数据面拦截应答 */
         private const val MAGIC_DNS_FAKE_IP = "100.100.100.101"
@@ -727,6 +732,7 @@ class EasyTierVpnService : VpnService() {
                 mtu = spec.mtu,
                 splitTunnelMode = spec.splitTunnelMode,
                 splitTunnelApps = spec.splitTunnelApps,
+                displayName = spec.displayName,
             )
         }
 
@@ -741,10 +747,12 @@ class EasyTierVpnService : VpnService() {
             mtu: Int = TunRoutePlanner.DEFAULT_MTU,
             splitTunnelMode: SplitTunnelMode = SplitTunnelMode.Off,
             splitTunnelApps: List<String> = emptyList(),
+            displayName: String = instanceName,
         ) {
             val intent =
                 Intent(context, EasyTierVpnService::class.java)
                     .putExtra(EXTRA_INSTANCE_NAME, instanceName)
+                    .putExtra(EXTRA_DISPLAY_NAME, displayName)
                     .putExtra(EXTRA_IPV4, ipv4Cidr)
                     .putExtra(EXTRA_MAGIC_DNS, magicDns)
                     .putExtra(EXTRA_DNS_ZONE, dnsZone)

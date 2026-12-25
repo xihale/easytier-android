@@ -260,10 +260,17 @@ internal fun projectStatusUiState(
     states: Map<String, InstanceState>,
     savedNetworks: List<SavedNetwork> = emptyList(),
 ): StatusUiState {
-    val running =
+    val savedById = savedNetworks.associateBy { it.id }
+    val savedByName = savedNetworks.associateBy { it.config.networkName }
+    val runningEntries =
         states.entries
-            .mapNotNull { (name, state) -> (state as? InstanceState.Running)?.let { name to it.info } }
-            .sortedBy { it.first }
+            .mapNotNull { (instanceKey, state) ->
+                val runningState = state as? InstanceState.Running ?: return@mapNotNull null
+                val saved = savedById[instanceKey] ?: savedByName[instanceKey]
+                val displayName = saved?.config?.networkName?.takeIf { it.isNotBlank() } ?: instanceKey
+                Triple(displayName, runningState.info, saved)
+            }.sortedBy { it.first }
+    val running = runningEntries.map { (displayName, info, _) -> displayName to info }
     if (running.isEmpty()) {
         val isStarting = states.values.any { it is InstanceState.Starting }
         val errorMessage =
@@ -276,7 +283,6 @@ internal fun projectStatusUiState(
             errorMessage = errorMessage,
         )
     }
-    val savedByName = savedNetworks.associateBy { it.config.networkName }
     val multi = running.size > 1
     var hasDirectPeer = false
     var rxTotal = 0L
@@ -285,8 +291,7 @@ internal fun projectStatusUiState(
     val peers = ArrayList<PeerRowUiModel>()
     val exitNodes = ArrayList<NetworkExitNodeUiModel>(running.size)
     val subnetRoutes = ArrayList<NetworkSubnetRoutesUiModel>(running.size)
-    for ((network, info) in running) {
-        val saved = savedByName[network]
+    for ((network, info, saved) in runningEntries) {
         val config = saved?.config
         if (config?.enableMagicDns == true) {
             magicDnsZones[network] = TomlGenerator.effectiveDnsZone(config)

@@ -69,7 +69,7 @@ fun computeNetworksHeroSummary(
                 requiresNetwork = true
             }
         }
-        val running = states[network.config.networkName] as? InstanceState.Running ?: continue
+        val running = states[network.id] as? InstanceState.Running ?: continue
         val info = running.info
         runningCount++
         singleRunningIp =
@@ -160,7 +160,7 @@ fun projectNetworkRowStatuses(
     for (network in networks) {
         result[network.id] =
             projectNetworkRowStatus(
-                state = states[network.config.networkName],
+                state = states[network.id],
                 networkingMethod = network.config.networkingMethod,
             )
     }

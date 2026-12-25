@@ -403,7 +403,7 @@ class VpnController internal constructor(
         startEngineInstance = startEngineInstance,
         startEngineBatch = { entries ->
             entries.associate { (net, toml) ->
-                net.config.networkName to startEngineInstance(net, toml)
+                net.id to startEngineInstance(net, toml)
             }
         },
         stopEngineInstance = stopEngineInstance,
@@ -518,11 +518,22 @@ class VpnController internal constructor(
     @Volatile
     private var notifyBackgroundErrors = true
 
-    /** 已启动实例的原始条目（用于全局 SOCKS5 / DNS 变更时平滑热重载）。 */
+    /** 已启动实例的原始条目（networkId -> SavedNetwork，用于全局 SOCKS5 / DNS 变更时平滑热重载）。 */
     private val runningNetworks = ConcurrentHashMap<String, SavedNetwork>()
 
-    /** 已启动实例的运行时配置（name -> config），用于判断编辑后是否需要重启、以及端口占用避让。 */
+    /** 已启动实例的运行时配置（networkId -> config），用于判断编辑后是否需要重启、以及端口占用避让。 */
     private val runningConfigs = ConcurrentHashMap<String, NetworkConfig>()
+
+    /** 运行时实例的用户可读显示名（networkId -> networkName），确保日志与通知不暴露原始 UUID。 */
+    private val displayNames = ConcurrentHashMap<String, String>()
+
+    private fun displayNameFor(networkId: String): String =
+        displayNames[networkId]?.takeIf { it.isNotBlank() }
+            ?: runningNetworks[networkId]?.config?.networkName?.takeIf { it.isNotBlank() }
+            ?: runningConfigs[networkId]?.networkName?.takeIf { it.isNotBlank() }
+            ?: networkId
+
+    private fun runningDisplayNames(): List<String> = runningConfigs.keys.map(::displayNameFor)
 
     /** 已下发给系统 VPN 的 TUN 规格快照：用于无锁幂等比对，仅在 IP/路由/MTU 变化时热更新。 */
     private val establishedTunSpecs = ConcurrentHashMap<String, TunSpec>()
@@ -666,7 +677,7 @@ class VpnController internal constructor(
                             activeTunOwner = null
                             platform.stopVpnTun()
                             if (_serviceRunning.value) {
-                                platform.startForegroundService(noTunText(runningConfigs.keys))
+                                platform.startForegroundService(noTunText(runningDisplayNames()))
                             }
                         } else if (_serviceRunning.value) {
                             engine.states.value.forEach { (name, state) ->
@@ -777,7 +788,7 @@ class VpnController internal constructor(
                                         settings = latestSettings,
                                     )
                                 if (!vpnEnabled && _serviceRunning.value && startedCount > 0) {
-                                    platform.startForegroundService(noTunText(runningConfigs.keys))
+                                    platform.startForegroundService(noTunText(runningDisplayNames()))
                                 }
                             }
                         }
@@ -791,11 +802,16 @@ class VpnController internal constructor(
                 if (!_serviceRunning.value || _isSleeping.value) return@collect
                 var anyOverrideChanged = false
                 for (net in networks) {
-                    val name = net.config.networkName
-                    val current = runningNetworks[name] ?: continue
-                    if (current.id == net.id && current.splitTunnelOverride != net.splitTunnelOverride) {
-                        runningNetworks[name] = current.copy(splitTunnelOverride = net.splitTunnelOverride)
-                        lastTunPlanInputs.remove(name)
+                    val id = net.id
+                    val current = runningNetworks[id] ?: continue
+                    val nameChanged = displayNames[id] != net.config.networkName
+                    if (nameChanged && net.config.networkName.isNotBlank()) {
+                        displayNames[id] = net.config.networkName
+                        engine.updateDisplayName(id, net.config.networkName)
+                    }
+                    if (current.splitTunnelOverride != net.splitTunnelOverride) {
+                        runningNetworks[id] = current.copy(splitTunnelOverride = net.splitTunnelOverride)
+                        lastTunPlanInputs.remove(id)
                         anyOverrideChanged = true
                     }
                 }
@@ -898,17 +914,18 @@ class VpnController internal constructor(
                 startMutex.withLock {
                     if (!isServiceActive()) return@withLock
                     if (hasFailedRunning) {
-                        for ((name, state) in states) {
+                        for ((id, state) in states) {
                             val err = state as? InstanceState.Error ?: continue
-                            if (!runningConfigs.containsKey(name)) continue
-                            val lastNetwork = runningNetworks[name]
-                            clearInstanceLocked(name, keepRecoveryState = autoRecoverMode)
+                            if (!runningConfigs.containsKey(id)) continue
+                            val lastNetwork = runningNetworks[id]
+                            val displayName = lastNetwork?.config?.networkName?.takeIf { it.isNotBlank() } ?: displayNameFor(id)
+                            clearInstanceLocked(id, keepRecoveryState = autoRecoverMode)
                             if (autoRecoverMode && lastNetwork != null) {
-                                platform.logW(TAG, "实例 $name 运行异常 (${err.message})，调度自动恢复")
+                                platform.logW(TAG, "实例 $displayName 运行异常 (${err.message})，调度自动恢复")
                                 scheduleInstanceRecoveryLocked(lastNetwork)
                             } else {
                                 emitServiceError(
-                                    platform.getString(R.string.error_instance_runtime_failed, name, err.message),
+                                    platform.getString(R.string.error_instance_runtime_failed, displayName, err.message),
                                 )
                             }
                         }
@@ -1040,6 +1057,7 @@ class VpnController internal constructor(
                             splitTunnelApps = currentSplitTunnel.apps,
                             selfPackageName = selfPackageName,
                             allowLanAccess = currentAllowLanAccess,
+                            displayName = displayNameFor(name),
                         ).also {
                             lastTunPlanInputs[name] =
                                 TunPlanInputSnapshot(
@@ -1078,6 +1096,7 @@ class VpnController internal constructor(
                 splitTunnelApps = currentSplitTunnel.apps,
                 selfPackageName = selfPackageName,
                 allowLanAccess = currentAllowLanAccess,
+                displayName = displayNameFor(name),
             ) ?: return
         lastTunPlanInputs[name] =
             TunPlanInputSnapshot(
@@ -1123,19 +1142,21 @@ class VpnController internal constructor(
     fun updateSubnetRouting(network: SavedNetwork) {
         scope.launch {
             startMutex.withLock {
-                val name = network.config.networkName
-                val currentConfig = runningConfigs[name] ?: return@withLock
+                val id = network.id
+                val currentConfig = runningConfigs[id] ?: return@withLock
                 val updatedConfig =
                     currentConfig.copy(
                         acceptPeerSubnets = network.config.acceptPeerSubnets,
                         excludedPeerSubnets = network.config.excludedPeerSubnets,
                     )
-                runningNetworks[name] = network
+                runningNetworks[id] = network
+                displayNames[id] = network.config.networkName
+                engine.updateDisplayName(id, network.config.networkName)
                 if (updatedConfig == currentConfig) return@withLock
-                runningConfigs[name] = updatedConfig
-                lastTunPlanInputs.remove(name)
-                (engine.states.value[name] as? InstanceState.Running)?.info?.let { info ->
-                    reconcileTunLocked(name, info)
+                runningConfigs[id] = updatedConfig
+                lastTunPlanInputs.remove(id)
+                (engine.states.value[id] as? InstanceState.Running)?.info?.let { info ->
+                    reconcileTunLocked(id, info)
                 }
             }
         }
@@ -1163,7 +1184,9 @@ class VpnController internal constructor(
                     !connectivityMonitor.querySnapshot().hasPhysicalNetwork
                 ) {
                     val msg = platform.getString(R.string.error_no_network)
-                    engine.failInstance(network.config.networkName, msg)
+                    displayNames[network.id] = network.config.networkName
+                    engine.updateDisplayName(network.id, network.config.networkName)
+                    engine.failInstance(network.id, msg)
                     emitServiceError(msg)
                     return@withLock
                 }
@@ -1179,52 +1202,62 @@ class VpnController internal constructor(
             resolveNetworkConfig(
                 network = network,
                 settings = settings,
-                occupiedConfigs = runningConfigs.values,
+                occupiedConfigsById = runningConfigs,
             )
         val effective = resolved.effective
         val finalConfig = resolved.finalConfig
-        val name = finalConfig.networkName
-        val prevConfig = runningConfigs[name]
-        val prevNetwork = runningNetworks[name]
+        val id = network.id
+        val prevConfig = runningConfigs[id]
+        val prevNetwork = runningNetworks[id]
         val configChanged = prevConfig != null && prevConfig != finalConfig
         val splitTunnelChanged =
             prevNetwork != null &&
                 prevNetwork.splitTunnelOverride != network.splitTunnelOverride
-        val alreadyRunning = engine.states.value[name] is InstanceState.Running
+        val alreadyRunning = engine.states.value[id] is InstanceState.Running
         if (alreadyRunning && configChanged && isTunOnlyConfigChange(prevConfig, finalConfig)) {
-            runningNetworks[name] = network
-            runningConfigs[name] = finalConfig
-            lastTunPlanInputs.remove(name)
-            (engine.states.value[name] as? InstanceState.Running)?.info?.let { info ->
-                reconcileTunLocked(name, info)
+            runningNetworks[id] = network
+            runningConfigs[id] = finalConfig
+            displayNames[id] = network.config.networkName
+            engine.updateDisplayName(id, network.config.networkName)
+            lastTunPlanInputs.remove(id)
+            (engine.states.value[id] as? InstanceState.Running)?.info?.let { info ->
+                reconcileTunLocked(id, info)
             }
             return
         }
         if (alreadyRunning && configChanged) {
-            stopEngineInstance(name)
+            stopEngineInstance(id)
         }
-        runningNetworks[name] = network
+        runningNetworks[id] = network
+        displayNames[id] = network.config.networkName
+        engine.updateDisplayName(id, network.config.networkName)
         if (!alreadyRunning || configChanged) {
-            startEngineInstance(effective, TomlGenerator.generate(finalConfig))
+            startEngineInstance(effective, TomlGenerator.generate(finalConfig, instanceName = id))
                 .onFailure { err ->
-                    runningNetworks.remove(name)
-                    reportInstanceStartFailure(name, err)
+                    runningNetworks.remove(id)
+                    runningConfigs.remove(id)
+                    establishedTunSpecs.remove(id)
+                    lastTunPlanInputs.remove(id)
+                    if (activeTunOwner == id) {
+                        activeTunOwner = null
+                    }
+                    reportInstanceStartFailure(network.config.networkName, err)
                     return
                 }
-            runningConfigs[name] = finalConfig
-            establishedTunSpecs.remove(name)
-            lastTunPlanInputs.remove(name)
-            scheduleConnectWatchdog(name, finalConfig)
+            runningConfigs[id] = finalConfig
+            establishedTunSpecs.remove(id)
+            lastTunPlanInputs.remove(id)
+            scheduleConnectWatchdog(id, finalConfig)
             connectivityMonitor.triggerDiscoveryBurst()
             if (!vpnEnabled && isServiceActive()) {
-                platform.startForegroundService(noTunText(runningConfigs.keys))
+                platform.startForegroundService(noTunText(runningDisplayNames()))
             }
             reconcileLifecycleStateLocked()
         } else if (splitTunnelChanged) {
-            lastTunPlanInputs.remove(name)
+            lastTunPlanInputs.remove(id)
             if (vpnEnabled && !_isSleeping.value && _serviceRunning.value) {
-                (engine.states.value[name] as? InstanceState.Running)?.info?.let { info ->
-                    reconcileTunLocked(name, info)
+                (engine.states.value[id] as? InstanceState.Running)?.info?.let { info ->
+                    reconcileTunLocked(id, info)
                 }
             }
         }
@@ -1236,13 +1269,14 @@ class VpnController internal constructor(
     )
 
     /**
-     * 注入全局 SOCKS5 / DNS 设置，并基于 [occupiedConfigs] 执行多实例端口避让。
+     * 注入全局 SOCKS5 / DNS 设置，并基于 [occupiedConfigsById] 执行多实例端口避让。
+     * 按 `network.id` 排除自身旧配置，避免重命名或重启时将自身端口误判为冲突。
      * 不生成 TOML，由调用方在确认需要启动/重启时按需调用 [TomlGenerator.generate]。
      */
     private fun resolveNetworkConfig(
         network: SavedNetwork,
         settings: AppSettings,
-        occupiedConfigs: Collection<NetworkConfig>,
+        occupiedConfigsById: Map<String, NetworkConfig>,
     ): ResolvedNetworkConfig {
         // 应用层设置覆盖网络配置里的同名项（编辑器已不再暴露 SOCKS5）；
         // DNS 上游与 SOCKS5 同为全局设置，注入全部网络
@@ -1255,10 +1289,14 @@ class VpnController internal constructor(
         val effective = network.copy(config = config)
         // 多实例端口避让：监听/SOCKS5/VPN Portal 端口被其他运行实例占用时改用空闲端口，
         // 否则第二个网络会因 Address already in use 启动失败。
+        val otherOccupiedConfigs =
+            occupiedConfigsById
+                .filterKeys { it != network.id }
+                .values
         val finalConfig =
             PortAvoidance.resolve(
                 config = config,
-                runningConfigs = occupiedConfigs,
+                runningConfigs = otherOccupiedConfigs,
                 selfName = config.networkName,
                 socks5Enabled = settings.enableSocks5,
                 requestedSocks5Port = settings.socks5Port,
@@ -1305,19 +1343,19 @@ class VpnController internal constructor(
         stopDeselected: Boolean,
         settings: AppSettings,
     ): Int {
-        val deselectedNames =
+        val deselectedIds =
             if (stopDeselected) {
-                val targetNames = targetNetworks.map { it.config.networkName }.toSet()
-                runningConfigs.keys.filter { it !in targetNames }.also { names ->
-                    names.forEach { clearInstanceLocked(it) }
+                val targetIds = targetNetworks.map { it.id }.toSet()
+                runningConfigs.keys.filter { it !in targetIds }.also { ids ->
+                    ids.forEach { clearInstanceLocked(it) }
                 }
             } else {
                 emptyList()
             }
 
         val stagedConfigs = LinkedHashMap<String, NetworkConfig>(runningConfigs)
-        val changedNames = ArrayList<String>()
-        val splitTunnelChangedNames = ArrayList<String>()
+        val changedIds = ArrayList<String>()
+        val splitTunnelChangedIds = ArrayList<String>()
         val entriesToStart = ArrayList<PlannedNetworkStart>(targetNetworks.size)
 
         for (network in targetNetworks) {
@@ -1325,28 +1363,30 @@ class VpnController internal constructor(
                 resolveNetworkConfig(
                     network = network,
                     settings = settings,
-                    occupiedConfigs = stagedConfigs.values,
+                    occupiedConfigsById = stagedConfigs,
                 )
             val effective = resolved.effective
             val finalConfig = resolved.finalConfig
-            val name = finalConfig.networkName
-            stagedConfigs[name] = finalConfig
+            val id = network.id
+            stagedConfigs[id] = finalConfig
+            displayNames[id] = network.config.networkName
+            engine.updateDisplayName(id, network.config.networkName)
 
-            val prevConfig = runningConfigs[name]
-            val engineRunning = engine.states.value[name] is InstanceState.Running
+            val prevConfig = runningConfigs[id]
+            val engineRunning = engine.states.value[id] is InstanceState.Running
             val alreadyRunning = prevConfig != null && engineRunning
             val configChanged = prevConfig != null && prevConfig != finalConfig
             val tunOnlyChanged = alreadyRunning && configChanged && isTunOnlyConfigChange(prevConfig, finalConfig)
             if (tunOnlyChanged) {
-                runningNetworks[name] = network
-                runningConfigs[name] = finalConfig
-                lastTunPlanInputs.remove(name)
-                (engine.states.value[name] as? InstanceState.Running)?.info?.let { info ->
-                    reconcileTunLocked(name, info)
+                runningNetworks[id] = network
+                runningConfigs[id] = finalConfig
+                lastTunPlanInputs.remove(id)
+                (engine.states.value[id] as? InstanceState.Running)?.info?.let { info ->
+                    reconcileTunLocked(id, info)
                 }
             } else {
                 if (engineRunning && (!alreadyRunning || configChanged)) {
-                    changedNames.add(name)
+                    changedIds.add(id)
                 }
                 if (!alreadyRunning || configChanged) {
                     entriesToStart.add(
@@ -1354,22 +1394,22 @@ class VpnController internal constructor(
                             network = network,
                             effective = effective,
                             finalConfig = finalConfig,
-                            toml = TomlGenerator.generate(finalConfig),
+                            toml = TomlGenerator.generate(finalConfig, instanceName = id),
                         ),
                     )
                 } else {
-                    val prevNetwork = runningNetworks[name]
-                    runningNetworks[name] = network
+                    val prevNetwork = runningNetworks[id]
+                    runningNetworks[id] = network
                     if (prevNetwork != null && prevNetwork.splitTunnelOverride != network.splitTunnelOverride) {
-                        lastTunPlanInputs.remove(name)
-                        splitTunnelChangedNames.add(name)
+                        lastTunPlanInputs.remove(id)
+                        splitTunnelChangedIds.add(id)
                     }
                 }
             }
         }
 
-        changedNames.forEach { clearInstanceLocked(it) }
-        val allToStop = deselectedNames + changedNames
+        changedIds.forEach { clearInstanceLocked(it) }
+        val allToStop = deselectedIds + changedIds
         if (allToStop.isNotEmpty()) {
             stopManyEngineInstances(allToStop)
         }
@@ -1378,27 +1418,28 @@ class VpnController internal constructor(
         if (entriesToStart.isNotEmpty()) {
             val results = startEngineBatch(entriesToStart.map { it.effective to it.toml })
             for (planned in entriesToStart) {
-                val name = planned.finalConfig.networkName
-                val result = results[name]
+                val id = planned.network.id
+                val result = results[id]
                 if (result != null && result.isSuccess) {
-                    runningNetworks[name] = planned.network
-                    runningConfigs[name] = planned.finalConfig
-                    establishedTunSpecs.remove(name)
-                    lastTunPlanInputs.remove(name)
-                    scheduleConnectWatchdog(name, planned.finalConfig)
+                    runningNetworks[id] = planned.network
+                    runningConfigs[id] = planned.finalConfig
+                    displayNames[id] = planned.network.config.networkName
+                    establishedTunSpecs.remove(id)
+                    lastTunPlanInputs.remove(id)
+                    scheduleConnectWatchdog(id, planned.finalConfig)
                     startedCount++
                 } else {
-                    runningNetworks.remove(name)
-                    runningConfigs.remove(name)
-                    reportInstanceStartFailure(name, result?.exceptionOrNull())
+                    runningNetworks.remove(id)
+                    runningConfigs.remove(id)
+                    reportInstanceStartFailure(planned.network.config.networkName, result?.exceptionOrNull())
                 }
             }
         }
 
-        if (splitTunnelChangedNames.isNotEmpty() && vpnEnabled && !_isSleeping.value && _serviceRunning.value) {
-            for (name in splitTunnelChangedNames) {
-                (engine.states.value[name] as? InstanceState.Running)?.info?.let { info ->
-                    reconcileTunLocked(name, info)
+        if (splitTunnelChangedIds.isNotEmpty() && vpnEnabled && !_isSleeping.value && _serviceRunning.value) {
+            for (id in splitTunnelChangedIds) {
+                (engine.states.value[id] as? InstanceState.Running)?.info?.let { info ->
+                    reconcileTunLocked(id, info)
                 }
             }
         }
@@ -1410,19 +1451,19 @@ class VpnController internal constructor(
     }
 
     private fun scheduleConnectWatchdog(
-        name: String,
+        networkId: String,
         config: NetworkConfig,
     ) {
-        connectWatchdogJobs.remove(name)?.cancel()
+        connectWatchdogJobs.remove(networkId)?.cancel()
         if (!needsConnectionWatchdog(config)) return
-        connectWatchdogJobs[name] =
+        connectWatchdogJobs[networkId] =
             scope.launch {
                 delay(CONNECT_WATCHDOG_TIMEOUT_MS)
                 startMutex.withLock {
-                    connectWatchdogJobs.remove(name)
+                    connectWatchdogJobs.remove(networkId)
                     if (!_serviceRunning.value) return@withLock
-                    val currentConfig = runningConfigs[name] ?: return@withLock
-                    val state = engine.states.value[name] as? InstanceState.Running ?: return@withLock
+                    val currentConfig = runningConfigs[networkId] ?: return@withLock
+                    val state = engine.states.value[networkId] as? InstanceState.Running ?: return@withLock
                     if (hasConnectedPeers(state.info)) return@withLock
 
                     val snap = connectivityMonitor.querySnapshot()
@@ -1439,15 +1480,15 @@ class VpnController internal constructor(
 
                     if (shouldAbortOnWatchdog(autoRecoverMode)) {
                         val message = platform.getString(failureReason.messageRes)
-                        clearInstanceLocked(name)
-                        engine.failInstance(name, message)
+                        clearInstanceLocked(networkId)
+                        engine.failInstance(networkId, message)
                         emitServiceError(message)
                         if (runningConfigs.isEmpty()) {
                             teardownServiceResourcesLocked(clearDesiredRunning = true)
                         }
                     } else {
-                        val network = runningNetworks[name] ?: return@withLock
-                        platform.logW(TAG, "实例 $name 建连超时（原因=$failureReason），保持常驻并继续等待恢复")
+                        val network = runningNetworks[networkId] ?: return@withLock
+                        platform.logW(TAG, "实例 ${displayNameFor(networkId)} 建连超时（原因=$failureReason），保持常驻并继续等待恢复")
                         if (!snap.hasPhysicalNetwork && requiresPhysicalNetworkConfigs(listOf(currentConfig))) {
                             // 等待物理网络恢复后重新探测或唤醒引擎
                             scheduleInstanceRecoveryLocked(network, stopEngineFirst = false)
@@ -1467,11 +1508,11 @@ class VpnController internal constructor(
     }
 
     private suspend fun stopNetworkLocked(network: SavedNetwork) {
-        val name = network.config.networkName
-        val wasActiveTunOwner = activeTunOwner == name
-        clearInstanceLocked(name)
-        sleepingNetworks.remove(name)
-        stopEngineInstance(name)
+        val id = network.id
+        val wasActiveTunOwner = activeTunOwner == id
+        clearInstanceLocked(id)
+        sleepingNetworks.remove(id)
+        stopEngineInstance(id)
         if (!isServiceActive()) return
         if (runningConfigs.isEmpty() &&
             recoveryJobs.isEmpty() &&
@@ -1483,17 +1524,17 @@ class VpnController internal constructor(
         }
         if (wasActiveTunOwner && vpnEnabled && !_isSleeping.value && runningConfigs.isNotEmpty()) {
             val states = engine.states.value
-            val fallbackName = runningConfigs.keys.firstOrNull { states[it] is InstanceState.Running }
-            if (fallbackName != null) {
-                establishedTunSpecs.remove(fallbackName)
-                lastTunPlanInputs.remove(fallbackName)
-                (states[fallbackName] as? InstanceState.Running)?.info?.let { info ->
-                    reconcileTunLocked(fallbackName, info)
+            val fallbackId = runningConfigs.keys.firstOrNull { states[it] is InstanceState.Running }
+            if (fallbackId != null) {
+                establishedTunSpecs.remove(fallbackId)
+                lastTunPlanInputs.remove(fallbackId)
+                (states[fallbackId] as? InstanceState.Running)?.info?.let { info ->
+                    reconcileTunLocked(fallbackId, info)
                 }
             }
         }
         if (!vpnEnabled && runningConfigs.isNotEmpty()) {
-            platform.startForegroundService(noTunText(runningConfigs.keys))
+            platform.startForegroundService(noTunText(runningDisplayNames()))
         }
         reconcileLifecycleStateLocked()
     }
@@ -1621,7 +1662,7 @@ class VpnController internal constructor(
         }
         if (persistentMode) {
             enabledNetworks.forEach { network ->
-                if (runningConfigs[network.config.networkName] == null) {
+                if (runningConfigs[network.id] == null) {
                     scheduleInstanceRecoveryLocked(network, stopEngineFirst = false)
                 }
             }
@@ -1680,13 +1721,13 @@ class VpnController internal constructor(
         network: SavedNetwork,
         stopEngineFirst: Boolean = false,
     ) {
-        val name = network.config.networkName
-        recoveryJobs.remove(name)?.cancel()
-        val attempt = recoveryAttempts[name] ?: 0
-        recoveryAttempts[name] = attempt + 1
+        val id = network.id
+        recoveryJobs.remove(id)?.cancel()
+        val attempt = recoveryAttempts[id] ?: 0
+        recoveryAttempts[id] = attempt + 1
         val screenInteractive = screenSleepMonitor.screenInteractive
         val delayMs = nextRecoveryBackoffMs(attempt, screenInteractive = screenInteractive)
-        recoveryJobs[name] =
+        recoveryJobs[id] =
             scope.launch {
                 delay(delayMs)
                 if (!_serviceRunning.value || !autoRecoverMode) return@launch
@@ -1702,13 +1743,13 @@ class VpnController internal constructor(
                     }.getOrNull() ?: return@launch
                 startMutex.withLock {
                     if (!_serviceRunning.value || !autoRecoverMode) return@withLock
-                    recoveryJobs.remove(name)
+                    recoveryJobs.remove(id)
                     if (stopEngineFirst) {
-                        clearInstanceLocked(name, keepRecoveryState = true)
-                        stopEngineInstance(name)
+                        clearInstanceLocked(id, keepRecoveryState = true)
+                        stopEngineInstance(id)
                     }
                     startNetworkLocked(latest)
-                    if (runningConfigs[name] == null) {
+                    if (runningConfigs[id] == null) {
                         scheduleInstanceRecoveryLocked(latest, stopEngineFirst = false)
                     }
                 }
@@ -2315,6 +2356,7 @@ class VpnController internal constructor(
         recoveryAttempts.clear()
         runningNetworks.clear()
         runningConfigs.clear()
+        displayNames.clear()
         establishedTunSpecs.clear()
         activeTunOwner = null
         lastTunPlanInputs.clear()
