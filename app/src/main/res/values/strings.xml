@@ -407,7 +407,7 @@
     <string name="settings_sleep_summary_window">%1$s – %2$s</string>
     <string name="sleep_section_rules">休眠规则</string>
     <string name="sleep_section_window">生效时段</string>
-    <string name="sleep_description">息屏且无流量达到设定时长后自动进入休眠，以降低后台耗电；有流量或唤醒屏幕时自动恢复。</string>
+    <string name="sleep_description">息屏且无流量达到设定时长后自动停止 VPN 进入休眠，以降低后台耗电；解锁设备时自动恢复。</string>
     <string name="sleep_section_policy">休眠策略</string>
     <string name="sleep_section_exemptions">豁免条件</string>
     <string name="sleep_delay_5m">5 分钟</string>
@@ -423,6 +423,8 @@
     <string name="settings_sleep_schedule_off_subtitle">全天生效</string>
     <string name="settings_sleep_schedule_start">开始</string>
     <string name="settings_sleep_schedule_end">结束</string>
+    <string name="settings_sleep_schedule_same_time_error">开始与结束时间不能相同。如需全天生效，请关闭「仅在时段内生效」。</string>
+    <string name="settings_sleep_schedule_invalid_notice">当前开始与结束时间相同，定时休眠未生效。请选择不同的时间，或关闭「仅在时段内生效」以全天生效。</string>
     <string name="settings_keep_awake_charging">充电时不休眠</string>
     <string name="settings_keep_awake_wireless_debug">无线调试时不休眠</string>
     <string name="settings_keep_awake_wireless_debug_subtitle">检测到系统无线调试已开启时保持唤醒</string>
@@ -661,7 +663,7 @@
     <string name="fg_channel_name">EasyTier 后台服务</string>
     <string name="fg_channel_desc">EasyTier 网络核心与 SOCKS5 代理常驻状态</string>
     <string name="fg_state_running_default">网络核心运行中</string>
-    <string name="fg_state_sleeping">休眠中 · 亮屏后自动恢复</string>
+    <string name="fg_state_sleeping">休眠中 · 解锁后自动恢复</string>
     <string name="fg_state_no_tun">运行中 (无 TUN 模式)</string>
     <string name="fg_state_no_tun_networks">运行中 (无 TUN) · %1$s</string>
 
