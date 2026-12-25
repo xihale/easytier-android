@@ -1,6 +1,8 @@
 package com.easytier.android.data.store
 
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.SharedPreferences
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -9,6 +11,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -19,6 +22,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -122,5 +126,67 @@ class SettingsRepositoryTest {
             repo.setAllowAutomationIntents(false)
             val disabled = withTimeout(5_000) { repo.settings.first { !it.allowAutomationIntents } }
             assertFalse(disabled.allowAutomationIntents)
+        }
+
+    @Test
+    fun `initialSettings does not read SharedPreferences on caller thread and uses preloaded boot theme`() {
+        val baseContext = ApplicationProvider.getApplicationContext<Context>()
+        SettingsRepository.clearBootThemeCacheForTest()
+        baseContext
+            .getSharedPreferences(SettingsRepository.BOOT_PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(SettingsRepository.BOOT_THEME_KEY, "dark")
+            .commit()
+
+        val callerThread = Thread.currentThread()
+        val callerThreadPrefsCalls = AtomicInteger(0)
+        val trackingContext =
+            object : ContextWrapper(baseContext) {
+                override fun getApplicationContext(): Context = this
+
+                override fun getSharedPreferences(
+                    name: String?,
+                    mode: Int,
+                ): SharedPreferences {
+                    if (Thread.currentThread() == callerThread) {
+                        callerThreadPrefsCalls.incrementAndGet()
+                    }
+                    return super.getSharedPreferences(name, mode)
+                }
+            }
+
+        val coldScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher())
+        try {
+            val coldRepo = SettingsRepository(trackingContext, scope = coldScope)
+            // Before preload completes, initialSettings() returns default without reading SharedPreferences
+            assertEquals("system", coldRepo.initialSettings().themeMode)
+            assertEquals(0, callerThreadPrefsCalls.get())
+
+            // Simulate EasyTierApp.onCreate() IO preload
+            SettingsRepository.preloadBootTheme(baseContext)
+            assertEquals("dark", coldRepo.initialSettings().themeMode)
+            assertEquals(0, callerThreadPrefsCalls.get())
+        } finally {
+            coldScope.cancel()
+        }
+    }
+
+    @Test
+    fun `setThemeMode persists to DataStore and updates initialSettings cache`() =
+        runBlocking {
+            repo.setThemeMode("light")
+            val updated = withTimeout(5_000) { repo.settings.first { it.themeMode == "light" } }
+            assertEquals("light", updated.themeMode)
+            assertEquals("light", repo.initialSettings().themeMode)
+
+            val bootPrefs =
+                ApplicationProvider
+                    .getApplicationContext<Context>()
+                    .getSharedPreferences(SettingsRepository.BOOT_PREFS_NAME, Context.MODE_PRIVATE)
+            assertEquals("light", bootPrefs.getString(SettingsRepository.BOOT_THEME_KEY, null))
+
+            repo.setThemeMode("system")
+            withTimeout(5_000) { repo.settings.first { it.themeMode == "system" } }
+            Unit
         }
 }

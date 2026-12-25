@@ -356,8 +356,8 @@ class QuickSettingsTileServiceTest {
         container: AppContainer,
         controller: VpnController,
     ) {
-        val field = AppContainer::class.java.getDeclaredField("vpnController")
+        val field = AppContainer::class.java.getDeclaredField("vpnControllerLazy")
         field.isAccessible = true
-        field.set(container, controller)
+        field.set(container, lazyOf(controller))
     }
 }
