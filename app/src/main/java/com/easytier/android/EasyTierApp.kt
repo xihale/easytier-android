@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.util.Log
 import com.easytier.android.core.diagnostics.DiagnosticLogStore
 import com.easytier.android.core.engine.EasyTierEngine
+import com.easytier.android.core.vpn.AutomationIntentHandler
 import com.easytier.android.core.vpn.VpnController
 import com.easytier.android.data.store.NetworksRepository
 import com.easytier.android.data.store.SettingsRepository
@@ -39,6 +40,13 @@ class AppContainer(
             settingsRepository = settingsRepository,
             networksRepository = networksRepository,
             diagnosticLogStore = diagnosticLogStore,
+        )
+    val automationIntentHandler =
+        AutomationIntentHandler(
+            context = appContext,
+            settingsRepository = settingsRepository,
+            networksRepository = networksRepository,
+            vpnController = vpnController,
         )
     val updateChecker = UpdateChecker(settingsRepository)
     val apkUpdater = ApkUpdater(appContext, containerScope)

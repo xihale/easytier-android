@@ -47,6 +47,7 @@ data class AppSettings(
     val splitTunnelMode: SplitTunnelMode = SplitTunnelMode.Off,
     val splitTunnelApps: Set<String> = emptySet(),
     val autoStartOnBoot: Boolean = false,
+    val allowAutomationIntents: Boolean = false,
     val serviceDesiredRunning: Boolean = false,
     val notificationPermissionPrompted: Boolean = false,
     val batteryOptimizationPrompted: Boolean = false,
@@ -100,6 +101,7 @@ class SettingsRepository(
         val SPLIT_TUNNEL_MODE = stringPreferencesKey("split_tunnel_mode")
         val SPLIT_TUNNEL_APPS = stringSetPreferencesKey("split_tunnel_apps")
         val AUTO_START = booleanPreferencesKey("auto_start_on_boot")
+        val ALLOW_AUTOMATION_INTENTS = booleanPreferencesKey("allow_automation_intents")
         val SERVICE_DESIRED_RUNNING = booleanPreferencesKey("service_desired_running")
         val NOTIFICATION_PERMISSION_PROMPTED = booleanPreferencesKey("notification_permission_prompted")
         val BATTERY_OPTIMIZATION_PROMPTED = booleanPreferencesKey("battery_optimization_prompted")
@@ -141,6 +143,7 @@ class SettingsRepository(
                             .mapNotNull { it.trim().takeIf(String::isNotEmpty) }
                             .toSet(),
                     autoStartOnBoot = p[Keys.AUTO_START] ?: false,
+                    allowAutomationIntents = p[Keys.ALLOW_AUTOMATION_INTENTS] ?: false,
                     serviceDesiredRunning = p[Keys.SERVICE_DESIRED_RUNNING] ?: false,
                     notificationPermissionPrompted = p[Keys.NOTIFICATION_PERMISSION_PROMPTED] ?: false,
                     batteryOptimizationPrompted = p[Keys.BATTERY_OPTIMIZATION_PROMPTED] ?: false,
@@ -227,6 +230,8 @@ class SettingsRepository(
     }
 
     suspend fun setAutoStart(enabled: Boolean) = context.settingsDataStore.edit { it[Keys.AUTO_START] = enabled }
+
+    suspend fun setAllowAutomationIntents(enabled: Boolean) = context.settingsDataStore.edit { it[Keys.ALLOW_AUTOMATION_INTENTS] = enabled }
 
     override suspend fun setServiceDesiredRunning(running: Boolean) {
         context.settingsDataStore.edit { it[Keys.SERVICE_DESIRED_RUNNING] = running }

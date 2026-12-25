@@ -26,6 +26,13 @@
         android:name="android.permission.QUERY_ALL_PACKAGES"
         tools:ignore="QueryAllPackagesPermission" />
 
+    <!-- 外部自动化控制权限（Tasker / MacroDroid / Samsung Modes and Routines） -->
+    <permission
+        android:name="${applicationId}.permission.CONTROL_VPN"
+        android:description="@string/permission_control_vpn_desc"
+        android:label="@string/permission_control_vpn_label"
+        android:protectionLevel="dangerous" />
+
     <application
         android:name=".EasyTierApp"
         android:allowBackup="false"
@@ -62,6 +69,24 @@
             android:excludeFromRecents="true"
             android:taskAffinity=""
             android:theme="@style/Theme.EasyTier.Trampoline" />
+
+        <!-- 外部自动化透明跳板（默认禁用，需 CONTROL_VPN 权限与设置页显式开启） -->
+        <activity
+            android:name=".core.vpn.AutomationTrampolineActivity"
+            android:enabled="false"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:noHistory="true"
+            android:permission="${applicationId}.permission.CONTROL_VPN"
+            android:taskAffinity=""
+            android:theme="@style/Theme.EasyTier.Trampoline">
+            <intent-filter>
+                <action android:name="com.easytier.android.action.CONNECT" />
+                <action android:name="com.easytier.android.action.DISCONNECT" />
+                <action android:name="com.easytier.android.action.TOGGLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
 
         <service
             android:name=".core.vpn.EasyTierVpnService"
@@ -102,6 +127,19 @@
             android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- 外部自动化广播接收器（默认禁用，需 CONTROL_VPN 权限与设置页显式开启） -->
+        <receiver
+            android:name=".core.vpn.AutomationBroadcastReceiver"
+            android:enabled="false"
+            android:exported="true"
+            android:permission="${applicationId}.permission.CONTROL_VPN">
+            <intent-filter>
+                <action android:name="com.easytier.android.action.CONNECT" />
+                <action android:name="com.easytier.android.action.DISCONNECT" />
+                <action android:name="com.easytier.android.action.TOGGLE" />
             </intent-filter>
         </receiver>
 

@@ -80,6 +80,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.easytier.android.EasyTierApp
 import com.easytier.android.R
+import com.easytier.android.core.vpn.AutomationComponents
 import com.easytier.android.core.vpn.BootCompletedReceiver
 import com.easytier.android.core.vpn.formatMinutesOfDay
 import com.easytier.android.data.store.AppSettings
@@ -171,6 +172,15 @@ class SettingsViewModel internal constructor(
         repo.setAutoStart(enabled)
         // 同步启用/禁用开机广播接收器组件，否则开关只是存了个数字
         BootCompletedReceiver.setEnabled(context, enabled)
+    }
+
+    fun setAllowAutomationIntents(
+        context: android.content.Context,
+        enabled: Boolean,
+    ) = launchIO {
+        repo.setAllowAutomationIntents(enabled)
+        // 同步启用/禁用外部自动化广播接收器与透明跳板组件
+        AutomationComponents.setEnabled(context, enabled)
     }
 
     fun setIdleSleepMinutes(minutes: Int) = launchIO { repo.setIdleSleepMinutes(minutes) }
@@ -324,6 +334,7 @@ internal enum class AppSettingId {
     ClashHelp,
     TomlIo,
     AutoStart,
+    ExternalAutomation,
     Sleep,
     Theme,
     DiagnosticLogs,
@@ -389,6 +400,12 @@ internal val APP_SETTINGS_META =
             AppSettingSection.General,
             R.string.settings_start_on_boot,
             R.string.settings_keywords_auto_start,
+        ),
+        AppSettingMeta(
+            AppSettingId.ExternalAutomation,
+            AppSettingSection.General,
+            R.string.settings_automation,
+            R.string.settings_keywords_automation,
         ),
         AppSettingMeta(
             AppSettingId.Sleep,
@@ -466,6 +483,7 @@ fun SettingsScreen(
     onOpenSplitTunnel: () -> Unit = {},
     onOpenDns: () -> Unit = {},
     onOpenClashHelp: () -> Unit = {},
+    onOpenAutomation: () -> Unit = {},
     onOpenSleep: () -> Unit = {},
     onOpenTomlIo: () -> Unit = {},
     onOpenLogs: () -> Unit = {},
@@ -704,6 +722,14 @@ fun SettingsScreen(
             }
         }
 
+    val automationSubtitle =
+        stringResource(
+            if (s.allowAutomationIntents) {
+                R.string.settings_automation_summary_on
+            } else {
+                R.string.settings_automation_summary_off
+            },
+        )
     val configuration = LocalConfiguration.current
     val staticHaystacks =
         remember(context, configuration) {
@@ -725,6 +751,7 @@ fun SettingsScreen(
             clashSubtitle,
             tomlIoSubtitle,
             bootSubtitle,
+            automationSubtitle,
             sleepEntrySubtitle,
             themeLabel,
             logsSubtitle,
@@ -747,6 +774,7 @@ fun SettingsScreen(
                             AppSettingId.ClashHelp to clashSubtitle,
                             AppSettingId.TomlIo to tomlIoSubtitle,
                             AppSettingId.AutoStart to bootSubtitle,
+                            AppSettingId.ExternalAutomation to automationSubtitle,
                             AppSettingId.Sleep to sleepEntrySubtitle,
                             AppSettingId.Theme to themeLabel,
                             AppSettingId.DiagnosticLogs to logsSubtitle,
@@ -922,6 +950,16 @@ fun SettingsScreen(
                     )
                 }
 
+                AppSettingId.ExternalAutomation -> {
+                    SettingRow(
+                        title = stringResource(R.string.settings_automation),
+                        subtitle = automationSubtitle,
+                        icon = AppIcons.Bolt,
+                        onClick = onOpenAutomation,
+                        trailing = { Chevron() },
+                    )
+                }
+
                 AppSettingId.Sleep -> {
                     SettingRow(
                         title = stringResource(R.string.settings_sleep_entry),
@@ -1075,6 +1113,7 @@ fun SettingsScreen(
                     )
                     GroupedSection {
                         RenderSettingRow(AppSettingId.AutoStart)
+                        RenderSettingRow(AppSettingId.ExternalAutomation)
                         RenderSettingRow(AppSettingId.Sleep)
                         RenderSettingRow(AppSettingId.Theme)
                         RenderSettingRow(AppSettingId.DiagnosticLogs)

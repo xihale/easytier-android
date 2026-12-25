@@ -56,11 +56,17 @@ class VpnGrantTrampolineActivity : ComponentActivity() {
         lifecycleScope.launch {
             try {
                 val container = (application as? EasyTierApp)?.container ?: return@launch
-                val enabled =
-                    container.networksRepository.networks
-                        .first()
-                        .filter { it.enabled }
-                container.vpnController.startService(enabled).onFailure { err ->
+                val allNetworks = container.networksRepository.networks.first()
+                val targetName = intent?.getStringExtra(EXTRA_TARGET_NETWORK_NAME)
+                val targets =
+                    if (targetName != null) {
+                        val matched = AutomationIntentHandler.validateTargetNetwork(targetName, allNetworks)
+                        if (matched == null) return@launch
+                        listOf(matched)
+                    } else {
+                        allNetworks.filter { it.enabled }
+                    }
+                container.vpnController.startService(targets).onFailure { err ->
                     Toast
                         .makeText(
                             applicationContext,
@@ -76,9 +82,18 @@ class VpnGrantTrampolineActivity : ComponentActivity() {
 
     companion object {
         private const val TAG = "VpnGrantTrampoline"
+        private const val EXTRA_TARGET_NETWORK_NAME = "com.easytier.android.internal.TARGET_NETWORK_NAME"
 
-        fun createIntent(context: Context): Intent =
+        fun createIntent(
+            context: Context,
+            targetNetworkName: String? = null,
+        ): Intent =
             Intent(context, VpnGrantTrampolineActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                .apply {
+                    if (targetNetworkName != null) {
+                        putExtra(EXTRA_TARGET_NETWORK_NAME, targetNetworkName)
+                    }
+                }
     }
 }
