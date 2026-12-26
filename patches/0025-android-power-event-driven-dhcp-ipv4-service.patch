@@ -1,0 +1,480 @@
+diff --git a/easytier-core/src/gateway/dhcp.rs b/easytier-core/src/gateway/dhcp.rs
+index 7632081..40184e1 100644
+--- a/easytier-core/src/gateway/dhcp.rs
++++ b/easytier-core/src/gateway/dhcp.rs
+@@ -92,6 +92,10 @@ pub struct DhcpIpv4RouteSnapshot {
+ #[async_trait]
+ pub trait DhcpIpv4RouteSource: Send + Sync + 'static {
+     async fn dhcp_ipv4_route_snapshot(&self) -> DhcpIpv4RouteSnapshot;
++
++    fn subscribe_dhcp_ipv4_route_updates(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
++        None
++    }
+ }
+ 
+ #[async_trait]
+@@ -108,12 +112,20 @@ impl DhcpIpv4RouteSource for PeerManagerCore {
+             used_ipv4,
+         }
+     }
++
++    fn subscribe_dhcp_ipv4_route_updates(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
++        self.get_route().subscribe_peer_info_updates()
++    }
+ }
+ 
+ #[async_trait]
+ pub trait DhcpIpv4Host: Send + Sync + 'static {
+     fn take_interface_closed(&self) -> bool;
+ 
++    fn interface_closed_notifier(&self) -> Option<Arc<tokio::sync::Notify>> {
++        None
++    }
++
+     async fn apply_dhcp_ipv4(
+         &self,
+         previous: Option<Ipv4Inet>,
+@@ -208,6 +220,17 @@ pub struct DhcpIpv4Service {
+     host: Arc<dyn DhcpIpv4Host>,
+ }
+ 
++const DEFAULT_DHCP_ROUTE_JITTER_MIN: Duration = Duration::from_millis(100);
++const DEFAULT_DHCP_ROUTE_JITTER_MAX: Duration = Duration::from_millis(500);
++const DEFAULT_DHCP_RETRY_INITIAL_BACKOFF: Duration = Duration::from_secs(1);
++const DEFAULT_DHCP_RETRY_MAX_BACKOFF: Duration = Duration::from_secs(30);
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++struct DhcpReconcileOutcome {
++    has_routes: bool,
++    apply_failed: bool,
++}
++
+ impl DhcpIpv4Service {
+     pub fn new(
+         route_source: Arc<dyn DhcpIpv4RouteSource>,
+@@ -228,8 +251,13 @@ impl DhcpIpv4Service {
+     }
+ 
+     pub async fn reconcile_once(&self) -> bool {
++        self.reconcile_once_inner(false).await.has_routes
++    }
++
++    async fn reconcile_once_inner(&self, interface_closed_woken: bool) -> DhcpReconcileOutcome {
+         let _operation = self.operation.lock().await;
+-        if self.host.take_interface_closed() {
++        let host_closed = self.host.take_interface_closed();
++        if interface_closed_woken || host_closed {
+             self.allocator.lock().unwrap().reset();
+         }
+         let snapshot = self.route_source.dhcp_ipv4_route_snapshot().await;
+@@ -240,7 +268,10 @@ impl DhcpIpv4Service {
+             .evaluate(snapshot.has_routes, &snapshot.used_ipv4);
+ 
+         let DhcpIpv4Decision::Change { previous, next } = decision else {
+-            return snapshot.has_routes;
++            return DhcpReconcileOutcome {
++                has_routes: snapshot.has_routes,
++                apply_failed: false,
++            };
+         };
+         tracing::debug!(?previous, ?next, "DHCP IPv4 reconciliation applying change");
+         let outcome = self.host.apply_dhcp_ipv4(previous, next).await;
+@@ -255,30 +286,138 @@ impl DhcpIpv4Service {
+                 prefix_len: actual.network_length(),
+             });
+         });
+-        match result {
++        let apply_failed = match result {
+             Ok(()) => {
+                 self.allocator.lock().unwrap().commit(actual);
+                 self.host.publish_dhcp_ipv4(previous, next, actual);
++                false
+             }
+             Err(err) => {
+                 tracing::error!(?previous, ?next, ?actual, ?err, "DHCP IPv4 apply failed");
++                true
+             }
+-        }
++        };
+         drop(permit);
+-        snapshot.has_routes
++        DhcpReconcileOutcome {
++            has_routes: snapshot.has_routes,
++            apply_failed,
++        }
+     }
+ 
+     pub fn start(self: &Arc<Self>) -> AbortOnDropHandle<()> {
++        self.start_with_timing(
++            DEFAULT_DHCP_ROUTE_JITTER_MIN,
++            DEFAULT_DHCP_ROUTE_JITTER_MAX,
++            DEFAULT_DHCP_RETRY_INITIAL_BACKOFF,
++            DEFAULT_DHCP_RETRY_MAX_BACKOFF,
++        )
++    }
++
++    fn start_with_timing(
++        self: &Arc<Self>,
++        route_jitter_min: Duration,
++        route_jitter_max: Duration,
++        retry_initial_backoff: Duration,
++        retry_max_backoff: Duration,
++    ) -> AbortOnDropHandle<()> {
+         let service = self.clone();
+         AbortOnDropHandle::new(tokio::spawn(async move {
+-            let mut next_sleep = Duration::ZERO;
++            // Subscribe before the initial reconciliation pass to prevent missed wakeups.
++            let mut route_rx = service.route_source.subscribe_dhcp_ipv4_route_updates();
++            let closed_notify = service.host.interface_closed_notifier();
++            let mut interface_closed_woken = false;
++            let mut retry_backoff: Option<Duration> = None;
++
+             loop {
+-                crate::foundation::time::sleep(next_sleep).await;
+-                next_sleep = if service.reconcile_once().await {
+-                    Duration::from_secs(rand::thread_rng().gen_range(5..10))
++                if let Some(rx) = route_rx.as_mut() {
++                    let _ = *rx.borrow_and_update();
++                }
++
++                let outcome = service.reconcile_once_inner(interface_closed_woken).await;
++                interface_closed_woken = false;
++
++                if outcome.apply_failed {
++                    retry_backoff = Some(match retry_backoff {
++                        None => retry_initial_backoff,
++                        Some(prev) => prev.saturating_mul(2).min(retry_max_backoff),
++                    });
++                } else {
++                    retry_backoff = None;
++                }
++
++                let mut needs_route_jitter = false;
++                if let Some(backoff) = retry_backoff {
++                    tokio::select! {
++                        _ = crate::foundation::time::sleep(backoff) => {}
++                        res = async {
++                            match route_rx.as_mut() {
++                                Some(rx) => rx.changed().await,
++                                None => std::future::pending().await,
++                            }
++                        } => {
++                            if res.is_err() {
++                                break;
++                            }
++                            needs_route_jitter = true;
++                        }
++                        _ = async {
++                            match closed_notify.as_ref() {
++                                Some(notify) => notify.notified().await,
++                                None => std::future::pending().await,
++                            }
++                        } => {
++                            interface_closed_woken = true;
++                        }
++                    }
+                 } else {
+-                    Duration::from_secs(1)
+-                };
++                    if route_rx.is_none() && closed_notify.is_none() {
++                        break;
++                    }
++                    tokio::select! {
++                        res = async {
++                            match route_rx.as_mut() {
++                                Some(rx) => rx.changed().await,
++                                None => std::future::pending().await,
++                            }
++                        } => {
++                            if res.is_err() {
++                                break;
++                            }
++                            needs_route_jitter = true;
++                        }
++                        _ = async {
++                            match closed_notify.as_ref() {
++                                Some(notify) => notify.notified().await,
++                                None => std::future::pending().await,
++                            }
++                        } => {
++                            interface_closed_woken = true;
++                        }
++                    }
++                }
++
++                if needs_route_jitter && !route_jitter_max.is_zero() {
++                    let min_ms = route_jitter_min.as_millis() as u64;
++                    let max_ms = route_jitter_max.as_millis().max(min_ms as u128) as u64;
++                    let jitter_ms = if min_ms == max_ms {
++                        min_ms
++                    } else {
++                        rand::thread_rng().gen_range(min_ms..=max_ms)
++                    };
++                    if jitter_ms > 0 {
++                        tokio::select! {
++                            _ = crate::foundation::time::sleep(Duration::from_millis(jitter_ms)) => {}
++                            _ = async {
++                                match closed_notify.as_ref() {
++                                    Some(notify) => notify.notified().await,
++                                    None => std::future::pending().await,
++                                }
++                            } => {
++                                interface_closed_woken = true;
++                            }
++                        }
++                    }
++                }
+             }
+         }))
+     }
+@@ -561,4 +700,220 @@ mod tests {
+             ]
+         );
+     }
++
++    struct WatchRouteSource {
++        snapshot: Mutex<DhcpIpv4RouteSnapshot>,
++        update_tx: tokio::sync::watch::Sender<u64>,
++        snapshot_calls: std::sync::atomic::AtomicUsize,
++    }
++
++    impl WatchRouteSource {
++        fn new(initial: DhcpIpv4RouteSnapshot) -> Arc<Self> {
++            Arc::new(Self {
++                snapshot: Mutex::new(initial),
++                update_tx: tokio::sync::watch::channel(0).0,
++                snapshot_calls: std::sync::atomic::AtomicUsize::new(0),
++            })
++        }
++
++        fn update_snapshot(&self, next: DhcpIpv4RouteSnapshot) {
++            *self.snapshot.lock().unwrap() = next;
++            self.update_tx
++                .send_modify(|version| *version = version.wrapping_add(1));
++        }
++
++        fn snapshot_calls(&self) -> usize {
++            self.snapshot_calls.load(Ordering::Acquire)
++        }
++    }
++
++    #[async_trait]
++    impl DhcpIpv4RouteSource for WatchRouteSource {
++        async fn dhcp_ipv4_route_snapshot(&self) -> DhcpIpv4RouteSnapshot {
++            self.snapshot_calls.fetch_add(1, Ordering::AcqRel);
++            self.snapshot.lock().unwrap().clone()
++        }
++
++        fn subscribe_dhcp_ipv4_route_updates(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
++            Some(self.update_tx.subscribe())
++        }
++    }
++
++    struct EventDrivenHost {
++        closed_notify: Arc<tokio::sync::Notify>,
++        fail_apply: AtomicBool,
++        changes: Mutex<Vec<(Option<Ipv4Inet>, Option<Ipv4Inet>)>>,
++        apply_notify: tokio::sync::Notify,
++    }
++
++    impl EventDrivenHost {
++        fn new() -> Arc<Self> {
++            Arc::new(Self {
++                closed_notify: Arc::new(tokio::sync::Notify::new()),
++                fail_apply: AtomicBool::new(false),
++                changes: Mutex::new(Vec::new()),
++                apply_notify: tokio::sync::Notify::new(),
++            })
++        }
++
++        fn notify_interface_closed(&self) {
++            self.closed_notify.notify_one();
++        }
++    }
++
++    #[async_trait]
++    impl DhcpIpv4Host for EventDrivenHost {
++        fn take_interface_closed(&self) -> bool {
++            use futures::FutureExt as _;
++            self.closed_notify.notified().now_or_never().is_some()
++        }
++
++        fn interface_closed_notifier(&self) -> Option<Arc<tokio::sync::Notify>> {
++            Some(self.closed_notify.clone())
++        }
++
++        async fn apply_dhcp_ipv4(
++            &self,
++            previous: Option<Ipv4Inet>,
++            next: Option<Ipv4Inet>,
++        ) -> DhcpIpv4ApplyOutcome {
++            self.changes.lock().unwrap().push((previous, next));
++            self.apply_notify.notify_one();
++            if self.fail_apply.load(Ordering::Acquire) {
++                DhcpIpv4ApplyOutcome::failed(None, anyhow::anyhow!("apply failed"))
++            } else {
++                DhcpIpv4ApplyOutcome::applied(next)
++            }
++        }
++    }
++
++    #[tokio::test]
++    async fn event_driven_service_parks_when_idle_and_recovers_on_route_conflict_and_tun_close() {
++        let route_source = WatchRouteSource::new(DhcpIpv4RouteSnapshot {
++            has_routes: false,
++            used_ipv4: HashSet::new(),
++        });
++        let host = EventDrivenHost::new();
++        let runtime_config = CoreRuntimeConfigStore::new(
++            crate::config::runtime::CoreRuntimeConfig::default(),
++            Arc::new(crate::config::peers::PeerRuntimeSnapshot::default()),
++        );
++        let service = DhcpIpv4Service::new(route_source.clone(), runtime_config, host.clone());
++        let _handle = service.start_with_timing(
++            Duration::from_millis(5),
++            Duration::from_millis(15),
++            Duration::from_millis(20),
++            Duration::from_millis(80),
++        );
++
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        assert_eq!(route_source.snapshot_calls(), 1);
++        assert_eq!(service.current(), None);
++
++        // Sleep past the old 1-second disconnected poll interval: must not poll.
++        tokio::time::sleep(Duration::from_millis(1200)).await;
++        assert_eq!(
++            route_source.snapshot_calls(),
++            1,
++            "idle DhcpIpv4Service must not poll while waiting for peers"
++        );
++
++        // Route update arrives: acquires initial IP after short jitter.
++        route_source.update_snapshot(DhcpIpv4RouteSnapshot {
++            has_routes: true,
++            used_ipv4: HashSet::new(),
++        });
++        tokio::time::timeout(Duration::from_secs(1), host.apply_notify.notified())
++            .await
++            .expect("route update should trigger initial DHCP allocation");
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        assert_eq!(service.current(), Some("10.126.126.1/24".parse().unwrap()));
++        let calls_after_alloc = route_source.snapshot_calls();
++
++        // Conflict arrives via route update: migrates to next available IP.
++        route_source.update_snapshot(DhcpIpv4RouteSnapshot {
++            has_routes: true,
++            used_ipv4: HashSet::from(["10.126.126.1/24".parse().unwrap()]),
++        });
++        tokio::time::timeout(Duration::from_secs(1), host.apply_notify.notified())
++            .await
++            .expect("conflict route update should trigger DHCP reassignment");
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        assert_eq!(service.current(), Some("10.126.126.2/24".parse().unwrap()));
++        assert!(route_source.snapshot_calls() > calls_after_alloc);
++
++        // TUN interface closes: resets allocator and reapplies IP immediately.
++        host.notify_interface_closed();
++        tokio::time::timeout(Duration::from_secs(1), host.apply_notify.notified())
++            .await
++            .expect("TUN close should trigger immediate DHCP reapplication");
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        assert_eq!(service.current(), Some("10.126.126.2/24".parse().unwrap()));
++        assert_eq!(
++            host.changes.lock().unwrap().as_slice(),
++            [
++                (None, Some("10.126.126.1/24".parse().unwrap())),
++                (
++                    Some("10.126.126.1/24".parse().unwrap()),
++                    Some("10.126.126.2/24".parse().unwrap()),
++                ),
++                (None, Some("10.126.126.2/24".parse().unwrap())),
++            ]
++        );
++    }
++
++    #[tokio::test]
++    async fn event_driven_service_uses_bounded_backoff_only_on_apply_error() {
++        let route_source = WatchRouteSource::new(DhcpIpv4RouteSnapshot {
++            has_routes: true,
++            used_ipv4: HashSet::new(),
++        });
++        let host = EventDrivenHost::new();
++        host.fail_apply.store(true, Ordering::Release);
++        let runtime_config = CoreRuntimeConfigStore::new(
++            crate::config::runtime::CoreRuntimeConfig::default(),
++            Arc::new(crate::config::peers::PeerRuntimeSnapshot::default()),
++        );
++        let service = DhcpIpv4Service::new(route_source.clone(), runtime_config, host.clone());
++        let _handle = service.start_with_timing(
++            Duration::from_millis(5),
++            Duration::from_millis(10),
++            Duration::from_millis(20),
++            Duration::from_millis(40),
++        );
++
++        // Wait for initial failure + 2 backoff retries.
++        for _ in 0..3 {
++            tokio::time::timeout(Duration::from_secs(1), host.apply_notify.notified())
++                .await
++                .expect("apply failure should retry with bounded backoff");
++        }
++        assert_eq!(service.current(), None);
++
++        // Allow apply to succeed; next retry should commit and stop all timer retries.
++        host.fail_apply.store(false, Ordering::Release);
++        tokio::time::timeout(Duration::from_secs(1), host.apply_notify.notified())
++            .await
++            .expect("retry should succeed after host recovers");
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        assert_eq!(service.current(), Some("10.126.126.1/24".parse().unwrap()));
++        let settled_calls = route_source.snapshot_calls();
++
++        tokio::time::sleep(Duration::from_millis(200)).await;
++        assert_eq!(
++            route_source.snapshot_calls(),
++            settled_calls,
++            "service must stop retrying and park with zero timers once apply succeeds"
++        );
++    }
+ }
+diff --git a/easytier/src/instance/runtime_host/tun_desktop.rs b/easytier/src/instance/runtime_host/tun_desktop.rs
+index 94629a3..99d3cbc 100644
+--- a/easytier/src/instance/runtime_host/tun_desktop.rs
++++ b/easytier/src/instance/runtime_host/tun_desktop.rs
+@@ -227,6 +227,10 @@ impl DhcpIpv4Host for NativeDhcpIpv4Host {
+         self.closed.notified().now_or_never().is_some()
+     }
+ 
++    fn interface_closed_notifier(&self) -> Option<Arc<Notify>> {
++        Some(self.closed.clone())
++    }
++
+     async fn apply_dhcp_ipv4(
+         &self,
+         _previous: Option<Ipv4Inet>,
+diff --git a/easytier/src/instance/runtime_host/tun_mobile.rs b/easytier/src/instance/runtime_host/tun_mobile.rs
+index 4f45932..c9aa44b 100644
+--- a/easytier/src/instance/runtime_host/tun_mobile.rs
++++ b/easytier/src/instance/runtime_host/tun_mobile.rs
+@@ -168,6 +168,10 @@ impl DhcpIpv4Host for NativeDhcpIpv4Host {
+         self.closed.notified().now_or_never().is_some()
+     }
+ 
++    fn interface_closed_notifier(&self) -> Option<Arc<Notify>> {
++        Some(self.closed.clone())
++    }
++
+     async fn apply_dhcp_ipv4(
+         &self,
+         _previous: Option<Ipv4Inet>,

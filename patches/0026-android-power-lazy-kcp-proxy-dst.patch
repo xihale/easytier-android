@@ -1,0 +1,675 @@
+diff --git a/easytier/src/gateway/kcp_proxy.rs b/easytier/src/gateway/kcp_proxy.rs
+index e54e777..f266823 100644
+--- a/easytier/src/gateway/kcp_proxy.rs
++++ b/easytier/src/gateway/kcp_proxy.rs
+@@ -1,4 +1,13 @@
+-use std::{net::SocketAddr, sync::Arc, time::Duration};
++use std::{
++    net::SocketAddr,
++    pin::Pin,
++    sync::{
++        Arc, Weak,
++        atomic::{AtomicU64, AtomicUsize, Ordering},
++    },
++    task::{Context as TaskContext, Poll},
++    time::Duration,
++};
+ 
+ use anyhow::{Context, anyhow};
+ use bytes::Bytes;
+@@ -10,7 +19,8 @@ use kcp_sys::{
+ };
+ use prost::Message;
+ use tokio::{
+-    sync::Mutex,
++    io::{AsyncRead, AsyncWrite, ReadBuf},
++    sync::{Mutex, Notify},
+     task::{JoinHandle, JoinSet},
+ };
+ use tokio_util::sync::CancellationToken;
+@@ -132,9 +142,113 @@ impl KcpProxySrc {
+     }
+ }
+ 
++pub const DEFAULT_KCP_DST_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
++
++struct KcpDstActivity {
++    active_streams: AtomicUsize,
++    activity_seq: AtomicU64,
++    last_activity: std::sync::Mutex<tokio::time::Instant>,
++    notify: Notify,
++}
++
++impl KcpDstActivity {
++    fn new() -> Arc<Self> {
++        Arc::new(Self {
++            active_streams: AtomicUsize::new(0),
++            activity_seq: AtomicU64::new(0),
++            last_activity: std::sync::Mutex::new(tokio::time::Instant::now()),
++            notify: Notify::new(),
++        })
++    }
++
++    fn record_datagram(&self) {
++        *self.last_activity.lock().unwrap() = tokio::time::Instant::now();
++        self.activity_seq.fetch_add(1, Ordering::AcqRel);
++        self.notify.notify_one();
++    }
++
++    fn on_stream_opened(&self) {
++        *self.last_activity.lock().unwrap() = tokio::time::Instant::now();
++        self.activity_seq.fetch_add(1, Ordering::AcqRel);
++        self.active_streams.fetch_add(1, Ordering::AcqRel);
++        self.notify.notify_one();
++    }
++
++    fn on_stream_closed(&self) {
++        *self.last_activity.lock().unwrap() = tokio::time::Instant::now();
++        self.activity_seq.fetch_add(1, Ordering::AcqRel);
++        if self.active_streams.fetch_sub(1, Ordering::AcqRel) == 1 {
++            self.notify.notify_one();
++        }
++    }
++
++    fn active_stream_count(&self) -> usize {
++        self.active_streams.load(Ordering::Acquire)
++    }
++
++    fn seq(&self) -> u64 {
++        self.activity_seq.load(Ordering::Acquire)
++    }
++
++    fn last_activity(&self) -> tokio::time::Instant {
++        *self.last_activity.lock().unwrap()
++    }
++}
++
++struct ActiveKcpDstStreamGuard {
++    activity: Arc<KcpDstActivity>,
++}
++
++impl ActiveKcpDstStreamGuard {
++    fn new(activity: Arc<KcpDstActivity>) -> Self {
++        activity.on_stream_opened();
++        Self { activity }
++    }
++}
++
++impl Drop for ActiveKcpDstStreamGuard {
++    fn drop(&mut self) {
++        self.activity.on_stream_closed();
++    }
++}
++
++struct TrackedKcpStream {
++    inner: KcpStream,
++    _guard: ActiveKcpDstStreamGuard,
++}
++
++impl AsyncRead for TrackedKcpStream {
++    fn poll_read(
++        self: Pin<&mut Self>,
++        cx: &mut TaskContext<'_>,
++        buf: &mut ReadBuf<'_>,
++    ) -> Poll<std::io::Result<()>> {
++        Pin::new(&mut self.get_mut().inner).poll_read(cx, buf)
++    }
++}
++
++impl AsyncWrite for TrackedKcpStream {
++    fn poll_write(
++        self: Pin<&mut Self>,
++        cx: &mut TaskContext<'_>,
++        buf: &[u8],
++    ) -> Poll<std::io::Result<usize>> {
++        Pin::new(&mut self.get_mut().inner).poll_write(cx, buf)
++    }
++
++    fn poll_flush(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<std::io::Result<()>> {
++        Pin::new(&mut self.get_mut().inner).poll_flush(cx)
++    }
++
++    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<std::io::Result<()>> {
++        Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
++    }
++}
++
+ pub struct KcpProxyDst {
+     kcp_endpoint: Arc<KcpEndpoint>,
+     destination_ingress: WrappedTransportDestinationIngress,
++    activity: Arc<KcpDstActivity>,
+     tasks: JoinSet<()>,
+     accept_cancel: CancellationToken,
+     accept_task: Option<JoinHandle<()>>,
+@@ -158,15 +272,17 @@ impl KcpProxyDst {
+         Self {
+             kcp_endpoint: Arc::new(kcp_endpoint),
+             destination_ingress,
++            activity: KcpDstActivity::new(),
+             tasks,
+             accept_cancel: CancellationToken::new(),
+             accept_task: None,
+         }
+     }
+ 
+-    #[tracing::instrument(ret, skip(destination_ingress))]
++    #[tracing::instrument(ret, skip(destination_ingress, guard))]
+     async fn handle_one_in_stream(
+         kcp_stream: KcpStream,
++        guard: ActiveKcpDstStreamGuard,
+         destination_ingress: WrappedTransportDestinationIngress,
+     ) -> anyhow::Result<()> {
+         let mut conn_data = kcp_stream.conn_data().clone();
+@@ -186,14 +302,21 @@ impl KcpProxyDst {
+                 src: src_socket,
+                 dst: dst_socket,
+                 initial_acl_packet_size: conn_data.len(),
+-                stream: Box::new(kcp_stream),
++                stream: Box::new(TrackedKcpStream {
++                    inner: kcp_stream,
++                    _guard: guard,
++                }),
+             })
+             .await
+     }
+ 
+     async fn run_accept_task(&mut self) {
++        if self.accept_task.is_some() {
++            return;
++        }
+         let kcp_endpoint = self.kcp_endpoint.clone();
+         let destination_ingress = self.destination_ingress.clone();
++        let activity = self.activity.clone();
+         let cancel = self.accept_cancel.clone();
+         self.accept_task = Some(tokio::spawn(async move {
+             let mut streams = JoinSet::new();
+@@ -214,9 +337,11 @@ impl KcpProxyDst {
+                             continue;
+                         };
+ 
++                        let guard = ActiveKcpDstStreamGuard::new(activity.clone());
+                         let destination_ingress = destination_ingress.clone();
+                         streams.spawn(async move {
+-                            let _ = Self::handle_one_in_stream(stream, destination_ingress).await;
++                            let _ = Self::handle_one_in_stream(stream, guard, destination_ingress)
++                                .await;
+                         });
+                     }
+                     _ = streams.join_next(), if !streams.is_empty() => {}
+@@ -239,10 +364,19 @@ impl KcpProxyDst {
+     }
+ }
+ 
++#[derive(Clone)]
++struct KcpProxyDstConfig {
++    destination_ingress: WrappedTransportDestinationIngress,
++    datagrams: tokio::sync::mpsc::Sender<WrappedTransportDatagram>,
++}
++
+ #[derive(Default)]
+ struct KcpProxyServiceState {
+     src: Option<KcpProxySrc>,
++    dst_config: Option<KcpProxyDstConfig>,
++    dst_activated: bool,
+     dst: Option<KcpProxyDst>,
++    dst_generation: u64,
+ }
+ 
+ impl KcpProxyServiceState {
+@@ -250,22 +384,102 @@ impl KcpProxyServiceState {
+         if let Some(dst) = &mut self.dst {
+             dst.stop().await;
+         }
++        self.dst.take();
++        self.dst_config.take();
++        self.dst_activated = false;
+         if let Some(src) = &mut self.src {
+             src.stop().await;
+         }
++        self.src.take();
+     }
+ }
+ 
+ pub struct KcpProxyService {
+-    state: Mutex<Option<KcpProxyServiceState>>,
++    state: Arc<Mutex<Option<KcpProxyServiceState>>>,
++    dst_idle_timeout: Duration,
+ }
+ 
+ impl KcpProxyService {
+     pub fn new() -> Self {
++        Self::with_dst_idle_timeout(DEFAULT_KCP_DST_IDLE_TIMEOUT)
++    }
++
++    pub fn with_dst_idle_timeout(dst_idle_timeout: Duration) -> Self {
+         Self {
+-            state: Mutex::new(None),
++            state: Arc::new(Mutex::new(None)),
++            dst_idle_timeout,
+         }
+     }
++
++    #[cfg(test)]
++    pub(crate) async fn is_dst_active(&self) -> bool {
++        self.state
++            .lock()
++            .await
++            .as_ref()
++            .is_some_and(|state| state.dst.is_some())
++    }
++
++    fn spawn_dst_idle_watcher(
++        weak_state: Weak<Mutex<Option<KcpProxyServiceState>>>,
++        generation: u64,
++        activity: Arc<KcpDstActivity>,
++        cancel: CancellationToken,
++        idle_timeout: Duration,
++    ) {
++        tokio::spawn(async move {
++            loop {
++                let notified = activity.notify.notified();
++                tokio::pin!(notified);
++                notified.as_mut().enable();
++
++                if activity.active_stream_count() > 0 {
++                    tokio::select! {
++                        _ = cancel.cancelled() => return,
++                        _ = &mut notified => continue,
++                    }
++                }
++
++                let seq_before = activity.seq();
++                let deadline = activity.last_activity() + idle_timeout;
++                let now = tokio::time::Instant::now();
++                if deadline > now {
++                    tokio::select! {
++                        _ = cancel.cancelled() => return,
++                        _ = tokio::time::sleep_until(deadline) => {}
++                        _ = &mut notified => continue,
++                    }
++                    continue;
++                }
++
++                let Some(state_arc) = weak_state.upgrade() else {
++                    return;
++                };
++                let dst_to_stop = {
++                    let mut guard = state_arc.lock().await;
++                    let Some(service_state) = guard.as_mut() else {
++                        return;
++                    };
++                    if service_state.dst_generation != generation {
++                        return;
++                    }
++                    if activity.active_stream_count() > 0 || activity.seq() != seq_before {
++                        continue;
++                    }
++                    service_state.dst.take()
++                };
++                if let Some(mut dst) = dst_to_stop {
++                    tracing::debug!(
++                        generation,
++                        ?idle_timeout,
++                        "tearing down idle KCP destination endpoint"
++                    );
++                    dst.stop().await;
++                }
++                return;
++            }
++        });
++    }
+ }
+ 
+ #[async_trait::async_trait]
+@@ -283,17 +497,25 @@ impl WrappedTransportEngine for KcpProxyService {
+         } else {
+             None
+         };
+-        let dst = if directions.destination {
++        let dst_config = if directions.destination {
+             let destination_ingress = options
+                 .destination_ingress
+                 .ok_or_else(|| anyhow!("KCP destination ingress is required"))?;
+-            let dst = KcpProxyDst::new(destination_ingress, options.datagrams).await;
+-            Some(dst)
++            Some(KcpProxyDstConfig {
++                destination_ingress,
++                datagrams: options.datagrams,
++            })
+         } else {
+             None
+         };
+ 
+-        *state = Some(KcpProxyServiceState { src, dst });
++        *state = Some(KcpProxyServiceState {
++            src,
++            dst_config,
++            dst_activated: false,
++            dst: None,
++            dst_generation: 0,
++        });
+         Ok(())
+     }
+ 
+@@ -302,6 +524,7 @@ impl WrappedTransportEngine for KcpProxyService {
+         let state = state
+             .as_mut()
+             .ok_or_else(|| anyhow!("KCP engine is not prepared"))?;
++        state.dst_activated = true;
+         if let Some(dst) = state.dst.as_mut() {
+             dst.start().await;
+         }
+@@ -315,13 +538,39 @@ impl WrappedTransportEngine for KcpProxyService {
+         payload: Bytes,
+     ) -> anyhow::Result<()> {
+         let endpoint = {
+-            let state = self.state.lock().await;
+-            match (state.as_ref(), role) {
++            let mut state = self.state.lock().await;
++            match (state.as_mut(), role) {
+                 (Some(state), WrappedTransportRole::Source) => {
+                     state.src.as_ref().map(KcpProxySrc::get_kcp_endpoint)
+                 }
+                 (Some(state), WrappedTransportRole::Destination) => {
+-                    state.dst.as_ref().map(|dst| dst.kcp_endpoint.clone())
++                    if let Some(dst_config) = state.dst_config.clone() {
++                        if state.dst.is_none() {
++                            state.dst_generation = state.dst_generation.wrapping_add(1);
++                            let generation = state.dst_generation;
++                            let mut dst = KcpProxyDst::new(
++                                dst_config.destination_ingress,
++                                dst_config.datagrams,
++                            )
++                            .await;
++                            if state.dst_activated {
++                                dst.start().await;
++                            }
++                            Self::spawn_dst_idle_watcher(
++                                Arc::downgrade(&self.state),
++                                generation,
++                                dst.activity.clone(),
++                                dst.accept_cancel.clone(),
++                                self.dst_idle_timeout,
++                            );
++                            state.dst = Some(dst);
++                        }
++                        let dst = state.dst.as_ref().unwrap();
++                        dst.activity.record_datagram();
++                        Some(dst.kcp_endpoint.clone())
++                    } else {
++                        None
++                    }
+                 }
+                 (None, _) => None,
+             }
+@@ -359,10 +608,36 @@ impl WrappedTransportEngine for KcpProxyService {
+     }
+ 
+     async fn stop(&self) {
+-        let mut state = self.state.lock().await;
+-        if let Some(active) = state.as_mut() {
++        let active = self.state.lock().await.take();
++        if let Some(mut active) = active {
+             active.stop().await;
+         }
+-        state.take();
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn kcp_dst_activity_tracks_streams_and_datagrams() {
++        let activity = KcpDstActivity::new();
++        assert_eq!(activity.active_stream_count(), 0);
++        let initial_seq = activity.seq();
++
++        activity.record_datagram();
++        assert_eq!(activity.seq(), initial_seq + 1);
++        assert_eq!(activity.active_stream_count(), 0);
++
++        let guard1 = ActiveKcpDstStreamGuard::new(activity.clone());
++        let guard2 = ActiveKcpDstStreamGuard::new(activity.clone());
++        assert_eq!(activity.active_stream_count(), 2);
++
++        drop(guard1);
++        assert_eq!(activity.active_stream_count(), 1);
++
++        drop(guard2);
++        assert_eq!(activity.active_stream_count(), 0);
++        assert!(activity.seq() > initial_seq + 1);
+     }
+ }
+diff --git a/easytier/src/instance/composition.rs b/easytier/src/instance/composition.rs
+index e8484ff..2474e41 100644
+--- a/easytier/src/instance/composition.rs
++++ b/easytier/src/instance/composition.rs
+@@ -320,6 +320,21 @@ mod tests {
+         global_ctx: ArcGlobalCtx,
+         packet_sink: tokio::sync::mpsc::Sender<Vec<u8>>,
+         listeners: Option<ListenerRuntimeConfig>,
++    ) -> anyhow::Result<(Arc<NativeCoreInstance>, Arc<KcpProxyService>)> {
++        build_native_kcp_test_instance_with_service(
++            global_ctx,
++            packet_sink,
++            listeners,
++            Arc::new(KcpProxyService::new()),
++        )
++    }
++
++    #[cfg(feature = "kcp")]
++    fn build_native_kcp_test_instance_with_service(
++        global_ctx: ArcGlobalCtx,
++        packet_sink: tokio::sync::mpsc::Sender<Vec<u8>>,
++        listeners: Option<ListenerRuntimeConfig>,
++        service: Arc<KcpProxyService>,
+     ) -> anyhow::Result<(Arc<NativeCoreInstance>, Arc<KcpProxyService>)> {
+         let mut adapters = runtime_core_host_adapters(
+             global_ctx.clone(),
+@@ -327,7 +342,6 @@ mod tests {
+             Arc::new(packet_sink),
+         );
+         adapters.proxy_cidr_monitor_enabled = false;
+-        let service = Arc::new(KcpProxyService::new());
+         adapters.wrapped_transports = WrappedTransportEngines {
+             kcp: Some(service.clone()),
+             quic: None,
+@@ -398,13 +412,18 @@ mod tests {
+                 )),
+             )
+             .unwrap();
+-            let (instance_b, _kcp_b) =
++            let (instance_b, kcp_b) =
+                 build_native_kcp_test_instance(global_b, packet_sink_b, None).unwrap();
+ 
+             let (start_a, start_b) = tokio::join!(instance_a.start(), instance_b.start());
+             start_a.unwrap();
+             start_b.unwrap();
+ 
++            assert!(
++                !kcp_b.is_dst_active().await,
++                "default CoreInstance with disable_kcp_input = false must not eagerly start KcpProxyDst"
++            );
++
+             let listener = instance_a.running_listeners().pop().unwrap();
+             instance_b.add_connector(listener).unwrap();
+             let peer_a_id = instance_a.peer_id();
+@@ -443,6 +462,11 @@ mod tests {
+             assert_eq!(&reply, REPLY);
+             responder.await.unwrap();
+ 
++            assert!(
++                kcp_b.is_dst_active().await,
++                "inbound KCP stream should have lazily activated KcpProxyDst"
++            );
++
+             instance_b.stop().await;
+             instance_a.stop().await;
+         })
+@@ -450,6 +474,164 @@ mod tests {
+         .expect("native KCP round trip timed out");
+     }
+ 
++    #[cfg(feature = "kcp")]
++    #[tokio::test]
++    async fn native_kcp_dst_lazy_activation_idle_teardown_and_reinitialization() {
++        tokio::time::timeout(std::time::Duration::from_secs(20), async {
++            const REQUEST: &[u8] = b"kcp-lazy-req";
++            const REPLY: &[u8] = b"kcp-lazy-rep";
++
++            let global_a = get_mock_global_ctx_with_network(Some(NetworkIdentity::new(
++                "native-kcp-lazy-teardown".to_owned(),
++                "shared-secret".to_owned(),
++            )));
++            let global_b = get_mock_global_ctx_with_network(Some(NetworkIdentity::new(
++                "native-kcp-lazy-teardown".to_owned(),
++                "shared-secret".to_owned(),
++            )));
++            global_a.set_ipv4(Some("10.250.1.1/24".parse().unwrap()));
++            global_b.set_ipv4(Some("10.250.1.2/24".parse().unwrap()));
++
++            let mut flags_a = global_a.get_flags();
++            flags_a.enable_kcp_proxy = true;
++            flags_a.disable_kcp_input = true;
++            flags_a.disable_tcp_hole_punching = true;
++            flags_a.disable_udp_hole_punching = true;
++            flags_a.disable_sym_hole_punching = true;
++            flags_a.disable_upnp = true;
++            global_a.set_flags(flags_a);
++
++            let mut flags_b = global_b.get_flags();
++            flags_b.enable_kcp_proxy = false;
++            flags_b.disable_kcp_input = false;
++            flags_b.disable_tcp_hole_punching = true;
++            flags_b.disable_udp_hole_punching = true;
++            flags_b.disable_sym_hole_punching = true;
++            flags_b.disable_upnp = true;
++            global_b.set_flags(flags_b);
++
++            let (packet_sink_a, _packet_receiver_a) = create_host_packet_channel();
++            let (packet_sink_b, _packet_receiver_b) = create_host_packet_channel();
++            let (instance_a, kcp_a) = build_native_kcp_test_instance(
++                global_a.clone(),
++                packet_sink_a,
++                Some(ListenerRuntimeConfig::new(
++                    vec!["tcp://127.0.0.1:0".parse().unwrap()],
++                    false,
++                    test_core_instance_config(&global_a)
++                        .connectivity
++                        .direct
++                        .tcp_bind
++                        .context,
++                )),
++            )
++            .unwrap();
++            let (instance_b, kcp_b) = build_native_kcp_test_instance_with_service(
++                global_b,
++                packet_sink_b,
++                None,
++                Arc::new(KcpProxyService::with_dst_idle_timeout(
++                    std::time::Duration::from_millis(150),
++                )),
++            )
++            .unwrap();
++
++            let (start_a, start_b) = tokio::join!(instance_a.start(), instance_b.start());
++            start_a.unwrap();
++            start_b.unwrap();
++
++            assert!(!kcp_b.is_dst_active().await);
++
++            let listener = instance_a.running_listeners().pop().unwrap();
++            instance_b.add_connector(listener).unwrap();
++            let peer_a_id = instance_a.peer_id();
++            let peer_b_id = instance_b.peer_id();
++            loop {
++                let a_peers = instance_a.connected_peers().await;
++                let b_peers = instance_b.connected_peers().await;
++                if a_peers.contains(&peer_b_id) && b_peers.contains(&peer_a_id) {
++                    break;
++                }
++                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
++            }
++
++            // Still inactive after peer connection without any KCP traffic.
++            assert!(!kcp_b.is_dst_active().await);
++
++            let echo_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
++            let echo_addr = echo_listener.local_addr().unwrap();
++            let responder = tokio::spawn(async move {
++                for _ in 0..2 {
++                    let (mut socket, _) = echo_listener.accept().await.unwrap();
++                    let mut request = [0; REQUEST.len()];
++                    socket.read_exact(&mut request).await.unwrap();
++                    assert_eq!(&request, REQUEST);
++                    socket.write_all(REPLY).await.unwrap();
++                    let mut eof = [0u8; 1];
++                    let _ = socket.read(&mut eof).await;
++                }
++            });
++
++            // First connection lazily starts KcpProxyDst and keeps it alive while open.
++            let mut stream1 = kcp_a
++                .connect_source(WrappedTransportConnect {
++                    my_peer_id: peer_a_id,
++                    dst_peer_id: peer_b_id,
++                    src: "10.250.1.1:41000".parse().unwrap(),
++                    dst: echo_addr,
++                })
++                .await
++                .unwrap();
++            stream1.write_all(REQUEST).await.unwrap();
++            let mut reply = [0; REPLY.len()];
++            stream1.read_exact(&mut reply).await.unwrap();
++            assert_eq!(&reply, REPLY);
++            assert!(kcp_b.is_dst_active().await);
++
++            // Sleep past idle timeout while stream1 is still open: must NOT tear down.
++            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
++            assert!(
++                kcp_b.is_dst_active().await,
++                "KcpProxyDst must stay active while a stream is open"
++            );
++
++            // Close stream1 and wait for idle teardown.
++            let _ = stream1.shutdown().await;
++            drop(stream1);
++            tokio::time::timeout(std::time::Duration::from_secs(5), async {
++                while kcp_b.is_dst_active().await {
++                    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
++                }
++            })
++            .await
++            .expect("KcpProxyDst should tear down after idle timeout when no streams remain");
++
++            // Second connection must cleanly reinitialize KcpProxyDst and round-trip data.
++            let mut stream2 = kcp_a
++                .connect_source(WrappedTransportConnect {
++                    my_peer_id: peer_a_id,
++                    dst_peer_id: peer_b_id,
++                    src: "10.250.1.1:41001".parse().unwrap(),
++                    dst: echo_addr,
++                })
++                .await
++                .unwrap();
++            stream2.write_all(REQUEST).await.unwrap();
++            let mut reply2 = [0; REPLY.len()];
++            stream2.read_exact(&mut reply2).await.unwrap();
++            assert_eq!(&reply2, REPLY);
++            assert!(kcp_b.is_dst_active().await);
++            let _ = stream2.shutdown().await;
++            drop(stream2);
++
++            responder.await.unwrap();
++            instance_b.stop().await;
++            instance_a.stop().await;
++        })
++        .await
++        .expect("lazy KCP teardown and reinit test timed out");
++    }
++
+     #[tokio::test]
+     async fn portable_core_instances_connect_through_core_tcp_listener() {
+         let global_a = get_mock_global_ctx_with_network(Some(NetworkIdentity::new(
