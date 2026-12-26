@@ -20,7 +20,6 @@ import java.util.EnumMap
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 import kotlin.io.encoding.Base64
-import kotlin.io.encoding.ExperimentalEncodingApi
 
 /**
  * EasyTier TOML 二维码载荷编解码器。
@@ -85,7 +84,6 @@ object TomlQrCodec {
         cause: Throwable? = null,
     ) : IllegalArgumentException(message, cause)
 
-    @OptIn(ExperimentalEncodingApi::class)
     fun encode(toml: String): EncodeResult {
         if (toml.isBlank()) return EncodeResult.Empty
         val utf8 = toml.toByteArray(Charsets.UTF_8)
@@ -107,7 +105,6 @@ object TomlQrCodec {
         return EncodeResult.TooLarge(plainBytes = utf8.size, compressedBytes = compressedSize)
     }
 
-    @OptIn(ExperimentalEncodingApi::class)
     fun decode(
         rawPayload: String,
         maxBytes: Int = DEFAULT_MAX_DECODED_BYTES,
