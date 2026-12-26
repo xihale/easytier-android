@@ -84,7 +84,7 @@ import com.easytier.android.ui.components.StringListEditor
 import com.easytier.android.ui.components.SwitchRow
 import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.ui.screens.settings.formatSplitTunnelSummary
-import com.easytier.android.ui.screens.settings.loadInstalledApps
+import com.easytier.android.ui.screens.settings.loadAppLabels
 import com.easytier.android.util.LocalSecretAuthenticator
 import com.easytier.android.util.SecureWindowEffect
 
@@ -607,13 +607,17 @@ internal fun SplitTunnelEditorSection(state: EditorSplitTunnelState) {
                 .orEmpty()
                 .sorted()
         }
+    val previewPackages = remember(selectedApps) { selectedApps.take(MAX_PREVIEW_APPS) }
     val globalSummary = formatSplitTunnelSummary(state.globalMode, state.globalApps.size)
     var installedLabels by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
 
-    LaunchedEffect(context, selectedApps.isNotEmpty()) {
-        if (selectedApps.isNotEmpty() && installedLabels.isEmpty()) {
-            installedLabels = loadInstalledApps(context).associate { it.packageName to it.label }
-        }
+    LaunchedEffect(context, previewPackages) {
+        installedLabels =
+            if (previewPackages.isEmpty()) {
+                emptyMap()
+            } else {
+                loadAppLabels(context, previewPackages)
+            }
     }
 
     GroupedSection {
@@ -717,8 +721,10 @@ internal fun SplitTunnelEditorSection(state: EditorSplitTunnelState) {
                                 .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        selectedApps.take(MAX_PREVIEW_APPS).forEachIndexed { idx, pkg ->
-                            val label = installedLabels[pkg] ?: pkg.substringAfterLast('.')
+                        previewPackages.forEachIndexed { idx, pkg ->
+                            val label =
+                                installedLabels[pkg]?.takeUnless { it.isBlank() || it == pkg }
+                                    ?: pkg.substringAfterLast('.')
                             val initial = label.firstOrNull()?.uppercaseChar()?.toString() ?: "?"
                             val (badgeBg, badgeFg) =
                                 when (idx % 3) {
