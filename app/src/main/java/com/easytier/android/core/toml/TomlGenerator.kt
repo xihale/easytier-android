@@ -55,7 +55,7 @@ object TomlGenerator {
         val listeners =
             config.listenerUrls
                 .filter { it.isNotBlank() }
-                .ifEmpty { listOf("tcp://0.0.0.0:11010", "udp://0.0.0.0:11010", "wg://0.0.0.0:11011") }
+                .ifEmpty { listOf("tcp://0.0.0.0:11010", "udp://0.0.0.0:11010") }
         sb.appendLine("listeners = [${listeners.joinToString(", ") { quote(it) }}]")
 
         // SOCKS5：核心 TOML 结构（toml.rs Config）中的顶层键是 socks5_proxy URL，

@@ -29,7 +29,6 @@ data class NetworkConfig(
         listOf(
             "tcp://0.0.0.0:11010",
             "udp://0.0.0.0:11010",
-            "wg://0.0.0.0:11011",
         ),
     @SerialName("advanced_settings") val advancedSettings: Boolean = false,
     // --- 高级开关（null 表示使用核心默认值）---

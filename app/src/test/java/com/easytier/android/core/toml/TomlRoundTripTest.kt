@@ -975,4 +975,42 @@ class TomlRoundTripTest {
         val blankFallbackAst = Toml.parse(TomlGenerator.generate(config, instanceName = "   "))
         assertEquals("office-mesh", blankFallbackAst.getString("instance_name"))
     }
+
+    @Test
+    fun `default listeners omit wg while custom wg listener serializes unchanged`() {
+        val defaultConfig = NetworkConfig(networkName = "mobile-mesh")
+        assertEquals(
+            listOf("tcp://0.0.0.0:11010", "udp://0.0.0.0:11010"),
+            defaultConfig.listenerUrls,
+        )
+
+        val defaultAst = Toml.parse(TomlGenerator.generate(defaultConfig, includeInstanceId = false))
+        assertFalse("Default TOML must parse cleanly: ${defaultAst.errors()}", defaultAst.hasErrors())
+        val defaultListeners = defaultAst.getArray("listeners")
+        assertEquals(2, defaultListeners?.size())
+        assertEquals("tcp://0.0.0.0:11010", defaultListeners?.getString(0))
+        assertEquals("udp://0.0.0.0:11010", defaultListeners?.getString(1))
+
+        val emptyFallbackAst =
+            Toml.parse(
+                TomlGenerator.generate(
+                    NetworkConfig(networkName = "mobile-mesh", listenerUrls = emptyList()),
+                    includeInstanceId = false,
+                ),
+            )
+        assertFalse("Fallback TOML must parse cleanly: ${emptyFallbackAst.errors()}", emptyFallbackAst.hasErrors())
+        val fallbackListeners = emptyFallbackAst.getArray("listeners")
+        assertEquals(2, fallbackListeners?.size())
+        assertEquals("tcp://0.0.0.0:11010", fallbackListeners?.getString(0))
+        assertEquals("udp://0.0.0.0:11010", fallbackListeners?.getString(1))
+
+        val customWgConfig =
+            NetworkConfig(
+                networkName = "mobile-mesh",
+                listenerUrls = listOf("tcp://0.0.0.0:11010", "udp://0.0.0.0:11010", "wg://0.0.0.0:11011"),
+            )
+        val customWgToml = TomlGenerator.generate(customWgConfig, includeInstanceId = false)
+        val customWgRoundTrip = TomlImporter.parseWithWarnings(customWgToml).getOrThrow()
+        assertEquals(customWgConfig.listenerUrls, customWgRoundTrip.config.listenerUrls)
+    }
 }

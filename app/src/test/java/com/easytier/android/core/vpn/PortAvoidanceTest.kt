@@ -185,8 +185,8 @@ class PortAvoidanceTest {
                 socks5Enabled = false,
                 requestedSocks5Port = null,
             )
-        // 自身监听占 11010/11011 → Portal 从 11010 起递增到 11012；监听不变
-        assertEquals(11012, final.vpnPortalListenPort)
+        // 自身监听占 11010 → Portal 从 11010 起递增到 11011；监听不变
+        assertEquals(11011, final.vpnPortalListenPort)
         assertEquals(NetworkConfig(networkName = "a").listenerUrls, final.listenerUrls)
     }
 

@@ -1,0 +1,635 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index b980c87..88e78ab 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -2421,6 +2421,7 @@ dependencies = [
+  "once_cell",
+  "serde",
+  "serde_json",
++ "tracing",
+ ]
+ 
+ [[package]]
+diff --git a/easytier/src/gateway/quic_proxy.rs b/easytier/src/gateway/quic_proxy.rs
+index ab06d1c..bd7fc0e 100644
+--- a/easytier/src/gateway/quic_proxy.rs
++++ b/easytier/src/gateway/quic_proxy.rs
+@@ -11,8 +11,9 @@ use moka::future::Cache;
+ use prost::Message;
+ use quinn::udp::{EcnCodepoint, RecvMeta, Transmit};
+ use quinn::{
+-    AsyncUdpSocket, Connection, ConnectionError, Endpoint, RecvStream, SendStream, UdpPoller,
+-    WriteError, default_runtime,
++    AsyncUdpSocket, ClientConfig, Connection, ConnectionError, Endpoint, IdleTimeout, RecvStream,
++    SendStream, ServerConfig, TransportConfig, UdpPoller, WriteError, congestion::BbrConfig,
++    default_runtime,
+ };
+ use std::cmp::min;
+ use std::io::IoSliceMut;
+@@ -41,6 +42,40 @@ use easytier_core::{
+     },
+ };
+ 
++const QUIC_PROXY_KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(15);
++const QUIC_PROXY_MAX_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
++
++fn proxy_transport_config() -> Arc<TransportConfig> {
++    let mut config = TransportConfig::default();
++
++    config
++        .max_concurrent_bidi_streams(u8::MAX.into())
++        .max_concurrent_uni_streams(0u8.into())
++        .keep_alive_interval(Some(QUIC_PROXY_KEEP_ALIVE_INTERVAL))
++        .max_idle_timeout(Some(
++            IdleTimeout::try_from(QUIC_PROXY_MAX_IDLE_TIMEOUT)
++                .expect("valid QUIC proxy max_idle_timeout"),
++        ))
++        .initial_mtu(1200)
++        .min_mtu(1200)
++        .enable_segmentation_offload(true)
++        .congestion_controller_factory(Arc::new(BbrConfig::default()));
++
++    Arc::new(config)
++}
++
++fn proxy_server_config() -> ServerConfig {
++    let mut config = server_config();
++    config.transport_config(proxy_transport_config());
++    config
++}
++
++fn proxy_client_config() -> ClientConfig {
++    let mut config = client_config();
++    config.transport_config(proxy_transport_config());
++    config
++}
++
+ //region packet
+ #[derive(Debug, Constructor)]
+ struct QuicPacket {
+@@ -659,12 +694,12 @@ impl QuicProxy {
+ 
+         let mut endpoint = Endpoint::new_with_abstract_socket(
+             endpoint_config(),
+-            Some(server_config()),
++            Some(proxy_server_config()),
+             Arc::new(socket),
+             default_runtime().unwrap(),
+         )
+-        .unwrap(); // TODO: maybe a different transport config
+-        endpoint.set_default_client_config(client_config());
++        .unwrap();
++        endpoint.set_default_client_config(proxy_client_config());
+         self.endpoint = Some(endpoint.clone());
+ 
+         self.tasks.spawn(
+@@ -1262,4 +1297,60 @@ mod tests {
+         let chunk3_data = &payload[chunk3_start..chunk3_start + segment_size];
+         assert_eq!(chunk3_data[0], 3u8, "Chunk 3 corrupted");
+     }
++
++    #[tokio::test(flavor = "multi_thread")]
++    async fn quic_proxy_stays_alive_beyond_legacy_30s_idle_timeout() {
++        let mut legacy_transport = TransportConfig::default();
++        legacy_transport
++            .max_concurrent_bidi_streams(u8::MAX.into())
++            .max_concurrent_uni_streams(0u8.into())
++            .keep_alive_interval(None)
++            .max_idle_timeout(Some(
++                IdleTimeout::try_from(Duration::from_secs(30)).unwrap(),
++            ));
++        let mut legacy_server_cfg = server_config();
++        legacy_server_cfg.transport_config(Arc::new(legacy_transport));
++
++        let server_endpoint =
++            Endpoint::server(legacy_server_cfg, "127.0.0.1:0".parse().unwrap()).unwrap();
++        let server_addr = server_endpoint.local_addr().unwrap();
++
++        let mut client_endpoint = Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
++        client_endpoint.set_default_client_config(proxy_client_config());
++
++        let server_task = tokio::spawn(async move {
++            let incoming = server_endpoint.accept().await.unwrap();
++            let conn = incoming.await.unwrap();
++            let (mut send, mut recv) = conn.accept_bi().await.unwrap();
++            let mut buf = [0u8; 5];
++            recv.read_exact(&mut buf).await.unwrap();
++            assert_eq!(&buf, b"proxy");
++            send.write_all(b"alive").await.unwrap();
++            send.finish().unwrap();
++            let _ = conn.closed().await;
++        });
++
++        let conn = client_endpoint
++            .connect(server_addr, "localhost")
++            .unwrap()
++            .await
++            .unwrap();
++        let (mut send, mut recv) = conn.open_bi().await.unwrap();
++
++        // Remain completely idle past the legacy peer's 30-second max_idle_timeout.
++        tokio::time::sleep(Duration::from_secs(32)).await;
++
++        send.write_all(b"proxy").await.unwrap();
++        send.finish().unwrap();
++        let mut buf = [0u8; 5];
++        recv.read_exact(&mut buf).await.unwrap();
++        assert_eq!(&buf, b"alive");
++
++        conn.close(0u32.into(), b"done");
++        client_endpoint.close(0u32.into(), b"done");
++        tokio::time::timeout(Duration::from_secs(5), server_task)
++            .await
++            .unwrap()
++            .unwrap();
++    }
+ }
+diff --git a/easytier/src/tunnel/quic.rs b/easytier/src/tunnel/quic.rs
+index a4ba36b..be9a606 100644
+--- a/easytier/src/tunnel/quic.rs
++++ b/easytier/src/tunnel/quic.rs
+@@ -17,8 +17,8 @@ use easytier_core::{
+     },
+ };
+ use quinn::{
+-    AsyncUdpSocket, ClientConfig, Connecting, Connection, Endpoint, EndpointConfig, Incoming,
+-    ServerConfig, TransportConfig, congestion::BbrConfig, default_runtime,
++    AsyncUdpSocket, ClientConfig, Connecting, Connection, Endpoint, EndpointConfig, IdleTimeout,
++    Incoming, ServerConfig, TransportConfig, congestion::BbrConfig, default_runtime,
+ };
+ use std::{net::SocketAddr, sync::Arc, time::Duration};
+ use tokio::{
+@@ -278,13 +278,20 @@ mod crypto {
+     }
+ }
+ 
++pub const QUIC_KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(15);
++pub const QUIC_MAX_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
++
+ pub fn transport_config() -> Arc<TransportConfig> {
+     let mut config = TransportConfig::default();
+ 
+     config
+         .max_concurrent_bidi_streams(u8::MAX.into())
+         .max_concurrent_uni_streams(0u8.into())
+-        .keep_alive_interval(Some(Duration::from_secs(5)))
++        .keep_alive_interval(Some(QUIC_KEEP_ALIVE_INTERVAL))
++        .max_idle_timeout(Some(
++            IdleTimeout::try_from(QUIC_MAX_IDLE_TIMEOUT)
++                .expect("valid QUIC max_idle_timeout"),
++        ))
+         .initial_mtu(1200)
+         .min_mtu(1200)
+         .enable_segmentation_offload(true)
+@@ -670,4 +677,60 @@ mod tests {
+         .await
+         .unwrap();
+     }
++
++    #[tokio::test(flavor = "multi_thread")]
++    async fn quic_tunnel_stays_alive_beyond_legacy_30s_idle_timeout() {
++        let mut legacy_transport = TransportConfig::default();
++        legacy_transport
++            .max_concurrent_bidi_streams(u8::MAX.into())
++            .max_concurrent_uni_streams(0u8.into())
++            .keep_alive_interval(None)
++            .max_idle_timeout(Some(
++                IdleTimeout::try_from(Duration::from_secs(30)).unwrap(),
++            ));
++        let mut legacy_server_cfg = ServerConfig::with_crypto(Arc::new(crypto::CryptoConfig));
++        legacy_server_cfg.transport_config(Arc::new(legacy_transport));
++
++        let server_endpoint =
++            Endpoint::server(legacy_server_cfg, "127.0.0.1:0".parse().unwrap()).unwrap();
++        let server_addr = server_endpoint.local_addr().unwrap();
++
++        let mut client_endpoint = Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
++        client_endpoint.set_default_client_config(client_config());
++
++        let server_task = tokio::spawn(async move {
++            let incoming = server_endpoint.accept().await.unwrap();
++            let conn = incoming.await.unwrap();
++            let (mut send, mut recv) = conn.accept_bi().await.unwrap();
++            let mut buf = [0u8; 4];
++            recv.read_exact(&mut buf).await.unwrap();
++            assert_eq!(&buf, b"ping");
++            send.write_all(b"pong").await.unwrap();
++            send.finish().unwrap();
++            let _ = conn.closed().await;
++        });
++
++        let conn = client_endpoint
++            .connect(server_addr, "localhost")
++            .unwrap()
++            .await
++            .unwrap();
++        let (mut send, mut recv) = conn.open_bi().await.unwrap();
++
++        // Remain completely idle past the legacy peer's 30-second max_idle_timeout.
++        tokio::time::sleep(Duration::from_secs(32)).await;
++
++        send.write_all(b"ping").await.unwrap();
++        send.finish().unwrap();
++        let mut buf = [0u8; 4];
++        recv.read_exact(&mut buf).await.unwrap();
++        assert_eq!(&buf, b"pong");
++
++        conn.close(0u32.into(), b"done");
++        client_endpoint.close(0u32.into(), b"done");
++        tokio::time::timeout(Duration::from_secs(5), server_task)
++            .await
++            .unwrap()
++            .unwrap();
++    }
+ }
+diff --git a/easytier/src/tunnel/wireguard.rs b/easytier/src/tunnel/wireguard.rs
+index 8268da0..e58f77e 100644
+--- a/easytier/src/tunnel/wireguard.rs
++++ b/easytier/src/tunnel/wireguard.rs
+@@ -2,7 +2,10 @@ use std::{
+     fmt::{Debug, Formatter},
+     net::SocketAddr,
+     pin::Pin,
+-    sync::{Arc, atomic::AtomicBool},
++    sync::{
++        Arc,
++        atomic::{AtomicBool, AtomicU64, Ordering},
++    },
+     time::Duration,
+ };
+ 
+@@ -16,7 +19,6 @@ use crate::{
+     tunnel::{TunnelUrl, build_url_from_socket_addr},
+ };
+ use anyhow::Context;
+-use async_recursion::async_recursion;
+ use async_trait::async_trait;
+ use boringtun::{
+     noise::{Tunn, TunnResult, errors::WireGuardError},
+@@ -39,11 +41,14 @@ use easytier_core::{
+ use futures::{SinkExt, StreamExt};
+ use rand::RngCore;
+ use tokio::{
+-    sync::{Mutex, mpsc::unbounded_channel},
++    sync::{Mutex, Notify, mpsc::unbounded_channel},
+     task::JoinSet,
+ };
+ 
+ const MAX_PACKET: usize = 2048;
++const ROUTINE_ACTIVE_INTERVAL: Duration = Duration::from_secs(1);
++const ROUTINE_IDLE_INTERVAL: Duration = Duration::from_secs(5);
++const ROUTINE_ACTIVE_WINDOW: Duration = Duration::from_secs(15);
+ 
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+ enum WgType {
+@@ -151,6 +156,9 @@ struct WgPeerData {
+     tunn: Arc<Mutex<Tunn>>,
+     internal_use: bool,
+     access_time: Arc<AtomicCell<Instant>>,
++    created_at: tokio::time::Instant,
++    last_activity_ms: Arc<AtomicU64>,
++    routine_notify: Arc<Notify>,
+     stopped: Arc<AtomicBool>,
+ }
+ 
+@@ -164,8 +172,45 @@ impl Debug for WgPeerData {
+ }
+ 
+ impl WgPeerData {
++    fn elapsed_ms(&self) -> u64 {
++        self.created_at.elapsed().as_millis().min(u64::MAX as u128) as u64
++    }
++
++    fn record_activity(&self) {
++        self.last_activity_ms
++            .store(self.elapsed_ms(), Ordering::Relaxed);
++    }
++
++    fn mark_activity(&self) {
++        let now_ms = self.elapsed_ms();
++        let prev_ms = self.last_activity_ms.swap(now_ms, Ordering::Relaxed);
++        if now_ms.saturating_sub(prev_ms) >= ROUTINE_ACTIVE_INTERVAL.as_millis() as u64 {
++            self.routine_notify.notify_one();
++        }
++    }
++
++    fn stop(&self) {
++        self.stopped.store(true, Ordering::Release);
++        self.routine_notify.notify_one();
++    }
++
++    fn since_last_activity(&self) -> Duration {
++        let now_ms = self.elapsed_ms();
++        let last_ms = self.last_activity_ms.load(Ordering::Relaxed);
++        Duration::from_millis(now_ms.saturating_sub(last_ms))
++    }
++
++    fn routine_sleep_duration(handshake_pending: bool, since_last_activity: Duration) -> Duration {
++        if handshake_pending || since_last_activity < ROUTINE_ACTIVE_WINDOW {
++            ROUTINE_ACTIVE_INTERVAL
++        } else {
++            ROUTINE_IDLE_INTERVAL
++        }
++    }
++
+     #[tracing::instrument]
+     async fn handle_one_packet_from_me(&self, zc_packet: ZCPacket) -> Result<(), anyhow::Error> {
++        self.mark_activity();
+         let mut send_buf = vec![0u8; MAX_PACKET];
+ 
+         let packet = if self.internal_use {
+@@ -224,6 +269,7 @@ impl WgPeerData {
+         recv_buf: &[u8],
+     ) {
+         self.access_time.store(Instant::now());
++        self.mark_activity();
+         let mut send_buf = vec![0u8; MAX_PACKET];
+         let data = recv_buf;
+         let decapsulate_result = {
+@@ -296,60 +342,113 @@ impl WgPeerData {
+         }
+     }
+ 
+-    #[tracing::instrument]
+-    #[async_recursion]
+-    async fn handle_routine_tun_result<'a: 'async_recursion>(&self, result: TunnResult<'a>) -> () {
+-        match result {
+-            TunnResult::WriteToNetwork(packet) => {
+-                tracing::debug!(
+-                    "Sending routine packet of {} bytes to WireGuard endpoint",
+-                    packet.len()
+-                );
+-                match self.session.send(packet).await {
+-                    Ok(_) => {}
+-                    Err(e) => {
++    /// WireGuard Routine task. Handles Handshake, keep-alive, etc.
++    pub async fn routine_task(self) {
++        let mut send_buf = vec![0u8; MAX_PACKET];
++        loop {
++            if self.stopped.load(Ordering::Acquire) {
++                break;
++            }
++
++            let (should_sleep, handshake_pending) = {
++                let mut tunn = self.tunn.lock().await;
++                let tun_result = tunn.update_timers(&mut send_buf);
++                let handshake_pending = tunn.time_since_last_handshake().is_none();
++                match tun_result {
++                    TunnResult::WriteToNetwork(packet) => {
++                        let len = packet.len();
++                        drop(tunn);
++                        tracing::debug!(
++                            "Sending routine packet of {} bytes to WireGuard endpoint",
++                            len
++                        );
++                        self.record_activity();
++                        if let Err(e) = self.session.send(&send_buf[..len]).await {
++                            tracing::error!(
++                                "Failed to send routine packet to WireGuard endpoint: {:?}",
++                                e
++                            );
++                        }
++                        (false, handshake_pending)
++                    }
++                    TunnResult::Err(WireGuardError::ConnectionExpired) => {
++                        tracing::warn!("Wireguard handshake has expired!");
++                        let init_res = tunn.format_handshake_initiation(&mut send_buf[..], false);
++                        match init_res {
++                            TunnResult::WriteToNetwork(packet) => {
++                                let len = packet.len();
++                                drop(tunn);
++                                tracing::debug!(
++                                    "Sending routine packet of {} bytes to WireGuard endpoint",
++                                    len
++                                );
++                                self.record_activity();
++                                if let Err(e) = self.session.send(&send_buf[..len]).await {
++                                    tracing::error!(
++                                        "Failed to send routine packet to WireGuard endpoint: {:?}",
++                                        e
++                                    );
++                                }
++                                (false, true)
++                            }
++                            TunnResult::Err(e) => {
++                                drop(tunn);
++                                tracing::error!(
++                                    "Failed to prepare routine packet for WireGuard endpoint: {:?}",
++                                    e
++                                );
++                                (true, true)
++                            }
++                            TunnResult::Done => {
++                                drop(tunn);
++                                (true, true)
++                            }
++                            other => {
++                                let msg = format!("{:?}", other);
++                                drop(tunn);
++                                tracing::warn!("Unexpected WireGuard routine task state: {}", msg);
++                                (true, true)
++                            }
++                        }
++                    }
++                    TunnResult::Err(e) => {
++                        drop(tunn);
+                         tracing::error!(
+-                            "Failed to send routine packet to WireGuard endpoint: {:?}",
++                            "Failed to prepare routine packet for WireGuard endpoint: {:?}",
+                             e
+                         );
++                        (true, handshake_pending)
+                     }
+-                };
+-            }
+-            TunnResult::Err(WireGuardError::ConnectionExpired) => {
+-                tracing::warn!("Wireguard handshake has expired!");
+-
+-                let mut buf = vec![0u8; MAX_PACKET];
+-                let result = self
+-                    .tunn
+-                    .lock()
+-                    .await
+-                    .format_handshake_initiation(&mut buf[..], false);
++                    TunnResult::Done => {
++                        drop(tunn);
++                        (true, handshake_pending)
++                    }
++                    other => {
++                        let msg = format!("{:?}", other);
++                        drop(tunn);
++                        tracing::warn!("Unexpected WireGuard routine task state: {}", msg);
++                        (true, handshake_pending)
++                    }
++                }
++            };
+ 
+-                self.handle_routine_tun_result(result).await
+-            }
+-            TunnResult::Err(e) => {
+-                tracing::error!(
+-                    "Failed to prepare routine packet for WireGuard endpoint: {:?}",
+-                    e
+-                );
+-            }
+-            TunnResult::Done => {
+-                // Sleep for a bit
+-                tokio::time::sleep(Duration::from_millis(250)).await;
++            if !should_sleep {
++                continue;
+             }
+-            other => {
+-                tracing::warn!("Unexpected WireGuard routine task state: {:?}", other);
+-                tokio::time::sleep(Duration::from_millis(250)).await;
++
++            let notified = self.routine_notify.notified();
++            tokio::pin!(notified);
++            notified.as_mut().enable();
++            if self.stopped.load(Ordering::Acquire) {
++                break;
+             }
+-        };
+-    }
+ 
+-    /// WireGuard Routine task. Handles Handshake, keep-alive, etc.
+-    pub async fn routine_task(self) {
+-        loop {
+-            let mut send_buf = vec![0u8; MAX_PACKET];
+-            let tun_result = { self.tunn.lock().await.update_timers(&mut send_buf) };
+-            self.handle_routine_tun_result(tun_result).await;
++            let sleep_dur =
++                Self::routine_sleep_duration(handshake_pending, self.since_last_activity());
++            tokio::select! {
++                _ = tokio::time::sleep(sleep_dur) => {}
++                _ = notified => {}
++            }
+         }
+     }
+ 
+@@ -425,8 +524,7 @@ impl WgPeer {
+                 tracing::error!("Failed to handle packet from me: {}", e);
+             }
+         }
+-        data.stopped
+-            .store(true, std::sync::atomic::Ordering::Relaxed);
++        data.stop();
+     }
+ 
+     fn start_and_get_tunnel(&mut self) -> Box<dyn Tunnel> {
+@@ -440,6 +538,9 @@ impl WgPeer {
+             tunn: Arc::new(self.tunn.take().unwrap()),
+             internal_use: self.config.is_internal(),
+             access_time: self.access_time.clone(),
++            created_at: tokio::time::Instant::now(),
++            last_activity_ms: Arc::new(AtomicU64::new(0)),
++            routine_notify: Arc::new(Notify::new()),
+             stopped: Arc::new(AtomicBool::new(false)),
+         };
+ 
+@@ -458,7 +559,7 @@ impl WgPeer {
+             .as_ref()
+             .unwrap()
+             .stopped
+-            .load(std::sync::atomic::Ordering::Relaxed)
++            .load(Ordering::Acquire)
+     }
+ 
+     async fn create_handshake_init(&self) -> Vec<u8> {
+@@ -495,8 +596,7 @@ impl WgPeer {
+                     Ok(n) => n,
+                     Err(e) => {
+                         tracing::error!("Failed to receive wg packet: {}", e);
+-                        data.stopped
+-                            .store(true, std::sync::atomic::Ordering::Relaxed);
++                        data.stop();
+                         break;
+                     }
+                 };
+@@ -860,4 +960,87 @@ pub mod tests {
+         let port = listener.local_url().port().unwrap();
+         assert!(port > 0);
+     }
++
++    #[test]
++    fn routine_sleep_duration_respects_handshake_and_activity_window() {
++        assert_eq!(
++            WgPeerData::routine_sleep_duration(true, Duration::from_secs(0)),
++            ROUTINE_ACTIVE_INTERVAL
++        );
++        assert_eq!(
++            WgPeerData::routine_sleep_duration(true, Duration::from_secs(60)),
++            ROUTINE_ACTIVE_INTERVAL
++        );
++        assert_eq!(
++            WgPeerData::routine_sleep_duration(false, Duration::from_secs(0)),
++            ROUTINE_ACTIVE_INTERVAL
++        );
++        assert_eq!(
++            WgPeerData::routine_sleep_duration(false, Duration::from_secs(14)),
++            ROUTINE_ACTIVE_INTERVAL
++        );
++        assert_eq!(
++            WgPeerData::routine_sleep_duration(false, Duration::from_secs(15)),
++            ROUTINE_IDLE_INTERVAL
++        );
++        assert_eq!(
++            WgPeerData::routine_sleep_duration(false, Duration::from_secs(120)),
++            ROUTINE_IDLE_INTERVAL
++        );
++    }
++
++    #[tokio::test]
++    async fn routine_task_exits_immediately_when_stopped_and_wakes_on_activity() {
++        let mut listener =
++            WgTunnelListener::new("wg://127.0.0.1:0".parse().unwrap(), test_wg_config());
++        listener.listen().await.unwrap();
++        let remote_addr = listener.local_url().socket_addrs(|| None).unwrap()[0];
++        let connected = connect_udp(
++            native_host_runtime(),
++            remote_addr,
++            Vec::new(),
++            UdpBindOptions::direct_connect(),
++            UdpSessionMode::Classified(UdpSessionProtocol::WireGuard),
++        )
++        .await
++        .unwrap();
++        let (session, _guard) = connected.into_parts();
++        let session: Arc<dyn UdpSessionSocket> = Arc::new(session);
++        let cfg = test_wg_config();
++        let tunn = Tunn::new(
++            StaticSecret::from(<[u8; 32]>::try_from(cfg.my_secret_key()).unwrap()),
++            PublicKey::from(<[u8; 32]>::try_from(cfg.peer_public_key()).unwrap()),
++            None,
++            None,
++            1,
++            None,
++        );
++        let data = WgPeerData {
++            session,
++            endpoint: remote_addr,
++            tunn: Arc::new(Mutex::new(tunn)),
++            internal_use: true,
++            access_time: Arc::new(AtomicCell::new(Instant::now())),
++            created_at: tokio::time::Instant::now()
++                .checked_sub(Duration::from_secs(20))
++                .unwrap_or_else(tokio::time::Instant::now),
++            last_activity_ms: Arc::new(AtomicU64::new(0)),
++            routine_notify: Arc::new(Notify::new()),
++            stopped: Arc::new(AtomicBool::new(false)),
++        };
++
++        let task = tokio::spawn(data.clone().routine_task());
++        tokio::task::yield_now().await;
++
++        assert!(data.since_last_activity() >= ROUTINE_ACTIVE_WINDOW);
++        data.mark_activity();
++        assert!(data.since_last_activity() < ROUTINE_ACTIVE_INTERVAL);
++
++        // Stopping must wake routine_task immediately without waiting for the sleep deadline.
++        data.stop();
++        tokio::time::timeout(Duration::from_millis(200), task)
++            .await
++            .expect("routine_task should exit immediately when stopped")
++            .unwrap();
++    }
+ }
