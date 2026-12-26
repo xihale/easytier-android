@@ -189,6 +189,11 @@
     <string name="status_subnet_routes_footer_note">关闭子网路由后，对等节点虚拟 IP 与已选出口节点仍保持连通。</string>
     <string name="status_subnet_routes_manual_routes_notice">当前网络已启用手动路由，子网路由开关将被忽略。请先关闭手动路由后再调整子网路由。</string>
     <string name="status_subnet_routes_a11y_open">管理子网路由</string>
+    <string name="status_subnet_routes_summary_manual_override">手动路由覆盖（已通告 %1$d 条）</string>
+    <string name="status_subnet_routes_summary_disabled">未接收对端子网（已通告 %1$d 条）</string>
+    <string name="status_subnet_routes_toast_manual_routes">当前网络已启用手动路由，无法调整子网路由</string>
+    <string name="status_subnet_routes_toast_invalid_cidr">无效的对端子网网段，未更改</string>
+    <string name="status_subnet_routes_toast_save_failed">保存子网路由设置失败，未更改</string>
 
     <!-- 网络编辑页 -->
     <string name="editor_new">新建网络</string>
@@ -222,6 +227,7 @@
     <string name="editor_err_listener_url_invalid">格式应为 协议://地址:端口（如 tcp://0.0.0.0:11010）</string>
     <string name="editor_err_proxy_cidr_invalid">请输入 CIDR（如 10.0.0.0/24）或映射（如 10.0.0.0/24-&gt;192.168.1.0/24）</string>
     <string name="editor_err_cidr_invalid">请输入有效的 CIDR 网段（如 10.147.0.0/16）</string>
+    <string name="editor_err_excluded_peer_subnet_invalid">请输入有效的非默认 IPv4 子网 CIDR（前缀 /8 - /32，如 192.168.1.0/24）</string>
     <string name="editor_err_whitelist_invalid">请输入网络名称、通配符（如 * 或 my-net-*）或 CIDR 网段（如 172.16.0.0/12）</string>
     <string name="editor_err_ip_invalid">请输入有效的 IPv4 或 IPv6 地址</string>
     <string name="editor_err_pf_bind_ip_empty">绑定 IP 不能为空</string>
@@ -328,6 +334,13 @@
     <string name="editor_route_table">路由表</string>
     <string name="editor_routes_empty">尚未添加手动路由</string>
     <string name="editor_routes_add">添加路由网段</string>
+    <string name="editor_accept_peer_subnets">接收对端子网路由</string>
+    <string name="editor_accept_peer_subnets_subtitle">将远端节点通告的子网自动下发至 Android VPN</string>
+    <string name="editor_excluded_peer_subnets">排除的对端子网</string>
+    <string name="editor_excluded_peer_subnets_subtitle">阻止与本地局域网冲突的远端通告网段写入 Android VPN</string>
+    <string name="editor_excluded_peer_subnets_empty">尚未排除任何对端子网</string>
+    <string name="editor_excluded_peer_subnets_add">添加排除网段</string>
+    <string name="editor_peer_subnets_manual_routes_notice">当前已启用非空手动路由，连接时将覆盖此处的对端子网设置。</string>
     <string name="flag_relay_whitelist">中继网络白名单</string>
     <string name="flag_relay_whitelist_subtitle">仅替匹配白名单的网络名称、通配符或 CIDR 网段提供中继服务</string>
     <string name="editor_whitelist_cidrs">白名单条目</string>

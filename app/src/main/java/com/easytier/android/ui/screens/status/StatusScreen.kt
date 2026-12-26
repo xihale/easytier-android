@@ -125,6 +125,7 @@ import com.easytier.android.ui.components.rememberWithVpnPermission
 import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.ui.theme.LocalStatusColors
 import com.easytier.android.util.Format
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -710,8 +711,20 @@ internal suspend fun applyExitNodeSelection(
     return true
 }
 
+private fun findTargetSavedNetwork(
+    savedNetworks: List<SavedNetwork>,
+    savedNetworkId: String?,
+    networkName: String,
+): SavedNetwork? =
+    if (savedNetworkId != null) {
+        savedNetworks.firstOrNull { it.id == savedNetworkId }
+    } else {
+        savedNetworks.firstOrNull { it.config.networkName == networkName }
+    }
+
 /**
  * 持久化并热更新指定运行中网络的「接收对端子网路由」开关（不重启 Rust 核心实例）：
+ * - 优先按 [savedNetworkId] 精确查找目标网络，仅在 [savedNetworkId] 为 null 时回退按 [networkName] 查找；
  * - 手动路由覆盖生效时拒绝自动修改；
  * - 值未变化时跳过保存与 TUN 重建。
  */
@@ -721,8 +734,9 @@ internal suspend fun applyAcceptPeerSubnets(
     loadSavedNetworks: suspend () -> List<SavedNetwork>,
     saveNetwork: suspend (SavedNetwork) -> Unit,
     updateSubnetRouting: (SavedNetwork) -> Unit,
+    savedNetworkId: String? = null,
 ): Boolean {
-    val current = loadSavedNetworks().firstOrNull { it.config.networkName == networkName } ?: return false
+    val current = findTargetSavedNetwork(loadSavedNetworks(), savedNetworkId, networkName) ?: return false
     if (current.config.enableManualRoutes == true && !current.config.routes.isNullOrEmpty()) {
         return false
     }
@@ -737,6 +751,7 @@ internal suspend fun applyAcceptPeerSubnets(
 
 /**
  * 持久化并热更新指定运行中网络的单条远端子网排除状态（不重启 Rust 核心实例）：
+ * - 优先按 [savedNetworkId] 精确查找目标网络，仅在 [savedNetworkId] 为 null 时回退按 [networkName] 查找；
  * - 通过 [TunRoutePlanner.normalizeTargetCidr] 归一化 CIDR（支持 NAT 映射目标）；
  * - 拒绝非法 CIDR 与默认路由；手动路由覆盖生效时拒绝自动修改；
  * - 归一化列表未变化时跳过保存与 TUN 重建。
@@ -748,10 +763,11 @@ internal suspend fun applyToggleExcludedSubnet(
     loadSavedNetworks: suspend () -> List<SavedNetwork>,
     saveNetwork: suspend (SavedNetwork) -> Unit,
     updateSubnetRouting: (SavedNetwork) -> Unit,
+    savedNetworkId: String? = null,
 ): Boolean {
     val normalized = TunRoutePlanner.normalizeTargetCidr(cidr) ?: return false
     if (!TunRoutePlanner.isSafeRemoteSubnetCidr(normalized)) return false
-    val current = loadSavedNetworks().firstOrNull { it.config.networkName == networkName } ?: return false
+    val current = findTargetSavedNetwork(loadSavedNetworks(), savedNetworkId, networkName) ?: return false
     if (current.config.enableManualRoutes == true && !current.config.routes.isNullOrEmpty()) {
         return false
     }
@@ -1066,15 +1082,42 @@ class StatusViewModel(
     fun setAcceptPeerSubnets(
         networkName: String,
         accept: Boolean,
+        savedNetworkId: String? = null,
+        onFeedback: ((String) -> Unit)? = null,
     ) {
         viewModelScope.launch(Dispatchers.IO) {
-            applyAcceptPeerSubnets(
-                networkName = networkName,
-                accept = accept,
-                loadSavedNetworks = { container.networksRepository.networks.first() },
-                saveNetwork = { updated -> container.networksRepository.save(updated) },
-                updateSubnetRouting = { updated -> container.vpnController.updateSubnetRouting(updated) },
-            )
+            val applied =
+                try {
+                    applyAcceptPeerSubnets(
+                        networkName = networkName,
+                        accept = accept,
+                        savedNetworkId = savedNetworkId,
+                        loadSavedNetworks = { container.networksRepository.networks.first() },
+                        saveNetwork = { updated -> container.networksRepository.save(updated) },
+                        updateSubnetRouting = { updated -> container.vpnController.updateSubnetRouting(updated) },
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    false
+                }
+            if (!applied && onFeedback != null) {
+                val group =
+                    uiState.value.subnetRoutes.firstOrNull { entry ->
+                        if (savedNetworkId != null) {
+                            entry.savedNetworkId == savedNetworkId
+                        } else {
+                            entry.network == networkName
+                        }
+                    }
+                val msg =
+                    if (group?.manualRoutesActive == true) {
+                        container.appContext.getString(R.string.status_subnet_routes_toast_manual_routes)
+                    } else {
+                        container.appContext.getString(R.string.status_subnet_routes_toast_save_failed)
+                    }
+                onFeedback(msg)
+            }
         }
     }
 
@@ -1083,16 +1126,52 @@ class StatusViewModel(
         networkName: String,
         cidr: String,
         included: Boolean,
+        savedNetworkId: String? = null,
+        onFeedback: ((String) -> Unit)? = null,
     ) {
         viewModelScope.launch(Dispatchers.IO) {
-            applyToggleExcludedSubnet(
-                networkName = networkName,
-                cidr = cidr,
-                included = included,
-                loadSavedNetworks = { container.networksRepository.networks.first() },
-                saveNetwork = { updated -> container.networksRepository.save(updated) },
-                updateSubnetRouting = { updated -> container.vpnController.updateSubnetRouting(updated) },
-            )
+            val applied =
+                try {
+                    applyToggleExcludedSubnet(
+                        networkName = networkName,
+                        cidr = cidr,
+                        included = included,
+                        savedNetworkId = savedNetworkId,
+                        loadSavedNetworks = { container.networksRepository.networks.first() },
+                        saveNetwork = { updated -> container.networksRepository.save(updated) },
+                        updateSubnetRouting = { updated -> container.vpnController.updateSubnetRouting(updated) },
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    false
+                }
+            if (!applied && onFeedback != null) {
+                val group =
+                    uiState.value.subnetRoutes.firstOrNull { entry ->
+                        if (savedNetworkId != null) {
+                            entry.savedNetworkId == savedNetworkId
+                        } else {
+                            entry.network == networkName
+                        }
+                    }
+                val normalized = TunRoutePlanner.normalizeTargetCidr(cidr)
+                val msg =
+                    when {
+                        group?.manualRoutesActive == true -> {
+                            container.appContext.getString(R.string.status_subnet_routes_toast_manual_routes)
+                        }
+
+                        normalized == null || !TunRoutePlanner.isSafeRemoteSubnetCidr(normalized) -> {
+                            container.appContext.getString(R.string.status_subnet_routes_toast_invalid_cidr)
+                        }
+
+                        else -> {
+                            container.appContext.getString(R.string.status_subnet_routes_toast_save_failed)
+                        }
+                    }
+                onFeedback(msg)
+            }
         }
     }
 
@@ -1307,8 +1386,22 @@ fun StatusScreen(
         },
         allowLanAccess = allowLanAccess,
         onToggleAllowLanAccess = vm::setAllowLanAccess,
-        onToggleAcceptPeerSubnets = vm::setAcceptPeerSubnets,
-        onToggleRemoteSubnet = vm::setRemoteSubnetIncluded,
+        onToggleAcceptPeerSubnets = { savedNetworkId, networkName, accept ->
+            vm.setAcceptPeerSubnets(networkName, accept, savedNetworkId) { msg ->
+                scope.launch {
+                    snackbarHostState.currentSnackbarData?.dismiss()
+                    snackbarHostState.showSnackbar(msg)
+                }
+            }
+        },
+        onToggleRemoteSubnet = { savedNetworkId, networkName, cidr, included ->
+            vm.setRemoteSubnetIncluded(networkName, cidr, included, savedNetworkId) { msg ->
+                scope.launch {
+                    snackbarHostState.currentSnackbarData?.dismiss()
+                    snackbarHostState.showSnackbar(msg)
+                }
+            }
+        },
         lifecycleState = lifecycleState,
         searchActive = searchActive,
         onOpenSearch = vm::openSearch,
@@ -1338,8 +1431,8 @@ internal fun StatusScreenContent(
     onSelectExitNode: (networkName: String, peerIp: String?) -> Unit = { _, _ -> },
     allowLanAccess: Boolean = false,
     onToggleAllowLanAccess: (Boolean) -> Unit = {},
-    onToggleAcceptPeerSubnets: (networkName: String, accept: Boolean) -> Unit = { _, _ -> },
-    onToggleRemoteSubnet: (networkName: String, cidr: String, included: Boolean) -> Unit = { _, _, _ -> },
+    onToggleAcceptPeerSubnets: (savedNetworkId: String?, networkName: String, accept: Boolean) -> Unit = { _, _, _ -> },
+    onToggleRemoteSubnet: (savedNetworkId: String?, networkName: String, cidr: String, included: Boolean) -> Unit = { _, _, _, _ -> },
     lifecycleState: ServiceLifecycleState =
         if (serviceRunning) {
             ServiceLifecycleState.Running
@@ -3356,11 +3449,17 @@ private fun SubnetRoutesSummaryCard(
                     val summaryText =
                         when {
                             single.manualRoutesActive -> {
-                                manualShortLabel
+                                stringResource(
+                                    R.string.status_subnet_routes_summary_manual_override,
+                                    single.totalCount,
+                                )
                             }
 
                             !single.acceptPeerSubnets -> {
-                                offLabel
+                                stringResource(
+                                    R.string.status_subnet_routes_summary_disabled,
+                                    single.totalCount,
+                                )
                             }
 
                             else -> {
@@ -3485,8 +3584,8 @@ private fun SubnetRoutesSummaryCard(
 @Composable
 internal fun SubnetRoutesSheet(
     subnetRoutes: List<NetworkSubnetRoutesUiModel>,
-    onToggleAcceptPeerSubnets: (networkName: String, accept: Boolean) -> Unit,
-    onToggleRemoteSubnet: (networkName: String, cidr: String, included: Boolean) -> Unit,
+    onToggleAcceptPeerSubnets: (savedNetworkId: String?, networkName: String, accept: Boolean) -> Unit,
+    onToggleRemoteSubnet: (savedNetworkId: String?, networkName: String, cidr: String, included: Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val statusColors = LocalStatusColors.current
@@ -3607,7 +3706,7 @@ internal fun SubnetRoutesSheet(
                         checked = group.acceptPeerSubnets,
                         enabled = masterEnabled,
                         onCheckedChange = { checked ->
-                            onToggleAcceptPeerSubnets(group.network, checked)
+                            onToggleAcceptPeerSubnets(group.savedNetworkId, group.network, checked)
                         },
                     )
                 }
@@ -3649,7 +3748,7 @@ internal fun SubnetRoutesSheet(
                                         role = Role.Switch,
                                         onValueChange = { next ->
                                             haptics.toggle(next)
-                                            onToggleRemoteSubnet(group.network, item.cidr, next)
+                                            onToggleRemoteSubnet(group.savedNetworkId, group.network, item.cidr, next)
                                         },
                                     ).padding(horizontal = 16.dp, vertical = 14.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,

@@ -188,6 +188,11 @@
     <string name="status_subnet_routes_footer_note">Peer virtual IPs and selected exit nodes stay connected when subnets are off.</string>
     <string name="status_subnet_routes_manual_routes_notice">Manual routes are enabled for this network and override peer subnets. Disable manual routes to manage peer subnets automatically.</string>
     <string name="status_subnet_routes_a11y_open">Manage subnet routes</string>
+    <string name="status_subnet_routes_summary_manual_override">Overridden by manual routes (%1$d advertised)</string>
+    <string name="status_subnet_routes_summary_disabled">Peer subnets paused (%1$d advertised)</string>
+    <string name="status_subnet_routes_toast_manual_routes">Manual routes are enabled; peer subnet toggles are ignored</string>
+    <string name="status_subnet_routes_toast_invalid_cidr">Invalid remote subnet CIDR; unchanged</string>
+    <string name="status_subnet_routes_toast_save_failed">Failed to save subnet route settings; unchanged</string>
 
     <!-- Network editor -->
     <string name="editor_new">New network</string>
@@ -221,6 +226,7 @@
     <string name="editor_err_listener_url_invalid">Use scheme://host:port (e.g. tcp://0.0.0.0:11010)</string>
     <string name="editor_err_proxy_cidr_invalid">Enter a CIDR (e.g. 10.0.0.0/24) or mapping (e.g. 10.0.0.0/24-&gt;192.168.1.0/24)</string>
     <string name="editor_err_cidr_invalid">Enter a valid CIDR subnet (e.g. 10.147.0.0/16)</string>
+    <string name="editor_err_excluded_peer_subnet_invalid">Enter a valid non-default IPv4 subnet CIDR (/8 - /32, e.g. 192.168.1.0/24)</string>
     <string name="editor_err_whitelist_invalid">Enter a network name, wildcard (e.g. * or my-net-*), or CIDR (e.g. 172.16.0.0/12)</string>
     <string name="editor_err_ip_invalid">Enter a valid IPv4 or IPv6 address</string>
     <string name="editor_err_pf_bind_ip_empty">Bind IP cannot be empty</string>
@@ -327,6 +333,13 @@
     <string name="editor_route_table">Route table</string>
     <string name="editor_routes_empty">No manual routes</string>
     <string name="editor_routes_add">Add route</string>
+    <string name="editor_accept_peer_subnets">Accept peer subnets</string>
+    <string name="editor_accept_peer_subnets_subtitle">Install subnets advertised by remote peers into Android VPN</string>
+    <string name="editor_excluded_peer_subnets">Excluded peer subnets</string>
+    <string name="editor_excluded_peer_subnets_subtitle">Block remote advertised CIDRs that conflict with your local LAN from Android VPN</string>
+    <string name="editor_excluded_peer_subnets_empty">No excluded peer subnets</string>
+    <string name="editor_excluded_peer_subnets_add">Add excluded subnet</string>
+    <string name="editor_peer_subnets_manual_routes_notice">Manual routes are active with non-empty entries and will override peer subnet controls when connected.</string>
     <string name="flag_relay_whitelist">Relay network whitelist</string>
     <string name="flag_relay_whitelist_subtitle">Relay traffic only for matching network names, wildcards, or CIDRs</string>
     <string name="editor_whitelist_cidrs">Whitelist entries</string>

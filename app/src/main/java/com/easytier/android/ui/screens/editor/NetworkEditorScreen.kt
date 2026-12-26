@@ -246,6 +246,10 @@ private class AndroidEditorErrorFormatter(
                 context.getString(R.string.editor_err_cidr_invalid)
             }
 
+            ValidationError.InvalidExcludedPeerSubnet -> {
+                context.getString(R.string.editor_err_excluded_peer_subnet_invalid)
+            }
+
             ValidationError.InvalidWhitelistEntry -> {
                 context.getString(R.string.editor_err_whitelist_invalid)
             }
@@ -299,6 +303,7 @@ private class AndroidEditorErrorFormatter(
             ConfigValidator.LISTENER_URLS -> context.getString(R.string.editor_listeners)
             ConfigValidator.PROXY_CIDRS -> context.getString(R.string.editor_proxy_cidrs)
             ConfigValidator.ROUTES -> context.getString(R.string.editor_route_table)
+            ConfigValidator.EXCLUDED_PEER_SUBNETS -> context.getString(R.string.editor_excluded_peer_subnets)
             ConfigValidator.RELAY_WHITELIST -> context.getString(R.string.editor_whitelist_cidrs)
             ConfigValidator.EXIT_NODES -> context.getString(R.string.editor_exit_nodes)
             ConfigValidator.RECV_BPS_LIMIT -> context.getString(R.string.editor_recv_bps_limit)
@@ -713,6 +718,11 @@ class EditorViewModel internal constructor(
 
         val name = current.config.networkName.trim()
         val trimmedPublicServer = current.config.publicServerUrl?.trim()
+        val normalizedExcludedSubnets =
+            current.config.excludedPeerSubnets
+                .mapNotNull { TunRoutePlanner.normalizeTargetCidr(it) }
+                .distinct()
+                .sorted()
         val updatedConfig =
             current.config.copy(
                 networkName = name,
@@ -722,6 +732,7 @@ class EditorViewModel internal constructor(
                     } else {
                         current.config.publicServerUrl
                     },
+                excludedPeerSubnets = normalizedExcludedSubnets,
             )
         val updated =
             current.copy(

@@ -1258,8 +1258,8 @@ class StatusScreenComposeTest {
                 listOf(savedNormal),
             ),
         )
-        val acceptToggles = mutableListOf<Pair<String, Boolean>>()
-        val cidrToggles = mutableListOf<Triple<String, String, Boolean>>()
+        val acceptToggles = mutableListOf<Triple<String?, String, Boolean>>()
+        val cidrToggles = mutableListOf<Pair<String?, Triple<String, String, Boolean>>>()
 
         composeRule.setContent {
             EasyTierTheme {
@@ -1270,9 +1270,11 @@ class StatusScreenComposeTest {
                         isNetworkAvailable = true,
                         rxRateHistory = rxHistory,
                         txRateHistory = txHistory,
-                        onToggleAcceptPeerSubnets = { net, accept -> acceptToggles.add(net to accept) },
-                        onToggleRemoteSubnet = { net, cidr, included ->
-                            cidrToggles.add(Triple(net, cidr, included))
+                        onToggleAcceptPeerSubnets = { id, net, accept ->
+                            acceptToggles.add(Triple(id, net, accept))
+                        },
+                        onToggleRemoteSubnet = { id, net, cidr, included ->
+                            cidrToggles.add(id to Triple(net, cidr, included))
                         },
                     )
                 }
@@ -1284,6 +1286,9 @@ class StatusScreenComposeTest {
         val subnetTitle = ctx.getString(R.string.status_subnet_routes)
         val acceptTitle = ctx.getString(R.string.status_subnet_routes_accept_title)
         val manualNotice = ctx.getString(R.string.status_subnet_routes_manual_routes_notice)
+        val manualShortLabel = ctx.getString(R.string.status_exit_node_manual_routes_short)
+        val manualSummary = ctx.getString(R.string.status_subnet_routes_summary_manual_override, 2)
+        val disabledSummary = ctx.getString(R.string.status_subnet_routes_summary_disabled, 2)
         val offLabel = ctx.getString(R.string.status_subnet_routes_off)
         val excludedVia = ctx.getString(R.string.status_subnet_routes_via_excluded, "home-router")
 
@@ -1315,16 +1320,16 @@ class StatusScreenComposeTest {
         switches[2].performSemanticsAction(SemanticsActions.OnClick)
         composeRule.waitForIdle()
 
-        assertEquals(listOf("office-mesh" to false), acceptToggles)
+        assertEquals(listOf(Triple(savedExcluded.id, "office-mesh", false)), acceptToggles)
         assertEquals(
             listOf(
-                Triple("office-mesh", "10.50.0.0/16", false),
-                Triple("office-mesh", "192.168.1.0/24", true),
+                savedExcluded.id to Triple("office-mesh", "10.50.0.0/16", false),
+                savedExcluded.id to Triple("office-mesh", "192.168.1.0/24", true),
             ),
             cidrToggles,
         )
 
-        // 3. When acceptPeerSubnets is false, per-CIDR switches are disabled and card shows Off
+        // 3. When acceptPeerSubnets is false, per-CIDR switches are disabled and card shows distinct summary & badge
         uiState = projectStatusUiState(statesWithSubnets, listOf(savedOff))
         composeRule.waitForIdle()
         val offSwitches =
@@ -1335,8 +1340,10 @@ class StatusScreenComposeTest {
         offSwitches[0].assertIsEnabled()
         offSwitches[1].assertIsNotEnabled()
         offSwitches[2].assertIsNotEnabled()
+        composeRule.onNodeWithText(disabledSummary).assertExists()
+        assertEquals(1, composeRule.onAllNodesWithText(offLabel).fetchSemanticsNodes().size)
 
-        // 4. When manual routes are active, notice is shown and all switches are disabled
+        // 4. When manual routes are active, notice is shown, switches are disabled, and summary != badge
         uiState = projectStatusUiState(statesWithSubnets, listOf(savedManual))
         composeRule.waitForIdle()
         composeRule.onNodeWithText(manualNotice).assertIsDisplayed()
@@ -1348,7 +1355,8 @@ class StatusScreenComposeTest {
         manualSwitches[0].assertIsNotEnabled()
         manualSwitches[1].assertIsNotEnabled()
         manualSwitches[2].assertIsNotEnabled()
-        assertEquals(offLabel, ctx.getString(R.string.status_subnet_routes_off))
+        composeRule.onNodeWithText(manualSummary).assertExists()
+        assertEquals(1, composeRule.onAllNodesWithText(manualShortLabel).fetchSemanticsNodes().size)
     }
 
     @Test

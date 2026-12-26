@@ -364,9 +364,66 @@ class ConfigValidatorTest {
         assertEquals(0, ConfigValidator.tabIndexForField(ConfigValidator.VIRTUAL_IPV4))
         assertEquals(0, ConfigValidator.tabIndexForField(ConfigValidator.PEER_URLS))
         assertEquals(1, ConfigValidator.tabIndexForField(ConfigValidator.MTU))
+        assertEquals(1, ConfigValidator.tabIndexForField(ConfigValidator.EXCLUDED_PEER_SUBNETS))
         assertEquals(1, ConfigValidator.tabIndexForField(ConfigValidator.EXIT_NODES))
         assertEquals(1, ConfigValidator.tabIndexForField(ConfigValidator.RECV_BPS_LIMIT))
         assertEquals(2, ConfigValidator.tabIndexForField(ConfigValidator.pfDstIp(0)))
         assertEquals(2, ConfigValidator.tabIndexForField(ConfigValidator.pfBindPort(3)))
+    }
+
+    @Test
+    fun `excluded peer subnet validator rejects malformed CIDRs, default routes, and reserved ranges`() {
+        val valid =
+            listOf(
+                "192.168.1.0/24",
+                "192.168.1.42/24",
+                "10.0.0.0/8",
+                "172.16.10.0/24",
+                "10.20.30.40/32",
+                "192.168.1.0/24->10.20.30.0/24",
+            )
+        valid.forEach { assertTrue("Should accept $it", ConfigValidator.isValidExcludedPeerSubnet(it)) }
+
+        val invalid =
+            listOf(
+                "",
+                "   ",
+                "not-a-cidr",
+                "192.168.1.1",
+                "0.0.0.0/0",
+                "0.0.0.0/1",
+                "128.0.0.0/1",
+                "10.0.0.0/7",
+                "0.0.0.0/8",
+                "127.0.0.0/8",
+                "169.254.0.0/16",
+                "224.0.0.0/4",
+                "240.0.0.0/4",
+                "fd00::/64",
+            )
+        invalid.forEach { assertFalse("Should reject $it", ConfigValidator.isValidExcludedPeerSubnet(it)) }
+
+        val defaultRouteErrors =
+            ConfigValidator.validate(
+                NetworkConfig(
+                    networkName = "mesh",
+                    publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+                    excludedPeerSubnets = listOf("0.0.0.0/0"),
+                ),
+            )
+        assertEquals(
+            ValidationError.InvalidExcludedPeerSubnet,
+            defaultRouteErrors[ConfigValidator.EXCLUDED_PEER_SUBNETS],
+        )
+
+        val validConfigErrors =
+            ConfigValidator.validate(
+                NetworkConfig(
+                    networkName = "mesh",
+                    publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+                    excludedPeerSubnets = listOf("192.168.1.42/24", "10.50.0.0/16"),
+                ),
+            )
+        assertTrue(validConfigErrors.isEmpty())
     }
 }

@@ -69,6 +69,8 @@ enum class EditorSettingId {
     ProxyForwardBySystem,
     ProxyCidrs,
     ManualRoutes,
+    AcceptPeerSubnets,
+    ExcludedPeerSubnets,
     RelayWhitelist,
     ExitNodes,
     RecvBpsLimit,
@@ -399,6 +401,35 @@ val ALL_EDITOR_SETTINGS: List<EditorSettingMeta> =
             keywords = listOf("enable_manual_routes", "routes", "route", "路由"),
         ),
         EditorSettingMeta(
+            id = EditorSettingId.AcceptPeerSubnets,
+            category = EditorCategory.RoutesAndLimits,
+            titleRes = R.string.editor_accept_peer_subnets,
+            subtitleRes = R.string.editor_accept_peer_subnets_subtitle,
+            keywords = listOf("accept_peer_subnets", "peer", "subnet", "subnets", "route", "routes", "cidr", "接收", "对端", "子网", "路由"),
+        ),
+        EditorSettingMeta(
+            id = EditorSettingId.ExcludedPeerSubnets,
+            category = EditorCategory.RoutesAndLimits,
+            titleRes = R.string.editor_excluded_peer_subnets,
+            subtitleRes = R.string.editor_excluded_peer_subnets_subtitle,
+            keywords =
+                listOf(
+                    "excluded_peer_subnets",
+                    "exclude",
+                    "excluded",
+                    "peer",
+                    "subnet",
+                    "subnets",
+                    "cidr",
+                    "lan",
+                    "排除",
+                    "对端",
+                    "子网",
+                    "网段",
+                    "冲突",
+                ),
+        ),
+        EditorSettingMeta(
             id = EditorSettingId.RelayWhitelist,
             category = EditorCategory.RoutesAndLimits,
             titleRes = R.string.flag_relay_whitelist,
@@ -534,6 +565,14 @@ private fun currentValueSearchText(
 
         EditorSettingId.ManualRoutes -> {
             config.routes.orEmpty().joinToString(" ")
+        }
+
+        EditorSettingId.AcceptPeerSubnets -> {
+            if (config.acceptPeerSubnets) "accept peer subnets on" else "accept peer subnets off"
+        }
+
+        EditorSettingId.ExcludedPeerSubnets -> {
+            config.excludedPeerSubnets.joinToString(" ")
         }
 
         EditorSettingId.RelayWhitelist -> {

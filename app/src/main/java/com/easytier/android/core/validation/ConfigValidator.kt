@@ -1,5 +1,6 @@
 package com.easytier.android.core.validation
 
+import com.easytier.android.core.vpn.TunRoutePlanner
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.NetworkingMethod
 
@@ -23,6 +24,7 @@ object ConfigValidator {
     const val LISTENER_URLS = "listener_urls"
     const val PROXY_CIDRS = "proxy_cidrs"
     const val ROUTES = "routes"
+    const val EXCLUDED_PEER_SUBNETS = "excluded_peer_subnets"
     const val RELAY_WHITELIST = "relay_whitelist"
     const val EXIT_NODES = "exit_nodes"
     const val RECV_BPS_LIMIT = "recv_bps_limit"
@@ -68,6 +70,7 @@ object ConfigValidator {
                 fieldKey == LISTENER_URLS ||
                 fieldKey == PROXY_CIDRS ||
                 fieldKey == ROUTES ||
+                fieldKey == EXCLUDED_PEER_SUBNETS ||
                 fieldKey == RELAY_WHITELIST ||
                 fieldKey == EXIT_NODES ||
                 fieldKey == RECV_BPS_LIMIT -> 1
@@ -118,20 +121,24 @@ object ConfigValidator {
                     2
                 }
 
-                RELAY_WHITELIST -> {
+                EXCLUDED_PEER_SUBNETS -> {
                     3
                 }
 
-                PROXY_CIDRS -> {
+                RELAY_WHITELIST -> {
                     4
                 }
 
-                EXIT_NODES -> {
+                PROXY_CIDRS -> {
                     5
                 }
 
-                RECV_BPS_LIMIT -> {
+                EXIT_NODES -> {
                     6
+                }
+
+                RECV_BPS_LIMIT -> {
+                    7
                 }
 
                 else -> {
@@ -227,6 +234,10 @@ object ConfigValidator {
 
         if (config.enableManualRoutes == true && config.routes.orEmpty().any { !isValidCidr(it) }) {
             errors[ROUTES] = ValidationError.InvalidCidr
+        }
+
+        if (config.excludedPeerSubnets.any { !isValidExcludedPeerSubnet(it) }) {
+            errors[EXCLUDED_PEER_SUBNETS] = ValidationError.InvalidExcludedPeerSubnet
         }
 
         if (
@@ -366,6 +377,12 @@ object ConfigValidator {
         }
     }
 
+    /** 排除的对端子网 CIDR 校验：必须可归一化为非默认、非保留的合法 IPv4 远端子网（前缀 /8../32）。 */
+    fun isValidExcludedPeerSubnet(raw: String): Boolean {
+        val normalized = TunRoutePlanner.normalizeTargetCidr(raw) ?: return false
+        return TunRoutePlanner.isSafeRemoteSubnetCidr(normalized)
+    }
+
     /** 代理网段校验：单个 CIDR，或同地址族的 `cidr->mapped_cidr` 映射。 */
     fun isValidProxyCidr(raw: String): Boolean {
         val s = raw.trim()
@@ -487,6 +504,8 @@ sealed class ValidationError {
     data object InvalidProxyCidr : ValidationError()
 
     data object InvalidCidr : ValidationError()
+
+    data object InvalidExcludedPeerSubnet : ValidationError()
 
     data object InvalidWhitelistEntry : ValidationError()
 
