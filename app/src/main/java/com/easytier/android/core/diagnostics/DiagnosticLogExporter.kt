@@ -13,6 +13,8 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
+import java.io.OutputStream
 import java.nio.charset.StandardCharsets
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -20,13 +22,20 @@ import java.util.Locale
 
 /**
  * 诊断日志导出器：将脱敏后的 UTF-8 文本日志写入应用私有 `cacheDir/diagnostics/` 目录，
- * 清理超过 24 小时的历史临时导出文件，并通过 [FileProvider] 与 `Intent.ACTION_SEND` 调起系统分享。
+ * 清理超过 24 小时的历史临时导出文件，并通过 [FileProvider] 与 `Intent.ACTION_SEND` 调起系统分享，
+ * 或通过 Android Storage Access Framework (SAF) [OutputStream] 直接保存到用户选择的本地文件。
  *
  * 无需申请任何外部存储权限（`READ_EXTERNAL_STORAGE` / `WRITE_EXTERNAL_STORAGE`）。
  */
 object DiagnosticLogExporter {
     const val DIAGNOSTICS_DIR_NAME = "diagnostics"
     const val MAX_EXPORT_FILE_AGE_MS = 24L * 60L * 60L * 1000L
+
+    /** 生成带时间戳的默认诊断日志文件名（如 `easytier-logs-20261226-142208.txt`）。 */
+    fun buildExportFileName(nowMs: Long = System.currentTimeMillis()): String {
+        val fileTimestamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date(nowMs))
+        return "easytier-logs-$fileTimestamp.txt"
+    }
 
     /**
      * 清理 `diagnostics/` 目录中超过 24 小时的临时导出文件，并写出新的 UTF-8 `.txt` 日志文件。
@@ -45,8 +54,7 @@ object DiagnosticLogExporter {
         }
         cleanupExpiredFiles(dir, nowMs)
 
-        val fileTimestamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date(nowMs))
-        val targetFile = File(dir, "easytier-logs-$fileTimestamp.txt")
+        val targetFile = File(dir, buildExportFileName(nowMs))
         val content =
             buildExportContent(
                 entries = entries,
@@ -58,6 +66,44 @@ object DiagnosticLogExporter {
         targetFile.writeText(content, StandardCharsets.UTF_8)
         return targetFile
     }
+
+    /**
+     * 在后台调度器上将脱敏后的 UTF-8 诊断日志文本写入 SAF [OutputStream]。
+     *
+     * 协程取消时会向上传播 [CancellationException]，其他 I/O 错误封装为 [Result.failure]。
+     */
+    suspend fun exportToOutputStream(
+        entries: List<DiagnosticLogEntry>,
+        knownSecrets: Collection<String> = emptyList(),
+        nowMs: Long = System.currentTimeMillis(),
+        appVersion: String = BuildConfig.VERSION_NAME,
+        androidSdk: Int = Build.VERSION.SDK_INT,
+        dispatcher: CoroutineDispatcher = Dispatchers.IO,
+        nullStreamErrorMessage: String = "Unable to open output stream",
+        openOutputStream: () -> OutputStream?,
+    ): Result<Unit> =
+        withContext(dispatcher) {
+            try {
+                val content =
+                    buildExportContent(
+                        entries = entries,
+                        knownSecrets = knownSecrets,
+                        nowMs = nowMs,
+                        appVersion = appVersion,
+                        androidSdk = androidSdk,
+                    )
+                val output = openOutputStream() ?: throw IOException(nullStreamErrorMessage)
+                output.use { stream ->
+                    stream.write(content.toByteArray(StandardCharsets.UTF_8))
+                    stream.flush()
+                }
+                Result.success(Unit)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
 
     /** 删除 [dir] 中最后修改时间早于 `nowMs - MAX_EXPORT_FILE_AGE_MS` 的文件。 */
     internal fun cleanupExpiredFiles(

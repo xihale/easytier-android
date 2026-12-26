@@ -21,7 +21,10 @@ import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
+import java.io.OutputStream
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicReference
@@ -209,6 +212,110 @@ class DiagnosticLogExporterTest {
                     fail("Expected CancellationException to be propagated")
                 } catch (e: CancellationException) {
                     assertEquals("share cancelled", e.message)
+                }
+            } finally {
+                dispatcher.close()
+            }
+        }
+
+    @Test
+    fun `buildExportFileName follows easytier-logs-YYYYMMDD-HHmmss txt pattern`() {
+        val fileName = DiagnosticLogExporter.buildExportFileName(nowMs = 1_700_000_000_000L)
+        assertTrue(
+            "Expected easytier-logs-YYYYMMDD-HHmmss.txt, got $fileName",
+            Regex("""^easytier-logs-\d{8}-\d{6}\.txt$""").matches(fileName),
+        )
+    }
+
+    @Test
+    fun `exportToOutputStream writes redacted UTF-8 export content off the main thread`() =
+        runBlocking {
+            val writeThread = AtomicReference<String>()
+            val output = ByteArrayOutputStream()
+            val dispatcher =
+                Executors
+                    .newSingleThreadExecutor { runnable ->
+                        Thread(runnable, "diag-saf-export-worker").apply { isDaemon = true }
+                    }.asCoroutineDispatcher()
+            try {
+                val entries =
+                    listOf(
+                        DiagnosticLogEntry(
+                            id = 1L,
+                            timestampMs = 1_700_000_000_000L,
+                            level = DiagnosticLogLevel.ERROR,
+                            tag = "easytier_core",
+                            message = "handshake failed secret=saf-secret-42",
+                        ),
+                    )
+                val result =
+                    DiagnosticLogExporter.exportToOutputStream(
+                        entries = entries,
+                        knownSecrets = listOf("saf-secret-42"),
+                        nowMs = 1_700_000_000_000L,
+                        appVersion = "2.0.0-test",
+                        androidSdk = 34,
+                        dispatcher = dispatcher,
+                    ) {
+                        writeThread.set(Thread.currentThread().name)
+                        output
+                    }
+
+                assertTrue(result.isSuccess)
+                assertTrue(writeThread.get()?.startsWith("diag-saf-export-worker") == true)
+                val text = output.toString(StandardCharsets.UTF_8.name())
+                assertTrue(text.contains("# EasyTier Android Diagnostic Logs"))
+                assertTrue(text.contains("# App Version: 2.0.0-test"))
+                assertTrue(text.contains("easytier_core"))
+                assertFalse(text.contains("saf-secret-42"))
+                assertTrue(text.contains(LogRedactor.REDACTED))
+            } finally {
+                dispatcher.close()
+            }
+        }
+
+    @Test
+    fun `exportToOutputStream reports null stream and write IOException and propagates CancellationException`() =
+        runBlocking {
+            val dispatcher =
+                Executors
+                    .newSingleThreadExecutor { runnable ->
+                        Thread(runnable, "diag-saf-err-worker").apply { isDaemon = true }
+                    }.asCoroutineDispatcher()
+            try {
+                val nullStreamResult =
+                    DiagnosticLogExporter.exportToOutputStream(
+                        entries = emptyList(),
+                        dispatcher = dispatcher,
+                        nullStreamErrorMessage = "Cannot open SAF URI",
+                    ) { null }
+                assertTrue(nullStreamResult.isFailure)
+                assertTrue(nullStreamResult.exceptionOrNull() is IOException)
+                assertEquals("Cannot open SAF URI", nullStreamResult.exceptionOrNull()?.message)
+
+                val ioErrorResult =
+                    DiagnosticLogExporter.exportToOutputStream(
+                        entries = emptyList(),
+                        dispatcher = dispatcher,
+                    ) {
+                        object : OutputStream() {
+                            override fun write(b: Int): Unit = throw IOException("disk full")
+                        }
+                    }
+                assertTrue(ioErrorResult.isFailure)
+                assertTrue(ioErrorResult.exceptionOrNull() is IOException)
+                assertEquals("disk full", ioErrorResult.exceptionOrNull()?.message)
+
+                try {
+                    DiagnosticLogExporter.exportToOutputStream(
+                        entries = emptyList(),
+                        dispatcher = dispatcher,
+                    ) {
+                        throw CancellationException("save cancelled")
+                    }
+                    fail("Expected CancellationException to be propagated")
+                } catch (e: CancellationException) {
+                    assertEquals("save cancelled", e.message)
                 }
             } finally {
                 dispatcher.close()
