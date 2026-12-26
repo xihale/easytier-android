@@ -91,6 +91,9 @@ class EasyTierEngine internal constructor(
     private val onPollWake: () -> Unit = {},
     private val clockMs: () -> Long = { runCatching { SystemClock.elapsedRealtime() }.getOrDefault(0L) },
     private val diagnosticLogStore: DiagnosticLogStore? = null,
+    private val decodeRuntimeInfos: (String) -> NetworkInstanceRunningInfoMap = { raw ->
+        RuntimeJson.json.decodeFromString(raw)
+    },
 ) {
     constructor(
         appContext: Context? = null,
@@ -153,6 +156,9 @@ class EasyTierEngine internal constructor(
     @Volatile
     private var lastTrafficSampleAtMs: Long = 0L
 
+    @Volatile
+    private var lastRawPollJson: String? = null
+
     private val _lastActiveTrafficAtMs = MutableStateFlow(0L)
 
     /** 最近一次检测到有效业务流量（超过心跳阈值）的 elapsedRealtime 毫秒时间戳。 */
@@ -185,6 +191,7 @@ class EasyTierEngine internal constructor(
     private fun onLiveTelemetryTransition(prevLive: Boolean) {
         if (!prevLive && isLiveTelemetryEffective) {
             idleBackoffSteps = 0
+            lastRawPollJson = null
             if (runningInstances.isNotEmpty()) {
                 wakePoll()
             }
@@ -302,11 +309,13 @@ class EasyTierEngine internal constructor(
                         }
                     } finally {
                         restartingInstances.remove(instanceId)
+                        lastRawPollJson = null
                     }
                 if (result.isSuccess) {
                     idleBackoffSteps = 0
                     lastTotalTrafficBytes = -1L
                     lastTrafficSampleAtMs = 0L
+                    lastRawPollJson = null
                     markTrafficActiveNow()
                     markFastBootstrap(FAST_BOOTSTRAP_WINDOW_MS)
                     startPolling()
@@ -380,6 +389,7 @@ class EasyTierEngine internal constructor(
                     idleBackoffSteps = 0
                     lastTotalTrafficBytes = -1L
                     lastTrafficSampleAtMs = 0L
+                    lastRawPollJson = null
                     if (resetIdleClock || _lastActiveTrafficAtMs.value <= 0L) {
                         markTrafficActiveNow()
                     }
@@ -404,6 +414,7 @@ class EasyTierEngine internal constructor(
                     .onSuccess {
                         coreSynced = true
                         runningInstances.remove(networkId)
+                        lastRawPollJson = null
                         updateInstanceState(networkId, InstanceState.Stopped)
                         emitEvent("实例 $label 已停止")
                         if (runningInstances.isEmpty()) stopPolling()
@@ -425,6 +436,7 @@ class EasyTierEngine internal constructor(
                     .onSuccess {
                         coreSynced = true
                         runningInstances.removeAll(targets)
+                        lastRawPollJson = null
                         val updated = _states.value.toMutableMap()
                         val updatedTopology = _topologyStates.value.toMutableMap()
                         for (id in targets) {
@@ -461,6 +473,7 @@ class EasyTierEngine internal constructor(
                     runCatching { Log.w(TAG, "停止失败实例 $label 异常: ${it.message}") }
                 }
             runningInstances.remove(networkId)
+            lastRawPollJson = null
             updateInstanceState(networkId, InstanceState.Error(message))
             emitEvent("实例 $label 连接失败: $message", DiagnosticLogLevel.ERROR)
             if (runningInstances.isEmpty()) stopPolling()
@@ -507,6 +520,7 @@ class EasyTierEngine internal constructor(
         info: NetworkInstanceRunningInfo = NetworkInstanceRunningInfo(),
     ) {
         runningInstances.add(name)
+        lastRawPollJson = null
         updateInstanceState(name, InstanceState.Running(info))
     }
 
@@ -545,6 +559,7 @@ class EasyTierEngine internal constructor(
         pollJob = null
         idleBackoffSteps = 0
         fastBootstrapUntilMs = 0L
+        lastRawPollJson = null
     }
 
     internal fun currentPollIntervalMs(): Long {
@@ -568,17 +583,31 @@ class EasyTierEngine internal constructor(
         )
     }
 
-    private fun pollOnce() {
+    internal fun pollOnce() {
         if (runningInstances.isEmpty()) return
         val raw = nativeBridge.collectNetworkInfos(MAX_INSTANCES) ?: return
+        if (raw == lastRawPollJson) {
+            val nowElapsed = currentElapsedMs()
+            val prevAt = lastTrafficSampleAtMs
+            if (lastTotalTrafficBytes >= 0L &&
+                (prevAt <= 0L || nowElapsed < prevAt || nowElapsed - prevAt >= MIN_TRAFFIC_SAMPLE_WINDOW_MS)
+            ) {
+                lastTrafficSampleAtMs = nowElapsed
+            }
+            if (!isLiveTelemetryEffective) {
+                idleBackoffSteps = (idleBackoffSteps + 1).coerceAtMost(MAX_IDLE_BACKOFF_STEPS)
+            }
+            return
+        }
         val parsed =
             runCatching {
-                RuntimeJson.json.decodeFromString<NetworkInstanceRunningInfoMap>(raw)
+                decodeRuntimeInfos(raw)
             }.onFailure {
                 runCatching { Log.w(TAG, "运行信息解析失败: ${it.message}") }
                 diagnosticLogStore?.w(TAG, "运行信息解析失败: ${it.message}")
             }.getOrNull() ?: return
 
+        lastRawPollJson = raw
         applyPolledInfos(parsed.map)
     }
 
