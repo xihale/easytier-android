@@ -878,9 +878,7 @@ private fun NetworkRow(
                             )
                         }
 
-                        SwipeToDismissBoxValue.Settled -> {
-                            Unit
-                        }
+                        SwipeToDismissBoxValue.Settled -> {}
                     }
                 }
             },

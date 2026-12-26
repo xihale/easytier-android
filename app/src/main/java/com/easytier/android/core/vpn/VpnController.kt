@@ -951,9 +951,7 @@ class VpnController internal constructor(
                             }
                         }
 
-                        else -> {
-                            Unit
-                        }
+                        else -> {}
                     }
                 }
 

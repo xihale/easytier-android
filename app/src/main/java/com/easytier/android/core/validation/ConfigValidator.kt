@@ -211,9 +211,7 @@ object ConfigValidator {
                 }
             }
 
-            NetworkingMethod.Standalone -> {
-                Unit
-            }
+            NetworkingMethod.Standalone -> {}
         }
 
         // --- Tab 1: Advanced ---
