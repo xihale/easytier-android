@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.Build
 import android.os.Looper
 import android.provider.Settings
+import androidx.annotation.RequiresApi
 import androidx.core.content.FileProvider
 import androidx.core.net.toUri
 import kotlinx.coroutines.CancellationException
@@ -696,6 +697,7 @@ class ApkUpdater internal constructor(
         ): Boolean = withContext(ioDispatcher) { checkPermission() }
 
         /** 跳转到系统「允许安装未知应用」授权页。 */
+        @RequiresApi(Build.VERSION_CODES.O)
         fun manageInstallPermissionIntent(context: Context): Intent =
             Intent(
                 Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,

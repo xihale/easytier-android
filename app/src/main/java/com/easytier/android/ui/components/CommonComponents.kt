@@ -139,7 +139,7 @@ class AppHaptics(
     /** 重触/越过手势阈值：左滑删除越过阈值、长按复制。 */
     fun heavy() {
         val constant =
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 HapticFeedbackConstants.GESTURE_THRESHOLD_ACTIVATE
             } else {
                 HapticFeedbackConstants.LONG_PRESS

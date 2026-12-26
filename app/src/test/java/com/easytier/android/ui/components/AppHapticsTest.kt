@@ -65,7 +65,7 @@ class AppHapticsTest {
 
     @Test
     @Config(sdk = [33])
-    fun `api 30 to 33 uses CLOCK_TICK for toggle and keeps REJECT and GESTURE_THRESHOLD_ACTIVATE`() {
+    fun `api 30 to 33 uses CLOCK_TICK for toggle, REJECT for reject, and LONG_PRESS for heavy`() {
         val (view, haptics) = createSubject()
 
         haptics.toggle(true)
@@ -78,7 +78,7 @@ class AppHapticsTest {
                 HapticFeedbackConstants.CLOCK_TICK,
                 HapticFeedbackConstants.CLOCK_TICK,
                 HapticFeedbackConstants.REJECT,
-                HapticFeedbackConstants.GESTURE_THRESHOLD_ACTIVATE,
+                HapticFeedbackConstants.LONG_PRESS,
             ),
             view.singleArgConstants,
         )
