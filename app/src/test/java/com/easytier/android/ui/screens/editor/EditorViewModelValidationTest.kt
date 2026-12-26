@@ -478,4 +478,41 @@ class EditorViewModelValidationTest {
             advanceUntilIdle()
             assertTrue(vm.portForwardIds.value.isEmpty())
         }
+
+    @Test
+    fun `save rejects invalid excludedPeerSubnets and normalizes valid entries on save`() =
+        runTest(testDispatcher) {
+            val gateway = FakeEditorGateway()
+            val vm = EditorViewModel(gateway, TestErrorFormatter)
+            vm.load(null)
+            advanceUntilIdle()
+
+            // Default route in excludedPeerSubnets blocks save and focuses Advanced tab (1)
+            vm.update { it.copy(excludedPeerSubnets = listOf("0.0.0.0/0")) }
+            var savedId: String? = null
+            vm.save(startEnabled = false) { savedId = it }
+            advanceUntilIdle()
+
+            assertNull(savedId)
+            assertTrue(gateway.savedCalls.isEmpty())
+            assertEquals(1, vm.focusTab.value)
+            assertTrue(ConfigValidator.EXCLUDED_PEER_SUBNETS in vm.fieldErrors.value)
+
+            // Valid entries with host bits, duplicates, and unsorted order normalize on save
+            vm.update {
+                it.copy(
+                    acceptPeerSubnets = false,
+                    excludedPeerSubnets = listOf("192.168.1.42/24", "10.50.0.99/16", "192.168.1.1/24"),
+                )
+            }
+            assertFalse(ConfigValidator.EXCLUDED_PEER_SUBNETS in vm.fieldErrors.value)
+
+            vm.save(startEnabled = false) { savedId = it }
+            advanceUntilIdle()
+
+            assertEquals(1, gateway.savedCalls.size)
+            val savedConfig = gateway.savedCalls.single().config
+            assertFalse(savedConfig.acceptPeerSubnets)
+            assertEquals(listOf("10.50.0.0/16", "192.168.1.0/24"), savedConfig.excludedPeerSubnets)
+        }
 }

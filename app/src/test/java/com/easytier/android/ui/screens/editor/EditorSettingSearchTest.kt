@@ -277,4 +277,25 @@ class EditorSettingSearchTest {
             EditorSettingId.DnsZone in filterEditorSettings("corp.internal", updated) { it.id.name }.map { it.id },
         )
     }
+
+    @Test
+    fun filterMatchesPeerSubnetSettingsAndConfiguredExcludedCidrs() {
+        val cfg =
+            NetworkConfig(
+                acceptPeerSubnets = false,
+                excludedPeerSubnets = listOf("192.168.10.0/24", "10.200.0.0/16"),
+            )
+
+        val acceptHits = filterEditorSettings("accept_peer_subnets", cfg) { it.id.name }.map { it.id }
+        assertTrue(EditorSettingId.AcceptPeerSubnets in acceptHits)
+
+        val excludedKeywordHits = filterEditorSettings("excluded_peer_subnets", cfg) { it.id.name }.map { it.id }
+        assertTrue(EditorSettingId.ExcludedPeerSubnets in excludedKeywordHits)
+
+        val cidrValueHits = filterEditorSettings("192.168.10.0/24", cfg) { it.id.name }.map { it.id }
+        assertTrue(EditorSettingId.ExcludedPeerSubnets in cidrValueHits)
+
+        val chineseHits = filterEditorSettings("排除 子网", cfg) { it.id.name }.map { it.id }
+        assertTrue(EditorSettingId.ExcludedPeerSubnets in chineseHits)
+    }
 }

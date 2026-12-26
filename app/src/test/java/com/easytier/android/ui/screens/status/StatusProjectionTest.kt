@@ -670,6 +670,84 @@ class StatusProjectionTest {
         }
 
     @Test
+    fun `applyAcceptPeerSubnets and applyToggleExcludedSubnet match by savedNetworkId first and fallback only when null`() =
+        runBlocking {
+            val netA = SavedNetwork(id = "id-a", config = NetworkConfig(networkName = "shared-mesh"))
+            val netB = SavedNetwork(id = "id-b", config = NetworkConfig(networkName = "shared-mesh"))
+            val store = linkedMapOf(netA.id to netA, netB.id to netB)
+            val tunUpdates = mutableListOf<SavedNetwork>()
+
+            // 1. Target netB explicitly by savedNetworkId despite identical networkName
+            assertTrue(
+                applyAcceptPeerSubnets(
+                    networkName = "shared-mesh",
+                    accept = false,
+                    savedNetworkId = "id-b",
+                    loadSavedNetworks = { store.values.toList() },
+                    saveNetwork = { store[it.id] = it },
+                    updateSubnetRouting = { tunUpdates.add(it) },
+                ),
+            )
+            assertTrue(store.getValue("id-a").config.acceptPeerSubnets)
+            assertFalse(store.getValue("id-b").config.acceptPeerSubnets)
+            assertEquals("id-b", tunUpdates.last().id)
+
+            // 2. Toggle excluded CIDR on netB by savedNetworkId without affecting netA
+            assertTrue(
+                applyToggleExcludedSubnet(
+                    networkName = "shared-mesh",
+                    cidr = "192.168.50.9/24",
+                    included = false,
+                    savedNetworkId = "id-b",
+                    loadSavedNetworks = { store.values.toList() },
+                    saveNetwork = { store[it.id] = it },
+                    updateSubnetRouting = { tunUpdates.add(it) },
+                ),
+            )
+            assertEquals(emptyList<String>(), store.getValue("id-a").config.excludedPeerSubnets)
+            assertEquals(listOf("192.168.50.0/24"), store.getValue("id-b").config.excludedPeerSubnets)
+
+            // 3. Unknown non-null savedNetworkId returns false and does NOT fall back to networkName
+            assertFalse(
+                applyAcceptPeerSubnets(
+                    networkName = "shared-mesh",
+                    accept = false,
+                    savedNetworkId = "missing-id",
+                    loadSavedNetworks = { store.values.toList() },
+                    saveNetwork = { store[it.id] = it },
+                    updateSubnetRouting = { tunUpdates.add(it) },
+                ),
+            )
+            assertFalse(
+                applyToggleExcludedSubnet(
+                    networkName = "shared-mesh",
+                    cidr = "10.88.0.0/16",
+                    included = false,
+                    savedNetworkId = "missing-id",
+                    loadSavedNetworks = { store.values.toList() },
+                    saveNetwork = { store[it.id] = it },
+                    updateSubnetRouting = { tunUpdates.add(it) },
+                ),
+            )
+            assertTrue(store.getValue("id-a").config.acceptPeerSubnets)
+            assertEquals(emptyList<String>(), store.getValue("id-a").config.excludedPeerSubnets)
+
+            // 4. Null savedNetworkId falls back to matching by networkName (hits netA first)
+            assertTrue(
+                applyToggleExcludedSubnet(
+                    networkName = "shared-mesh",
+                    cidr = "10.88.0.0/16",
+                    included = false,
+                    savedNetworkId = null,
+                    loadSavedNetworks = { store.values.toList() },
+                    saveNetwork = { store[it.id] = it },
+                    updateSubnetRouting = { tunUpdates.add(it) },
+                ),
+            )
+            assertEquals(listOf("10.88.0.0/16"), store.getValue("id-a").config.excludedPeerSubnets)
+        }
+
+    @Test
     fun `filterPeers matches hostname ip network and protoLabel case-insensitively and filters by connection type`() {
         val officeInfo =
             NetworkInstanceRunningInfo(

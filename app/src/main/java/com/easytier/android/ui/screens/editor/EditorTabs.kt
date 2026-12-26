@@ -85,6 +85,7 @@ import com.easytier.android.ui.components.SwitchRow
 import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.ui.screens.settings.formatSplitTunnelSummary
 import com.easytier.android.ui.screens.settings.loadAppLabels
+import com.easytier.android.ui.theme.LocalStatusColors
 import com.easytier.android.util.LocalSecretAuthenticator
 import com.easytier.android.util.SecureWindowEffect
 
@@ -315,9 +316,17 @@ internal fun AdvancedTab(
         stringResource(R.string.editor_section_routes),
         modifier = Modifier.padding(horizontal = 4.dp),
     )
+    val manualRoutesActive = config.enableManualRoutes == true && !config.routes.isNullOrEmpty()
     GroupedSection {
         Column(Modifier.padding(vertical = 4.dp)) {
             ManualRoutesControl(config.enableManualRoutes, config.routes, update, validation)
+            PeerSubnetsControl(
+                acceptPeerSubnets = config.acceptPeerSubnets,
+                excludedPeerSubnets = config.excludedPeerSubnets,
+                manualRoutesActive = manualRoutesActive,
+                update = update,
+                validation = validation,
+            )
             RelayWhitelistControl(config.enableRelayNetworkWhitelist, config.relayNetworkWhitelist, update, validation)
         }
     }
@@ -563,6 +572,23 @@ private fun RenderSearchSettingItem(
 
         EditorSettingId.ManualRoutes -> {
             ManualRoutesControl(config.enableManualRoutes, config.routes, update, validation)
+        }
+
+        EditorSettingId.AcceptPeerSubnets -> {
+            AcceptPeerSubnetsSwitch(
+                acceptPeerSubnets = config.acceptPeerSubnets,
+                manualRoutesActive = config.enableManualRoutes == true && !config.routes.isNullOrEmpty(),
+                update = update,
+            )
+        }
+
+        EditorSettingId.ExcludedPeerSubnets -> {
+            ExcludedPeerSubnetsField(
+                excludedPeerSubnets = config.excludedPeerSubnets,
+                manualRoutesActive = config.enableManualRoutes == true && !config.routes.isNullOrEmpty(),
+                update = update,
+                validation = validation,
+            )
         }
 
         EditorSettingId.RelayWhitelist -> {
@@ -1329,6 +1355,102 @@ private fun ManualRoutesControl(
         validator = { raw -> if (ConfigValidator.isValidCidr(raw)) null else invalidCidrMsg },
         error = validation.fieldErrors[ConfigValidator.ROUTES],
     )
+}
+
+@Composable
+private fun ManualRoutesOverrideNotice(visible: Boolean) {
+    val statusColors = LocalStatusColors.current
+    AnimatedVisibility(
+        visible = visible,
+        enter = expandVertically(tween(220, easing = FastOutSlowInEasing)) + fadeIn(tween(180)),
+        exit = shrinkVertically(tween(180, easing = FastOutSlowInEasing)) + fadeOut(tween(120)),
+    ) {
+        Surface(
+            color = statusColors.warningContainer,
+            shape = RoundedCornerShape(12.dp),
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.editor_peer_subnets_manual_routes_notice),
+                style = MaterialTheme.typography.bodySmall,
+                color = statusColors.onWarningContainer,
+                modifier = Modifier.padding(12.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun PeerSubnetsControl(
+    acceptPeerSubnets: Boolean,
+    excludedPeerSubnets: List<String>,
+    manualRoutesActive: Boolean,
+    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+    validation: EditorValidationCallbacks,
+) {
+    val invalidExcludedSubnetMsg = stringResource(R.string.editor_err_excluded_peer_subnet_invalid)
+    Column {
+        ManualRoutesOverrideNotice(visible = manualRoutesActive)
+        ToggleableStringListControl(
+            title = stringResource(R.string.editor_accept_peer_subnets),
+            subtitle = stringResource(R.string.editor_accept_peer_subnets_subtitle),
+            checked = acceptPeerSubnets,
+            onCheckedChange = { v -> update { it.copy(acceptPeerSubnets = v) } },
+            listLabel = stringResource(R.string.editor_excluded_peer_subnets),
+            items = excludedPeerSubnets,
+            onItemsChange = { list -> update { it.copy(excludedPeerSubnets = list) } },
+            placeholder = "192.168.1.0/24",
+            emptyHint = stringResource(R.string.editor_excluded_peer_subnets_empty),
+            addButtonText = stringResource(R.string.editor_excluded_peer_subnets_add),
+            validator = { raw -> if (ConfigValidator.isValidExcludedPeerSubnet(raw)) null else invalidExcludedSubnetMsg },
+            error = validation.fieldErrors[ConfigValidator.EXCLUDED_PEER_SUBNETS],
+        )
+    }
+}
+
+@Composable
+private fun AcceptPeerSubnetsSwitch(
+    acceptPeerSubnets: Boolean,
+    manualRoutesActive: Boolean,
+    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+) {
+    Column {
+        ManualRoutesOverrideNotice(visible = manualRoutesActive)
+        SwitchRow(
+            title = stringResource(R.string.editor_accept_peer_subnets),
+            subtitle = stringResource(R.string.editor_accept_peer_subnets_subtitle),
+            checked = acceptPeerSubnets,
+            onCheckedChange = { v -> update { it.copy(acceptPeerSubnets = v) } },
+        )
+    }
+}
+
+@Composable
+private fun ExcludedPeerSubnetsField(
+    excludedPeerSubnets: List<String>,
+    manualRoutesActive: Boolean,
+    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+    validation: EditorValidationCallbacks,
+) {
+    val invalidExcludedSubnetMsg = stringResource(R.string.editor_err_excluded_peer_subnet_invalid)
+    Column {
+        ManualRoutesOverrideNotice(visible = manualRoutesActive)
+        StringListEditor(
+            label = stringResource(R.string.editor_excluded_peer_subnets),
+            items = excludedPeerSubnets,
+            onChange = { list -> update { it.copy(excludedPeerSubnets = list) } },
+            placeholder = "192.168.1.0/24",
+            emptyHint = stringResource(R.string.editor_excluded_peer_subnets_empty),
+            addButtonText = stringResource(R.string.editor_excluded_peer_subnets_add),
+            validator = { raw -> if (ConfigValidator.isValidExcludedPeerSubnet(raw)) null else invalidExcludedSubnetMsg },
+            embedded = true,
+            error = validation.fieldErrors[ConfigValidator.EXCLUDED_PEER_SUBNETS],
+            modifier = CardInnerModifier,
+        )
+    }
 }
 
 @Composable
