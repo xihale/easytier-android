@@ -91,7 +91,11 @@ class LogRedactorTest {
     @Test
     fun `diagnostic log store append handles imported network name with unclosed quoted backslashes in linear time`() {
         for (backslashCount in listOf(38, 100)) {
-            val toml = "[network_identity]\nnetwork_name = 'secret=\"" + "\\".repeat(backslashCount) + "'\n"
+            val toml =
+                "[network_identity]\n" +
+                    "network_name = 'secret=\"" + "\\".repeat(backslashCount) + "'\n" +
+                    "[[peer]]\n" +
+                    "uri = \"tcp://public.easytier.cn:11010\"\n"
             val parsed = TomlImporter.parseWithWarnings(toml).getOrThrow()
             assertTrue(ConfigValidator.validate(parsed.config, emptySet()).isEmpty())
 

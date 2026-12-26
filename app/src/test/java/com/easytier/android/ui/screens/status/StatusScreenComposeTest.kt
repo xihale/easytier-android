@@ -44,6 +44,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
@@ -1818,8 +1819,8 @@ class StatusScreenComposeTest {
         composeRule.onAllNodesWithText(manualBadge, useUnmergedTree = true).assertCountEquals(1)
 
         // Warning hints appear for WAITING_ADVERTISE and OFFLINE entries
-        composeRule.onNodeWithText(waitingHint, useUnmergedTree = true).assertIsDisplayed()
-        composeRule.onNodeWithText(offlineHint, useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText(waitingHint, useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText(offlineHint, useUnmergedTree = true).performScrollTo().assertIsDisplayed()
 
         // Network names remain visible and unclipped on their own top row above the long exit node summary
         val exitNodeTitle = ctx.getString(R.string.status_exit_node)
@@ -1836,8 +1837,8 @@ class StatusScreenComposeTest {
                 inExitCard and hasText("very-long-tokyo-production-exit-gateway-node-01 · 10.144.0.5"),
                 useUnmergedTree = true,
             )
-        activeNameNode.assertIsDisplayed()
-        activeSummaryNode.assertIsDisplayed()
+        activeNameNode.performScrollTo().assertIsDisplayed()
+        activeSummaryNode.performScrollTo().assertIsDisplayed()
         val nameBounds = activeNameNode.getUnclippedBoundsInRoot()
         val summaryBounds = activeSummaryNode.getUnclippedBoundsInRoot()
         assertTrue(
