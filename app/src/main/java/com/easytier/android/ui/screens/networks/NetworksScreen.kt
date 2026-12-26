@@ -102,9 +102,11 @@ import com.easytier.android.core.toml.TomlZipCodec
 import com.easytier.android.core.vpn.ServiceLifecycleState
 import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.data.store.NetworksRepository
+import com.easytier.android.ui.components.AppCard
 import com.easytier.android.ui.components.AppSnackbarHost
 import com.easytier.android.ui.components.EmptyState
 import com.easytier.android.ui.components.GroupedListItemSurface
+import com.easytier.android.ui.components.PillBadge
 import com.easytier.android.ui.components.SectionHeader
 import com.easytier.android.ui.components.ServiceHeroCard
 import com.easytier.android.ui.components.appSecondaryIconTint
@@ -112,6 +114,10 @@ import com.easytier.android.ui.components.rememberFirstStartNotificationRequeste
 import com.easytier.android.ui.components.rememberHaptics
 import com.easytier.android.ui.components.rememberWithVpnPermission
 import com.easytier.android.ui.icons.AppIcons
+import com.easytier.android.ui.screens.status.ExitNodeEffectiveStatus
+import com.easytier.android.ui.screens.status.ExitNodeInlineToggleButton
+import com.easytier.android.ui.screens.status.ExitNodeStatusBadge
+import com.easytier.android.ui.screens.status.applyExitNodeSelection
 import com.easytier.android.ui.screens.toml.OpenedImportFile
 import com.easytier.android.ui.screens.toml.TomlQrScannerDialog
 import com.easytier.android.ui.screens.toml.queryImportMetadata
@@ -209,6 +215,16 @@ class NetworksViewModel(
             .distinctUntilChanged()
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
+    /** 当前运行中网络已启用的出口节点横幅列表（稳态流量跳动时不发射）。 */
+    val activeExitNodes: StateFlow<List<ActiveExitNodeBanner>> =
+        combine(
+            container.networksRepository.networks,
+            container.engine.states,
+            ::projectActiveExitNodeBanners,
+        ).flowOn(Dispatchers.Default)
+            .distinctUntilChanged()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     /** 服务显式生命周期状态（Stopped / Starting / Running / Offline）。 */
     val lifecycleState = container.vpnController.lifecycleState
 
@@ -240,6 +256,28 @@ class NetworksViewModel(
                 container.vpnController.onEnabledChanged(latest, true)
             }
         }
+
+    /** 一键关闭指定网络的出口节点，保留上次使用的节点以便后续快速恢复，并仅重载该单个实例。 */
+    fun disableExitNode(
+        savedNetworkId: String?,
+        networkName: String,
+        onDisabled: (() -> Unit)? = null,
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val applied =
+                applyExitNodeSelection(
+                    networkName = networkName,
+                    peerIp = null,
+                    savedNetworkId = savedNetworkId,
+                    loadSavedNetworks = { container.networksRepository.networks.first() },
+                    saveNetwork = { updated -> container.networksRepository.save(updated) },
+                    reloadNetwork = { updated -> container.vpnController.startNetwork(updated) },
+                )
+            if (applied && onDisabled != null) {
+                onDisabled()
+            }
+        }
+    }
 
     /** 启动服务前的前置条件校验（不触发启动）。 */
     fun checkStartPreconditions(enabledNetworks: List<SavedNetwork>): String? =
@@ -495,6 +533,14 @@ fun NetworksScreen(
             .distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = true)
 
+    val allowLanAccess by remember(container) {
+        container.settingsRepository.settings
+            .map { it.allowLanAccess }
+            .distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = container.settingsRepository.initialSettings().allowLanAccess)
+
+    val activeExitNodes by vm.activeExitNodes.collectAsStateWithLifecycle()
+
     val defaultRequestNotification = rememberFirstStartNotificationRequester(container.settingsRepository)
     val requestNotificationPermission = onRequestNotificationPermission ?: defaultRequestNotification
     val proxyModeEnabledMessage = stringResource(R.string.vpn_recovery_proxy_mode_enabled)
@@ -563,6 +609,13 @@ fun NetworksScreen(
         onToggleEnabled = { network, enabled -> vm.setEnabled(network, enabled) },
         onEditNetwork = onEditNetwork,
         onRequestDelete = { pendingDelete = it },
+        activeExitNodes = activeExitNodes,
+        allowLanAccess = allowLanAccess,
+        onDisableExitNode = { savedNetworkId, networkName ->
+            vm.disableExitNode(savedNetworkId, networkName) {
+                showSnack(resources.getString(R.string.status_exit_node_toast_cleared))
+            }
+        },
     )
 
     if (showAddSheet) {
@@ -657,6 +710,9 @@ internal fun NetworksScreenContent(
     onToggleEnabled: (SavedNetwork, Boolean) -> Unit,
     onEditNetwork: (String) -> Unit,
     onRequestDelete: (SavedNetwork) -> Unit,
+    activeExitNodes: List<ActiveExitNodeBanner> = emptyList(),
+    allowLanAccess: Boolean = false,
+    onDisableExitNode: (savedNetworkId: String?, networkName: String) -> Unit = { _, _ -> },
 ) {
     val showFab = networksState is NetworksListState.Loaded && networksState.networks.isNotEmpty()
     Scaffold(
@@ -715,7 +771,17 @@ internal fun NetworksScreenContent(
                     if (networks.isNotEmpty()) {
                         item(key = "hero") {
                             heroContent()
-                            Spacer(Modifier.height(20.dp))
+                            Spacer(Modifier.height(if (activeExitNodes.isNotEmpty()) 12.dp else 20.dp))
+                        }
+                        if (activeExitNodes.isNotEmpty()) {
+                            item(key = "active_exit_node") {
+                                ActiveExitNodeBannerCard(
+                                    entries = activeExitNodes,
+                                    allowLanAccess = allowLanAccess,
+                                    onDisable = onDisableExitNode,
+                                )
+                                Spacer(Modifier.height(20.dp))
+                            }
                         }
                     }
 
@@ -998,6 +1064,143 @@ private fun NetworksHeroItem(
         },
         onClick = if (effectiveState != ServiceLifecycleState.Stopped) onOpenStatus else null,
     )
+}
+
+/** 首页活跃出口节点横幅：展示当前生效的出口节点主机名、IP、状态标签与一键关闭按钮。 */
+@Composable
+private fun ActiveExitNodeBannerCard(
+    entries: List<ActiveExitNodeBanner>,
+    allowLanAccess: Boolean,
+    onDisable: (savedNetworkId: String?, networkName: String) -> Unit,
+) {
+    val single = entries.singleOrNull()
+    val showLanAllowedBadge =
+        allowLanAccess && entries.any { it.status == ExitNodeEffectiveStatus.ACTIVE }
+    AppCard(
+        modifier = Modifier.testTag("networks_active_exit_node_banner"),
+    ) {
+        Column(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = AppIcons.Language,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.status_exit_node),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (showLanAllowedBadge) {
+                        PillBadge(
+                            text = stringResource(R.string.status_exit_node_lan_allowed_badge),
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            labelColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                    }
+                    if (single != null) {
+                        ExitNodeStatusBadge(status = single.status)
+                    }
+                }
+            }
+
+            entries.forEach { entry ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        if (entry.showNetworkName) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(bottom = 2.dp),
+                            ) {
+                                Text(
+                                    text = entry.networkName,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (single == null) {
+                                    ExitNodeStatusBadge(status = entry.status)
+                                }
+                            }
+                        }
+                        if (entry.peerHostname != null) {
+                            Text(
+                                text = entry.peerHostname,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = entry.peerIp,
+                                style =
+                                    MaterialTheme.typography.bodySmall.copy(
+                                        fontFamily = FontFamily.Monospace,
+                                        fontFeatureSettings = "tnum",
+                                    ),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                modifier = Modifier.padding(top = 2.dp),
+                            )
+                        } else {
+                            Text(
+                                text = entry.peerIp,
+                                style =
+                                    MaterialTheme.typography.bodyMedium.copy(
+                                        fontFamily = FontFamily.Monospace,
+                                        fontFeatureSettings = "tnum",
+                                        fontWeight = FontWeight.Medium,
+                                    ),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    ExitNodeInlineToggleButton(
+                        isActive = true,
+                        onClick = { onDisable(entry.savedNetworkId, entry.networkName) },
+                        modifier =
+                            Modifier.testTag(
+                                if (single != null) {
+                                    "networks_exit_node_disable"
+                                } else {
+                                    "networks_exit_node_disable_${entry.networkName}"
+                                },
+                            ),
+                    )
+                }
+            }
+        }
+    }
 }
 
 /**

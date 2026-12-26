@@ -150,7 +150,7 @@ data class SplitTunnelOverride(
         }
 }
 
-/** 已保存的网络条目（配置 + 展示元数据）。enabled = 服务启动时加入该网络；splitTunnelOverride = null 表示继承全局分应用代理策略。 */
+/** 已保存的网络条目（配置 + 展示元数据）。enabled = 服务启动时加入该网络；splitTunnelOverride = null 表示继承全局分应用代理策略；lastUsedExitNode 记忆最近选中的出口节点 IPv4 以便一键恢复。 */
 @Serializable
 data class SavedNetwork(
     val id: String, // instance_id（UUID）
@@ -159,4 +159,5 @@ data class SavedNetwork(
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
     val splitTunnelOverride: SplitTunnelOverride? = null,
+    val lastUsedExitNode: String? = null,
 )
