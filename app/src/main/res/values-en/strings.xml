@@ -406,6 +406,7 @@
     <string name="settings_battery_body">With the system VPN off, the SOCKS5 proxy depends on the app staying in the background.\n\nAllow "ignore battery optimizations" so the proxy is not cut off. On Xiaomi/Redmi devices already set to "Unrestricted", tap "Continue anyway" (shown once only).</string>
     <string name="settings_battery_continue_anyway">Continue anyway</string>
     <string name="settings_battery_not_whitelisted_snackbar">Battery optimization not exempted; VPN mode stays on</string>
+    <string name="settings_battery_open_failed_snackbar">Couldn\'t open battery settings; VPN mode stays on</string>
     <string name="settings_start_on_boot">Start on boot</string>
     <string name="settings_start_on_boot_subtitle">Resume automatically after device reboot</string>
     <string name="settings_quick_tile">Add Quick Settings tile</string>
@@ -527,9 +528,12 @@
     <string name="clash_help_battery_title">Battery optimization whitelist</string>
     <string name="clash_help_battery_ok">Whitelisted for background execution</string>
     <string name="clash_help_battery_missing">Not whitelisted; background kill drops SOCKS5</string>
+    <string name="clash_help_battery_custom_rom_hint">This device\'s system API cannot verify Unrestricted status automatically; confirm battery settings in App Info</string>
+    <string name="clash_help_battery_custom_rom_action">App Info</string>
     <string name="clash_help_battery_badge">Allowed</string>
     <string name="clash_help_autostart_title">Autostart &amp; power saving</string>
     <string name="clash_help_autostart_hint">Allow autostart and unrestricted background in system App Info</string>
+    <string name="clash_help_open_settings_failed_snackbar">Couldn\'t open system settings; adjust background permissions in device Settings</string>
     <string name="clash_help_section_faq">Troubleshooting</string>
     <string name="clash_help_faq_deadline_title">context deadline exceeded</string>
     <string name="clash_help_faq_deadline_body">Node not connected, underlying endpoints proxied in a loop, or SOCKS5 port mismatch.</string>

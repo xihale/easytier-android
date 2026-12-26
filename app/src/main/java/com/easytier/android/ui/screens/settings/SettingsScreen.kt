@@ -113,6 +113,7 @@ import com.easytier.android.ui.components.rememberWithVpnPermission
 import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.util.BackgroundPermission
 import com.easytier.android.util.Format
+import com.easytier.android.util.SettingsLaunchResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -707,12 +708,19 @@ fun SettingsScreen(
     var showBatteryDialog by remember { mutableStateOf(false) }
     var vpnToggleJob by remember { mutableStateOf<Job?>(null) }
 
+    fun disableVpnFromBatteryPrompt() {
+        if (BackgroundPermission.hasCustomBatteryPolicy()) {
+            vm.setBatteryOptimizationPrompted(true)
+        }
+        vm.disableVpnWithSocks5()
+    }
+
     val batteryLauncher =
         rememberLauncherForActivityResult(
             ActivityResultContracts.StartActivityForResult(),
         ) {
             if (BackgroundPermission.hasCustomBatteryPolicy()) {
-                vm.disableVpnWithSocks5()
+                disableVpnFromBatteryPrompt()
             } else {
                 val appContext = context.applicationContext
                 scope.launch {
@@ -937,9 +945,6 @@ fun SettingsScreen(
                                                 onRequestVpnPermission = {},
                                                 onDisableVpnWithSocks5 = { vm.disableVpnWithSocks5() },
                                                 onShowBatteryDialog = {
-                                                    if (BackgroundPermission.hasCustomBatteryPolicy()) {
-                                                        vm.setBatteryOptimizationPrompted(true)
-                                                    }
                                                     showBatteryDialog = true
                                                 },
                                             )
@@ -1309,18 +1314,28 @@ fun SettingsScreen(
         BatteryOptimizationDialog(
             onTurnOn = {
                 showBatteryDialog = false
-                val intent =
-                    BackgroundPermission.requestIgnoreIntent(context)
-                        ?: BackgroundPermission.appDetailsIntent(context)
-                runCatching {
-                    batteryLauncher.launch(intent)
-                }.onFailure {
-                    vm.disableVpnWithSocks5()
+                val launchResult =
+                    BackgroundPermission.launchBatteryOptimizationSettings(context) { intent ->
+                        batteryLauncher.launch(intent)
+                    }
+                if (launchResult == SettingsLaunchResult.Failed) {
+                    scope.launch {
+                        snackbar.currentSnackbarData?.dismiss()
+                        val res =
+                            snackbar.showSnackbar(
+                                message = resources.getString(R.string.settings_battery_open_failed_snackbar),
+                                actionLabel = resources.getString(R.string.settings_battery_continue_anyway),
+                                duration = SnackbarDuration.Long,
+                            )
+                        if (res == SnackbarResult.ActionPerformed) {
+                            disableVpnFromBatteryPrompt()
+                        }
+                    }
                 }
             },
             onContinueAnyway = {
                 showBatteryDialog = false
-                vm.disableVpnWithSocks5()
+                disableVpnFromBatteryPrompt()
             },
             onDismiss = { showBatteryDialog = false },
         )

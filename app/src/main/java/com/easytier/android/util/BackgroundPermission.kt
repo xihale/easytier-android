@@ -10,6 +10,30 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+/** 电池优化白名单状态（三态模型，统一设置页与 Clash 帮助页展示与行为）。 */
+enum class BatteryExemptionStatus {
+    /** 系统 API 确认已加入电池优化白名单。 */
+    Whitelisted,
+
+    /** 省电策略与标准 Doze API 不同步的机型（小米 / Redmi / POCO / 黑鲨），需在应用信息中手动确认。 */
+    CustomRomManualVerify,
+
+    /** 标准机型且未加入电池优化白名单。 */
+    NotWhitelisted,
+}
+
+/** 电池优化设置页调起结果。 */
+enum class SettingsLaunchResult {
+    /** 成功调起系统「忽略电池优化」确认页。 */
+    LaunchedPrimary,
+
+    /** 主入口不可解析或调起失败，已回退打开系统应用详情页。 */
+    LaunchedFallback,
+
+    /** 主入口与回退入口均不可解析或调起失败。 */
+    Failed,
+}
+
 /**
  * 后台运行权限（电池优化白名单）。
  *
@@ -49,16 +73,58 @@ object BackgroundPermission {
             id.contains("blackshark")
     }
 
+    /** 根据系统白名单查询结果与机型策略评估三态电池豁免状态。 */
+    fun evaluateStatus(
+        isIgnoringBatteryOptimizations: Boolean,
+        hasCustomBatteryPolicy: Boolean = hasCustomBatteryPolicy(),
+    ): BatteryExemptionStatus =
+        when {
+            isIgnoringBatteryOptimizations -> BatteryExemptionStatus.Whitelisted
+            hasCustomBatteryPolicy -> BatteryExemptionStatus.CustomRomManualVerify
+            else -> BatteryExemptionStatus.NotWhitelisted
+        }
+
+    /** 同步评估当前设备的三态电池豁免状态。 */
+    fun batteryExemptionStatus(
+        context: Context,
+        manufacturer: String = Build.MANUFACTURER.orEmpty(),
+        brand: String = Build.BRAND.orEmpty(),
+    ): BatteryExemptionStatus =
+        evaluateStatus(
+            isIgnoringBatteryOptimizations = isIgnoringBatteryOptimizations(context),
+            hasCustomBatteryPolicy = hasCustomBatteryPolicy(manufacturer, brand),
+        )
+
+    /** 在 IO 线程异步评估当前设备的三态电池豁免状态，使用 applicationContext 避免泄漏。 */
+    suspend fun batteryExemptionStatusAsync(
+        context: Context,
+        dispatcher: CoroutineDispatcher = Dispatchers.IO,
+        manufacturer: String = Build.MANUFACTURER.orEmpty(),
+        brand: String = Build.BRAND.orEmpty(),
+    ): BatteryExemptionStatus {
+        val whitelisted = isIgnoringBatteryOptimizationsAsync(context, dispatcher)
+        return evaluateStatus(
+            isIgnoringBatteryOptimizations = whitelisted,
+            hasCustomBatteryPolicy = hasCustomBatteryPolicy(manufacturer, brand),
+        )
+    }
+
+    /** 检查 Intent 是否有可处理的 Activity。 */
+    fun canResolve(
+        context: Context,
+        intent: Intent,
+    ): Boolean = runCatching { intent.resolveActivity(context.packageManager) != null }.getOrDefault(false)
+
     /**
      * 弹系统「忽略电池优化」确认框（需 REQUEST_IGNORE_BATTERY_OPTIMIZATIONS 权限声明）。
-     * 返回 null 时（系统不支持）调用方应退回应用详情页。
+     * 不可解析或构建失败时返回 null，调用方应退回应用详情页。
      */
     fun requestIgnoreIntent(context: Context): Intent? =
         runCatching {
             Intent(
                 Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
                 "package:${context.packageName}".toUri(),
-            )
+            ).takeIf { canResolve(context, it) }
         }.getOrNull()
 
     /** 通用应用详情页：国产 ROM（MIUI/HyperOS、ColorOS 等）的自启动 / 省电策略只能引导用户手动开。 */
@@ -67,4 +133,35 @@ object BackgroundPermission {
             Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
             "package:${context.packageName}".toUri(),
         )
+
+    /**
+     * 安全调起电池优化设置：
+     * 1. 优先尝试 `ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`；
+     * 2. 若不可解析或调起抛出异常，则自动回退 `ACTION_APPLICATION_DETAILS_SETTINGS`；
+     * 3. 两者均不可解析或调起失败时返回 [SettingsLaunchResult.Failed]。
+     */
+    fun launchBatteryOptimizationSettings(
+        context: Context,
+        launch: (Intent) -> Unit = { context.startActivity(it) },
+    ): SettingsLaunchResult {
+        val primary = requestIgnoreIntent(context)
+        if (primary != null && runCatching { launch(primary) }.isSuccess) {
+            return SettingsLaunchResult.LaunchedPrimary
+        }
+        return if (launchAppDetailsSettings(context, launch)) {
+            SettingsLaunchResult.LaunchedFallback
+        } else {
+            SettingsLaunchResult.Failed
+        }
+    }
+
+    /** 安全调起系统应用详情页，检查 Activity 可解析性并捕获调起异常。 */
+    fun launchAppDetailsSettings(
+        context: Context,
+        launch: (Intent) -> Unit = { context.startActivity(it) },
+    ): Boolean {
+        val intent = appDetailsIntent(context)
+        if (!canResolve(context, intent)) return false
+        return runCatching { launch(intent) }.isSuccess
+    }
 }

@@ -75,6 +75,8 @@ import com.easytier.android.ui.components.SettingsSectionLabel
 import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.ui.theme.LocalStatusColors
 import com.easytier.android.util.BackgroundPermission
+import com.easytier.android.util.BatteryExemptionStatus
+import com.easytier.android.util.SettingsLaunchResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
@@ -107,18 +109,27 @@ fun ClashHelpScreen(onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboard.current
 
-    var batteryWhitelisted by rememberSaveable { mutableStateOf(true) }
+    var batteryStatus by rememberSaveable { mutableStateOf(BatteryExemptionStatus.Whitelisted) }
     LaunchedEffect(Unit) {
-        batteryWhitelisted = BackgroundPermission.isIgnoringBatteryOptimizationsAsync(context)
+        batteryStatus = BackgroundPermission.batteryExemptionStatusAsync(context)
     }
     val batteryLauncher =
         rememberLauncherForActivityResult(
             ActivityResultContracts.StartActivityForResult(),
         ) {
             scope.launch {
-                batteryWhitelisted = BackgroundPermission.isIgnoringBatteryOptimizationsAsync(context)
+                batteryStatus = BackgroundPermission.batteryExemptionStatusAsync(context)
             }
         }
+
+    fun showOpenSettingsFailed() {
+        scope.launch {
+            snackbar.currentSnackbarData?.dismiss()
+            snackbar.showSnackbar(
+                resources.getString(R.string.clash_help_open_settings_failed_snackbar),
+            )
+        }
+    }
 
     var snippet by remember { mutableStateOf("") }
     var directRules by remember { mutableStateOf("") }
@@ -352,41 +363,84 @@ fun ClashHelpScreen(onBack: () -> Unit) {
                 contentPadding = PaddingValues(0.dp),
             ) {
                 val requestWhitelist: () -> Unit = {
-                    val intent =
-                        BackgroundPermission.requestIgnoreIntent(context)
-                            ?: BackgroundPermission.appDetailsIntent(context)
-                    batteryLauncher.launch(intent)
+                    val result =
+                        BackgroundPermission.launchBatteryOptimizationSettings(context) { intent ->
+                            batteryLauncher.launch(intent)
+                        }
+                    if (result == SettingsLaunchResult.Failed) {
+                        showOpenSettingsFailed()
+                    }
                 }
+                val openBatteryAppDetails: () -> Unit = {
+                    val launched =
+                        BackgroundPermission.launchAppDetailsSettings(context) { intent ->
+                            batteryLauncher.launch(intent)
+                        }
+                    if (!launched) {
+                        showOpenSettingsFailed()
+                    }
+                }
+                val openAutostartAppDetails: () -> Unit = {
+                    val launched =
+                        BackgroundPermission.launchAppDetailsSettings(context) { intent ->
+                            context.startActivity(intent)
+                        }
+                    if (!launched) {
+                        showOpenSettingsFailed()
+                    }
+                }
+                val batterySubtitleRes =
+                    when (batteryStatus) {
+                        BatteryExemptionStatus.Whitelisted -> R.string.clash_help_battery_ok
+                        BatteryExemptionStatus.CustomRomManualVerify -> R.string.clash_help_battery_custom_rom_hint
+                        BatteryExemptionStatus.NotWhitelisted -> R.string.clash_help_battery_missing
+                    }
+                val batteryRowClick: (() -> Unit)? =
+                    when (batteryStatus) {
+                        BatteryExemptionStatus.Whitelisted -> null
+                        BatteryExemptionStatus.CustomRomManualVerify -> openBatteryAppDetails
+                        BatteryExemptionStatus.NotWhitelisted -> requestWhitelist
+                    }
                 Column(modifier = Modifier.padding(vertical = 4.dp)) {
                     ClashActionRow(
                         title = stringResource(R.string.clash_help_battery_title),
-                        subtitle =
-                            stringResource(
-                                if (batteryWhitelisted) {
-                                    R.string.clash_help_battery_ok
-                                } else {
-                                    R.string.clash_help_battery_missing
-                                },
-                            ),
+                        subtitle = stringResource(batterySubtitleRes),
                         icon = AppIcons.Shield,
-                        onClick = if (!batteryWhitelisted) requestWhitelist else null,
+                        onClick = batteryRowClick,
                         trailing = {
-                            if (batteryWhitelisted) {
-                                PillBadge(
-                                    text = stringResource(R.string.clash_help_battery_badge),
-                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                    labelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                )
-                            } else {
-                                FilledTonalButton(
-                                    onClick = requestWhitelist,
-                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                                    modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
-                                ) {
-                                    Text(
-                                        stringResource(R.string.common_turn_on),
-                                        style = MaterialTheme.typography.labelLarge,
+                            when (batteryStatus) {
+                                BatteryExemptionStatus.Whitelisted -> {
+                                    PillBadge(
+                                        text = stringResource(R.string.clash_help_battery_badge),
+                                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                        labelColor = MaterialTheme.colorScheme.onPrimaryContainer,
                                     )
+                                }
+
+                                BatteryExemptionStatus.CustomRomManualVerify -> {
+                                    FilledTonalButton(
+                                        onClick = openBatteryAppDetails,
+                                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                                        modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+                                    ) {
+                                        Text(
+                                            stringResource(R.string.clash_help_battery_custom_rom_action),
+                                            style = MaterialTheme.typography.labelLarge,
+                                        )
+                                    }
+                                }
+
+                                BatteryExemptionStatus.NotWhitelisted -> {
+                                    FilledTonalButton(
+                                        onClick = requestWhitelist,
+                                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                                        modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+                                    ) {
+                                        Text(
+                                            stringResource(R.string.common_turn_on),
+                                            style = MaterialTheme.typography.labelLarge,
+                                        )
+                                    }
                                 }
                             }
                         },
@@ -395,9 +449,7 @@ fun ClashHelpScreen(onBack: () -> Unit) {
                         title = stringResource(R.string.clash_help_autostart_title),
                         subtitle = stringResource(R.string.clash_help_autostart_hint),
                         icon = Icons.Filled.Settings,
-                        onClick = {
-                            context.startActivity(BackgroundPermission.appDetailsIntent(context))
-                        },
+                        onClick = openAutostartAppDetails,
                         trailing = {
                             Icon(
                                 Icons.AutoMirrored.Filled.KeyboardArrowRight,
