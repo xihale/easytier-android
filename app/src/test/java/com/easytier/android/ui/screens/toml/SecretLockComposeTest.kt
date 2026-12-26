@@ -3,6 +3,8 @@ package com.easytier.android.ui.screens.toml
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
@@ -36,12 +38,15 @@ import com.easytier.android.util.SecretAuthenticator
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
+import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "en-w411dp-h891dp-xhdpi")
@@ -297,5 +302,109 @@ class SecretLockComposeTest {
         }
         composeRule.waitForIdle()
         assertFalse(isActivityWindowSecure())
+    }
+
+    @Test
+    fun `TomlIoScreen gates bulk ZIP share behind export unlock before writing cache or launching chooser`() {
+        val fakeAuth = FakeSecretAuthenticator(allow = false)
+        val fakeLifecycle = FakeLifecycleOwner()
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val zipCacheDir = File(context.cacheDir, ZIP_EXPORT_CACHE_DIR)
+        zipCacheDir.deleteRecursively()
+
+        val secondNetwork =
+            SavedNetwork(
+                id = "net-secret-2",
+                config =
+                    NetworkConfig(
+                        networkName = "office-mesh",
+                        networkSecret = "et_office_secret_42",
+                        networkingMethod = NetworkingMethod.Standalone,
+                    ),
+            )
+
+        try {
+            composeRule.setContent {
+                EasyTierTheme {
+                    CompositionLocalProvider(
+                        LocalSecretAuthenticator provides fakeAuth,
+                        LocalLifecycleOwner provides fakeLifecycle,
+                    ) {
+                        Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                            TomlIoScreen(
+                                networks = listOf(sampleNetworkWithSecret(), secondNetwork),
+                                onBack = {},
+                                onImported = {},
+                                initialMode = TomlIoMode.Export,
+                                initialNetworkId = "net-secret",
+                            )
+                        }
+                    }
+                }
+            }
+            composeRule.waitUntil(timeoutMillis = 5_000) {
+                composeRule.onAllNodesWithText("home-mesh.toml").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.waitForIdle()
+
+            // Switch to bulk ZIP export mode and wait for archive generation
+            composeRule.onNodeWithText(context.getString(R.string.toml_export_all)).performClick()
+            composeRule.waitUntil(timeoutMillis = 5_000) {
+                composeRule
+                    .onAllNodesWithText("office-mesh.toml")
+                    .fetchSemanticsNodes()
+                    .isNotEmpty()
+            }
+            composeRule.waitForIdle()
+
+            val shadowActivity = Shadows.shadowOf(composeRule.activity)
+            val shareCd = context.getString(R.string.toml_share)
+
+            // Denied auth: prompts once, writes zero .zip files, launches no intent, keeps FLAG_SECURE off
+            composeRule.onNodeWithContentDescription(shareCd).performClick()
+            composeRule.waitForIdle()
+            assertEquals(1, fakeAuth.promptCount)
+            val deniedZipFiles = zipCacheDir.listFiles { file -> file.extension == "zip" }.orEmpty()
+            assertTrue("Expected no ZIP files written when auth is denied", deniedZipFiles.isEmpty())
+            assertNull(shadowActivity.nextStartedActivity)
+            assertFalse(isActivityWindowSecure())
+
+            // Allowed auth: unlocks session, writes ZIP cache file, and launches ACTION_CHOOSER / ACTION_SEND
+            fakeAuth.allow = true
+            composeRule.onNodeWithContentDescription(shareCd).performClick()
+            var chooserIntent: Intent? = null
+            composeRule.waitUntil(timeoutMillis = 5_000) {
+                chooserIntent = shadowActivity.nextStartedActivity
+                chooserIntent != null
+            }
+            composeRule.waitForIdle()
+
+            assertEquals(2, fakeAuth.promptCount)
+            assertTrue(isActivityWindowSecure())
+            val allowedZipFiles = zipCacheDir.listFiles { file -> file.extension == "zip" }.orEmpty()
+            assertTrue("Expected ZIP file written after auth succeeds", allowedZipFiles.isNotEmpty())
+            assertEquals(Intent.ACTION_CHOOSER, chooserIntent?.action)
+            @Suppress("DEPRECATION")
+            val targetIntent = chooserIntent?.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
+            assertNotNull(targetIntent)
+            assertEquals(Intent.ACTION_SEND, targetIntent?.action)
+            assertEquals("application/zip", targetIntent?.type)
+            @Suppress("DEPRECATION")
+            val streamUri = targetIntent?.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+            assertNotNull(streamUri)
+
+            // Already unlocked in same session: sharing again does not re-prompt
+            composeRule.onNodeWithContentDescription(shareCd).performClick()
+            var secondChooserIntent: Intent? = null
+            composeRule.waitUntil(timeoutMillis = 5_000) {
+                secondChooserIntent = shadowActivity.nextStartedActivity
+                secondChooserIntent != null
+            }
+            composeRule.waitForIdle()
+            assertEquals(2, fakeAuth.promptCount)
+            assertEquals(Intent.ACTION_CHOOSER, secondChooserIntent?.action)
+        } finally {
+            zipCacheDir.deleteRecursively()
+        }
     }
 }

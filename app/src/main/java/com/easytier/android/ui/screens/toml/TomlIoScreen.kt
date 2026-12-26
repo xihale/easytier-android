@@ -547,34 +547,36 @@ fun TomlIoScreen(
         if (isZipExport) {
             val archive = zipArchive ?: return
             if (archive.networkCount == 0) return
-            coroutineScope.launch {
-                writeZipBytesToCacheFile(
-                    context = context,
-                    bytes = archive.zipBytes,
-                    fileName = zipFileName,
-                ).fold(
-                    onSuccess = { file ->
-                        val uri =
-                            FileProvider.getUriForFile(
-                                context,
-                                "${context.packageName}.fileprovider",
-                                file,
+            runWithExportUnlock {
+                coroutineScope.launch {
+                    writeZipBytesToCacheFile(
+                        context = context,
+                        bytes = archive.zipBytes,
+                        fileName = zipFileName,
+                    ).fold(
+                        onSuccess = { file ->
+                            val uri =
+                                FileProvider.getUriForFile(
+                                    context,
+                                    "${context.packageName}.fileprovider",
+                                    file,
+                                )
+                            val send =
+                                Intent(Intent.ACTION_SEND).apply {
+                                    type = "application/zip"
+                                    putExtra(Intent.EXTRA_STREAM, uri)
+                                    putExtra(Intent.EXTRA_SUBJECT, zipFileName)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                            context.startActivity(
+                                Intent.createChooser(send, context.getString(R.string.toml_zip_share_chooser)),
                             )
-                        val send =
-                            Intent(Intent.ACTION_SEND).apply {
-                                type = "application/zip"
-                                putExtra(Intent.EXTRA_STREAM, uri)
-                                putExtra(Intent.EXTRA_SUBJECT, zipFileName)
-                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            }
-                        context.startActivity(
-                            Intent.createChooser(send, context.getString(R.string.toml_zip_share_chooser)),
-                        )
-                    },
-                    onFailure = { e ->
-                        toast(context.getString(R.string.toml_zip_share_failed, e.message ?: ""))
-                    },
-                )
+                        },
+                        onFailure = { e ->
+                            toast(context.getString(R.string.toml_zip_share_failed, e.message ?: ""))
+                        },
+                    )
+                }
             }
             return
         }
