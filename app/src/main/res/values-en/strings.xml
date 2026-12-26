@@ -467,6 +467,8 @@
     <string name="update_freq_weekly">Weekly</string>
     <string name="settings_check_update">Check for updates</string>
     <string name="settings_project_home">Project home</string>
+    <string name="settings_report_bug">Report a bug</string>
+    <string name="settings_open_link_failed">Couldn\'t open browser; check your default browser app</string>
     <string name="settings_licenses">Open-source licenses</string>
     <string name="settings_uptodate">Already up to date</string>
     <string name="settings_check_failed">Update check failed. Check your network.</string>
@@ -500,7 +502,9 @@
     <string name="update_install_failed">Unable to open installer: %1$s</string>
     <string name="settings_new_badge">New</string>
     <string name="about_desc">Decentralized P2P mesh VPN client</string>
-    <string name="about_version">v%1$s (Native)</string>
+    <string name="about_version">v%1$s (Native) · Core %2$s</string>
+    <string name="about_copy_version_cd">Copy version details</string>
+    <string name="about_version_copied_snackbar">Version details copied</string>
     <string name="settings_port_invalid">Port must be a number between %1$d and %2$d</string>
     <string name="settings_port_dialog_label">Port (1024 - 65535)</string>
     <string name="settings_auto_check_dialog_title">Auto-check updates</string>
@@ -520,6 +524,7 @@
     <string name="settings_keywords_check_update">update version release</string>
     <string name="settings_keywords_auto_check">update interval auto check</string>
     <string name="settings_keywords_project_home">github repo homepage open source</string>
+    <string name="settings_keywords_report_bug">bug issue feedback report github problem crash</string>
     <string name="settings_keywords_licenses">license lgpl mit oss</string>
 
     <!-- Clash integration help -->

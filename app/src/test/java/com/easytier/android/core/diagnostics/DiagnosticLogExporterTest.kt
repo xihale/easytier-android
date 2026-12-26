@@ -61,6 +61,7 @@ class DiagnosticLogExporterTest {
                 knownSecrets = listOf("raw-secret-42"),
                 nowMs = nowMs,
                 appVersion = "1.2.3-test",
+                coreVersion = "20261226-164e2db",
                 androidSdk = 34,
             )
 
@@ -71,10 +72,26 @@ class DiagnosticLogExporterTest {
         val text = exported.readText(StandardCharsets.UTF_8)
         assertTrue(text.contains("# EasyTier Android Diagnostic Logs"))
         assertTrue(text.contains("# App Version: 1.2.3-test"))
+        assertTrue(text.contains("# Core Version: 20261226-164e2db"))
+        assertTrue(text.contains("# Android SDK: 34"))
         assertTrue(text.contains("启动实例 corp-net"))
         assertFalse(text.contains("raw-secret-42"))
         assertFalse(text.contains("toml-secret-99"))
         assertTrue(text.contains(LogRedactor.REDACTED))
+    }
+
+    @Test
+    fun `buildExportContent defaults coreVersion to BuildConfig EASYTIER_CORE_VERSION`() {
+        val text = DiagnosticLogExporter.buildExportContent(entries = emptyList(), nowMs = 1_700_000_000_000L)
+        assertTrue(text.contains("# Core Version: ${com.easytier.android.BuildConfig.EASYTIER_CORE_VERSION}"))
+        assertFalse(
+            com.easytier.android.BuildConfig.EASYTIER_CORE_VERSION
+                .startsWith("jni-"),
+        )
+        assertTrue(
+            com.easytier.android.BuildConfig.EASYTIER_CORE_VERSION
+                .isNotBlank(),
+        )
     }
 
     @Test
