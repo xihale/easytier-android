@@ -54,6 +54,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -87,6 +88,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
@@ -235,6 +238,17 @@ internal const val HIGHLIGHT_DEBOUNCE_MS = 60L
 internal val LocalExportPayloadBuilder =
     staticCompositionLocalOf<(List<SavedNetwork>, String) -> ExportPayload> {
         ::buildExportPayload
+    }
+
+internal val LocalZipShareIntentPreparer =
+    staticCompositionLocalOf<suspend (Context, ByteArray, String) -> Result<Intent>> {
+        { context, bytes, fileName ->
+            prepareZipShareIntent(
+                context = context,
+                bytes = bytes,
+                fileName = fileName,
+            )
+        }
     }
 
 internal data class CachedTomlHighlight(
@@ -388,8 +402,12 @@ fun TomlIoScreen(
         remember {
             object {
                 var job: Job? = null
+                var requestId: Long = 0L
             }
         }
+    val zipShareIntentPreparer = LocalZipShareIntentPreparer.current
+    var isImportingFile by remember { mutableStateOf(false) }
+    var isSharingExport by remember { mutableStateOf(false) }
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val palette = if (isDark) DarkTomlPalette else LightTomlPalette
 
@@ -544,31 +562,34 @@ fun TomlIoScreen(
     }
 
     fun shareExport() {
+        if (isSharingExport) return
         if (isZipExport) {
             val archive = zipArchive ?: return
             if (archive.networkCount == 0) return
             runWithExportUnlock {
+                if (isSharingExport) return@runWithExportUnlock
+                isSharingExport = true
                 coroutineScope.launch {
-                    prepareZipShareIntent(
-                        context = context,
-                        bytes = archive.zipBytes,
-                        fileName = zipFileName,
-                    ).fold(
-                        onSuccess = { send ->
-                            try {
-                                context.startActivity(
-                                    Intent.createChooser(send, resources.getString(R.string.toml_zip_share_chooser)),
-                                )
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
+                    try {
+                        zipShareIntentPreparer(context, archive.zipBytes, zipFileName).fold(
+                            onSuccess = { send ->
+                                try {
+                                    context.startActivity(
+                                        Intent.createChooser(send, resources.getString(R.string.toml_zip_share_chooser)),
+                                    )
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    toast(resources.getString(R.string.toml_zip_share_failed, e.message ?: ""))
+                                }
+                            },
+                            onFailure = { e ->
                                 toast(resources.getString(R.string.toml_zip_share_failed, e.message ?: ""))
-                            }
-                        },
-                        onFailure = { e ->
-                            toast(resources.getString(R.string.toml_zip_share_failed, e.message ?: ""))
-                        },
-                    )
+                            },
+                        )
+                    } finally {
+                        isSharingExport = false
+                    }
                 }
             }
             return
@@ -576,15 +597,21 @@ fun TomlIoScreen(
         val payload = exportPayload ?: return
         if (payload.toml.isBlank()) return
         runWithExportUnlock {
-            val send =
-                Intent(Intent.ACTION_SEND).apply {
-                    type = "text/plain"
-                    putExtra(Intent.EXTRA_SUBJECT, payload.fileName)
-                    putExtra(Intent.EXTRA_TEXT, payload.toml)
-                }
-            context.startActivity(
-                Intent.createChooser(send, resources.getString(R.string.toml_share_chooser)),
-            )
+            if (isSharingExport) return@runWithExportUnlock
+            isSharingExport = true
+            try {
+                val send =
+                    Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_SUBJECT, payload.fileName)
+                        putExtra(Intent.EXTRA_TEXT, payload.toml)
+                    }
+                context.startActivity(
+                    Intent.createChooser(send, resources.getString(R.string.toml_share_chooser)),
+                )
+            } finally {
+                isSharingExport = false
+            }
         }
     }
 
@@ -677,46 +704,55 @@ fun TomlIoScreen(
         ) { uri ->
             if (uri == null) return@rememberLauncherForActivityResult
             importJobHolder.job?.cancel()
+            val requestId = ++importJobHolder.requestId
+            isImportingFile = true
             importJobHolder.job =
                 coroutineScope.launch {
-                    val (mimeType, displayName) = queryImportMetadata(context, uri)
-                    readImportFileFromStream(
-                        mimeType = mimeType,
-                        fileName = displayName,
-                    ) {
-                        context.contentResolver.openInputStream(uri)
-                    }.fold(
-                        onSuccess = { opened ->
-                            when (opened) {
-                                is OpenedImportFile.ZipArchive -> {
-                                    if (opened.archive.entries.isEmpty()) {
-                                        haptics.reject()
-                                        toast(resources.getString(R.string.toml_zip_no_configs))
-                                    } else {
-                                        batchArchiveName = displayName?.takeIf { it.isNotBlank() } ?: TomlZipCodec.suggestedZipFileName()
-                                        batchArchive = opened.archive
-                                        importValue = TextFieldValue("")
+                    try {
+                        val (mimeType, displayName) = queryImportMetadata(context, uri)
+                        readImportFileFromStream(
+                            mimeType = mimeType,
+                            fileName = displayName,
+                        ) {
+                            context.contentResolver.openInputStream(uri)
+                        }.fold(
+                            onSuccess = { opened ->
+                                when (opened) {
+                                    is OpenedImportFile.ZipArchive -> {
+                                        if (opened.archive.entries.isEmpty()) {
+                                            haptics.reject()
+                                            toast(resources.getString(R.string.toml_zip_no_configs))
+                                        } else {
+                                            batchArchiveName =
+                                                displayName?.takeIf { it.isNotBlank() } ?: TomlZipCodec.suggestedZipFileName()
+                                            batchArchive = opened.archive
+                                            importValue = TextFieldValue("")
+                                        }
                                     }
-                                }
 
-                                is OpenedImportFile.SingleToml -> {
-                                    if (opened.content.isNullOrBlank()) {
-                                        haptics.reject()
-                                        toast(resources.getString(R.string.toml_file_empty))
-                                    } else {
-                                        batchArchive = null
-                                        batchArchiveName = ""
-                                        selectedBatchEntries = emptySet()
-                                        importValue = TextFieldValue(opened.content)
+                                    is OpenedImportFile.SingleToml -> {
+                                        if (opened.content.isNullOrBlank()) {
+                                            haptics.reject()
+                                            toast(resources.getString(R.string.toml_file_empty))
+                                        } else {
+                                            batchArchive = null
+                                            batchArchiveName = ""
+                                            selectedBatchEntries = emptySet()
+                                            importValue = TextFieldValue(opened.content)
+                                        }
                                     }
                                 }
-                            }
-                        },
-                        onFailure = { e ->
-                            haptics.reject()
-                            toast(resources.getString(R.string.toml_file_read_failed, e.message ?: ""))
-                        },
-                    )
+                            },
+                            onFailure = { e ->
+                                haptics.reject()
+                                toast(resources.getString(R.string.toml_file_read_failed, e.message ?: ""))
+                            },
+                        )
+                    } finally {
+                        if (importJobHolder.requestId == requestId) {
+                            isImportingFile = false
+                        }
+                    }
                 }
         }
 
@@ -729,12 +765,13 @@ fun TomlIoScreen(
                 mode = mode,
                 lockMode = lockMode,
                 canShare =
-                    if (isZipExport) {
-                        (zipArchive?.networkCount ?: 0) > 0
-                    } else {
-                        exportPayload?.toml?.isNotBlank() == true
-                    },
-                canClear = importValue.text.isNotEmpty() || batchArchive != null,
+                    !isSharingExport &&
+                        if (isZipExport) {
+                            (zipArchive?.networkCount ?: 0) > 0
+                        } else {
+                            exportPayload?.toml?.isNotBlank() == true
+                        },
+                canClear = !isImportingFile && (importValue.text.isNotEmpty() || batchArchive != null),
                 onBack = onBack,
                 onShare = ::shareExport,
                 onClear = {
@@ -851,6 +888,7 @@ fun TomlIoScreen(
                             batchArchiveName = batchArchiveName,
                             batchItems = batchItems,
                             selectedBatchEntries = selectedBatchEntries,
+                            isImportingFile = isImportingFile,
                             palette = palette,
                             onValueChange = { importValue = it },
                             onToggleBatchEntry = { entryName ->
@@ -1342,7 +1380,18 @@ private fun ExportContent(
                     palette = palette,
                 )
             } else if (isZipScope || payload == null) {
-                Box(modifier = Modifier.fillMaxSize())
+                val exportLoadingDesc = stringResource(R.string.toml_export_loading)
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator(
+                        modifier =
+                            Modifier
+                                .size(32.dp)
+                                .semantics { contentDescription = exportLoadingDesc },
+                    )
+                }
             } else if (previewToml.isBlank()) {
                 Box(
                     modifier = Modifier.fillMaxSize(),
@@ -1876,6 +1925,7 @@ internal fun ImportContent(
     onPickFile: () -> Unit,
     onPasteClipboard: () -> Unit,
     onConfirmImport: () -> Unit,
+    isImportingFile: Boolean = false,
 ) {
     val isBatchMode = batchItems.isNotEmpty()
     val readyItems =
@@ -1953,7 +2003,33 @@ internal fun ImportContent(
 
         Spacer(Modifier.height(12.dp))
 
-        if (isBatchMode) {
+        if (isImportingFile) {
+            Surface(
+                modifier =
+                    Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                color = palette.codeBg,
+                tonalElevation = 0.dp,
+                shadowElevation = 0.dp,
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(32.dp))
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        text = stringResource(R.string.toml_import_loading),
+                        style = MaterialTheme.typography.bodyMedium.copy(letterSpacing = 0.sp),
+                        color = palette.codeMuted,
+                    )
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+        } else if (isBatchMode) {
             BatchImportReviewCard(
                 archiveName = batchArchiveName,
                 items = batchItems,
@@ -2114,12 +2190,13 @@ internal fun ImportContent(
         Button(
             onClick = onConfirmImport,
             enabled =
-                if (isBatchMode) {
-                    selectedReadyCount > 0
-                } else {
-                    validation is ImportValidation.Valid ||
-                        validation is ImportValidation.Duplicate
-                },
+                !isImportingFile &&
+                    if (isBatchMode) {
+                        selectedReadyCount > 0
+                    } else {
+                        validation is ImportValidation.Valid ||
+                            validation is ImportValidation.Duplicate
+                    },
             shape = RoundedCornerShape(12.dp),
             colors =
                 ButtonDefaults.buttonColors(

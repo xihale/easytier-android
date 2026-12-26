@@ -1,9 +1,39 @@
 package com.easytier.android.ui.screens.toml
 
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class TomlQrScannerLogicTest {
+    @Test
+    fun decodeGalleryQrPayloadRejectsNonTomlAndAcceptsValidToml() {
+        runBlocking {
+            assertEquals(
+                QrDecodeOutcome.InvalidPayload,
+                decodeGalleryQrPayload(raw = "https://example.com/not-a-toml-config"),
+            )
+            assertEquals(
+                QrDecodeOutcome.InvalidPayload,
+                decodeGalleryQrPayload(raw = "not = [valid toml"),
+            )
+            assertEquals(
+                QrDecodeOutcome.PayloadTooLarge,
+                decodeGalleryQrPayload(raw = "a".repeat(64), maxBytes = 16),
+            )
+
+            val validToml =
+                """
+                instance_name = "gallery-mesh"
+                [network_identity]
+                network_name = "gallery-mesh"
+                """.trimIndent()
+            assertEquals(
+                QrDecodeOutcome.Success(validToml),
+                decodeGalleryQrPayload(raw = validToml),
+            )
+        }
+    }
+
     @Test
     fun liveQrScanTrackerDedupesAndClearsAfterDebounceWithoutFlicker() {
         val tracker = LiveQrScanTracker(minEmptyFrames = 4, clearDebounceMs = 600L)
