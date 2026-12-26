@@ -1,0 +1,1510 @@
+diff --git a/easytier-core/src/foundation/stats.rs b/easytier-core/src/foundation/stats.rs
+index 228fcfa..a239180 100644
+--- a/easytier-core/src/foundation/stats.rs
++++ b/easytier-core/src/foundation/stats.rs
+@@ -9,7 +9,7 @@ use std::sync::{
+ use std::time::Duration;
+ use tokio_util::task::AbortOnDropHandle;
+ 
+-use crate::foundation::time::interval;
++use crate::foundation::time::sleep;
+ 
+ const METRIC_CLEANUP_INTERVAL: Duration = Duration::from_secs(60);
+ const METRIC_RETENTION_EPOCHS: u32 = 3;
+@@ -701,6 +701,7 @@ impl MetricSnapshot {
+ pub struct StatsManager {
+     counters: Arc<DashMap<MetricKey, Arc<MetricData>>>,
+     activity_epoch: Arc<AtomicU32>,
++    cleanup_notify: Arc<tokio::sync::Notify>,
+     cleanup_task: Mutex<Option<AbortOnDropHandle<()>>>,
+ }
+ 
+@@ -710,6 +711,7 @@ impl StatsManager {
+         let manager = Self {
+             counters: Arc::new(DashMap::new()),
+             activity_epoch: Arc::new(AtomicU32::new(0)),
++            cleanup_notify: Arc::new(tokio::sync::Notify::new()),
+             cleanup_task: Mutex::new(None),
+         };
+         manager.start_cleanup_task();
+@@ -730,10 +732,26 @@ impl StatsManager {
+         };
+         let counters = Arc::downgrade(&self.counters);
+         let activity_epoch = Arc::clone(&self.activity_epoch);
++        let cleanup_notify = Arc::clone(&self.cleanup_notify);
+         *cleanup_task = Some(AbortOnDropHandle::new(runtime.spawn(async move {
+-            let mut interval = interval(METRIC_CLEANUP_INTERVAL);
+             loop {
+-                interval.tick().await;
++                let Some(is_empty) = counters.upgrade().map(|c| c.is_empty()) else {
++                    break;
++                };
++                if is_empty {
++                    let notified = cleanup_notify.notified();
++                    tokio::pin!(notified);
++                    notified.as_mut().enable();
++                    let Some(still_empty) = counters.upgrade().map(|c| c.is_empty()) else {
++                        break;
++                    };
++                    if still_empty {
++                        notified.await;
++                        continue;
++                    }
++                }
++
++                sleep(METRIC_CLEANUP_INTERVAL).await;
+ 
+                 let current_epoch = activity_epoch.fetch_add(1, Ordering::Relaxed) + 1;
+ 
+@@ -758,12 +776,20 @@ impl StatsManager {
+     pub fn get_counter(&self, name: MetricName, labels: LabelSet) -> CounterHandle {
+         let key = MetricKey::new(name, labels);
+ 
++        let mut inserted = false;
+         let metric_data = self
+             .counters
+             .entry(key.clone())
+-            .or_insert_with(|| Arc::new(MetricData::new(Arc::clone(&self.activity_epoch))))
++            .or_insert_with(|| {
++                inserted = true;
++                Arc::new(MetricData::new(Arc::clone(&self.activity_epoch)))
++            })
+             .clone();
+ 
++        if inserted {
++            self.cleanup_notify.notify_one();
++        }
++
+         CounterHandle::new(metric_data, key)
+     }
+ 
+@@ -1329,4 +1355,51 @@ mod tests {
+         assert!(prometheus_text.contains("src_peer_id=\"123\""));
+         assert!(prometheus_text.contains("service_name=\"test\""));
+     }
++
++    #[tokio::test(flavor = "current_thread")]
++    async fn stats_manager_cleanup_parks_when_idle_and_wakes_on_counter() {
++        let domain = 9_240_007;
++        crate::wasi::time::clear_domain(domain);
++        let _guard = crate::wasi::time::enter_domain(domain);
++
++        let stats = StatsManager::new();
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        assert_eq!(
++            crate::wasi::time::next_deadline_millis(domain),
++            None,
++            "idle StatsManager should schedule zero timers"
++        );
++
++        let counter = stats.get_simple_counter(MetricName::TrafficBytesForwarded);
++        counter.set(1);
++        drop(counter);
++
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        let deadline = crate::wasi::time::next_deadline_millis(domain)
++            .expect("inserting a counter should schedule a 60s cleanup timer");
++        assert!(
++            (58_000..=60_500).contains(&deadline),
++            "expected ~60000ms cleanup deadline, got {deadline}ms"
++        );
++
++        stats.stop_cleanup_task().await;
++        cleanup_metrics(&stats.counters, METRIC_RETENTION_EPOCHS + 1);
++        assert_eq!(stats.metric_count(), 0);
++        stats.start_cleanup_task();
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        assert_eq!(
++            crate::wasi::time::next_deadline_millis(domain),
++            None,
++            "StatsManager should return to zero timers after all counters are evicted"
++        );
++
++        stats.stop_cleanup_task().await;
++        crate::wasi::time::clear_domain(domain);
++    }
+ }
+diff --git a/easytier-core/src/peers/acl/filter.rs b/easytier-core/src/peers/acl/filter.rs
+index 14f149f..ab7fe94 100644
+--- a/easytier-core/src/peers/acl/filter.rs
++++ b/easytier-core/src/peers/acl/filter.rs
+@@ -150,6 +150,7 @@ pub struct AclFilter {
+     // Track allowed outbound packets and automatically allow their corresponding inbound response
+     // packets, even if they would normally be dropped by ACL rules
+     outbound_allow_records: Arc<DashMap<OutboundAllowRecord, Instant>>,
++    outbound_allow_notify: Arc<tokio::sync::Notify>,
+     #[allow(dead_code)]
+     clean_task: Mutex<Option<AbortOnDropHandle<()>>>,
+ }
+@@ -163,16 +164,28 @@ impl Default for AclFilter {
+ impl AclFilter {
+     pub fn new() -> Self {
+         let outbound_allow_records = Arc::new(DashMap::new());
++        let outbound_allow_notify = Arc::new(tokio::sync::Notify::new());
+         let record_clone = outbound_allow_records.clone();
++        let notify_clone = outbound_allow_notify.clone();
+         Self {
+             acl_processor: ArcSwap::from(Arc::new(AclProcessor::new(Acl::default()))),
+             acl_enabled: Arc::new(AtomicBool::new(false)),
+             outbound_allow_records,
++            outbound_allow_notify,
+             clean_task: Mutex::new(Some(AbortOnDropHandle::new(tokio::spawn(async move {
+                 let max_life = std::time::Duration::from_secs(30);
+                 loop {
+-                    record_clone.retain(|_, v| v.elapsed() < max_life);
++                    if record_clone.is_empty() {
++                        let notified = notify_clone.notified();
++                        tokio::pin!(notified);
++                        notified.as_mut().enable();
++                        if record_clone.is_empty() {
++                            notified.await;
++                            continue;
++                        }
++                    }
+                     crate::foundation::time::sleep(std::time::Duration::from_secs(30)).await;
++                    record_clone.retain(|_, v| v.elapsed() < max_life);
+                 }
+             })))),
+         }
+@@ -194,6 +207,8 @@ impl AclFilter {
+ 
+         let Some(acl_config) = acl_config else {
+             self.acl_enabled.store(false, Ordering::Relaxed);
++            self.acl_processor
++                .store(Arc::new(AclProcessor::new(Acl::default())));
+             return;
+         };
+ 
+@@ -400,6 +415,7 @@ impl AclFilter {
+                         OutboundAllowRecord::new_from_outbound_packet(&packet_info),
+                         Instant::now(),
+                     );
++                    self.outbound_allow_notify.notify_one();
+                 }
+                 true
+             }
+@@ -647,4 +663,71 @@ mod tests {
+ 
+         assert_eq!(filter.outbound_allow_records.len(), 0);
+     }
++
++    #[tokio::test(flavor = "current_thread")]
++    async fn acl_filter_cleanup_parks_when_idle_and_wakes_on_outbound_record() {
++        let domain = 9_240_001;
++        crate::wasi::time::clear_domain(domain);
++        let _guard = crate::wasi::time::enter_domain(domain);
++
++        let filter = AclFilter::new();
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        assert_eq!(
++            crate::wasi::time::next_deadline_millis(domain),
++            None,
++            "idle AclFilter and default AclProcessor should schedule zero timers"
++        );
++
++        filter.reload_rules(Some(&Acl::default()));
++        let record = OutboundAllowRecord {
++            src_ip: IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)),
++            dst_ip: IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2)),
++            src_port: Some(1234),
++            dst_port: Some(80),
++            protocol: Protocol::Tcp,
++        };
++        filter.outbound_allow_records.insert(record, Instant::now());
++        filter.outbound_allow_notify.notify_one();
++
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        let deadline = crate::wasi::time::next_deadline_millis(domain)
++            .expect("outbound allow record insertion should schedule a 30s cleanup timer");
++        assert!(
++            (28_000..=30_500).contains(&deadline),
++            "expected ~30000ms cleanup deadline, got {deadline}ms"
++        );
++
++        // Populate AclProcessor cache (20s timer) and verify reload_rules(None) swaps in an idle processor.
++        let packet_info = packet_info(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2)));
++        let _ = filter
++            .get_processor()
++            .process_packet(&packet_info, ChainType::Inbound);
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        let processor_deadline = crate::wasi::time::next_deadline_millis(domain)
++            .expect("AclProcessor cache insertion should schedule a 20s cleanup timer");
++        assert!(
++            (18_000..=20_500).contains(&processor_deadline),
++            "expected ~20000ms processor deadline, got {processor_deadline}ms"
++        );
++
++        filter.reload_rules(None);
++        filter.stop_cleanup_task().await;
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        assert!(filter.outbound_allow_records.is_empty());
++        assert_eq!(
++            crate::wasi::time::next_deadline_millis(domain),
++            None,
++            "AclFilter should return to zero timers after reload_rules(None) and stopping cleanup"
++        );
++
++        crate::wasi::time::clear_domain(domain);
++    }
+ }
+diff --git a/easytier-core/src/peers/acl/processor.rs b/easytier-core/src/peers/acl/processor.rs
+index b1913fe..cb96c5f 100644
+--- a/easytier-core/src/peers/acl/processor.rs
++++ b/easytier-core/src/peers/acl/processor.rs
+@@ -219,6 +219,9 @@ pub struct AclProcessor {
+     // Statistics
+     stats: Arc<DashMap<AclStatKey, u64>>,
+ 
++    cache_cleanup_notify: Arc<tokio::sync::Notify>,
++    conn_track_cleanup_notify: Arc<tokio::sync::Notify>,
++
+     tasks: JoinSet<()>,
+ }
+ 
+@@ -264,6 +267,8 @@ impl AclProcessor {
+             cache_max_size: 1024,                 // Limit cache to 1k entries
+             cache_cleanup_interval: Duration::from_secs(20), // Cleanup every 5 minutes
+             stats: stats.unwrap_or_else(|| Arc::new(DashMap::new())),
++            cache_cleanup_notify: Arc::new(tokio::sync::Notify::new()),
++            conn_track_cleanup_notify: Arc::new(tokio::sync::Notify::new()),
+             tasks,
+         };
+ 
+@@ -366,11 +371,20 @@ impl AclProcessor {
+         let rule_cache = self.rule_cache.clone();
+         let cache_max_size = self.cache_max_size;
+         let cleanup_interval = self.cache_cleanup_interval;
++        let cache_cleanup_notify = self.cache_cleanup_notify.clone();
+ 
+         self.tasks.spawn(async move {
+-            let mut interval = crate::foundation::time::interval(cleanup_interval);
+             loop {
+-                interval.tick().await;
++                if rule_cache.is_empty() && rate_limiters.is_empty() {
++                    let notified = cache_cleanup_notify.notified();
++                    tokio::pin!(notified);
++                    notified.as_mut().enable();
++                    if rule_cache.is_empty() && rate_limiters.is_empty() {
++                        notified.await;
++                        continue;
++                    }
++                }
++                crate::foundation::time::sleep(cleanup_interval).await;
+                 Self::cleanup_cache(&rule_cache, cache_max_size);
+                 rule_cache.shrink_to_fit();
+ 
+@@ -380,10 +394,19 @@ impl AclProcessor {
+         });
+ 
+         let conn_track = self.conn_track.clone();
++        let conn_track_cleanup_notify = self.conn_track_cleanup_notify.clone();
+         self.tasks.spawn(async move {
+-            let mut interval = crate::foundation::time::interval(cleanup_interval);
+             loop {
+-                interval.tick().await;
++                if conn_track.is_empty() {
++                    let notified = conn_track_cleanup_notify.notified();
++                    tokio::pin!(notified);
++                    notified.as_mut().enable();
++                    if conn_track.is_empty() {
++                        notified.await;
++                        continue;
++                    }
++                }
++                crate::foundation::time::sleep(cleanup_interval).await;
+                 Self::cleanup_expired_connections(conn_track.clone(), 60);
+                 conn_track.shrink_to_fit();
+             }
+@@ -624,6 +647,7 @@ impl AclProcessor {
+     /// Cache an ACL result
+     fn cache_result(&self, cache_key: &AclCacheKey, cache_entry: AclCacheEntry) {
+         self.rule_cache.insert(cache_key.clone(), cache_entry);
++        self.cache_cleanup_notify.notify_one();
+ 
+         // Trigger cleanup if cache is getting too large
+         if self.rule_cache.len() > self.cache_max_size * 2 {
+@@ -733,6 +757,7 @@ impl AclProcessor {
+ 
+     /// Check connection state for stateful rules
+     fn check_connection_state(&self, conn_track_key: &str, packet_info: &PacketInfo) {
++        let mut inserted = false;
+         self.conn_track
+             .entry(conn_track_key.to_string())
+             .and_modify(|x| {
+@@ -744,26 +769,34 @@ impl AclProcessor {
+                 x.byte_count += packet_info.packet_size as u64;
+                 x.state = ConnState::Established as i32;
+             })
+-            .or_insert_with(|| ConnTrackEntry {
+-                src_addr: Some(
+-                    SocketAddr::new(packet_info.src_ip, packet_info.src_port.unwrap_or(0)).into(),
+-                ),
+-                dst_addr: Some(
+-                    SocketAddr::new(packet_info.dst_ip, packet_info.dst_port.unwrap_or(0)).into(),
+-                ),
+-                protocol: packet_info.protocol as i32,
+-                state: ConnState::New as i32,
+-                created_at: SystemTime::now()
+-                    .duration_since(UNIX_EPOCH)
+-                    .unwrap()
+-                    .as_secs(),
+-                last_seen: SystemTime::now()
+-                    .duration_since(UNIX_EPOCH)
+-                    .unwrap()
+-                    .as_secs(),
+-                packet_count: 1,
+-                byte_count: packet_info.packet_size as u64,
++            .or_insert_with(|| {
++                inserted = true;
++                ConnTrackEntry {
++                    src_addr: Some(
++                        SocketAddr::new(packet_info.src_ip, packet_info.src_port.unwrap_or(0))
++                            .into(),
++                    ),
++                    dst_addr: Some(
++                        SocketAddr::new(packet_info.dst_ip, packet_info.dst_port.unwrap_or(0))
++                            .into(),
++                    ),
++                    protocol: packet_info.protocol as i32,
++                    state: ConnState::New as i32,
++                    created_at: SystemTime::now()
++                        .duration_since(UNIX_EPOCH)
++                        .unwrap()
++                        .as_secs(),
++                    last_seen: SystemTime::now()
++                        .duration_since(UNIX_EPOCH)
++                        .unwrap()
++                        .as_secs(),
++                    packet_count: 1,
++                    byte_count: packet_info.packet_size as u64,
++                }
+             });
++        if inserted {
++            self.conn_track_cleanup_notify.notify_one();
++        }
+     }
+ 
+     /// Check rate limiting for a rule
+@@ -778,6 +811,7 @@ impl AclProcessor {
+             return true; // No rate limiting
+         }
+ 
++        let mut inserted = false;
+         let mut rate_limiter = self
+             .rate_limiters
+             .entry(rule_key.clone())
+@@ -785,6 +819,7 @@ impl AclProcessor {
+                 if !allow_create {
+                     panic!("Rate limit bucket not found");
+                 }
++                inserted = true;
+                 RateLimitValue {
+                     token_bucket: TokenBucket::new(burst as u64, rate as u64),
+                     last_update: Instant::now(),
+@@ -793,7 +828,12 @@ impl AclProcessor {
+ 
+         // Try to consume 1 token (1 packet)
+         rate_limiter.last_update = Instant::now();
+-        rate_limiter.token_bucket.try_consume(1)
++        let allowed = rate_limiter.token_bucket.try_consume(1);
++        drop(rate_limiter);
++        if inserted {
++            self.cache_cleanup_notify.notify_one();
++        }
++        allowed
+     }
+ 
+     /// Convert proto Rule to FastLookupRule
+@@ -1516,4 +1556,72 @@ mod tests {
+             Some(AclLogContext::RateLimitDrop)
+         ));
+     }
++
++    #[tokio::test(flavor = "current_thread")]
++    async fn acl_processor_cleanup_loops_park_when_idle_and_wake_on_activity() {
++        let domain = 9_240_002;
++        crate::wasi::time::clear_domain(domain);
++        let _guard = crate::wasi::time::enter_domain(domain);
++
++        let mut acl_config = create_test_acl_config();
++        if let Some(ref mut acl_v1) = acl_config.acl_v1 {
++            acl_v1.chains[0].rules.push(Rule {
++                name: "stateful_rate_limited".to_string(),
++                priority: 300,
++                enabled: true,
++                action: Action::Allow as i32,
++                protocol: Protocol::Any as i32,
++                stateful: true,
++                rate_limit: 10,
++                burst_limit: 10,
++                ..Default::default()
++            });
++        }
++
++        let mut processor = AclProcessor::new(acl_config);
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        assert_eq!(
++            crate::wasi::time::next_deadline_millis(domain),
++            None,
++            "idle AclProcessor cleanup loops should schedule zero timers"
++        );
++
++        let packet_info = create_test_packet_info();
++        let result = processor.process_packet(&packet_info, ChainType::Inbound);
++        assert_eq!(result.action, Action::Allow);
++        assert!(!processor.rule_cache.is_empty());
++        assert!(!processor.rate_limiters.is_empty());
++        assert!(!processor.conn_track.is_empty());
++
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        let deadline = crate::wasi::time::next_deadline_millis(domain)
++            .expect("AclProcessor cleanup loops should schedule a 20s timer after packet processing");
++        assert!(
++            (18_000..=20_500).contains(&deadline),
++            "expected ~20000ms cleanup deadline, got {deadline}ms"
++        );
++
++        // Clear tracked state and restart cleanup tasks to verify they re-park with zero timers.
++        processor.tasks.abort_all();
++        while processor.tasks.join_next().await.is_some() {}
++        processor.rule_cache.clear();
++        processor.rate_limiters.clear();
++        processor.conn_track.clear();
++        processor.start_cache_cleanup_task();
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        assert_eq!(
++            crate::wasi::time::next_deadline_millis(domain),
++            None,
++            "AclProcessor cleanup loops should return to zero timers after state is cleared"
++        );
++
++        drop(processor);
++        crate::wasi::time::clear_domain(domain);
++    }
+ }
+diff --git a/easytier-core/src/peers/conn/peer_session.rs b/easytier-core/src/peers/conn/peer_session.rs
+index 2c822f7..90eef99 100644
+--- a/easytier-core/src/peers/conn/peer_session.rs
++++ b/easytier-core/src/peers/conn/peer_session.rs
+@@ -47,6 +47,7 @@ impl SessionKey {
+ #[derive(Clone)]
+ pub struct PeerSessionStore {
+     sessions: Arc<DashMap<SessionKey, PeerSessionEntry>>,
++    gc_notify: Arc<tokio::sync::Notify>,
+ }
+ 
+ struct PeerSessionEntry {
+@@ -71,6 +72,7 @@ impl Default for PeerSessionStore {
+     fn default() -> Self {
+         Self {
+             sessions: Arc::new(DashMap::new()),
++            gc_notify: Arc::new(tokio::sync::Notify::new()),
+         }
+     }
+ }
+@@ -80,6 +82,14 @@ impl PeerSessionStore {
+         Self::default()
+     }
+ 
++    pub fn is_empty(&self) -> bool {
++        self.sessions.is_empty()
++    }
++
++    pub fn gc_notify(&self) -> Arc<tokio::sync::Notify> {
++        self.gc_notify.clone()
++    }
++
+     pub fn get(&self, key: &SessionKey) -> Option<Arc<PeerSession>> {
+         let session = {
+             let entry = self.sessions.get(key)?;
+@@ -146,6 +156,7 @@ impl PeerSessionStore {
+                 ));
+                 self.sessions
+                     .insert(key.clone(), PeerSessionEntry::new(session.clone()));
++                self.gc_notify.notify_one();
+                 Ok(UpsertResponderSessionReturn {
+                     session,
+                     action: PeerSessionAction::Create,
+@@ -215,8 +226,10 @@ impl PeerSessionStore {
+                     drop(existing);
+                     self.sessions.remove(key);
+                 }
++                let mut inserted = false;
+                 let session = {
+                     let entry = self.sessions.entry(key.clone()).or_insert_with(|| {
++                        inserted = true;
+                         PeerSessionEntry::new(Arc::new(PeerSession::new(
+                             key.peer_id,
+                             root_key,
+@@ -230,6 +243,9 @@ impl PeerSessionStore {
+                     entry.touch();
+                     entry.session.clone()
+                 };
++                if inserted {
++                    self.gc_notify.notify_one();
++                }
+                 session.check_encrypt_algo_same(&send_algorithm, &recv_algorithm)?;
+                 session.check_or_set_peer_static_pubkey(peer_static_pubkey)?;
+                 session.sync_root_key(
+@@ -417,6 +433,7 @@ mod tests {
+     impl PeerSessionStore {
+         fn insert_session(&self, key: SessionKey, session: Arc<PeerSession>) {
+             self.sessions.insert(key, PeerSessionEntry::new(session));
++            self.gc_notify.notify_one();
+         }
+     }
+ 
+diff --git a/easytier-core/src/peers/peer_center/server.rs b/easytier-core/src/peers/peer_center/server.rs
+index 64a31e5..5852f5b 100644
+--- a/easytier-core/src/peers/peer_center/server.rs
++++ b/easytier-core/src/peers/peer_center/server.rs
+@@ -35,6 +35,7 @@ struct PeerCenterServerState {
+ #[derive(Debug, Default)]
+ struct PeerCenterServerData {
+     state: RwLock<PeerCenterServerState>,
++    cleanup_notify: Arc<tokio::sync::Notify>,
+ }
+ 
+ #[derive(Clone, Debug)]
+@@ -47,13 +48,35 @@ impl PeerCenterServer {
+     pub fn new() -> Self {
+         let data = Arc::new(PeerCenterServerData::default());
+         let weak_data = Arc::downgrade(&data);
++        let cleanup_notify = data.cleanup_notify.clone();
+         let mut tasks = JoinSet::new();
+         tasks.spawn(async move {
++            #[cfg(target_os = "android")]
++            const CLEANUP_INTERVAL_SECS: u64 = 60;
++            #[cfg(not(target_os = "android"))]
++            const CLEANUP_INTERVAL_SECS: u64 = 10;
+             loop {
+-                #[cfg(target_os = "android")]
+-                const CLEANUP_INTERVAL_SECS: u64 = 60;
+-                #[cfg(not(target_os = "android"))]
+-                const CLEANUP_INTERVAL_SECS: u64 = 10;
++                let Some(is_empty) = weak_data
++                    .upgrade()
++                    .map(|data| data.state.read().peer_infos.is_empty())
++                else {
++                    break;
++                };
++                if is_empty {
++                    let notified = cleanup_notify.notified();
++                    tokio::pin!(notified);
++                    notified.as_mut().enable();
++                    let Some(still_empty) = weak_data
++                        .upgrade()
++                        .map(|data| data.state.read().peer_infos.is_empty())
++                    else {
++                        break;
++                    };
++                    if still_empty {
++                        notified.await;
++                        continue;
++                    }
++                }
+                 crate::foundation::time::sleep(std::time::Duration::from_secs(
+                     CLEANUP_INTERVAL_SECS,
+                 ))
+@@ -119,15 +142,18 @@ impl PeerCenterRpc for PeerCenterServer {
+         tracing::debug!("receive report_peers");
+ 
+         let data = &self.data;
+-        let mut state = data.state.write();
+-        state.peer_infos.insert(
+-            my_peer_id,
+-            PeerCenterInfoEntry {
+-                peer_info: peers,
+-                update_time: std::time::Instant::now(),
+-            },
+-        );
+-        state.digest = PeerCenterServer::calc_global_digest_data(&state.peer_infos);
++        {
++            let mut state = data.state.write();
++            state.peer_infos.insert(
++                my_peer_id,
++                PeerCenterInfoEntry {
++                    peer_info: peers,
++                    update_time: std::time::Instant::now(),
++                },
++            );
++            state.digest = PeerCenterServer::calc_global_digest_data(&state.peer_infos);
++        }
++        data.cleanup_notify.notify_one();
+ 
+         Ok(ReportPeersResponse::default())
+     }
+@@ -403,4 +429,70 @@ mod tests {
+         assert!(state.peer_infos.is_empty());
+         assert_eq!(state.digest, 0);
+     }
++
++    #[tokio::test(flavor = "current_thread")]
++    async fn peer_center_server_cleanup_parks_when_idle_and_wakes_on_report() {
++        let domain = 9_240_008;
++        crate::wasi::time::clear_domain(domain);
++        let _guard = crate::wasi::time::enter_domain(domain);
++
++        let server = PeerCenterServer::new();
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        assert_eq!(
++            crate::wasi::time::next_deadline_millis(domain),
++            None,
++            "idle PeerCenterServer should schedule zero timers"
++        );
++
++        let mut peers = PeerInfoForGlobalMap::default();
++        peers
++            .direct_peers
++            .insert(100, DirectConnectedPeerInfo { latency_ms: 3 });
++        server
++            .report_peers(
++                BaseController::default(),
++                ReportPeersRequest {
++                    my_peer_id: 99,
++                    peer_infos: Some(peers),
++                },
++            )
++            .await
++            .unwrap();
++
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        #[cfg(target_os = "android")]
++        let expected_range = 58_000..=60_500;
++        #[cfg(not(target_os = "android"))]
++        let expected_range = 8_000..=10_500;
++        let deadline = crate::wasi::time::next_deadline_millis(domain)
++            .expect("report_peers should wake cleanup loop and schedule a timer");
++        assert!(
++            expected_range.contains(&deadline),
++            "expected cleanup deadline in {expected_range:?}ms, got {deadline}ms"
++        );
++
++        {
++            let mut state = server.data.state.write();
++            state.peer_infos.get_mut(&99).unwrap().update_time =
++                std::time::Instant::now() - std::time::Duration::from_secs(181);
++        }
++        PeerCenterServer::clean_outdated_peer_data(&server.data).await;
++        assert!(server.data.state.read().peer_infos.is_empty());
++
++        drop(server);
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        assert_eq!(
++            crate::wasi::time::next_deadline_millis(domain),
++            None,
++            "PeerCenterServer should have zero timers after drop"
++        );
++
++        crate::wasi::time::clear_domain(domain);
++    }
+ }
+diff --git a/easytier-core/src/peers/peer_manager.rs b/easytier-core/src/peers/peer_manager.rs
+index 105d9f5..68f256e 100644
+--- a/easytier-core/src/peers/peer_manager.rs
++++ b/easytier-core/src/peers/peer_manager.rs
+@@ -2224,6 +2224,7 @@ pub(crate) struct RecentTrafficTracker {
+     my_peer_id: PeerId,
+     recent_have_traffic: Arc<DashMap<PeerId, Instant>>,
+     p2p_demand_notify: Arc<ExternalTaskSignal>,
++    gc_notify: Arc<tokio::sync::Notify>,
+ }
+ 
+ impl RecentTrafficTracker {
+@@ -2232,9 +2233,18 @@ impl RecentTrafficTracker {
+             my_peer_id,
+             recent_have_traffic: Arc::new(DashMap::new()),
+             p2p_demand_notify: Arc::new(ExternalTaskSignal::new()),
++            gc_notify: Arc::new(tokio::sync::Notify::new()),
+         }
+     }
+ 
++    pub fn is_empty(&self) -> bool {
++        self.recent_have_traffic.is_empty()
++    }
++
++    pub fn gc_notify(&self) -> Arc<tokio::sync::Notify> {
++        self.gc_notify.clone()
++    }
++
+     pub fn mark<F>(
+         &self,
+         dst_peer_id: PeerId,
+@@ -2261,6 +2271,7 @@ impl RecentTrafficTracker {
+             }
+         } else {
+             self.recent_have_traffic.insert(dst_peer_id, now);
++            self.gc_notify.notify_one();
+         }
+         self.p2p_demand_notify.notify();
+     }
+@@ -2366,20 +2377,41 @@ impl PeerMaintenanceTasks {
+ 
+     async fn spawn_relay_session_gc_routine(&self, tasks: &Mutex<JoinSet<()>>) {
+         let relay_peer_map = self.relay_peer_map.clone();
++        let gc_notify = relay_peer_map.gc_notify();
+         tasks.lock().await.spawn(async move {
+             loop {
+-                relay_peer_map.evict_idle_sessions(std::time::Duration::from_secs(60));
++                if !relay_peer_map.has_gc_candidates() {
++                    let notified = gc_notify.notified();
++                    tokio::pin!(notified);
++                    notified.as_mut().enable();
++                    if !relay_peer_map.has_gc_candidates() {
++                        notified.await;
++                        continue;
++                    }
++                }
+                 crate::foundation::time::sleep(std::time::Duration::from_secs(30)).await;
++                relay_peer_map.evict_idle_sessions(std::time::Duration::from_secs(60));
+             }
+         });
+     }
+ 
+     async fn spawn_recent_traffic_gc_routine(&self, tasks: &Mutex<JoinSet<()>>) {
+         let recent_traffic = self.recent_traffic.clone();
++        let gc_notify = recent_traffic.gc_notify();
+         let peers = self.peer_map.clone();
+         let foreign_network_client = self.foreign_network_client.clone();
+         tasks.lock().await.spawn(async move {
+             loop {
++                if recent_traffic.is_empty() {
++                    let notified = gc_notify.notified();
++                    tokio::pin!(notified);
++                    notified.as_mut().enable();
++                    if recent_traffic.is_empty() {
++                        notified.await;
++                        continue;
++                    }
++                }
++                crate::foundation::time::sleep(std::time::Duration::from_secs(30)).await;
+                 recent_traffic.gc(Instant::now(), |peer_id| {
+                     if let Some(peer) = peers.get_peer_by_id(peer_id) {
+                         peer.has_directly_connected_conn()
+@@ -2387,15 +2419,24 @@ impl PeerMaintenanceTasks {
+                         foreign_network_client.get_peer_map().has_peer(peer_id)
+                     }
+                 });
+-                crate::foundation::time::sleep(std::time::Duration::from_secs(30)).await;
+             }
+         });
+     }
+ 
+     async fn spawn_peer_session_gc_routine(&self, tasks: &Mutex<JoinSet<()>>) {
+         let peer_session_store = self.peer_session_store.clone();
++        let gc_notify = peer_session_store.gc_notify();
+         tasks.lock().await.spawn(async move {
+             loop {
++                if peer_session_store.is_empty() {
++                    let notified = gc_notify.notified();
++                    tokio::pin!(notified);
++                    notified.as_mut().enable();
++                    if peer_session_store.is_empty() {
++                        notified.await;
++                        continue;
++                    }
++                }
+                 crate::foundation::time::sleep(std::time::Duration::from_secs(60)).await;
+                 peer_session_store.evict_unused_sessions();
+             }
+@@ -4745,4 +4786,206 @@ mod tests {
+ 
+         tasks.lock().await.abort_all();
+     }
++
++    #[tokio::test(flavor = "current_thread")]
++    async fn relay_session_gc_routine_parks_when_idle_and_wakes_on_state() {
++        let manager = build_portable_for_test(portable_runtime_config("relay-gc-net")).unwrap();
++        let relay_peer_map = manager.relay_peer_map.clone();
++        let maintenance = PeerMaintenanceTasks::new(
++            manager.peers.clone(),
++            manager.relay_peer_map.clone(),
++            manager.recent_traffic.clone(),
++            manager.foreign_network_client.clone(),
++            manager.peer_session_store.clone(),
++            manager.context.clone(),
++            manager.traffic_metrics.clone(),
++        );
++        manager.clear_resources().await;
++        drop(manager);
++        tokio::task::yield_now().await;
++
++        let domain = 9_240_003;
++        crate::wasi::time::clear_domain(domain);
++        let _domain = crate::wasi::time::enter_domain(domain);
++        let tasks = Mutex::new(JoinSet::new());
++        maintenance.spawn_relay_session_gc_routine(&tasks).await;
++
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        assert_eq!(
++            crate::wasi::time::next_deadline_millis(domain),
++            None,
++            "idle relay session GC routine must schedule zero timers"
++        );
++
++        let _ = relay_peer_map
++            .send_msg(
++                ZCPacket::new_with_payload(b"ping"),
++                99,
++                NextHopPolicy::LeastHop,
++            )
++            .await;
++        assert!(relay_peer_map.has_state(99));
++
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        let deadline_ms = crate::wasi::time::next_deadline_millis(domain)
++            .expect("relay state insertion must schedule a 30s GC timer");
++        assert!(
++            (28_000..=30_500).contains(&deadline_ms),
++            "expected ~30000ms relay GC timer, got {deadline_ms}ms"
++        );
++
++        tasks.lock().await.abort_all();
++        while tasks.lock().await.join_next().await.is_some() {}
++        relay_peer_map.evict_idle_sessions(Duration::ZERO);
++        assert!(!relay_peer_map.has_gc_candidates());
++        maintenance.spawn_relay_session_gc_routine(&tasks).await;
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        assert_eq!(
++            crate::wasi::time::next_deadline_millis(domain),
++            None,
++            "relay session GC routine must return to zero timers after state is evicted"
++        );
++
++        tasks.lock().await.abort_all();
++        crate::wasi::time::clear_domain(domain);
++    }
++
++    #[tokio::test(flavor = "current_thread")]
++    async fn recent_traffic_gc_routine_parks_when_idle_and_wakes_on_mark() {
++        let manager = build_portable_for_test(portable_runtime_config("traffic-gc-net")).unwrap();
++        let recent_traffic = manager.recent_traffic.clone();
++        let maintenance = PeerMaintenanceTasks::new(
++            manager.peers.clone(),
++            manager.relay_peer_map.clone(),
++            manager.recent_traffic.clone(),
++            manager.foreign_network_client.clone(),
++            manager.peer_session_store.clone(),
++            manager.context.clone(),
++            manager.traffic_metrics.clone(),
++        );
++        manager.clear_resources().await;
++        drop(manager);
++        tokio::task::yield_now().await;
++
++        let domain = 9_240_004;
++        crate::wasi::time::clear_domain(domain);
++        let _domain = crate::wasi::time::enter_domain(domain);
++        let tasks = Mutex::new(JoinSet::new());
++        maintenance.spawn_recent_traffic_gc_routine(&tasks).await;
++
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        assert_eq!(
++            crate::wasi::time::next_deadline_millis(domain),
++            None,
++            "idle recent traffic GC routine must schedule zero timers"
++        );
++
++        let remote_peer_id = recent_traffic.my_peer_id.wrapping_add(1);
++        recent_traffic.mark(remote_peer_id, false, true, |_| false);
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        let deadline_ms = crate::wasi::time::next_deadline_millis(domain)
++            .expect("marking recent traffic must schedule a 30s GC timer");
++        assert!(
++            (28_000..=30_500).contains(&deadline_ms),
++            "expected ~30000ms recent traffic GC timer, got {deadline_ms}ms"
++        );
++
++        tasks.lock().await.abort_all();
++        while tasks.lock().await.join_next().await.is_some() {}
++        recent_traffic.clear(remote_peer_id);
++        assert!(recent_traffic.is_empty());
++        maintenance.spawn_recent_traffic_gc_routine(&tasks).await;
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        assert_eq!(
++            crate::wasi::time::next_deadline_millis(domain),
++            None,
++            "recent traffic GC routine must return to zero timers after entries are cleared"
++        );
++
++        tasks.lock().await.abort_all();
++        crate::wasi::time::clear_domain(domain);
++    }
++
++    #[tokio::test(flavor = "current_thread")]
++    async fn peer_session_gc_routine_parks_when_idle_and_wakes_on_session() {
++        let manager = build_portable_for_test(portable_runtime_config("session-gc-net")).unwrap();
++        let peer_session_store = manager.peer_session_store.clone();
++        let maintenance = PeerMaintenanceTasks::new(
++            manager.peers.clone(),
++            manager.relay_peer_map.clone(),
++            manager.recent_traffic.clone(),
++            manager.foreign_network_client.clone(),
++            manager.peer_session_store.clone(),
++            manager.context.clone(),
++            manager.traffic_metrics.clone(),
++        );
++        manager.clear_resources().await;
++        drop(manager);
++        tokio::task::yield_now().await;
++
++        let domain = 9_240_005;
++        crate::wasi::time::clear_domain(domain);
++        let _domain = crate::wasi::time::enter_domain(domain);
++        let tasks = Mutex::new(JoinSet::new());
++        maintenance.spawn_peer_session_gc_routine(&tasks).await;
++
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        assert_eq!(
++            crate::wasi::time::next_deadline_millis(domain),
++            None,
++            "idle peer session GC routine must schedule zero timers"
++        );
++
++        let key = crate::peers::conn::peer_session::SessionKey::new("session-gc-net".to_owned(), 7);
++        let _ = peer_session_store
++            .upsert_responder_session(
++                &key,
++                None,
++                "aes-256-gcm".to_owned(),
++                "aes-256-gcm".to_owned(),
++                None,
++            )
++            .unwrap();
++
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        let deadline_ms = crate::wasi::time::next_deadline_millis(domain)
++            .expect("inserting a peer session must schedule a 60s GC timer");
++        assert!(
++            (58_000..=60_500).contains(&deadline_ms),
++            "expected ~60000ms peer session GC timer, got {deadline_ms}ms"
++        );
++
++        tasks.lock().await.abort_all();
++        while tasks.lock().await.join_next().await.is_some() {}
++        peer_session_store.evict_unused_sessions_idle(Duration::ZERO);
++        assert!(peer_session_store.is_empty());
++        maintenance.spawn_peer_session_gc_routine(&tasks).await;
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        assert_eq!(
++            crate::wasi::time::next_deadline_millis(domain),
++            None,
++            "peer session GC routine must return to zero timers after sessions are evicted"
++        );
++
++        tasks.lock().await.abort_all();
++        crate::wasi::time::clear_domain(domain);
++    }
+ }
+diff --git a/easytier-core/src/peers/relay_peer_map.rs b/easytier-core/src/peers/relay_peer_map.rs
+index f3249ca..1bae02c 100644
+--- a/easytier-core/src/peers/relay_peer_map.rs
++++ b/easytier-core/src/peers/relay_peer_map.rs
+@@ -59,6 +59,7 @@ pub struct RelayPeerMap {
+     pending_handshakes: DashMap<PeerId, oneshot::Sender<ZCPacket>>,
+     handshake_locks: DashMap<PeerId, Arc<Mutex<()>>>,
+     pub(crate) pending_packets: DashMap<PeerId, Vec<(ZCPacket, NextHopPolicy)>>,
++    gc_notify: Arc<tokio::sync::Notify>,
+ 
+     is_secure_mode_enabled: bool,
+ }
+@@ -150,10 +151,21 @@ impl RelayPeerMap {
+             pending_handshakes: DashMap::new(),
+             handshake_locks: DashMap::new(),
+             pending_packets: DashMap::new(),
++            gc_notify: Arc::new(tokio::sync::Notify::new()),
+             is_secure_mode_enabled,
+         })
+     }
+ 
++    pub fn has_gc_candidates(&self) -> bool {
++        !self.states.is_empty()
++            || !self.pending_handshakes.is_empty()
++            || !self.pending_packets.is_empty()
++    }
++
++    pub fn gc_notify(&self) -> Arc<tokio::sync::Notify> {
++        self.gc_notify.clone()
++    }
++
+     pub fn is_secure_mode_enabled(&self) -> bool {
+         self.is_secure_mode_enabled
+     }
+@@ -232,6 +244,7 @@ impl RelayPeerMap {
+         let now = Instant::now();
+ 
+         self.states.entry(dst_peer_id).or_default().last_active_at = now;
++        self.gc_notify.notify_one();
+ 
+         if self.is_secure_mode_enabled() {
+             match self.ensure_session(dst_peer_id, policy.clone()).await {
+@@ -257,6 +270,8 @@ impl RelayPeerMap {
+         if entry.len() < MAX_PENDING_PACKETS_PER_PEER {
+             entry.push((pkt, policy));
+         }
++        drop(entry);
++        self.gc_notify.notify_one();
+         // silently drop when buffer is full
+     }
+ 
+@@ -413,6 +428,7 @@ impl RelayPeerMap {
+             .map_err(|e| Error::RouteError(Some(format!("noise write msg1 failed: {e:?}"))))?;
+         let (tx, rx) = oneshot::channel();
+         self.pending_handshakes.insert(dst_peer_id, tx);
++        self.gc_notify.notify_one();
+ 
+         let send_res = self
+             .send_handshake_packet(
+@@ -499,6 +515,8 @@ impl RelayPeerMap {
+         let mut entry = self.states.entry(dst_peer_id).or_default();
+         entry.failure_count = 0;
+         entry.next_retry_at = None;
++        drop(entry);
++        self.gc_notify.notify_one();
+     }
+ 
+     fn register_handshake_failure(&self, dst_peer_id: PeerId, attempt: u32) {
+@@ -506,6 +524,8 @@ impl RelayPeerMap {
+         entry.failure_count = entry.failure_count.saturating_add(1);
+         let backoff = HANDSHAKE_RETRY_BASE_MS.saturating_mul(1 << attempt);
+         entry.next_retry_at = Some(Instant::now() + Duration::from_millis(backoff));
++        drop(entry);
++        self.gc_notify.notify_one();
+     }
+ 
+     fn decode_handshake_message<MsgT: Message + Default>(
+@@ -708,6 +728,8 @@ impl RelayPeerMap {
+         let now = Instant::now();
+         let mut entry = self.states.entry(from_peer_id).or_default();
+         entry.last_active_at = now;
++        drop(entry);
++        self.gc_notify.notify_one();
+         session.decrypt_payload(from_peer_id, self.my_peer_id, packet)?;
+         Ok(true)
+     }
+diff --git a/easytier-core/src/peers/route/peer_ospf_route.rs b/easytier-core/src/peers/route/peer_ospf_route.rs
+index bb036e7..fcc03c3 100644
+--- a/easytier-core/src/peers/route/peer_ospf_route.rs
++++ b/easytier-core/src/peers/route/peer_ospf_route.rs
+@@ -913,6 +913,8 @@ struct SyncedRouteInfo {
+     // reachability, but excluded from forwarding until owner election selects them.
+     suppressed_non_reusable_credential_peers: DashMap<PeerId, ()>,
+ 
++    expired_peer_notify: Arc<tokio::sync::Notify>,
++
+     version: AtomicVersion,
+ }
+ 
+@@ -1282,6 +1284,7 @@ impl SyncedRouteInfo {
+ 
+     fn fill_empty_peer_info(&self, peer_ids: &BTreeSet<PeerId>) {
+         let mut need_inc_version = false;
++        let mut inserted_peer_info = false;
+         for peer_id in peer_ids {
+             let guard = self.peer_infos.upgradable_read();
+             if !guard.contains_key(peer_id) {
+@@ -1291,6 +1294,7 @@ impl SyncedRouteInfo {
+                 peer_info.last_update = Some(Timestamp::now());
+                 guard.insert(*peer_id, peer_info);
+                 need_inc_version = true;
++                inserted_peer_info = true;
+             } else {
+                 drop(guard);
+             }
+@@ -1307,6 +1311,9 @@ impl SyncedRouteInfo {
+         if need_inc_version {
+             self.version.inc();
+         }
++        if inserted_peer_info {
++            self.expired_peer_notify.notify_one();
++        }
+     }
+ 
+     fn get_peer_info_version_with_default(&self, peer_id: PeerId) -> Version {
+@@ -1370,6 +1377,7 @@ impl SyncedRouteInfo {
+         raw_peer_infos: &[RawRoutePeerInfo],
+     ) -> Result<(), Error> {
+         let mut need_inc_version = false;
++        let mut inserted_remote = false;
+         for (idx, route_info) in peer_infos.iter().enumerate() {
+             let mut route_info = route_info.clone();
+             let raw_route_info = &raw_peer_infos[idx];
+@@ -1396,15 +1404,21 @@ impl SyncedRouteInfo {
+                 .get_mut(&route_info.peer_id)
+                 .is_none_or(|old| route_info.version > old.version)
+             {
+-                self.raw_peer_infos
+-                    .insert(route_info.peer_id, raw_route_info.clone());
+-                guard.insert(route_info.peer_id, route_info);
++                let peer_id = route_info.peer_id;
++                self.raw_peer_infos.insert(peer_id, raw_route_info.clone());
++                guard.insert(peer_id, route_info);
+                 need_inc_version = true;
++                if peer_id != my_peer_id {
++                    inserted_remote = true;
++                }
+             }
+         }
+         if need_inc_version {
+             self.version.inc();
+         }
++        if inserted_remote {
++            self.expired_peer_notify.notify_one();
++        }
+         Ok(())
+     }
+ 
+@@ -1501,6 +1515,9 @@ impl SyncedRouteInfo {
+                     entry.clone()
+                 });
+         }
++        if changed {
++            self.expired_peer_notify.notify_one();
++        }
+         changed
+     }
+ 
+@@ -1633,6 +1650,10 @@ impl SyncedRouteInfo {
+             updated = true;
+         }
+ 
++        if updated && !self.foreign_network.is_empty() {
++            self.expired_peer_notify.notify_one();
++        }
++
+         if updated {
+             self.version.inc();
+         }
+@@ -2442,6 +2463,7 @@ impl PeerRouteServiceImpl {
+                 trusted_credential_pubkeys: RwLock::new(HashMap::new()),
+                 non_reusable_credential_owners: DashMap::new(),
+                 suppressed_non_reusable_credential_peers: DashMap::new(),
++                expired_peer_notify: Arc::new(tokio::sync::Notify::new()),
+                 version: AtomicVersion::new(),
+             },
+             public_ipv6_service: std::sync::Mutex::new(Weak::new()),
+@@ -3294,6 +3316,21 @@ impl PeerRouteServiceImpl {
+         }
+     }
+ 
++    fn has_expirable_peer_or_foreign_network(&self) -> bool {
++        if !self.synced_route_info.foreign_network.is_empty() {
++            return true;
++        }
++        self.synced_route_info
++            .peer_infos
++            .read()
++            .keys()
++            .any(|peer_id| *peer_id != self.my_peer_id)
++    }
++
++    fn expired_peer_notify(&self) -> Arc<tokio::sync::Notify> {
++        self.synced_route_info.expired_peer_notify.clone()
++    }
++
+     async fn clear_expired_peer(&self) {
+         let now = SystemTime::now();
+         let mut to_remove = Vec::new();
+@@ -4429,7 +4466,17 @@ impl PeerRoute {
+     }
+ 
+     async fn clear_expired_peer(service_impl: Arc<PeerRouteServiceImpl>) {
++        let notify = service_impl.expired_peer_notify();
+         loop {
++            if !service_impl.has_expirable_peer_or_foreign_network() {
++                let notified = notify.notified();
++                tokio::pin!(notified);
++                notified.as_mut().enable();
++                if !service_impl.has_expirable_peer_or_foreign_network() {
++                    notified.await;
++                    continue;
++                }
++            }
+             crate::foundation::time::sleep(Duration::from_secs(60)).await;
+             service_impl.clear_expired_peer().await;
+             // TODO: use debug log level for this.
+@@ -6300,4 +6347,120 @@ mod tests {
+         maintain_task.abort();
+         let _ = maintain_task.await;
+     }
++
++    #[tokio::test(flavor = "current_thread")]
++    async fn clear_expired_peer_parks_when_only_local_peer_and_wakes_on_remote() {
++        let domain = 9_240_009;
++        crate::wasi::time::clear_domain(domain);
++        let _guard = crate::wasi::time::enter_domain(domain);
++
++        let peer_rpc = Arc::new(PeerRpcManager::new(TestPeerRpcTransport));
++        let route = PeerRoute::new(
++            1,
++            Arc::new(NoopPeerContext::default()),
++            Arc::new(TestPublicIpv6Runtime),
++            peer_rpc,
++        );
++        route.service_impl.synced_route_info.update_my_peer_info(
++            1,
++            route.service_impl.my_peer_route_id,
++            route.service_impl.context.as_ref(),
++            None,
++        );
++        assert!(
++            route
++                .service_impl
++                .synced_route_info
++                .peer_infos
++                .read()
++                .contains_key(&1)
++        );
++
++        let cleanup_task = tokio::spawn(PeerRoute::clear_expired_peer(route.service_impl.clone()));
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        assert_eq!(
++            crate::wasi::time::next_deadline_millis(domain),
++            None,
++            "clear_expired_peer must park with zero timers when only local my_peer_id is present"
++        );
++
++        route
++            .service_impl
++            .synced_route_info
++            .fill_empty_peer_info(&BTreeSet::from([2]));
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        let deadline_ms = crate::wasi::time::next_deadline_millis(domain)
++            .expect("inserting a remote peer must schedule a 60s expiry timer");
++        assert!(
++            (58_000..=60_500).contains(&deadline_ms),
++            "expected ~60000ms clear_expired_peer deadline, got {deadline_ms}ms"
++        );
++
++        cleanup_task.abort();
++        let _ = cleanup_task.await;
++        route.service_impl.synced_route_info.remove_peers([2]);
++        let cleanup_task = tokio::spawn(PeerRoute::clear_expired_peer(route.service_impl.clone()));
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        assert_eq!(
++            crate::wasi::time::next_deadline_millis(domain),
++            None,
++            "clear_expired_peer must return to zero timers after remote peers are removed"
++        );
++
++        let foreign_key = ForeignNetworkRouteInfoKey {
++            peer_id: 2,
++            network_name: "foreign-net".to_string(),
++        };
++        route
++            .service_impl
++            .synced_route_info
++            .update_foreign_network(&RouteForeignNetworkInfos {
++                infos: vec![route_foreign_network_infos::Info {
++                    key: Some(foreign_key.clone()),
++                    value: Some(ForeignNetworkRouteInfoEntry {
++                        foreign_peer_ids: vec![10],
++                        last_update: Some(Timestamp::now()),
++                        version: 1,
++                        network_secret_digest: vec![],
++                        my_peer_id_for_this_network: 1,
++                    }),
++                }],
++            });
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        let deadline_ms = crate::wasi::time::next_deadline_millis(domain)
++            .expect("inserting foreign network info must schedule a 60s expiry timer");
++        assert!(
++            (58_000..=60_500).contains(&deadline_ms),
++            "expected ~60000ms clear_expired_peer deadline for foreign network, got {deadline_ms}ms"
++        );
++
++        cleanup_task.abort();
++        let _ = cleanup_task.await;
++        route
++            .service_impl
++            .synced_route_info
++            .foreign_network
++            .remove(&foreign_key);
++        let cleanup_task = tokio::spawn(PeerRoute::clear_expired_peer(route.service_impl.clone()));
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        assert_eq!(
++            crate::wasi::time::next_deadline_millis(domain),
++            None,
++            "clear_expired_peer must return to zero timers after foreign network info is removed"
++        );
++
++        cleanup_task.abort();
++        let _ = cleanup_task.await;
++        crate::wasi::time::clear_domain(domain);
++    }
+ }
+diff --git a/easytier-core/src/rpc/client.rs b/easytier-core/src/rpc/client.rs
+index f35b51b..1bf42a6 100644
+--- a/easytier-core/src/rpc/client.rs
++++ b/easytier-core/src/rpc/client.rs
+@@ -93,6 +93,7 @@ pub struct Client {
+     transport: Mutex<Transport>,
+     inflight_requests: InflightRequestTable,
+     peer_info: PeerInfoTable,
++    peer_info_notify: Arc<tokio::sync::Notify>,
+     tasks: Mutex<JoinSet<()>>,
+     metrics: Option<ArcRpcMetrics>,
+ }
+@@ -111,6 +112,7 @@ impl Client {
+             transport: Mutex::new(MpscTunnel::new(ring_b, None)),
+             inflight_requests: Arc::new(DashMap::new()),
+             peer_info: Arc::new(DashMap::new()),
++            peer_info_notify: Arc::new(tokio::sync::Notify::new()),
+             tasks: Mutex::new(JoinSet::new()),
+             metrics: None,
+         }
+@@ -143,8 +145,18 @@ impl Client {
+         let mut tasks = self.tasks.lock().unwrap();
+ 
+         let peer_infos = self.peer_info.clone();
++        let peer_info_notify = self.peer_info_notify.clone();
+         tasks.spawn(async move {
+             loop {
++                if peer_infos.is_empty() {
++                    let notified = peer_info_notify.notified();
++                    tokio::pin!(notified);
++                    notified.as_mut().enable();
++                    if peer_infos.is_empty() {
++                        notified.await;
++                        continue;
++                    }
++                }
+                 crate::foundation::time::sleep(std::time::Duration::from_secs(30)).await;
+                 let now = std::time::Instant::now();
+                 peer_infos.retain(|_, v| {
+@@ -235,6 +247,7 @@ impl Client {
+             zc_packet_sender: MpscTunnelSender,
+             inflight_requests: InflightRequestTable,
+             peer_info: PeerInfoTable,
++            peer_info_notify: Arc<tokio::sync::Notify>,
+             metrics: Option<ArcRpcMetrics>,
+             _phan: PhantomData<F>,
+         }
+@@ -376,6 +389,7 @@ impl Client {
+                             last_active: Some(std::time::Instant::now()),
+                         },
+                     );
++                    self.peer_info_notify.notify_one();
+ 
+                     rpc_packet.body =
+                         decompress_packet(compression_info.algo(), &rpc_packet.body).await?;
+@@ -414,6 +428,7 @@ impl Client {
+             zc_packet_sender: self.mpsc.lock().unwrap().get_sink(),
+             inflight_requests: self.inflight_requests.clone(),
+             peer_info: self.peer_info.clone(),
++            peer_info_notify: self.peer_info_notify.clone(),
+             metrics: self.metrics.clone(),
+             _phan: PhantomData,
+         })
+@@ -446,3 +461,56 @@ mod test_utils {
+         }
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[tokio::test(flavor = "current_thread")]
++    async fn rpc_client_peer_info_cleanup_parks_when_idle_and_wakes_on_insert() {
++        let domain = 9_240_006;
++        crate::wasi::time::clear_domain(domain);
++        let _guard = crate::wasi::time::enter_domain(domain);
++
++        let client = Client::new();
++        client.run();
++
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        assert_eq!(
++            crate::wasi::time::next_deadline_millis(domain),
++            None,
++            "RPC client peer_info cleanup should park with no timers when idle"
++        );
++
++        client.peer_info.insert(
++            7,
++            PeerInfo {
++                peer_id: 7,
++                compression_info: RpcCompressionInfo::default(),
++                last_active: Some(std::time::Instant::now()),
++            },
++        );
++        client.peer_info_notify.notify_one();
++
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        let deadline = crate::wasi::time::next_deadline_millis(domain)
++            .expect("peer_info insertion should schedule a 30s cleanup timer");
++        assert!(
++            (28_000..=30_500).contains(&deadline),
++            "expected ~30000ms cleanup deadline, got {deadline}ms"
++        );
++
++        client.stop().await;
++        client.peer_info.clear();
++        assert_eq!(
++            crate::wasi::time::next_deadline_millis(domain),
++            None,
++            "RPC client peer_info cleanup should have zero timers after stop"
++        );
++        crate::wasi::time::clear_domain(domain);
++    }
++}
