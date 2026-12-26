@@ -1,9 +1,12 @@
 package com.easytier.android.ui.screens.editor
 
+import com.easytier.android.core.toml.TomlFlagDescriptors
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.PortForwardEntry
 import com.easytier.android.ui.components.applyQuickPrefix
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -12,6 +15,55 @@ class EditorSettingSearchTest {
     fun allEditorSettingIdsAreRegistered() {
         val registeredIds = ALL_EDITOR_SETTINGS.map { it.id }.toSet()
         assertEquals(EditorSettingId.entries.toSet(), registeredIds)
+    }
+
+    @Test
+    fun booleanFlagCategoriesDefineDescriptorsAndSubtitlesMatchingTomlGroups() {
+        val flagCategories =
+            setOf(
+                EditorCategory.CommonFlags,
+                EditorCategory.P2pFlags,
+                EditorCategory.TransportFlags,
+                EditorCategory.SecurityFlags,
+            )
+        val flagEntries = ALL_EDITOR_SETTINGS.filter { it.category in flagCategories }
+        assertEquals(24, flagEntries.size)
+
+        flagEntries.forEach { meta ->
+            assertNotNull("Expected booleanFlag on ${meta.id}", meta.booleanFlag)
+            assertNotNull("Expected subtitleRes on ${meta.id}", meta.subtitleRes)
+        }
+
+        ALL_EDITOR_SETTINGS
+            .filterNot { it.category in flagCategories }
+            .forEach { meta ->
+                assertNull("Unexpected booleanFlag on non-flag setting ${meta.id}", meta.booleanFlag)
+            }
+
+        assertEquals(
+            listOf(
+                TomlFlagDescriptors.LATENCY_FIRST,
+                TomlFlagDescriptors.PRIVATE_MODE,
+                TomlFlagDescriptors.ENABLE_IPV6,
+                TomlFlagDescriptors.MULTI_THREAD,
+                TomlFlagDescriptors.NO_TUN,
+            ),
+            COMMON_FLAG_SETTINGS.map { it.booleanFlag },
+        )
+        assertEquals(TomlFlagDescriptors.P2P_FLAGS, P2P_FLAG_SETTINGS.map { it.booleanFlag })
+        assertEquals(TomlFlagDescriptors.TRANSPORT_FLAGS, TRANSPORT_FLAG_SETTINGS.map { it.booleanFlag })
+        assertEquals(TomlFlagDescriptors.SECURITY_FLAGS, SECURITY_FLAG_SETTINGS.map { it.booleanFlag })
+
+        // Verify read/write round-trip and uiDefault fallback for every registered flag descriptor
+        val baseConfig = NetworkConfig()
+        flagEntries.forEach { meta ->
+            val descriptor = requireNotNull(meta.booleanFlag)
+            val defaultVal = descriptor.read(baseConfig) ?: descriptor.uiDefault
+            val toggled = descriptor.write(baseConfig, !defaultVal)
+            assertEquals("Toggle failed for ${meta.id}", !defaultVal, descriptor.read(toggled))
+            val restored = descriptor.write(toggled, defaultVal)
+            assertEquals("Restore failed for ${meta.id}", defaultVal, descriptor.read(restored))
+        }
     }
 
     @Test
