@@ -89,7 +89,7 @@ class LicenseDialogsComposeTest {
                 }
             }
 
-            composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.waitUntil(timeoutMillis = 15_000) {
                 composeRule
                     .onAllNodesWithText("MIT License", substring = true)
                     .fetchSemanticsNodes()

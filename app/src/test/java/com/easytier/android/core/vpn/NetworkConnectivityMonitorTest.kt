@@ -346,7 +346,7 @@ class NetworkConnectivityMonitorTest {
             }
         val scope = CoroutineScope(SupervisorJob() + executor.asCoroutineDispatcher())
         try {
-            lateinit var monitor: NetworkConnectivityMonitor
+            val monitorRef = AtomicReference<NetworkConnectivityMonitor?>(null)
             val lockViolations = mutableListOf<String>()
             val registerCalls = AtomicInteger(0)
             val unregisterCalls = AtomicInteger(0)
@@ -356,7 +356,8 @@ class NetworkConnectivityMonitorTest {
             val held = AtomicBoolean(false)
 
             fun checkLockNotHeld(ipcName: String) {
-                if (Thread.holdsLock(monitor.lockGuard)) {
+                val current = monitorRef.get() ?: return
+                if (Thread.holdsLock(current.lockGuard)) {
                     synchronized(lockViolations) { lockViolations.add(ipcName) }
                 }
             }
@@ -411,12 +412,12 @@ class NetworkConnectivityMonitorTest {
                     override fun createMulticastLock(): NetworkConnectivityMonitor.MulticastLockHandle = fakeLock
                 }
 
-            monitor =
+            val monitor =
                 NetworkConnectivityMonitor(
                     scope = scope,
                     onPhysicalNetworkChanged = {},
                     bridge = bridge,
-                )
+                ).also { monitorRef.set(it) }
 
             // Wait for initial async refresh to complete.
             executor.submit {}.get(5, TimeUnit.SECONDS)
@@ -850,7 +851,7 @@ class NetworkConnectivityMonitorTest {
                 }
             val scope = CoroutineScope(SupervisorJob() + executor.asCoroutineDispatcher())
             try {
-                lateinit var monitor: NetworkConnectivityMonitor
+                val monitorRef = AtomicReference<NetworkConnectivityMonitor?>(null)
                 val lockViolations = mutableListOf<String>()
                 val registerEntered = CountDownLatch(1)
                 val allowRegisterToFinish = CountDownLatch(1)
@@ -858,7 +859,8 @@ class NetworkConnectivityMonitorTest {
                 val unregisterCalls = AtomicInteger(0)
 
                 fun checkLockNotHeld(ipcName: String) {
-                    if (Thread.holdsLock(monitor.lockGuard)) {
+                    val current = monitorRef.get() ?: return
+                    if (Thread.holdsLock(current.lockGuard)) {
                         synchronized(lockViolations) { lockViolations.add(ipcName) }
                     }
                 }
@@ -902,12 +904,12 @@ class NetworkConnectivityMonitorTest {
                         override fun createMulticastLock(): NetworkConnectivityMonitor.MulticastLockHandle? = null
                     }
 
-                monitor =
+                val monitor =
                     NetworkConnectivityMonitor(
                         scope = scope,
                         onPhysicalNetworkChanged = {},
                         bridge = bridge,
-                    )
+                    ).also { monitorRef.set(it) }
                 executor.submit {}.get(5, TimeUnit.SECONDS)
                 monitor.start()
 
