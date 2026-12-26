@@ -7,7 +7,7 @@
 
 ## Code Style & Local Setup
 
-- Enable the repository Git hooks once per clone: `git config core.hooksPath .githooks` (activates `.githooks/pre-commit` for Spotless and `patches/` filename/prefix checks, and `.githooks/commit-msg` for Conventional Commits validation).
+- Enable the repository Git hooks once per clone: `git config core.hooksPath .githooks` (activates `.githooks/pre-commit` for Spotless, `patches/` filename/prefix checks, and workflow action-pin checks, and `.githooks/commit-msg` for Conventional Commits validation).
 - Format Kotlin and Gradle Kotlin DSL files: `./gradlew spotlessApply`
 
 ## CI Verification
@@ -15,6 +15,8 @@
 - Run the same checks executed by `.github/workflows/ci.yml` locally before opening or updating a pull request:
   - `fetch-jni` action tests: `bash .github/actions/fetch-jni/test_fetch_jni.sh`
   - Commit-message check regression tests: `bash .github/scripts/test_check_commit_messages.sh`
+  - Action-pin check regression tests: `bash .github/scripts/test_check_action_pins.sh`
+  - Workflow action SHA pin verification: `bash .github/scripts/check_action_pins.sh`
   - Commit-message range check: `EVENT_NAME=pull_request PR_BASE_SHA=origin/main PR_HEAD_SHA=HEAD bash .github/scripts/check_commit_messages.sh`
   - Kotlin formatting: `./gradlew spotlessCheck`
   - Localization verification: `./gradlew :app:verifyLocalization`

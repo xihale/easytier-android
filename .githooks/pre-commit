@@ -39,6 +39,55 @@ if [ -n "$staged_patch_files" ]; then
     fi
 fi
 
+staged_action_pin_files="$(git diff --cached --name-only --diff-filter=ACMR | grep -E '^\.github/(workflows/[^/]+\.(yml|yaml)|actions/.+\.(yml|yaml)|scripts/(test_)?check_action_pins\.sh)$' || true)"
+
+if [ -n "$staged_action_pin_files" ]; then
+    staged_action_pin_scripts="$(git diff --cached --name-only --diff-filter=ACMR -- .github/scripts/check_action_pins.sh .github/scripts/test_check_action_pins.sh || true)"
+    if [ -n "$staged_action_pin_scripts" ]; then
+        echo "Running test_check_action_pins.sh for staged action-pin script changes..."
+        if ! bash .github/scripts/test_check_action_pins.sh; then
+            echo "" >&2
+            echo "Commit rejected: action-pin checker regression tests failed." >&2
+            echo "Fix the failing checks in .github/scripts/, re-stage your changes, and commit again." >&2
+            exit 1
+        fi
+    fi
+
+    unstaged_action_files="$(git status --porcelain -- .github/workflows/ .github/actions/ | awk 'substr($0, 2, 1) != " " { print }' || true)"
+    if [ -n "$unstaged_action_files" ]; then
+        echo "Warning: unstaged or untracked changes detected under .github/workflows/ or .github/actions/:" >&2
+        printf '%s\n' "$unstaged_action_files" >&2
+        echo "Validating staged workflow and action YAML files from the Git index..." >&2
+        staged_action_dir="$(mktemp -d)"
+        trap 'rm -rf "$staged_action_dir"' EXIT HUP INT TERM
+        git -c core.quotepath=false ls-files --cached -- .github/workflows .github/actions | while IFS= read -r action_path; do
+            case "$action_path" in
+                .github/workflows/*/*) continue ;;
+                .github/workflows/*.yml|.github/workflows/*.yaml|.github/actions/*.yml|.github/actions/*.yaml) ;;
+                *) continue ;;
+            esac
+            mkdir -p "$staged_action_dir/$(dirname "$action_path")"
+            git show ":$action_path" > "$staged_action_dir/$action_path"
+        done
+        if ! bash .github/scripts/check_action_pins.sh "$staged_action_dir"; then
+            echo "" >&2
+            echo "Commit rejected: staged workflow or action SHA-pin violations detected." >&2
+            echo "Pin all external actions to 40-character lowercase commit SHAs, re-stage your changes, and commit again." >&2
+            exit 1
+        fi
+        rm -rf "$staged_action_dir"
+        trap - EXIT HUP INT TERM
+    else
+        echo "Running check_action_pins.sh for staged workflow/action changes..."
+        if ! bash .github/scripts/check_action_pins.sh; then
+            echo "" >&2
+            echo "Commit rejected: workflow or action SHA-pin violations detected." >&2
+            echo "Pin all external actions to 40-character lowercase commit SHAs, re-stage your changes, and commit again." >&2
+            exit 1
+        fi
+    fi
+fi
+
 staged_kotlin_files="$(git diff --cached --name-only --diff-filter=ACMR | grep -E '\.(kt|kts)$' || true)"
 
 if [ -n "$staged_kotlin_files" ]; then
