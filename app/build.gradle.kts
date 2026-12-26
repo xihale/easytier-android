@@ -417,7 +417,7 @@ dependencies {
     implementation("org.checkerframework:checker-qual:3.49.5")
 
     // 轻量二维码编解码（纯 Java，无原生 ML 模型）与 CameraX 实时扫码
-    implementation("com.google.zxing:core:3.5.3")
+    implementation("com.google.zxing:core:3.6.0")
     val cameraxVersion = "1.4.2"
     implementation("androidx.camera:camera-core:$cameraxVersion")
     implementation("androidx.camera:camera-camera2:$cameraxVersion")
@@ -434,7 +434,7 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
     testImplementation("androidx.compose.ui:ui-test-junit4")
-    testImplementation("org.robolectric:robolectric:4.14.1")
+    testImplementation("org.robolectric:robolectric:4.18.1")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 }
 
