@@ -84,6 +84,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
@@ -377,6 +378,7 @@ fun TomlIoScreen(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val clipboard = LocalClipboard.current
     val secretAuthenticator = LocalSecretAuthenticator.current
     val hostLifecycleOwner = LocalLifecycleOwner.current
@@ -531,8 +533,8 @@ fun TomlIoScreen(
         }
         secretAuthenticator.authenticate(
             context = context,
-            title = context.getString(R.string.biometric_export_title),
-            subtitle = context.getString(R.string.biometric_export_subtitle),
+            title = resources.getString(R.string.biometric_export_title),
+            subtitle = resources.getString(R.string.biometric_export_subtitle),
             onAuthenticated = {
                 exportUnlocked = true
                 action()
@@ -555,16 +557,16 @@ fun TomlIoScreen(
                         onSuccess = { send ->
                             try {
                                 context.startActivity(
-                                    Intent.createChooser(send, context.getString(R.string.toml_zip_share_chooser)),
+                                    Intent.createChooser(send, resources.getString(R.string.toml_zip_share_chooser)),
                                 )
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (e: Exception) {
-                                toast(context.getString(R.string.toml_zip_share_failed, e.message ?: ""))
+                                toast(resources.getString(R.string.toml_zip_share_failed, e.message ?: ""))
                             }
                         },
                         onFailure = { e ->
-                            toast(context.getString(R.string.toml_zip_share_failed, e.message ?: ""))
+                            toast(resources.getString(R.string.toml_zip_share_failed, e.message ?: ""))
                         },
                     )
                 }
@@ -581,7 +583,7 @@ fun TomlIoScreen(
                     putExtra(Intent.EXTRA_TEXT, payload.toml)
                 }
             context.startActivity(
-                Intent.createChooser(send, context.getString(R.string.toml_share_chooser)),
+                Intent.createChooser(send, resources.getString(R.string.toml_share_chooser)),
             )
         }
     }
@@ -591,7 +593,7 @@ fun TomlIoScreen(
         bytes: ByteArray,
         fileName: String,
     ) {
-        val writeFailedMessage = context.getString(R.string.toml_write_failed)
+        val writeFailedMessage = resources.getString(R.string.toml_write_failed)
         coroutineScope.launch {
             writeBytesToStream(
                 bytes = bytes,
@@ -599,8 +601,8 @@ fun TomlIoScreen(
             ) {
                 context.contentResolver.openOutputStream(uri)
             }.fold(
-                onSuccess = { toast(context.getString(R.string.toml_saved, fileName)) },
-                onFailure = { e -> toast(context.getString(R.string.toml_save_failed, e.message ?: "")) },
+                onSuccess = { toast(resources.getString(R.string.toml_saved, fileName)) },
+                onFailure = { e -> toast(resources.getString(R.string.toml_save_failed, e.message ?: "")) },
             )
         }
     }
@@ -639,13 +641,13 @@ fun TomlIoScreen(
             val payload = exportPayload ?: return@rememberLauncherForActivityResult
             if (!payload.isSingleNetwork || payload.toml.isBlank()) return@rememberLauncherForActivityResult
             val suggestedPngFileName = payload.fileName.removeSuffix(".toml") + ".png"
-            val writeFailedMessage = context.getString(R.string.toml_write_failed)
-            val renderFailedMessage = context.getString(R.string.toml_qr_export_render_failed)
+            val writeFailedMessage = resources.getString(R.string.toml_write_failed)
+            val renderFailedMessage = resources.getString(R.string.toml_qr_export_render_failed)
             coroutineScope.launch {
                 val qrState = buildQrExportUiState(payload.toml)
                 val bitmap = (qrState as? QrExportUiState.Success)?.bitmapResult?.getOrNull()
                 if (bitmap == null) {
-                    toast(context.getString(R.string.toml_qr_save_failed, renderFailedMessage))
+                    toast(resources.getString(R.string.toml_qr_save_failed, renderFailedMessage))
                     return@launch
                 }
                 try {
@@ -657,10 +659,10 @@ fun TomlIoScreen(
                             context.contentResolver.openOutputStream(uri)
                         }.fold(
                             onSuccess = {
-                                toast(context.getString(R.string.toml_qr_saved, suggestedPngFileName))
+                                toast(resources.getString(R.string.toml_qr_saved, suggestedPngFileName))
                             },
                             onFailure = { e ->
-                                toast(context.getString(R.string.toml_qr_save_failed, e.message ?: ""))
+                                toast(resources.getString(R.string.toml_qr_save_failed, e.message ?: ""))
                             },
                         )
                 } finally {
@@ -689,7 +691,7 @@ fun TomlIoScreen(
                                 is OpenedImportFile.ZipArchive -> {
                                     if (opened.archive.entries.isEmpty()) {
                                         haptics.reject()
-                                        toast(context.getString(R.string.toml_zip_no_configs))
+                                        toast(resources.getString(R.string.toml_zip_no_configs))
                                     } else {
                                         batchArchiveName = displayName?.takeIf { it.isNotBlank() } ?: TomlZipCodec.suggestedZipFileName()
                                         batchArchive = opened.archive
@@ -700,7 +702,7 @@ fun TomlIoScreen(
                                 is OpenedImportFile.SingleToml -> {
                                     if (opened.content.isNullOrBlank()) {
                                         haptics.reject()
-                                        toast(context.getString(R.string.toml_file_empty))
+                                        toast(resources.getString(R.string.toml_file_empty))
                                     } else {
                                         batchArchive = null
                                         batchArchiveName = ""
@@ -712,7 +714,7 @@ fun TomlIoScreen(
                         },
                         onFailure = { e ->
                             haptics.reject()
-                            toast(context.getString(R.string.toml_file_read_failed, e.message ?: ""))
+                            toast(resources.getString(R.string.toml_file_read_failed, e.message ?: ""))
                         },
                     )
                 }
@@ -793,11 +795,11 @@ fun TomlIoScreen(
                             },
                             onShowQr = {
                                 if (isZipExport) {
-                                    toast(context.getString(R.string.toml_qr_export_single_only))
+                                    toast(resources.getString(R.string.toml_qr_export_single_only))
                                 } else {
                                     val payload = exportPayload ?: return@ExportContent
                                     if (!payload.isSingleNetwork) {
-                                        toast(context.getString(R.string.toml_qr_export_single_only))
+                                        toast(resources.getString(R.string.toml_qr_export_single_only))
                                     } else if (payload.toml.isNotBlank()) {
                                         runWithExportUnlock {
                                             showQrExport = true
@@ -807,7 +809,7 @@ fun TomlIoScreen(
                             },
                             onCopy = { onCopied ->
                                 if (isZipExport) {
-                                    toast(context.getString(R.string.toml_qr_export_single_only))
+                                    toast(resources.getString(R.string.toml_qr_export_single_only))
                                     return@ExportContent
                                 }
                                 val toml = exportPayload?.toml ?: return@ExportContent
@@ -818,7 +820,7 @@ fun TomlIoScreen(
                                                 SensitiveClipboard.createSensitiveClipEntry("toml", toml),
                                             )
                                             onCopied()
-                                            toast(context.getString(R.string.toml_copied_clipboard))
+                                            toast(resources.getString(R.string.toml_copied_clipboard))
                                         }
                                     }
                                 }
@@ -893,7 +895,7 @@ fun TomlIoScreen(
                                             null
                                         }
                                     if (pasted.isNullOrBlank()) {
-                                        toast(context.getString(R.string.toml_clipboard_empty))
+                                        toast(resources.getString(R.string.toml_clipboard_empty))
                                     } else {
                                         batchArchive = null
                                         batchArchiveName = ""
@@ -2837,6 +2839,7 @@ private fun DuplicateNetworkImportDialog(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val haptics = rememberHaptics()
     val suggestedName =
         remember(duplicateName, existingNetworkNames) {
@@ -2851,8 +2854,8 @@ private fun DuplicateNetworkImportDialog(
     fun validateRename(raw: String): String? {
         val trimmed = raw.trim()
         return when {
-            trimmed.isEmpty() -> context.getString(R.string.editor_err_empty_name)
-            trimmed in existingNetworkNames -> context.getString(R.string.toml_duplicate_name_exists, trimmed)
+            trimmed.isEmpty() -> resources.getString(R.string.editor_err_empty_name)
+            trimmed in existingNetworkNames -> resources.getString(R.string.toml_duplicate_name_exists, trimmed)
             else -> null
         }
     }

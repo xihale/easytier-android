@@ -66,6 +66,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -177,6 +178,7 @@ internal fun SplitTunnelPicker(
     installedAppsLoader: suspend (Context) -> List<InstalledAppItem> = ::loadInstalledApps,
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
@@ -220,7 +222,7 @@ internal fun SplitTunnelPicker(
         if (snackbarHostState.currentSnackbarData != null) return
         scope.launch {
             snackbarHostState.showSnackbar(
-                message = context.getString(R.string.split_tunnel_live_rebuild_notice),
+                message = resources.getString(R.string.split_tunnel_live_rebuild_notice),
                 duration = SnackbarDuration.Short,
             )
         }
@@ -244,10 +246,10 @@ internal fun SplitTunnelPicker(
             snackbarHostState.currentSnackbarData?.dismiss()
             val result =
                 snackbarHostState.showSnackbar(
-                    message = context.getString(R.string.split_tunnel_cleared_snackbar),
+                    message = resources.getString(R.string.split_tunnel_cleared_snackbar),
                     actionLabel =
                         if (onRestoreApps != null) {
-                            context.getString(R.string.common_undo)
+                            resources.getString(R.string.common_undo)
                         } else {
                             null
                         },

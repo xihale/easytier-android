@@ -67,6 +67,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
@@ -264,6 +265,7 @@ fun NetworksScreen(
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val resources = LocalResources.current
     val haptics = rememberHaptics()
     var pendingDelete by remember { mutableStateOf<SavedNetwork?>(null) }
     var showAddSheet by remember { mutableStateOf(false) }
@@ -285,11 +287,11 @@ fun NetworksScreen(
                 val result =
                     snackbar.showSnackbar(
                         message =
-                            context.getString(
+                            resources.getString(
                                 R.string.networks_direct_imported,
                                 outcome.network.config.networkName,
                             ),
-                        actionLabel = context.getString(R.string.common_edit),
+                        actionLabel = resources.getString(R.string.common_edit),
                         duration = SnackbarDuration.Long,
                     )
                 if (result == SnackbarResult.ActionPerformed) {
@@ -317,14 +319,14 @@ fun NetworksScreen(
                         onSuccess = { content ->
                             if (content.isNullOrBlank()) {
                                 haptics.reject()
-                                showSnack(context.getString(R.string.toml_file_empty))
+                                showSnack(resources.getString(R.string.toml_file_empty))
                             } else {
                                 performDirectImport(content)
                             }
                         },
                         onFailure = { e ->
                             haptics.reject()
-                            showSnack(context.getString(R.string.toml_file_read_failed, e.message ?: ""))
+                            showSnack(resources.getString(R.string.toml_file_read_failed, e.message ?: ""))
                         },
                     )
                 }
@@ -462,7 +464,7 @@ fun NetworksScreen(
                     onClick = {
                         pendingDelete = null
                         vm.delete(target)
-                        showSnack(context.getString(R.string.networks_deleted, target.config.networkName))
+                        showSnack(resources.getString(R.string.networks_deleted, target.config.networkName))
                     },
                 ) {
                     Text(

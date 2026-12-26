@@ -50,6 +50,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -101,6 +102,7 @@ private data class ClashInputs(
 @Composable
 fun ClashHelpScreen(onBack: () -> Unit) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboard.current
@@ -248,7 +250,7 @@ fun ClashHelpScreen(onBack: () -> Unit) {
                             header = "proxies & rules",
                             code = snippet,
                             onCopy = {
-                                copy(snippet, context.getString(R.string.clash_help_copied_snippet))
+                                copy(snippet, resources.getString(R.string.clash_help_copied_snippet))
                             },
                         )
                     }
@@ -334,7 +336,7 @@ fun ClashHelpScreen(onBack: () -> Unit) {
                                 header = "direct rules",
                                 code = directRules,
                                 onCopy = {
-                                    copy(directRules, context.getString(R.string.clash_help_copied_rules))
+                                    copy(directRules, resources.getString(R.string.clash_help_copied_rules))
                                 },
                             )
                         }

@@ -33,6 +33,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
@@ -337,6 +338,7 @@ private fun EasyTierAppNavHost(container: AppContainer) {
                     ),
             ) { entry ->
                 val context = LocalContext.current
+                val resources = LocalResources.current
                 val modeArg = entry.arguments?.getString("mode")
                 val networkIdArg = entry.arguments?.getString("networkId")
                 val lockedArg = entry.arguments?.getBoolean("locked") ?: false
@@ -381,7 +383,7 @@ private fun EasyTierAppNavHost(container: AppContainer) {
                                     Toast
                                         .makeText(
                                             context,
-                                            context.getString(R.string.networks_import_dup, resolved.networkName),
+                                            resources.getString(R.string.networks_import_dup, resolved.networkName),
                                             Toast.LENGTH_SHORT,
                                         ).show()
                                 }
@@ -397,7 +399,7 @@ private fun EasyTierAppNavHost(container: AppContainer) {
                                     Toast
                                         .makeText(
                                             context,
-                                            context.getString(toastRes, resolved.networkName),
+                                            resources.getString(toastRes, resolved.networkName),
                                             Toast.LENGTH_SHORT,
                                         ).show()
                                     navController.popBackStack()
@@ -438,7 +440,7 @@ private fun EasyTierAppNavHost(container: AppContainer) {
                                 Toast
                                     .makeText(
                                         context,
-                                        context.getString(R.string.networks_batch_import_none),
+                                        resources.getString(R.string.networks_batch_import_none),
                                         Toast.LENGTH_SHORT,
                                     ).show()
                                 return@launch
@@ -446,9 +448,9 @@ private fun EasyTierAppNavHost(container: AppContainer) {
                             container.networksRepository.saveAll(toSave)
                             val message =
                                 if (skippedCount == 0) {
-                                    context.getString(R.string.networks_batch_import_total, toSave.size)
+                                    resources.getString(R.string.networks_batch_import_total, toSave.size)
                                 } else {
-                                    context.getString(
+                                    resources.getString(
                                         R.string.networks_batch_import_partial,
                                         toSave.size,
                                         skippedCount,

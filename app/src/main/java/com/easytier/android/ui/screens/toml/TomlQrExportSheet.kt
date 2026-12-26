@@ -47,6 +47,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -183,6 +184,7 @@ internal fun TomlQrExportSheet(
     hostLifecycleOwner: LifecycleOwner = LocalLifecycleOwner.current,
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val coroutineScope = rememberCoroutineScope()
 
     val exportState by produceState<QrExportUiState?>(
@@ -225,16 +227,16 @@ internal fun TomlQrExportSheet(
                     onSuccess = { send ->
                         try {
                             context.startActivity(
-                                Intent.createChooser(send, context.getString(R.string.toml_qr_share_chooser)),
+                                Intent.createChooser(send, resources.getString(R.string.toml_qr_share_chooser)),
                             )
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
-                            toast(context.getString(R.string.toml_qr_share_failed, e.message ?: ""))
+                            toast(resources.getString(R.string.toml_qr_share_failed, e.message ?: ""))
                         }
                     },
                     onFailure = { e ->
-                        toast(context.getString(R.string.toml_qr_share_failed, e.message ?: ""))
+                        toast(resources.getString(R.string.toml_qr_share_failed, e.message ?: ""))
                     },
                 )
             }

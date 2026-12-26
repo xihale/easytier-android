@@ -56,6 +56,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
@@ -108,6 +109,7 @@ internal fun DnsSettingsContent(
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val resources = LocalResources.current
     val haptics = rememberHaptics()
     val density = LocalDensity.current
 
@@ -326,7 +328,7 @@ internal fun DnsSettingsContent(
                                 haptics.toggle(false)
                                 onResetDnsServers()
                                 scope.launch {
-                                    snackbar.showSnackbar(context.getString(R.string.dns_reset_done))
+                                    snackbar.showSnackbar(resources.getString(R.string.dns_reset_done))
                                 }
                             }.padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,

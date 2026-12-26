@@ -69,6 +69,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -596,6 +597,7 @@ fun SettingsScreen(
     val vm: SettingsViewModel = viewModel()
     val settings by vm.settings.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val resources = LocalResources.current
     val snackbar = remember { SnackbarHostState() }
 
     var searchActive by rememberSaveable { mutableStateOf(false) }
@@ -628,7 +630,7 @@ fun SettingsScreen(
                                 ApkUpdater.installApkAsync(context, file).onFailure { err ->
                                     scope.launch {
                                         snackbar.showSnackbar(
-                                            context.getString(
+                                            resources.getString(
                                                 R.string.update_install_failed,
                                                 err.message ?: err.javaClass.simpleName,
                                             ),
@@ -639,8 +641,8 @@ fun SettingsScreen(
                                 scope.launch {
                                     val result =
                                         snackbar.showSnackbar(
-                                            message = context.getString(R.string.update_install_permission_denied),
-                                            actionLabel = context.getString(R.string.update_retry),
+                                            message = resources.getString(R.string.update_install_permission_denied),
+                                            actionLabel = resources.getString(R.string.update_retry),
                                             withDismissAction = true,
                                             duration = SnackbarDuration.Long,
                                         )
@@ -666,7 +668,7 @@ fun SettingsScreen(
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !ApkUpdater.canInstallPackagesAsync(context)) {
                             pendingInstallFile = file
                             scope.launch {
-                                snackbar.showSnackbar(context.getString(R.string.update_install_permission_hint))
+                                snackbar.showSnackbar(resources.getString(R.string.update_install_permission_hint))
                             }
                             runCatching {
                                 installPermLauncher.launch(ApkUpdater.manageInstallPermissionIntent(context))
@@ -674,7 +676,7 @@ fun SettingsScreen(
                                 pendingInstallFile = null
                                 scope.launch {
                                     snackbar.showSnackbar(
-                                        context.getString(
+                                        resources.getString(
                                             R.string.update_install_failed,
                                             err.message ?: err.javaClass.simpleName,
                                         ),
@@ -685,7 +687,7 @@ fun SettingsScreen(
                             ApkUpdater.installApkAsync(context, file).onFailure { err ->
                                 scope.launch {
                                     snackbar.showSnackbar(
-                                        context.getString(
+                                        resources.getString(
                                             R.string.update_install_failed,
                                             err.message ?: err.javaClass.simpleName,
                                         ),
@@ -721,8 +723,8 @@ fun SettingsScreen(
                         snackbar.currentSnackbarData?.dismiss()
                         val res =
                             snackbar.showSnackbar(
-                                message = context.getString(R.string.settings_battery_not_whitelisted_snackbar),
-                                actionLabel = context.getString(R.string.settings_battery_continue_anyway),
+                                message = resources.getString(R.string.settings_battery_not_whitelisted_snackbar),
+                                actionLabel = resources.getString(R.string.settings_battery_continue_anyway),
                                 duration = SnackbarDuration.Long,
                             )
                         if (res == SnackbarResult.ActionPerformed) {
@@ -1068,14 +1070,14 @@ fun SettingsScreen(
                                         }
                                         scope.launch {
                                             snackbar.currentSnackbarData?.dismiss()
-                                            snackbar.showSnackbar(context.getString(outcome.messageRes))
+                                            snackbar.showSnackbar(resources.getString(outcome.messageRes))
                                         }
                                     },
                                     onUnavailable = {
                                         scope.launch {
                                             snackbar.currentSnackbarData?.dismiss()
                                             snackbar.showSnackbar(
-                                                context.getString(R.string.settings_quick_tile_failed),
+                                                resources.getString(R.string.settings_quick_tile_failed),
                                             )
                                         }
                                     },
@@ -1333,7 +1335,7 @@ fun SettingsScreen(
             validator = { raw ->
                 val port = raw.toIntOrNull()
                 if (port == null || port !in 1024..65535) {
-                    context.getString(R.string.settings_port_invalid, 1024, 65535)
+                    resources.getString(R.string.settings_port_invalid, 1024, 65535)
                 } else {
                     null
                 }
@@ -1351,11 +1353,11 @@ fun SettingsScreen(
         vm.updateEvents.collect { event ->
             when (event) {
                 SettingsViewModel.UpdateUiEvent.UpToDate -> {
-                    snackbar.showSnackbar(context.getString(R.string.settings_uptodate))
+                    snackbar.showSnackbar(resources.getString(R.string.settings_uptodate))
                 }
 
                 SettingsViewModel.UpdateUiEvent.Failed -> {
-                    snackbar.showSnackbar(context.getString(R.string.settings_check_failed))
+                    snackbar.showSnackbar(resources.getString(R.string.settings_check_failed))
                 }
 
                 is SettingsViewModel.UpdateUiEvent.Newer -> {
@@ -1393,8 +1395,8 @@ fun SettingsScreen(
                 launch {
                     val result =
                         snackbar.showSnackbar(
-                            message = context.getString(R.string.update_ready_snackbar, ready.version),
-                            actionLabel = context.getString(R.string.update_install_now),
+                            message = resources.getString(R.string.update_ready_snackbar, ready.version),
+                            actionLabel = resources.getString(R.string.update_install_now),
                             withDismissAction = true,
                             duration = SnackbarDuration.Long,
                         )

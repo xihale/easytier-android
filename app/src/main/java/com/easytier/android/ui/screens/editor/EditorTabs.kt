@@ -56,6 +56,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
@@ -376,12 +377,12 @@ internal fun EditorSearchResults(
     validation: EditorValidationCallbacks = EditorValidationCallbacks(),
     splitTunnel: EditorSplitTunnelState = EditorSplitTunnelState(),
 ) {
-    val context = LocalContext.current
+    val resources = LocalResources.current
     val staticHaystacks =
-        remember(context) {
+        remember(resources) {
             ALL_EDITOR_SETTINGS.associate { meta ->
-                val title = context.getString(meta.titleRes)
-                val subtitle = meta.subtitleRes?.let { context.getString(it) }.orEmpty()
+                val title = resources.getString(meta.titleRes)
+                val subtitle = meta.subtitleRes?.let { resources.getString(it) }.orEmpty()
                 meta.id to "$title $subtitle".lowercase()
             }
         }

@@ -48,6 +48,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -180,6 +181,7 @@ internal fun DiagnosticLogsScreen(
 ) {
     val uiState by vm.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val resources = LocalResources.current
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
@@ -197,7 +199,7 @@ internal fun DiagnosticLogsScreen(
             val entries = uiState.visibleEntries
             if (entries.isEmpty()) {
                 scope.launch {
-                    snackbar.showSnackbar(context.getString(R.string.logs_nothing_to_copy))
+                    snackbar.showSnackbar(resources.getString(R.string.logs_nothing_to_copy))
                 }
             } else {
                 scope.launch {
@@ -208,7 +210,7 @@ internal fun DiagnosticLogsScreen(
                     clipboard.setClipEntry(
                         SensitiveClipboard.createSensitiveClipEntry("diagnostic_logs", text),
                     )
-                    snackbar.showSnackbar(context.getString(R.string.logs_copied, entries.size))
+                    snackbar.showSnackbar(resources.getString(R.string.logs_copied, entries.size))
                 }
             }
         },
@@ -221,14 +223,14 @@ internal fun DiagnosticLogsScreen(
                 clipboard.setClipEntry(
                     SensitiveClipboard.createSensitiveClipEntry("diagnostic_log_entry", text),
                 )
-                snackbar.showSnackbar(context.getString(R.string.logs_entry_copied))
+                snackbar.showSnackbar(resources.getString(R.string.logs_entry_copied))
             }
         },
         onClear = {
             if (uiState.totalCount > 0) {
                 vm.clearLogs()
                 scope.launch {
-                    snackbar.showSnackbar(context.getString(R.string.logs_cleared))
+                    snackbar.showSnackbar(resources.getString(R.string.logs_cleared))
                 }
             }
         },
@@ -236,7 +238,7 @@ internal fun DiagnosticLogsScreen(
             val entries = uiState.visibleEntries
             if (entries.isEmpty()) {
                 scope.launch {
-                    snackbar.showSnackbar(context.getString(R.string.logs_nothing_to_export))
+                    snackbar.showSnackbar(resources.getString(R.string.logs_nothing_to_export))
                 }
             } else {
                 scope.launch {
@@ -270,7 +272,7 @@ internal fun DiagnosticLogsScreen(
                                 throw e
                             } catch (err: Exception) {
                                 snackbar.showSnackbar(
-                                    context.getString(
+                                    resources.getString(
                                         R.string.logs_export_failed,
                                         err.message ?: err.javaClass.simpleName,
                                     ),
@@ -278,7 +280,7 @@ internal fun DiagnosticLogsScreen(
                             }
                         }.onFailure { err ->
                             snackbar.showSnackbar(
-                                context.getString(
+                                resources.getString(
                                     R.string.logs_export_failed,
                                     err.message ?: err.javaClass.simpleName,
                                 ),
