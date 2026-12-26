@@ -2,6 +2,7 @@ package com.easytier.android.ui.screens.status
 
 import android.content.ClipData
 import android.os.SystemClock
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -71,6 +72,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
@@ -1172,6 +1174,32 @@ class StatusViewModel(
                 ?.let(onError)
         }
     }
+
+    /**
+     * 切换到代理 / Clash 模式（原子关闭 VPN 并开启 SOCKS5）后立即重试启动已勾选网络。
+     * 在 viewModelScope 中执行，避免导航至 Clash 帮助页时取消写入。
+     */
+    fun switchToProxyModeAndRetry(
+        onStarted: () -> Unit,
+        onError: (String) -> Unit,
+    ) {
+        viewModelScope.launch {
+            container.settingsRepository.disableVpnWithSocks5()
+            val enabledNetworks =
+                container.networksRepository.networks
+                    .first()
+                    .filter { it.enabled }
+            val error =
+                container.vpnController
+                    .startService(enabledNetworks)
+                    .exceptionOrNull()
+            if (error != null) {
+                onError(error.message ?: container.appContext.getString(R.string.editor_err_start_failed))
+            } else {
+                onStarted()
+            }
+        }
+    }
 }
 
 /** 状态页：Calm Instrument 风格，汇总全部运行中网络的本机信息 / 流量 / 对等节点。 */
@@ -1208,6 +1236,7 @@ fun StatusScreen(
             .distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = container.settingsRepository.initialSettings().allowLanAccess)
 
+    val context = LocalContext.current
     val proxyModeEnabledMessage = stringResource(R.string.vpn_recovery_proxy_mode_enabled)
 
     val retryWithPermission =
@@ -1215,14 +1244,25 @@ fun StatusScreen(
             enabled = enableVpn,
             onDenied = { haptics.reject() },
             onUseProxyMode = {
-                scope.launch {
-                    container.settingsRepository.disableVpnWithSocks5()
-                    if (onOpenClashHelp != null) {
-                        onOpenClashHelp()
-                    } else {
-                        snackbarHostState.showSnackbar(proxyModeEnabledMessage)
-                    }
-                }
+                vm.switchToProxyModeAndRetry(
+                    onStarted = {
+                        if (onOpenClashHelp != null) {
+                            Toast
+                                .makeText(
+                                    context.applicationContext,
+                                    proxyModeEnabledMessage,
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            onOpenClashHelp()
+                        } else {
+                            scope.launch { snackbarHostState.showSnackbar(proxyModeEnabledMessage) }
+                        }
+                    },
+                    onError = { message ->
+                        haptics.reject()
+                        scope.launch { snackbarHostState.showSnackbar(message) }
+                    },
+                )
             },
         ) {
             vm.retry { message ->

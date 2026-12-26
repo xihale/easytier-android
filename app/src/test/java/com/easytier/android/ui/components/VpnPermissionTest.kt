@@ -8,12 +8,14 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.os.Looper
 import android.provider.Settings
 import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.result.ActivityResult
 import androidx.activity.result.ActivityResultRegistry
 import androidx.activity.result.ActivityResultRegistryOwner
 import androidx.activity.result.contract.ActivityResultContract
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Button
 import androidx.compose.material3.Surface
@@ -32,6 +34,10 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.core.app.ActivityOptionsCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.core.app.ApplicationProvider
 import com.easytier.android.EasyTierApp
 import com.easytier.android.MainActivity
@@ -42,6 +48,7 @@ import com.easytier.android.data.model.NetworkingMethod
 import com.easytier.android.data.store.NetworksRepository
 import com.easytier.android.ui.screens.editor.NetworkEditorScreen
 import com.easytier.android.ui.screens.networks.NetworksScreen
+import com.easytier.android.ui.screens.status.StatusScreen
 import com.easytier.android.ui.theme.EasyTierTheme
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -80,8 +87,15 @@ class VpnPermissionTest {
             options: ActivityOptionsCompat?,
         ) {
             launchedInputs += input
+            val rawResult = onLaunch.invoke(contract, input)
+
             @Suppress("UNCHECKED_CAST")
-            val result = onLaunch.invoke(contract, input) as O
+            val result =
+                if (contract is ActivityResultContracts.RequestPermission && rawResult !is Boolean) {
+                    false as O
+                } else {
+                    rawResult as O
+                }
             dispatchResult(requestCode, result)
         }
     }
@@ -105,18 +119,26 @@ class VpnPermissionTest {
             shadowCaps.addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
         }
         Shadows.shadowOf(cm).setNetworkCapabilities(network, caps)
+        app.container.vpnController.connectivityMonitor
+            .start()
+        app.container.vpnController.connectivityMonitor
+            .stop()
     }
 
     @Before
     fun resetState() {
         val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
+        app.container.vpnController.stopService()
         setActiveVpnTransport(app, active = false)
         ShadowVpnService.setPrepareResult(null)
+        ShadowToast.reset()
         runBlocking {
+            app.container.engine.stopAll()
             app.container.networksRepository
                 .getAll()
                 .forEach { app.container.networksRepository.delete(it.id) }
             app.container.settingsRepository.setVpnEnabled(true)
+            app.container.settingsRepository.setSocks5(false, 1080)
             app.container.settingsRepository.setNotificationPermissionPrompted(false)
         }
     }
@@ -129,7 +151,18 @@ class VpnPermissionTest {
 
     private fun waitForText(text: String) {
         composeRule.waitUntil(timeoutMillis = 3_000L) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
             composeRule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    private fun waitUntilMainIdle(
+        timeoutMillis: Long = 3_000L,
+        condition: () -> Boolean,
+    ) {
+        composeRule.waitUntil(timeoutMillis = timeoutMillis) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            condition()
         }
     }
 
@@ -523,7 +556,7 @@ class VpnPermissionTest {
         composeRule
             .onNodeWithText(app.getString(R.string.vpn_recovery_proxy_mode_title))
             .performClick()
-        composeRule.waitUntil(timeoutMillis = 3_000L) { openedClashHelp == 1 }
+        waitUntilMainIdle { openedClashHelp == 1 }
         val updatedSettings =
             runBlocking {
                 app.container.settingsRepository.settings
@@ -531,6 +564,14 @@ class VpnPermissionTest {
             }
         assertFalse(updatedSettings.enableVpn)
         assertTrue(updatedSettings.enableSocks5)
+        assertTrue(
+            "NetworksScreen proxy mode switch must start the engine before opening Clash Help",
+            app.container.vpnController.serviceRunning.value,
+        )
+        assertEquals(
+            app.getString(R.string.vpn_recovery_proxy_mode_enabled),
+            ShadowToast.getTextOfLatestToast(),
+        )
     }
 
     @Test
@@ -646,5 +687,500 @@ class VpnPermissionTest {
             0,
             registry.launchedInputs.size,
         )
+    }
+
+    @Test
+    fun `resolveVpnRecoveryOnResume evaluates permission grant and competing VPN state`() {
+        val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
+
+        ShadowVpnService.setPrepareResult(null)
+        assertEquals(
+            VpnResumeRecoveryAction.RunPendingAction,
+            resolveVpnRecoveryOnResume(app, vpnEnabled = true),
+        )
+
+        ShadowVpnService.setPrepareResult(Intent("com.easytier.test.VPN_PREPARE"))
+        assertEquals(
+            VpnResumeRecoveryAction.RunPendingAction,
+            resolveVpnRecoveryOnResume(app, vpnEnabled = false),
+        )
+
+        setActiveVpnTransport(app, active = true)
+        assertEquals(
+            VpnResumeRecoveryAction.UpdateMode(VpnRecoveryMode.Conflict),
+            resolveVpnRecoveryOnResume(app, vpnEnabled = true),
+        )
+
+        setActiveVpnTransport(app, active = false)
+        assertEquals(
+            VpnResumeRecoveryAction.UpdateMode(VpnRecoveryMode.Retry),
+            resolveVpnRecoveryOnResume(app, vpnEnabled = true),
+        )
+    }
+
+    @Test
+    fun `rememberWithVpnPermission refreshes conflict dialog to Retry on ON_RESUME after disabling competing VPN`() {
+        val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
+        setActiveVpnTransport(app, active = true)
+        ShadowVpnService.setPrepareResult(Intent("com.easytier.test.VPN_PREPARE"))
+
+        val fakeLifecycleOwner =
+            object : LifecycleOwner {
+                val registry = LifecycleRegistry(this)
+                override val lifecycle: Lifecycle = registry
+            }
+        fakeLifecycleOwner.registry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
+        fakeLifecycleOwner.registry.handleLifecycleEvent(Lifecycle.Event.ON_START)
+        fakeLifecycleOwner.registry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+
+        var blockCount = 0
+        val activityRegistry =
+            FakeActivityResultRegistry { _, _ ->
+                ActivityResult(Activity.RESULT_CANCELED, null)
+            }
+
+        composeRule.setContent {
+            EasyTierTheme {
+                CompositionLocalProvider(
+                    LocalActivityResultRegistryOwner provides registryOwner(activityRegistry),
+                    LocalLifecycleOwner provides fakeLifecycleOwner,
+                ) {
+                    val trigger =
+                        rememberWithVpnPermission(
+                            enabled = true,
+                            onUseProxyMode = {},
+                        ) {
+                            blockCount++
+                        }
+                    Button(onClick = trigger) {
+                        Text("Start VPN")
+                    }
+                }
+            }
+        }
+
+        composeRule.onNodeWithText("Start VPN").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(app.getString(R.string.vpn_recovery_conflict_title)).assertIsDisplayed()
+
+        // Tap Open VPN settings, simulate leaving and disabling the competing VPN, then returning (ON_RESUME)
+        composeRule.onNodeWithText(app.getString(R.string.vpn_recovery_open_settings)).performClick()
+        composeRule.waitForIdle()
+
+        composeRule.runOnIdle {
+            fakeLifecycleOwner.registry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
+            setActiveVpnTransport(app, active = false)
+            fakeLifecycleOwner.registry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText(app.getString(R.string.vpn_recovery_retry_title)).assertIsDisplayed()
+        assertTrue(
+            composeRule
+                .onAllNodesWithText(app.getString(R.string.vpn_recovery_conflict_title))
+                .fetchSemanticsNodes()
+                .isEmpty(),
+        )
+        assertEquals(0, blockCount)
+    }
+
+    @Test
+    fun `rememberWithVpnPermission closes conflict dialog and runs block on ON_RESUME when permission is already granted`() {
+        val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
+        setActiveVpnTransport(app, active = true)
+        ShadowVpnService.setPrepareResult(Intent("com.easytier.test.VPN_PREPARE"))
+
+        val fakeLifecycleOwner =
+            object : LifecycleOwner {
+                val registry = LifecycleRegistry(this)
+                override val lifecycle: Lifecycle = registry
+            }
+        fakeLifecycleOwner.registry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
+        fakeLifecycleOwner.registry.handleLifecycleEvent(Lifecycle.Event.ON_START)
+        fakeLifecycleOwner.registry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+
+        var blockCount = 0
+        val activityRegistry =
+            FakeActivityResultRegistry { _, _ ->
+                ActivityResult(Activity.RESULT_CANCELED, null)
+            }
+
+        composeRule.setContent {
+            EasyTierTheme {
+                CompositionLocalProvider(
+                    LocalActivityResultRegistryOwner provides registryOwner(activityRegistry),
+                    LocalLifecycleOwner provides fakeLifecycleOwner,
+                ) {
+                    val trigger =
+                        rememberWithVpnPermission(
+                            enabled = true,
+                            onUseProxyMode = {},
+                        ) {
+                            blockCount++
+                        }
+                    Button(onClick = trigger) {
+                        Text("Start VPN")
+                    }
+                }
+            }
+        }
+
+        composeRule.onNodeWithText("Start VPN").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(app.getString(R.string.vpn_recovery_conflict_title)).assertIsDisplayed()
+
+        composeRule.onNodeWithText(app.getString(R.string.vpn_recovery_open_settings)).performClick()
+        composeRule.waitForIdle()
+
+        composeRule.runOnIdle {
+            fakeLifecycleOwner.registry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
+            setActiveVpnTransport(app, active = false)
+            ShadowVpnService.setPrepareResult(null)
+            fakeLifecycleOwner.registry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+        }
+        composeRule.waitForIdle()
+
+        assertEquals(1, blockCount)
+        assertTrue(
+            composeRule
+                .onAllNodesWithText(app.getString(R.string.vpn_recovery_conflict_title))
+                .fetchSemanticsNodes()
+                .isEmpty(),
+        )
+        assertTrue(
+            composeRule
+                .onAllNodesWithText(app.getString(R.string.vpn_recovery_retry_title))
+                .fetchSemanticsNodes()
+                .isEmpty(),
+        )
+    }
+
+    @Test
+    fun `VpnGrantTrampolineActivity refreshes conflict dialog on resume and runs pending start when granted`() {
+        val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
+        val standaloneEnabled =
+            NetworksRepository
+                .newNetwork(
+                    NetworkConfig(
+                        networkName = "trampoline-net",
+                        networkingMethod = NetworkingMethod.Standalone,
+                    ),
+                ).copy(enabled = true)
+        runBlocking { app.container.networksRepository.save(standaloneEnabled) }
+
+        setActiveVpnTransport(app, active = true)
+        ShadowVpnService.setPrepareResult(Intent("com.easytier.test.VPN_PREPARE"))
+
+        val controller = Robolectric.buildActivity(VpnGrantTrampolineActivity::class.java).setup()
+        val activity = controller.get()
+        val shadowActivity = Shadows.shadowOf(activity)
+        val startedForResult = shadowActivity.nextStartedActivityForResult
+        assertNotNull(startedForResult)
+
+        shadowActivity.receiveResult(startedForResult.intent, Activity.RESULT_CANCELED, null)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(app.getString(R.string.vpn_recovery_conflict_title)).assertIsDisplayed()
+
+        // Tap Open VPN settings, disable competing VPN, return -> updates to Retry
+        composeRule.onNodeWithText(app.getString(R.string.vpn_recovery_open_settings)).performClick()
+        composeRule.waitForIdle()
+        controller.pause()
+        setActiveVpnTransport(app, active = false)
+        controller.resume()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText(app.getString(R.string.vpn_recovery_retry_title)).assertIsDisplayed()
+        assertFalse(activity.isFinishing)
+        controller.pause().stop().destroy()
+
+        // Second flow: permission already granted on resume -> starts service and finishes
+        setActiveVpnTransport(app, active = true)
+        ShadowVpnService.setPrepareResult(Intent("com.easytier.test.VPN_PREPARE"))
+        val grantController = Robolectric.buildActivity(VpnGrantTrampolineActivity::class.java).setup()
+        val grantActivity = grantController.get()
+        val grantShadow = Shadows.shadowOf(grantActivity)
+        val grantStarted = grantShadow.nextStartedActivityForResult
+        assertNotNull(grantStarted)
+
+        grantShadow.receiveResult(grantStarted.intent, Activity.RESULT_CANCELED, null)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(app.getString(R.string.vpn_recovery_open_settings)).performClick()
+        composeRule.waitForIdle()
+
+        grantController.pause()
+        setActiveVpnTransport(app, active = false)
+        ShadowVpnService.setPrepareResult(null)
+        grantController.resume()
+        waitUntilMainIdle { grantActivity.isFinishing }
+        assertTrue(app.container.vpnController.serviceRunning.value)
+        grantController.pause().stop().destroy()
+    }
+
+    @Test
+    fun `NetworkEditorScreen Proxy mode saves edits, enables network, starts engine, confirms, and opens Clash Help`() {
+        val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
+        val existing =
+            NetworksRepository
+                .newNetwork(
+                    NetworkConfig(
+                        networkName = "editor-solo",
+                        networkingMethod = NetworkingMethod.Standalone,
+                        dhcp = false,
+                        virtualIpv4 = "10.144.144.2",
+                    ),
+                ).copy(enabled = false)
+        runBlocking { app.container.networksRepository.save(existing) }
+
+        setActiveVpnTransport(app, active = true)
+        ShadowVpnService.setPrepareResult(Intent("com.easytier.test.VPN_PREPARE"))
+        val registry =
+            FakeActivityResultRegistry { _, _ ->
+                ActivityResult(Activity.RESULT_CANCELED, null)
+            }
+        var openedClashHelp = 0
+
+        composeRule.setContent {
+            EasyTierTheme {
+                CompositionLocalProvider(LocalActivityResultRegistryOwner provides registryOwner(registry)) {
+                    NetworkEditorScreen(
+                        container = app.container,
+                        networkId = existing.id,
+                        onBack = {},
+                        onOpenClashHelp = { openedClashHelp++ },
+                    )
+                }
+            }
+        }
+
+        val saveAndEnableLabel = app.getString(R.string.editor_save_and_enable)
+        waitForText(saveAndEnableLabel)
+        composeRule.onNodeWithText(saveAndEnableLabel).performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText(app.getString(R.string.vpn_recovery_conflict_title)).assertIsDisplayed()
+        composeRule.onNodeWithText(app.getString(R.string.vpn_recovery_proxy_mode_title)).performClick()
+
+        waitUntilMainIdle { openedClashHelp == 1 }
+        val updatedSettings =
+            runBlocking {
+                app.container.settingsRepository.settings
+                    .first()
+            }
+        val savedNetwork = runBlocking { app.container.networksRepository.get(existing.id) }
+        assertFalse(updatedSettings.enableVpn)
+        assertTrue(updatedSettings.enableSocks5)
+        assertNotNull(savedNetwork)
+        assertTrue("Edited network must be enabled after Proxy mode switch", savedNetwork!!.enabled)
+        assertTrue(
+            "Engine must be started before opening Clash Help",
+            app.container.vpnController.serviceRunning.value,
+        )
+        assertEquals(
+            app.getString(R.string.vpn_recovery_proxy_mode_enabled),
+            ShadowToast.getTextOfLatestToast(),
+        )
+    }
+
+    @Test
+    fun `NetworkEditorScreen Proxy mode stays on screen and skips Clash Help when startService fails`() {
+        val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
+        // PublicServer requires a physical network; active network only has TRANSPORT_VPN (no Wi-Fi/cell)
+        val publicNet =
+            NetworksRepository
+                .newNetwork(
+                    NetworkConfig(
+                        networkName = "editor-offline-public",
+                        networkingMethod = NetworkingMethod.PublicServer,
+                        publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+                    ),
+                ).copy(enabled = false)
+        runBlocking { app.container.networksRepository.save(publicNet) }
+
+        setActiveVpnTransport(app, active = true)
+        ShadowVpnService.setPrepareResult(Intent("com.easytier.test.VPN_PREPARE"))
+        val registry =
+            FakeActivityResultRegistry { _, _ ->
+                ActivityResult(Activity.RESULT_CANCELED, null)
+            }
+        var openedClashHelp = 0
+
+        composeRule.setContent {
+            EasyTierTheme {
+                CompositionLocalProvider(LocalActivityResultRegistryOwner provides registryOwner(registry)) {
+                    NetworkEditorScreen(
+                        container = app.container,
+                        networkId = publicNet.id,
+                        onBack = {},
+                        onOpenClashHelp = { openedClashHelp++ },
+                    )
+                }
+            }
+        }
+
+        val saveAndEnableLabel = app.getString(R.string.editor_save_and_enable)
+        waitForText(saveAndEnableLabel)
+        composeRule.onNodeWithText(saveAndEnableLabel).performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText(app.getString(R.string.vpn_recovery_proxy_mode_title)).performClick()
+        waitForText(app.getString(R.string.error_no_network))
+
+        assertEquals("Must not navigate to Clash Help when startService fails", 0, openedClashHelp)
+        composeRule.onNodeWithText(app.getString(R.string.error_no_network)).assertIsDisplayed()
+        assertFalse(app.container.vpnController.serviceRunning.value)
+    }
+
+    @Test
+    fun `StatusScreen Proxy mode retries engine, shows confirmation, and opens Clash Help on success`() {
+        val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
+        val standaloneEnabled =
+            NetworksRepository
+                .newNetwork(
+                    NetworkConfig(
+                        networkName = "status-solo",
+                        networkingMethod = NetworkingMethod.Standalone,
+                    ),
+                ).copy(enabled = true)
+        runBlocking {
+            app.container.networksRepository.save(standaloneEnabled)
+            app.container.engine.failInstance(standaloneEnabled.id, "previous failure")
+        }
+
+        setActiveVpnTransport(app, active = true)
+        ShadowVpnService.setPrepareResult(Intent("com.easytier.test.VPN_PREPARE"))
+        val registry =
+            FakeActivityResultRegistry { _, _ ->
+                ActivityResult(Activity.RESULT_CANCELED, null)
+            }
+        var openedClashHelp = 0
+
+        composeRule.setContent {
+            EasyTierTheme {
+                CompositionLocalProvider(LocalActivityResultRegistryOwner provides registryOwner(registry)) {
+                    StatusScreen(
+                        container = app.container,
+                        onOpenClashHelp = { openedClashHelp++ },
+                    )
+                }
+            }
+        }
+
+        val retryLabel = app.getString(R.string.status_action_retry)
+        waitForText(retryLabel)
+        composeRule.onNodeWithText(retryLabel).performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText(app.getString(R.string.vpn_recovery_conflict_title)).assertIsDisplayed()
+        composeRule.onNodeWithText(app.getString(R.string.vpn_recovery_proxy_mode_title)).performClick()
+
+        waitUntilMainIdle { openedClashHelp == 1 }
+        val updatedSettings =
+            runBlocking {
+                app.container.settingsRepository.settings
+                    .first()
+            }
+        assertFalse(updatedSettings.enableVpn)
+        assertTrue(updatedSettings.enableSocks5)
+        assertTrue(
+            "StatusScreen proxy mode switch must retry/start the engine",
+            app.container.vpnController.serviceRunning.value,
+        )
+        assertEquals(
+            app.getString(R.string.vpn_recovery_proxy_mode_enabled),
+            ShadowToast.getTextOfLatestToast(),
+        )
+    }
+
+    @Test
+    fun `StatusScreen Proxy mode stays on screen and skips Clash Help when retry fails`() {
+        val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
+        // No enabled networks -> retry fails with error_no_enabled_networks
+        runBlocking {
+            app.container.engine.failInstance("failed-net", "previous failure")
+        }
+        setActiveVpnTransport(app, active = true)
+        ShadowVpnService.setPrepareResult(Intent("com.easytier.test.VPN_PREPARE"))
+        val registry =
+            FakeActivityResultRegistry { _, _ ->
+                ActivityResult(Activity.RESULT_CANCELED, null)
+            }
+        var openedClashHelp = 0
+
+        composeRule.setContent {
+            EasyTierTheme {
+                CompositionLocalProvider(LocalActivityResultRegistryOwner provides registryOwner(registry)) {
+                    StatusScreen(
+                        container = app.container,
+                        onOpenClashHelp = { openedClashHelp++ },
+                    )
+                }
+            }
+        }
+
+        val retryLabel = app.getString(R.string.status_action_retry)
+        waitForText(retryLabel)
+        composeRule.onNodeWithText(retryLabel).performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText(app.getString(R.string.vpn_recovery_proxy_mode_title)).performClick()
+        waitForText(app.getString(R.string.error_no_enabled_networks))
+
+        assertEquals("Must not navigate to Clash Help when retry fails", 0, openedClashHelp)
+        composeRule.onNodeWithText(app.getString(R.string.error_no_enabled_networks)).assertIsDisplayed()
+        assertFalse(app.container.vpnController.serviceRunning.value)
+    }
+
+    @Test
+    fun `NetworksScreen Proxy mode stays on screen and skips Clash Help when startService fails`() {
+        val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
+        val standaloneEnabled =
+            NetworksRepository
+                .newNetwork(
+                    NetworkConfig(
+                        networkName = "networks-fail-net",
+                        networkingMethod = NetworkingMethod.Standalone,
+                    ),
+                ).copy(enabled = true)
+        runBlocking { app.container.networksRepository.save(standaloneEnabled) }
+
+        setActiveVpnTransport(app, active = true)
+        ShadowVpnService.setPrepareResult(Intent("com.easytier.test.VPN_PREPARE"))
+        val registry =
+            FakeActivityResultRegistry { _, _ ->
+                ActivityResult(Activity.RESULT_CANCELED, null)
+            }
+        var openedClashHelp = 0
+
+        composeRule.setContent {
+            EasyTierTheme {
+                CompositionLocalProvider(LocalActivityResultRegistryOwner provides registryOwner(registry)) {
+                    NetworksScreen(
+                        container = app.container,
+                        onCreateNetwork = {},
+                        onEditNetwork = {},
+                        onOpenStatus = {},
+                        onOpenClashHelp = { openedClashHelp++ },
+                    )
+                }
+            }
+        }
+
+        val toggleCd = app.getString(R.string.hero_service_cd)
+        waitForContentDescription(toggleCd)
+        composeRule.onNodeWithContentDescription(toggleCd).performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText(app.getString(R.string.vpn_recovery_conflict_title)).assertIsDisplayed()
+
+        // Disable all networks before selecting Proxy mode so startService fails with error_no_enabled_networks
+        runBlocking {
+            app.container.networksRepository.save(standaloneEnabled.copy(enabled = false))
+        }
+        composeRule.onNodeWithText(app.getString(R.string.vpn_recovery_proxy_mode_title)).performClick()
+        waitForText(app.getString(R.string.error_no_enabled_networks))
+
+        assertEquals("Must not navigate to Clash Help when startService fails", 0, openedClashHelp)
+        composeRule.onNodeWithText(app.getString(R.string.error_no_enabled_networks)).assertIsDisplayed()
+        assertFalse(app.container.vpnController.serviceRunning.value)
     }
 }

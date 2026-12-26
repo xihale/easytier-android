@@ -34,6 +34,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
@@ -50,6 +51,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.easytier.android.R
 import com.easytier.android.data.store.SettingsRepository
 import com.easytier.android.ui.icons.AppIcons
@@ -61,6 +65,36 @@ import kotlinx.coroutines.launch
 enum class VpnRecoveryMode {
     Conflict,
     Retry,
+}
+
+/** 从系统 VPN 设置返回（ON_RESUME）时对冲突恢复弹窗的计算结果。 */
+internal sealed interface VpnResumeRecoveryAction {
+    data object RunPendingAction : VpnResumeRecoveryAction
+
+    data class UpdateMode(
+        val mode: VpnRecoveryMode,
+    ) : VpnResumeRecoveryAction
+}
+
+/**
+ * 从系统 VPN 设置返回后重新评估 VPN 授权与冲突状态：
+ * - 若已不再需要 VPN 权限或系统 VPN 权限已授予，直接执行待继续操作；
+ * - 否则重新检查 [isAnotherVpnActive]，无活跃冲突 VPN 时降级为 [VpnRecoveryMode.Retry]。
+ */
+internal fun resolveVpnRecoveryOnResume(
+    context: Context,
+    vpnEnabled: Boolean = true,
+): VpnResumeRecoveryAction {
+    if (!vpnEnabled || VpnService.prepare(context) == null) {
+        return VpnResumeRecoveryAction.RunPendingAction
+    }
+    val nextMode =
+        if (isAnotherVpnActive(context)) {
+            VpnRecoveryMode.Conflict
+        } else {
+            VpnRecoveryMode.Retry
+        }
+    return VpnResumeRecoveryAction.UpdateMode(nextMode)
 }
 
 /**
@@ -331,8 +365,11 @@ fun rememberWithVpnPermission(
     block: () -> Unit,
 ): () -> Unit {
     val context: Context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     var pending by rememberSaveable { mutableStateOf(false) }
     var recoveryMode by rememberSaveable { mutableStateOf<VpnRecoveryMode?>(null) }
+    var awaitingSettingsReturn by rememberSaveable { mutableStateOf(false) }
+    val currentEnabled by rememberUpdatedState(enabled)
     val currentBlock by rememberUpdatedState(block)
     val currentOnDenied by rememberUpdatedState(onDenied)
     val currentOnUseProxyMode by rememberUpdatedState(onUseProxyMode)
@@ -342,6 +379,7 @@ fun rememberWithVpnPermission(
         ) { result ->
             val wasPending = pending
             pending = false
+            awaitingSettingsReturn = false
             if (!wasPending) return@rememberLauncherForActivityResult
             if (result.resultCode == Activity.RESULT_OK) {
                 recoveryMode = null
@@ -357,7 +395,32 @@ fun rememberWithVpnPermission(
             }
         }
 
+    DisposableEffect(lifecycleOwner) {
+        val observer =
+            LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME &&
+                    awaitingSettingsReturn &&
+                    recoveryMode == VpnRecoveryMode.Conflict
+                ) {
+                    awaitingSettingsReturn = false
+                    when (val action = resolveVpnRecoveryOnResume(context, vpnEnabled = currentEnabled)) {
+                        VpnResumeRecoveryAction.RunPendingAction -> {
+                            recoveryMode = null
+                            currentBlock()
+                        }
+
+                        is VpnResumeRecoveryAction.UpdateMode -> {
+                            recoveryMode = action.mode
+                        }
+                    }
+                }
+            }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     fun requestOrRun() {
+        awaitingSettingsReturn = false
         when {
             // 仅引擎模式：不建 TUN，无需 VPN 权限
             !enabled -> {
@@ -390,15 +453,24 @@ fun rememberWithVpnPermission(
     recoveryMode?.let { mode ->
         VpnPermissionRecoveryDialog(
             mode = mode,
-            onDismiss = { recoveryMode = null },
+            onDismiss = {
+                awaitingSettingsReturn = false
+                recoveryMode = null
+            },
             onRetry = {
+                awaitingSettingsReturn = false
                 recoveryMode = null
                 requestOrRun()
             },
-            onOpenVpnSettings = { openVpnSettings(context) },
+            onOpenVpnSettings = {
+                if (openVpnSettings(context)) {
+                    awaitingSettingsReturn = true
+                }
+            },
             onUseProxyMode =
                 if (onUseProxyMode != null) {
                     {
+                        awaitingSettingsReturn = false
                         recoveryMode = null
                         currentOnUseProxyMode?.invoke()
                     }

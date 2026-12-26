@@ -1,5 +1,6 @@
 package com.easytier.android.ui.screens.networks
 
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -114,6 +115,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -226,7 +228,30 @@ class NetworksViewModel(
         container.vpnController
             .startService(enabledNetworks)
             .exceptionOrNull()
-            ?.message
+            ?.let { it.message ?: container.appContext.getString(R.string.editor_err_start_failed) }
+
+    /**
+     * 切换到代理 / Clash 模式（原子关闭 VPN 并开启 SOCKS5）后立即启动已勾选网络。
+     * 在 viewModelScope 中执行，避免导航至 Clash 帮助页时取消写入。
+     */
+    fun switchToProxyModeAndStart(
+        onStarted: () -> Unit,
+        onError: (String) -> Unit,
+    ) {
+        viewModelScope.launch {
+            container.settingsRepository.disableVpnWithSocks5()
+            val enabledNetworks =
+                container.networksRepository.networks
+                    .first()
+                    .filter { it.enabled }
+            val error = startService(enabledNetworks)
+            if (error != null) {
+                onError(error)
+            } else {
+                onStarted()
+            }
+        }
+    }
 
     /** 停止服务（引擎 + TUN 全停）。 */
     fun stopService() = container.vpnController.stopService()
@@ -361,14 +386,26 @@ fun NetworksScreen(
             enabled = enableVpn,
             onDenied = { haptics.reject() },
             onUseProxyMode = {
-                scope.launch {
-                    container.settingsRepository.disableVpnWithSocks5()
-                    if (onOpenClashHelp != null) {
-                        onOpenClashHelp()
-                    } else {
-                        showSnack(proxyModeEnabledMessage)
-                    }
-                }
+                vm.switchToProxyModeAndStart(
+                    onStarted = {
+                        requestNotificationPermission()
+                        if (onOpenClashHelp != null) {
+                            Toast
+                                .makeText(
+                                    context.applicationContext,
+                                    proxyModeEnabledMessage,
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            onOpenClashHelp()
+                        } else {
+                            showSnack(proxyModeEnabledMessage)
+                        }
+                    },
+                    onError = { error ->
+                        haptics.reject()
+                        showSnack(error)
+                    },
+                )
             },
         ) {
             val error = vm.startService(networks.filter { it.enabled })

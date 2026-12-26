@@ -429,4 +429,160 @@ class EditorViewModelTest {
             assertEquals("beta-renamed", savedNetwork?.config?.networkName)
             assertEquals(0, enabledCallCount)
         }
+
+    @Test
+    fun saveAndEnableInProxyModeDisablesVpnSavesEditsAndStartsServiceBeforeCallback() =
+        runTest(mainDispatcher) {
+            val persisted =
+                SavedNetwork(
+                    id = "uuid-net-proxy-1",
+                    config =
+                        NetworkConfig(
+                            instanceId = "uuid-net-proxy-1",
+                            networkName = "office-old",
+                            publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+                        ),
+                    enabled = false,
+                )
+            val callOrder = mutableListOf<String>()
+            var savedNetwork: SavedNetwork? = null
+            var startedNetworks: List<SavedNetwork> = emptyList()
+            val gateway =
+                object : EditorGateway {
+                    override val serviceRunning: StateFlow<Boolean> = MutableStateFlow(false)
+
+                    override suspend fun getNetwork(id: String): SavedNetwork? = if (id == persisted.id) persisted else null
+
+                    override suspend fun allNetworks(): List<SavedNetwork> = listOf(persisted)
+
+                    override suspend fun saveNetwork(network: SavedNetwork) {
+                        callOrder += "saveNetwork"
+                        savedNetwork = network
+                    }
+
+                    override suspend fun onEnabledChanged(
+                        network: SavedNetwork,
+                        enabled: Boolean,
+                    ) = Unit
+
+                    override suspend fun startService(enabledNetworks: List<SavedNetwork>): Result<Unit> {
+                        callOrder += "startService"
+                        startedNetworks = enabledNetworks
+                        return Result.success(Unit)
+                    }
+
+                    override suspend fun disableVpnWithSocks5() {
+                        callOrder += "disableVpnWithSocks5"
+                    }
+                }
+            val vm =
+                EditorViewModel(
+                    gateway = gateway,
+                    formatter =
+                        object : EditorErrorFormatter {
+                            override fun formatError(error: com.easytier.android.core.validation.ValidationError) = error.toString()
+
+                            override fun formatFieldLabel(fieldKey: String) = fieldKey
+
+                            override fun formatFieldSummary(
+                                fieldKey: String,
+                                errorMessage: String,
+                            ) = "$fieldKey: $errorMessage"
+
+                            override fun startFailedFallback() = "failed"
+                        },
+                )
+
+            vm.load(persisted.id)
+            advanceUntilIdle()
+            vm.update { it.copy(networkName = "office-new", hostname = "pixel-9") }
+
+            var savedId: String? = null
+            vm.saveAndEnableInProxyMode { id ->
+                callOrder += "onSaved"
+                savedId = id
+            }
+            advanceUntilIdle()
+
+            assertEquals(listOf("disableVpnWithSocks5", "saveNetwork", "startService", "onSaved"), callOrder)
+            assertEquals("uuid-net-proxy-1", savedId)
+            assertEquals("office-new", savedNetwork?.config?.networkName)
+            assertEquals("pixel-9", savedNetwork?.config?.hostname)
+            assertEquals(true, savedNetwork?.enabled)
+            assertEquals(listOf("office-new"), startedNetworks.map { it.config.networkName })
+            assertEquals(null, vm.saveError.value)
+        }
+
+    @Test
+    fun saveAndEnableInProxyModeKeepsUserOnEditorAndSetsErrorWhenStartFails() =
+        runTest(mainDispatcher) {
+            val persisted =
+                SavedNetwork(
+                    id = "uuid-net-proxy-2",
+                    config =
+                        NetworkConfig(
+                            instanceId = "uuid-net-proxy-2",
+                            networkName = "office-fail",
+                            publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+                        ),
+                    enabled = false,
+                )
+            var disableVpnCalls = 0
+            var savedNetwork: SavedNetwork? = null
+            var onSavedCalls = 0
+            val gateway =
+                object : EditorGateway {
+                    override val serviceRunning: StateFlow<Boolean> = MutableStateFlow(false)
+
+                    override suspend fun getNetwork(id: String): SavedNetwork? = if (id == persisted.id) persisted else null
+
+                    override suspend fun allNetworks(): List<SavedNetwork> = listOf(persisted)
+
+                    override suspend fun saveNetwork(network: SavedNetwork) {
+                        savedNetwork = network
+                    }
+
+                    override suspend fun onEnabledChanged(
+                        network: SavedNetwork,
+                        enabled: Boolean,
+                    ) = Unit
+
+                    override suspend fun startService(enabledNetworks: List<SavedNetwork>): Result<Unit> =
+                        Result.failure(IllegalStateException("no physical network"))
+
+                    override suspend fun disableVpnWithSocks5() {
+                        disableVpnCalls++
+                    }
+                }
+            val vm =
+                EditorViewModel(
+                    gateway = gateway,
+                    formatter =
+                        object : EditorErrorFormatter {
+                            override fun formatError(error: com.easytier.android.core.validation.ValidationError) = error.toString()
+
+                            override fun formatFieldLabel(fieldKey: String) = fieldKey
+
+                            override fun formatFieldSummary(
+                                fieldKey: String,
+                                errorMessage: String,
+                            ) = "$fieldKey: $errorMessage"
+
+                            override fun startFailedFallback() = "failed"
+                        },
+                )
+
+            vm.load(persisted.id)
+            advanceUntilIdle()
+            vm.update { it.copy(networkName = "office-fail-edited") }
+
+            vm.saveAndEnableInProxyMode { onSavedCalls++ }
+            advanceUntilIdle()
+
+            assertEquals(1, disableVpnCalls)
+            assertEquals("office-fail-edited", savedNetwork?.config?.networkName)
+            assertEquals(true, savedNetwork?.enabled)
+            assertEquals(0, onSavedCalls)
+            assertEquals("no physical network", vm.saveError.value)
+        }
 }

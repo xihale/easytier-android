@@ -1,5 +1,6 @@
 package com.easytier.android.ui.screens.editor
 
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -124,6 +125,8 @@ internal interface EditorGateway {
     )
 
     suspend fun startService(enabledNetworks: List<SavedNetwork>): Result<Unit>
+
+    suspend fun disableVpnWithSocks5() = Unit
 }
 
 private class AppContainerEditorGateway(
@@ -144,6 +147,10 @@ private class AppContainerEditorGateway(
 
     override suspend fun startService(enabledNetworks: List<SavedNetwork>): Result<Unit> =
         container.vpnController.startService(enabledNetworks)
+
+    override suspend fun disableVpnWithSocks5() {
+        container.settingsRepository.disableVpnWithSocks5()
+    }
 }
 
 /** 是否存在未保存的草稿变更（含尚未提交到模型的非法数值输入框暂存文本）。 */
@@ -645,58 +652,78 @@ class EditorViewModel internal constructor(
     ) {
         val current = _network.value ?: return
         viewModelScope.launch {
-            val allNetworks = gateway.allNetworks()
-            val existingNames =
-                allNetworks
-                    .asSequence()
-                    .filter { it.id != current.id }
-                    .map { it.config.networkName }
-                    .toSet()
-            if (!validateConfigForSave(current, existingNames)) {
-                return@launch
-            }
-
-            val name = current.config.networkName.trim()
-            val trimmedPublicServer = current.config.publicServerUrl?.trim()
-            val updatedConfig =
-                current.config.copy(
-                    networkName = name,
-                    publicServerUrl =
-                        if (current.config.networkingMethod == NetworkingMethod.PublicServer) {
-                            trimmedPublicServer
-                        } else {
-                            current.config.publicServerUrl
-                        },
-                )
-            val updated =
-                current.copy(
-                    config = updatedConfig,
-                    enabled = current.enabled || startEnabled,
-                    updatedAt = System.currentTimeMillis(),
-                    splitTunnelOverride = current.splitTunnelOverride?.normalized(),
-                )
-            _saveError.value = null
-            gateway.saveNetwork(updated)
-            _network.value = updated
-            _original.value = updated
-            if (startEnabled) {
-                if (gateway.serviceRunning.value) {
-                    gateway.onEnabledChanged(updated, true)
-                } else {
-                    // 服务未运行时 onEnabledChanged 是空操作：直接拉起服务（含刚保存的此网络）
-                    val enabledNetworks =
-                        (allNetworks.filter { it.id != updated.id && it.enabled } + updated)
-                            .sortedBy { it.createdAt }
-                    gateway
-                        .startService(enabledNetworks)
-                        .onFailure {
-                            _saveError.value = it.message ?: formatter.startFailedFallback()
-                            return@launch
-                        }
-                }
-            }
-            onSaved(updated.id)
+            saveInternal(current = current, startEnabled = startEnabled, onSaved = onSaved)
         }
+    }
+
+    /**
+     * 切换到代理 / Clash 模式（原子关闭 VPN 并开启 SOCKS5）后继续保存、启用当前网络并启动引擎。
+     * 全程在 viewModelScope 中执行，避免随后导航至 Clash 帮助页时取消持久化写入。
+     */
+    fun saveAndEnableInProxyMode(onSaved: (String) -> Unit) {
+        val current = _network.value ?: return
+        viewModelScope.launch {
+            gateway.disableVpnWithSocks5()
+            saveInternal(current = current, startEnabled = true, onSaved = onSaved)
+        }
+    }
+
+    private suspend fun saveInternal(
+        current: SavedNetwork,
+        startEnabled: Boolean,
+        onSaved: (String) -> Unit,
+    ) {
+        val allNetworks = gateway.allNetworks()
+        val existingNames =
+            allNetworks
+                .asSequence()
+                .filter { it.id != current.id }
+                .map { it.config.networkName }
+                .toSet()
+        if (!validateConfigForSave(current, existingNames)) {
+            return
+        }
+
+        val name = current.config.networkName.trim()
+        val trimmedPublicServer = current.config.publicServerUrl?.trim()
+        val updatedConfig =
+            current.config.copy(
+                networkName = name,
+                publicServerUrl =
+                    if (current.config.networkingMethod == NetworkingMethod.PublicServer) {
+                        trimmedPublicServer
+                    } else {
+                        current.config.publicServerUrl
+                    },
+            )
+        val updated =
+            current.copy(
+                config = updatedConfig,
+                enabled = current.enabled || startEnabled,
+                updatedAt = System.currentTimeMillis(),
+                splitTunnelOverride = current.splitTunnelOverride?.normalized(),
+            )
+        _saveError.value = null
+        gateway.saveNetwork(updated)
+        _network.value = updated
+        _original.value = updated
+        if (startEnabled) {
+            if (gateway.serviceRunning.value) {
+                gateway.onEnabledChanged(updated, true)
+            } else {
+                // 服务未运行时 onEnabledChanged 是空操作：直接拉起服务（含刚保存的此网络）
+                val enabledNetworks =
+                    (allNetworks.filter { it.id != updated.id && it.enabled } + updated)
+                        .sortedBy { it.createdAt }
+                gateway
+                    .startService(enabledNetworks)
+                    .onFailure {
+                        _saveError.value = it.message ?: formatter.startFailedFallback()
+                        return
+                    }
+            }
+        }
+        onSaved(updated.id)
     }
 }
 
@@ -904,12 +931,18 @@ fun NetworkEditorScreen(
             enabled = enableVpn,
             onDenied = { haptics.reject() },
             onUseProxyMode = {
-                scope.launch {
-                    container.settingsRepository.disableVpnWithSocks5()
+                vm.saveAndEnableInProxyMode { _ ->
+                    requestNotificationPermission()
                     if (onOpenClashHelp != null) {
+                        Toast
+                            .makeText(
+                                context.applicationContext,
+                                proxyModeEnabledMessage,
+                                Toast.LENGTH_SHORT,
+                            ).show()
                         onOpenClashHelp()
                     } else {
-                        snackbar.showSnackbar(proxyModeEnabledMessage)
+                        scope.launch { snackbar.showSnackbar(proxyModeEnabledMessage) }
                     }
                 }
             },
