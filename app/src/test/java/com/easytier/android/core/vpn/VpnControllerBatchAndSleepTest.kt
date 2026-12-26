@@ -2908,4 +2908,224 @@ class VpnControllerBatchAndSleepTest {
                 engine.shutdown()
             }
         }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `onSleepAlarmTriggered Idle refreshes engine traffic counters before evaluating sleep decision`() =
+        runTest {
+            val testDispatcher = StandardTestDispatcher(testScheduler)
+            val elapsedMs = AtomicLong(10_000L)
+            val initialPayload =
+                """
+                {
+                  "map": {
+                    "alarm-net": {
+                      "my_node_info": {"virtual_ipv4": {"address": {"addr": 177246210}, "network_length": 24}},
+                      "peers": [
+                        {
+                          "peer_id": 10,
+                          "conns": [
+                            {"stats": {"rx_bytes": "1024", "tx_bytes": "1024", "latency_us": "15000"}}
+                          ]
+                        }
+                      ],
+                      "running": true
+                    }
+                  }
+                }
+                """.trimIndent()
+            // 5 MB transfer well above linear keepalive budget over 5 minutes (~384 KB for 1 peer).
+            val activeTrafficPayload = initialPayload.replace("\"1024\"", "\"5242880\"")
+            // Tiny keepalive-only delta (+2048 bytes over 5 minutes, well below noise budget).
+            val keepaliveOnlyPayload = activeTrafficPayload.replace("\"5242880\"", "\"5244928\"")
+            var currentPayload = initialPayload
+            val collectCalls = AtomicInteger(0)
+            val bridge =
+                CountingNativeBridge(
+                    infoJsonProvider = {
+                        collectCalls.incrementAndGet()
+                        currentPayload
+                    },
+                )
+            val engine =
+                EasyTierEngine(
+                    appContext = null,
+                    nativeBridge = bridge,
+                    ioDispatcher = testDispatcher,
+                    clockMs = { elapsedMs.get() },
+                )
+            val settingsSource =
+                FakeSettingsSource(
+                    AppSettings(
+                        enableVpn = false,
+                        idleSleepMinutes = 5,
+                        keepAwakeWhileCharging = false,
+                        keepAwakeOnWirelessDebugging = false,
+                    ),
+                )
+            val net = network("alarm-net")
+            val networksSource = FakeNetworksSource(listOf(net))
+            val platform = FakePlatformBridge(elapsedMs = elapsedMs)
+            val connectivity = FakeConnectivityMonitor()
+            lateinit var sleepMonitor: FakeScreenSleepMonitor
+
+            val controller =
+                VpnController(
+                    engine = engine,
+                    settingsSource = settingsSource,
+                    networksSource = networksSource,
+                    platform = platform,
+                    connectivityMonitorFactory = { _, _ -> connectivity },
+                    screenSleepMonitorFactory = { onChanged ->
+                        FakeScreenSleepMonitor(
+                            initialInteractive = true,
+                            onStateChanged = onChanged,
+                        ).also { sleepMonitor = it }
+                    },
+                    dispatcher = testDispatcher,
+                )
+            try {
+                runCurrent()
+                val startDeferred = async { controller.startServiceWithNetworksAndAwait(listOf(net)) }
+                runCurrent()
+                assertTrue(startDeferred.await().isSuccess)
+
+                // Establish settled state + baseline traffic sample.
+                engine.setForeground(false)
+                engine.setLiveTelemetryActive(false)
+                engine.pollOnce()
+                assertEquals(10_000L, engine.lastActiveTrafficAtMs.value)
+
+                // Screen off arms idle sleep alarm for 10_000 + 300_000 = 310_000.
+                sleepMonitor.emitScreenOff()
+                runCurrent()
+                assertEquals(310_000L, platform.scheduledIdleAlarmElapsedMs)
+
+                // Simulate active transfer happening while background polling was backed off;
+                // engine.lastActiveTrafficAtMs is still stale at 10_000 until the alarm triggers on-demand poll.
+                currentPayload = activeTrafficPayload
+                elapsedMs.set(310_000L)
+                val callsBeforeActiveAlarm = collectCalls.get()
+
+                val activeAlarmDeferred = async { platform.fireIdleAlarm(controller) }
+                runCurrent()
+                activeAlarmDeferred.await()
+
+                assertTrue(
+                    "onSleepAlarmTriggered(Idle) must invoke on-demand engine poll",
+                    collectCalls.get() > callsBeforeActiveAlarm,
+                )
+                assertEquals(310_000L, engine.lastActiveTrafficAtMs.value)
+                assertFalse("Active traffic discovered on alarm must keep controller awake", controller.isSleeping.value)
+                assertEquals(610_000L, platform.scheduledIdleAlarmElapsedMs)
+
+                // Next 5 minutes have only tiny keepalive bytes: alarm poll must NOT extend idle clock and must sleep.
+                currentPayload = keepaliveOnlyPayload
+                elapsedMs.set(610_000L)
+                val callsBeforeIdleAlarm = collectCalls.get()
+
+                val idleAlarmDeferred = async { platform.fireIdleAlarm(controller) }
+                runCurrent()
+                idleAlarmDeferred.await()
+
+                assertTrue(collectCalls.get() > callsBeforeIdleAlarm)
+                assertEquals(310_000L, engine.lastActiveTrafficAtMs.value)
+                assertTrue("Keepalive-only traffic must allow controller to enter sleep", controller.isSleeping.value)
+            } finally {
+                controller.shutdown()
+                engine.shutdown()
+                runCurrent()
+            }
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `VpnController forwards screen off and screen on transitions to EasyTierEngine`() =
+        runTest {
+            val testDispatcher = StandardTestDispatcher(testScheduler)
+            val elapsedMs = AtomicLong(10_000L)
+            val settledPayload =
+                """
+                {
+                  "map": {
+                    "screen-net": {
+                      "my_node_info": {"virtual_ipv4": {"address": {"addr": 177246210}, "network_length": 24}},
+                      "running": true
+                    }
+                  }
+                }
+                """.trimIndent()
+            val bridge = CountingNativeBridge(infoJsonProvider = { settledPayload })
+            val pollWakes = AtomicInteger(0)
+            val engine =
+                EasyTierEngine(
+                    appContext = null,
+                    nativeBridge = bridge,
+                    ioDispatcher = testDispatcher,
+                    onPollWake = { pollWakes.incrementAndGet() },
+                    clockMs = { elapsedMs.get() },
+                )
+            val settingsSource =
+                FakeSettingsSource(
+                    AppSettings(
+                        enableVpn = false,
+                        idleSleepMinutes = 0,
+                    ),
+                )
+            val net = network("screen-net")
+            val networksSource = FakeNetworksSource(listOf(net))
+            val platform = FakePlatformBridge(elapsedMs = elapsedMs)
+            val connectivity = FakeConnectivityMonitor()
+            lateinit var sleepMonitor: FakeScreenSleepMonitor
+
+            val controller =
+                VpnController(
+                    engine = engine,
+                    settingsSource = settingsSource,
+                    networksSource = networksSource,
+                    platform = platform,
+                    connectivityMonitorFactory = { _, _ -> connectivity },
+                    screenSleepMonitorFactory = { onChanged ->
+                        FakeScreenSleepMonitor(
+                            initialInteractive = true,
+                            onStateChanged = onChanged,
+                        ).also { sleepMonitor = it }
+                    },
+                    dispatcher = testDispatcher,
+                )
+            try {
+                runCurrent()
+                val startDeferred = async { controller.startServiceWithNetworksAndAwait(listOf(net)) }
+                runCurrent()
+                assertTrue(startDeferred.await().isSuccess)
+
+                engine.setForeground(false)
+                engine.setLiveTelemetryActive(false)
+                engine.pollOnce()
+
+                // Forward ACTION_SCREEN_OFF from ScreenSleepMonitor -> EasyTierEngine.
+                sleepMonitor.emitScreenOff()
+                runCurrent()
+
+                // Advance settled backoff to step 3 -> reaches 300s screen-off interval.
+                elapsedMs.set(40_000L)
+                engine.pollOnce()
+                elapsedMs.set(70_000L)
+                engine.pollOnce()
+                elapsedMs.set(130_000L)
+                engine.pollOnce()
+                assertEquals(EasyTierEngine.BG_SCREEN_OFF_POLL_INTERVAL_MS, engine.currentPollIntervalMs())
+
+                // Forward ACTION_SCREEN_ON from ScreenSleepMonitor -> EasyTierEngine wakes and resets to 30s.
+                val wakesBeforeScreenOn = pollWakes.get()
+                sleepMonitor.emitScreenOn(keyguardLocked = true)
+                runCurrent()
+                assertTrue(pollWakes.get() > wakesBeforeScreenOn)
+                assertEquals(EasyTierEngine.BG_IDLE_POLL_INTERVAL_MS, engine.currentPollIntervalMs())
+            } finally {
+                controller.shutdown()
+                engine.shutdown()
+                runCurrent()
+            }
+        }
 }

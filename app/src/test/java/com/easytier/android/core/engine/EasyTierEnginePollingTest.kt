@@ -984,4 +984,239 @@ class EasyTierEnginePollingTest {
                 engine.shutdown()
             }
         }
+
+    @Test
+    fun `screen-off settled backoff reaches deeper interval while screen-on stays at 60s`() {
+        // Step 1 -> 30s, step 2 -> 60s, step 3+ -> 300s when screen is off and settled.
+        assertEquals(
+            EasyTierEngine.BG_IDLE_POLL_INTERVAL_MS,
+            EasyTierEngine.computePollIntervalMs(
+                isForeground = false,
+                inFastWindow = false,
+                allSettled = true,
+                idleBackoffSteps = 1,
+                isLiveTelemetryActive = false,
+                isScreenInteractive = false,
+            ),
+        )
+        assertEquals(
+            EasyTierEngine.BG_DEEP_IDLE_POLL_INTERVAL_MS,
+            EasyTierEngine.computePollIntervalMs(
+                isForeground = false,
+                inFastWindow = false,
+                allSettled = true,
+                idleBackoffSteps = 2,
+                isLiveTelemetryActive = false,
+                isScreenInteractive = false,
+            ),
+        )
+        assertEquals(
+            EasyTierEngine.BG_SCREEN_OFF_POLL_INTERVAL_MS,
+            EasyTierEngine.computePollIntervalMs(
+                isForeground = false,
+                inFastWindow = false,
+                allSettled = true,
+                idleBackoffSteps = 3,
+                isLiveTelemetryActive = false,
+                isScreenInteractive = false,
+            ),
+        )
+        // With screen interactive, step 3+ stays capped at 60s deep idle.
+        assertEquals(
+            EasyTierEngine.BG_DEEP_IDLE_POLL_INTERVAL_MS,
+            EasyTierEngine.computePollIntervalMs(
+                isForeground = false,
+                inFastWindow = false,
+                allSettled = true,
+                idleBackoffSteps = 3,
+                isLiveTelemetryActive = false,
+                isScreenInteractive = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `unsettled instances and fast bootstrap windows preserve 500ms and 5s intervals when screen is off`() {
+        assertEquals(
+            EasyTierEngine.FAST_POLL_INTERVAL_MS,
+            EasyTierEngine.computePollIntervalMs(
+                isForeground = false,
+                inFastWindow = true,
+                allSettled = false,
+                idleBackoffSteps = 0,
+                isLiveTelemetryActive = false,
+                isScreenInteractive = false,
+            ),
+        )
+        assertEquals(
+            EasyTierEngine.BG_CONVERGING_POLL_INTERVAL_MS,
+            EasyTierEngine.computePollIntervalMs(
+                isForeground = false,
+                inFastWindow = false,
+                allSettled = false,
+                idleBackoffSteps = 0,
+                isLiveTelemetryActive = false,
+                isScreenInteractive = false,
+            ),
+        )
+        assertEquals(
+            EasyTierEngine.BG_CONVERGING_POLL_INTERVAL_MS,
+            EasyTierEngine.computePollIntervalMs(
+                isForeground = false,
+                inFastWindow = false,
+                allSettled = false,
+                idleBackoffSteps = EasyTierEngine.MAX_BG_CONVERGING_STEPS - 1,
+                isLiveTelemetryActive = false,
+                isScreenInteractive = false,
+            ),
+        )
+        // Even after exhausting unsettled backoff steps, unsettled instances never drop to 300s screen-off interval.
+        assertEquals(
+            EasyTierEngine.BG_DEEP_IDLE_POLL_INTERVAL_MS,
+            EasyTierEngine.computePollIntervalMs(
+                isForeground = false,
+                inFastWindow = false,
+                allSettled = false,
+                idleBackoffSteps = EasyTierEngine.MAX_BG_CONVERGING_STEPS + 4,
+                isLiveTelemetryActive = false,
+                isScreenInteractive = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `setScreenInteractive true wakes polling and restores background or foreground cadence`() {
+        var wakeCalls = 0
+        val engine =
+            EasyTierEngine(
+                ioDispatcher = Dispatchers.Unconfined,
+                onPollWake = { wakeCalls++ },
+            )
+        try {
+            val settled =
+                NetworkInstanceRunningInfo(
+                    running = true,
+                    myNodeInfo = MyNodeInfo(virtualIpv4 = Ipv4Inet(Ipv4Addr(0x0A909002L), 24)),
+                    routes = listOf(Route(peerId = 1, proxyCidrs = listOf("10.0.0.0/24"), pathLatency = 10)),
+                )
+            engine.setForeground(false)
+            engine.setLiveTelemetryActive(false)
+            engine.registerRunningInstance("mesh", settled)
+            engine.pollWakeSignal.tryReceive()
+            wakeCalls = 0
+
+            // Transition to screen off does not wake polling unnecessarily.
+            engine.setScreenInteractive(false)
+            assertEquals(0, wakeCalls)
+            assertFalse(engine.pollWakeSignal.tryReceive().isSuccess)
+            assertEquals(EasyTierEngine.BG_IDLE_POLL_INTERVAL_MS, engine.currentPollIntervalMs())
+
+            // Three topology-unchanged ticks advance backoff: 30s -> 30s -> 60s -> 300s.
+            engine.applyPolledInfos(mapOf("mesh" to settled), nowElapsed = 2_000L)
+            assertEquals(EasyTierEngine.BG_IDLE_POLL_INTERVAL_MS, engine.currentPollIntervalMs())
+            engine.applyPolledInfos(mapOf("mesh" to settled), nowElapsed = 32_000L)
+            assertEquals(EasyTierEngine.BG_DEEP_IDLE_POLL_INTERVAL_MS, engine.currentPollIntervalMs())
+            engine.applyPolledInfos(mapOf("mesh" to settled), nowElapsed = 92_000L)
+            assertEquals(EasyTierEngine.BG_SCREEN_OFF_POLL_INTERVAL_MS, engine.currentPollIntervalMs())
+
+            // Screen on resets backoff, emits wake signal, and restores 30s background cadence.
+            engine.setScreenInteractive(true)
+            assertEquals(1, wakeCalls)
+            assertTrue(engine.pollWakeSignal.tryReceive().isSuccess)
+            assertEquals(EasyTierEngine.BG_IDLE_POLL_INTERVAL_MS, engine.currentPollIntervalMs())
+
+            // Redundant setScreenInteractive(true) does not emit duplicate wake signals.
+            engine.setScreenInteractive(true)
+            assertEquals(1, wakeCalls)
+            assertFalse(engine.pollWakeSignal.tryReceive().isSuccess)
+
+            // Returning to foreground live telemetry restores 2s cadence.
+            engine.setForeground(true)
+            engine.setLiveTelemetryActive(true)
+            assertEquals(EasyTierEngine.FOREGROUND_POLL_INTERVAL_MS, engine.currentPollIntervalMs())
+        } finally {
+            engine.shutdown()
+        }
+    }
+
+    @Test
+    fun `refreshStatusNow runs pollOnce on ioDispatcher and updates lastActiveTrafficAtMs and topologyStates`() =
+        runBlocking {
+            val basePayload =
+                """
+                {
+                  "map": {
+                    "mesh": {
+                      "my_node_info": {"virtual_ipv4": {"address": {"addr": 177246210}, "network_length": 24}},
+                      "routes": [{"peer_id": 10, "proxy_cidrs": ["192.168.1.0/24"], "path_latency": 12}],
+                      "peers": [
+                        {
+                          "peer_id": 10,
+                          "conns": [
+                            {"stats": {"rx_bytes": "1024", "tx_bytes": "1024", "latency_us": "12000"}}
+                          ]
+                        }
+                      ],
+                      "running": true
+                    }
+                  }
+                }
+                """.trimIndent()
+            val burstPayload =
+                basePayload
+                    .replace("\"1024\"", "\"524288\"")
+                    .replace("192.168.1.0/24", "192.168.2.0/24")
+            var currentPayload = basePayload
+            var collectCalls = 0
+            var nowMs = 10_000L
+            val bridge =
+                object : NativeEngineBridge {
+                    override fun runNetworkInstance(config: String): Int = 0
+
+                    override fun retainNetworkInstance(instanceNames: Array<String>?): Int = 0
+
+                    override fun collectNetworkInfos(maxLength: Int): String? {
+                        collectCalls++
+                        return currentPayload
+                    }
+
+                    override fun getLastError(): String? = null
+                }
+            val engine =
+                EasyTierEngine(
+                    nativeBridge = bridge,
+                    ioDispatcher = Dispatchers.Unconfined,
+                    clockMs = { nowMs },
+                )
+            try {
+                // No running instances -> refreshStatusNow is a no-op.
+                assertFalse(engine.hasRunningInstances())
+                engine.refreshStatusNow()
+                assertEquals(0, collectCalls)
+
+                engine.setForeground(false)
+                engine.setLiveTelemetryActive(false)
+                engine.registerRunningInstance("mesh", NetworkInstanceRunningInfo(running = true))
+                engine.markTrafficActiveNow(10_000L)
+                assertTrue(engine.hasRunningInstances())
+
+                // Initial baseline sample establishes traffic baseline and initial route topology.
+                engine.refreshStatusNow()
+                assertEquals(1, collectCalls)
+                assertEquals(10_000L, engine.lastActiveTrafficAtMs.value)
+                val initialRoutes = (engine.topologyStates.value["mesh"] as InstanceState.Running).info.routes
+                assertEquals(listOf("192.168.1.0/24"), initialRoutes.single().proxyCidrs)
+
+                // Active traffic burst + route update reflected immediately by refreshStatusNow().
+                currentPayload = burstPayload
+                nowMs = 310_000L
+                engine.refreshStatusNow()
+                assertEquals(2, collectCalls)
+                assertEquals(310_000L, engine.lastActiveTrafficAtMs.value)
+                val updatedRoutes = (engine.topologyStates.value["mesh"] as InstanceState.Running).info.routes
+                assertEquals(listOf("192.168.2.0/24"), updatedRoutes.single().proxyCidrs)
+            } finally {
+                engine.shutdown()
+            }
+        }
 }

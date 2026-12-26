@@ -81,7 +81,7 @@ internal object JniNativeEngineBridge : NativeEngineBridge {
  * 轮询节拍随生命周期与收敛阶段动态伸缩：
  * - 启动/切网收敛期（尚未拿到虚拟 IP）：500ms 快速收敛，实现亚秒级 TUN 建立；
  * - UI 前台可见期：2000ms 刷新实时吞吐与延迟；
- * - 后台/息屏待机期：自动退避至 30s → 60s 低频巡检，且仅在拓扑/IP/运行态变化时发射状态，
+ * - 后台/息屏待机期：自动退避至 30s → 60s（息屏后进一步退避至 5 分钟）低频巡检，且仅在拓扑/IP/运行态变化时发射状态，
  *   避免流量计数器跳动在后台持续唤醒下游收集器与 CPU。
  */
 class EasyTierEngine internal constructor(
@@ -110,6 +110,7 @@ class EasyTierEngine internal constructor(
 
     private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
     private val mutex = Mutex()
+    private val pollMutex = Mutex()
 
     /**
      * 核心实例集合是否与 [runningInstances] 已同步（无启动失败/异常退出的孤儿实例残留）。
@@ -140,6 +141,9 @@ class EasyTierEngine internal constructor(
 
     @Volatile
     private var isLiveTelemetryRoute: Boolean = false
+
+    @Volatile
+    private var isScreenInteractive: Boolean = true
 
     private val isLiveTelemetryEffective: Boolean
         get() = isForeground && isLiveTelemetryRoute
@@ -186,6 +190,40 @@ class EasyTierEngine internal constructor(
         val prevLive = isLiveTelemetryEffective
         isLiveTelemetryRoute = active
         onLiveTelemetryTransition(prevLive)
+    }
+
+    /**
+     * 更新屏幕交互状态（由 VpnController 转发 ScreenSleepMonitor 广播驱动）。
+     * 亮屏时重置息屏退避并唤醒一次轮询，以便及时恢复正常前/后台巡检节拍。
+     */
+    fun setScreenInteractive(interactive: Boolean) {
+        val prev = isScreenInteractive
+        isScreenInteractive = interactive
+        if (!prev && interactive) {
+            idleBackoffSteps = 0
+            if (runningInstances.isNotEmpty()) {
+                wakePoll()
+            }
+        }
+    }
+
+    /** 当前是否存在至少一个运行中的核心实例。 */
+    fun hasRunningInstances(): Boolean = runningInstances.isNotEmpty()
+
+    /**
+     * 按需在 [ioDispatcher] 上执行一次状态与流量采样，更新 [lastActiveTrafficAtMs] 与 [topologyStates]。
+     * 供息屏退避期间的空闲休眠闹钟在重评休眠前刷新最新字节计数器。
+     */
+    suspend fun refreshStatusNow() {
+        if (runningInstances.isEmpty()) return
+        withContext(ioDispatcher) {
+            pollMutex.withLock {
+                if (runningInstances.isEmpty()) return@withLock
+                runCatching { pollOnce() }.onFailure {
+                    emitEvent("状态轮询失败: ${it.message}", DiagnosticLogLevel.WARN)
+                }
+            }
+        }
     }
 
     private fun onLiveTelemetryTransition(prevLive: Boolean) {
@@ -547,8 +585,11 @@ class EasyTierEngine internal constructor(
                         pollWakeSignal.receive()
                     }
                     if (!isActive || runningInstances.isEmpty()) break
-                    runCatching { pollOnce() }.onFailure {
-                        emitEvent("状态轮询失败: ${it.message}", DiagnosticLogLevel.WARN)
+                    pollMutex.withLock {
+                        if (!isActive || runningInstances.isEmpty()) return@withLock
+                        runCatching { pollOnce() }.onFailure {
+                            emitEvent("状态轮询失败: ${it.message}", DiagnosticLogLevel.WARN)
+                        }
                     }
                 }
             }
@@ -580,6 +621,7 @@ class EasyTierEngine internal constructor(
             inFastWindow = inFastWindow,
             allSettled = allSettled,
             idleBackoffSteps = idleBackoffSteps,
+            isScreenInteractive = isScreenInteractive,
         )
     }
 
@@ -729,6 +771,7 @@ class EasyTierEngine internal constructor(
         internal const val BG_CONVERGING_POLL_INTERVAL_MS = 5_000L
         internal const val BG_IDLE_POLL_INTERVAL_MS = 30_000L
         internal const val BG_DEEP_IDLE_POLL_INTERVAL_MS = 60_000L
+        internal const val BG_SCREEN_OFF_POLL_INTERVAL_MS = 300_000L
 
         private const val FAST_BOOTSTRAP_WINDOW_MS = 12_000L
         private const val NETWORK_HANDOFF_WINDOW_MS = 8_000L
@@ -766,6 +809,7 @@ class EasyTierEngine internal constructor(
             allSettled: Boolean,
             idleBackoffSteps: Int,
             isLiveTelemetryActive: Boolean = true,
+            isScreenInteractive: Boolean = true,
         ): Long =
             when {
                 inFastWindow && !allSettled -> {
@@ -782,6 +826,10 @@ class EasyTierEngine internal constructor(
                         idleBackoffSteps < MAX_BG_CONVERGING_STEPS + 2 -> BG_IDLE_POLL_INTERVAL_MS
                         else -> BG_DEEP_IDLE_POLL_INTERVAL_MS
                     }
+                }
+
+                !isScreenInteractive && idleBackoffSteps >= 3 -> {
+                    BG_SCREEN_OFF_POLL_INTERVAL_MS
                 }
 
                 idleBackoffSteps >= 2 -> {
