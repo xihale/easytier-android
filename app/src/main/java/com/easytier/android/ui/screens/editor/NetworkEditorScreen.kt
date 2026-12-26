@@ -382,9 +382,11 @@ class EditorViewModel internal constructor(
     private val _rawFieldTexts = MutableStateFlow<Map<String, String>>(emptyMap())
     val rawFieldTexts: StateFlow<Map<String, String>> = _rawFieldTexts.asStateFlow()
 
-    /** 删除端口转发条目时自增，通知 UI 重新挂载剩余行以对齐重排后的 rawFieldTexts。 */
-    private val _pfRevision = MutableStateFlow(0)
-    val pfRevision: StateFlow<Int> = _pfRevision.asStateFlow()
+    private var nextPortForwardId = 0L
+
+    /** 为每个端口转发条目维护稳定的单调递增行 ID，删除单条时仅卸载该行而保留其余卡片组合状态。 */
+    private val _portForwardIds = MutableStateFlow<List<Long>>(emptyList())
+    val portForwardIds: StateFlow<List<Long>> = _portForwardIds.asStateFlow()
 
     val serviceRunning = gateway.serviceRunning
 
@@ -429,11 +431,13 @@ class EditorViewModel internal constructor(
                                 ),
                             )
                         }
+                    _portForwardIds.value = List(created.config.portForwards.size) { nextPortForwardId++ }
                     _network.value = created
                     _original.value = created
                     _notFound.value = false
                 } else {
                     val loaded = gateway.getNetwork(id)
+                    _portForwardIds.value = List(loaded?.config?.portForwards?.size ?: 0) { nextPortForwardId++ }
                     _notFound.value = loaded == null
                     _network.value = loaded
                     _original.value = loaded
@@ -479,6 +483,13 @@ class EditorViewModel internal constructor(
             current.config.portForwards
                 .toMutableList()
                 .apply { removeAt(index) }
+        val updatedIds =
+            _portForwardIds.value.toMutableList().apply {
+                if (index in indices) {
+                    removeAt(index)
+                }
+            }
+        _portForwardIds.value = normalizePortForwardIds(updatedIds, updatedList.size)
         _network.value = current.copy(config = current.config.copy(portForwards = updatedList))
 
         remapPortForwardErrors(liveFieldErrors, index)
@@ -486,7 +497,6 @@ class EditorViewModel internal constructor(
         val remappedRaw = LinkedHashMap<String, String>(_rawFieldTexts.value)
         remapPortForwardErrors(remappedRaw, index)
         _rawFieldTexts.value = remappedRaw
-        _pfRevision.value += 1
         publishFieldErrors()
     }
 
@@ -499,6 +509,10 @@ class EditorViewModel internal constructor(
     fun update(transform: (NetworkConfig) -> NetworkConfig) {
         val prev = _network.value ?: return
         val nextConfig = transform(prev.config)
+        val currentIds = _portForwardIds.value
+        if (currentIds.size != nextConfig.portForwards.size) {
+            _portForwardIds.value = normalizePortForwardIds(currentIds, nextConfig.portForwards.size)
+        }
         _network.value = prev.copy(config = nextConfig)
 
         // 开启 DHCP 时清理静态 IPv4 / 前缀长度的残留错误与非法原始输入
@@ -531,6 +545,16 @@ class EditorViewModel internal constructor(
             publishFieldErrors()
         }
     }
+
+    private fun normalizePortForwardIds(
+        ids: List<Long>,
+        targetSize: Int,
+    ): List<Long> =
+        when {
+            ids.size < targetSize -> ids + List(targetSize - ids.size) { nextPortForwardId++ }
+            ids.size > targetSize -> ids.take(targetSize)
+            else -> ids
+        }
 
     private fun clearFieldKeys(vararg keys: String) {
         var rawUpdated = _rawFieldTexts.value
@@ -696,7 +720,7 @@ fun NetworkEditorScreen(
     val focusTab by vm.focusTab.collectAsStateWithLifecycle()
     val fieldErrors by vm.fieldErrors.collectAsStateWithLifecycle()
     val rawFieldTexts by vm.rawFieldTexts.collectAsStateWithLifecycle()
-    val pfRevision by vm.pfRevision.collectAsStateWithLifecycle()
+    val portForwardIds by vm.portForwardIds.collectAsStateWithLifecycle()
     val serviceRunning by vm.serviceRunning.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
@@ -736,11 +760,11 @@ fun NetworkEditorScreen(
     LaunchedEffect(networkId) { vm.load(networkId) }
 
     val validationCallbacks =
-        remember(fieldErrors, rawFieldTexts, pfRevision, vm) {
+        remember(fieldErrors, rawFieldTexts, portForwardIds, vm) {
             EditorValidationCallbacks(
                 fieldErrors = fieldErrors,
                 rawFieldTexts = rawFieldTexts,
-                pfRevision = pfRevision,
+                portForwardIds = portForwardIds,
                 onFieldErrorChange = vm::onFieldErrorChange,
                 onRawFieldTextChange = vm::onRawFieldTextChange,
                 onDeletePortForward = vm::deletePortForward,

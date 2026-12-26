@@ -397,4 +397,85 @@ class EditorViewModelValidationTest {
             assertTrue(vm.validateForSave())
             assertNull(vm.saveError.value)
         }
+
+    @Test
+    fun `portForwardIds stays aligned across load add edit delete and shrink without reusing deleted IDs`() =
+        runTest(testDispatcher) {
+            val saved =
+                SavedNetwork(
+                    id = "net-pf",
+                    config =
+                        NetworkConfig(
+                            instanceId = "net-pf",
+                            networkName = "pf-net",
+                            publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+                            portForwards =
+                                listOf(
+                                    PortForwardEntry(bindPort = 8000, dstIp = "10.0.0.1", dstPort = 80),
+                                    PortForwardEntry(bindPort = 8001, dstIp = "10.0.0.2", dstPort = 81),
+                                ),
+                        ),
+                )
+            val gateway = FakeEditorGateway(listOf(saved))
+            val vm = EditorViewModel(gateway, TestErrorFormatter)
+            vm.load(saved.id)
+            advanceUntilIdle()
+
+            val initialIds = vm.portForwardIds.value
+            assertEquals(2, initialIds.size)
+            assertTrue("Loaded row IDs must be strictly increasing", initialIds[0] < initialIds[1])
+
+            // Adding a row appends a new monotonic ID while preserving existing IDs
+            vm.update { c ->
+                c.copy(
+                    portForwards =
+                        c.portForwards + PortForwardEntry(bindPort = 8002, dstIp = "10.0.0.3", dstPort = 82),
+                )
+            }
+            val afterAddIds = vm.portForwardIds.value
+            assertEquals(3, afterAddIds.size)
+            assertEquals(initialIds, afterAddIds.take(2))
+            assertTrue(afterAddIds[2] > afterAddIds[1])
+
+            // Editing an existing row keeps all row IDs unchanged
+            vm.update { c ->
+                c.copy(
+                    portForwards =
+                        c.portForwards.mapIndexed { idx, pf ->
+                            if (idx == 1) pf.copy(dstPort = 8081) else pf
+                        },
+                )
+            }
+            assertEquals(afterAddIds, vm.portForwardIds.value)
+
+            // Deleting row 0 removes only its ID and preserves surviving IDs
+            vm.deletePortForward(0)
+            val afterDeleteIds = vm.portForwardIds.value
+            assertEquals(listOf(afterAddIds[1], afterAddIds[2]), afterDeleteIds)
+
+            // Out-of-bounds delete is a no-op
+            vm.deletePortForward(99)
+            assertEquals(afterDeleteIds, vm.portForwardIds.value)
+
+            // Adding another row allocates a new monotonic ID without reusing deleted IDs
+            vm.update { c ->
+                c.copy(
+                    portForwards =
+                        c.portForwards + PortForwardEntry(bindPort = 8003, dstIp = "10.0.0.4", dstPort = 83),
+                )
+            }
+            val afterSecondAddIds = vm.portForwardIds.value
+            assertEquals(3, afterSecondAddIds.size)
+            assertEquals(afterDeleteIds, afterSecondAddIds.take(2))
+            assertTrue(afterSecondAddIds[2] > afterAddIds[2])
+
+            // Shrinking via update trims trailing IDs so list lengths never diverge
+            vm.update { c -> c.copy(portForwards = c.portForwards.take(1)) }
+            assertEquals(listOf(afterDeleteIds[0]), vm.portForwardIds.value)
+
+            // Loading a missing network resets portForwardIds to empty
+            vm.load("missing-network")
+            advanceUntilIdle()
+            assertTrue(vm.portForwardIds.value.isEmpty())
+        }
 }

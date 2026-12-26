@@ -7,11 +7,15 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -471,5 +475,105 @@ class EditorValidationComposeTest {
 
         composeRule.onNodeWithText(manualRoutesAdd).assertDoesNotExist()
         composeRule.onNodeWithText(manualRoutesErr).assertDoesNotExist()
+    }
+
+    @Test
+    fun `PortForwardTab preserves surviving card state and shifts raw text and errors on row deletion`() {
+        val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
+        val errNan = app.getString(R.string.number_err_nan)
+        val saved =
+            NetworksRepository.newNetwork(
+                NetworkConfig(
+                    networkName = "pf-stable-rows",
+                    publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+                    portForwards =
+                        listOf(
+                            PortForwardEntry(bindIp = "0.0.0.0", bindPort = 8000, dstIp = "10.0.0.1", dstPort = 80),
+                            PortForwardEntry(bindIp = "0.0.0.0", bindPort = 8001, dstIp = "10.0.0.2", dstPort = 81),
+                            PortForwardEntry(bindIp = "0.0.0.0", bindPort = 8002, dstIp = "10.0.0.3", dstPort = 82),
+                        ),
+                ),
+            )
+        runBlocking {
+            app.container.networksRepository
+                .getAll()
+                .forEach { app.container.networksRepository.delete(it.id) }
+            app.container.networksRepository.save(saved)
+        }
+
+        val vm = EditorViewModel(app.container)
+        composeRule.setContent {
+            EasyTierTheme {
+                val network by vm.network.collectAsState()
+                val fieldErrors by vm.fieldErrors.collectAsState()
+                val rawFieldTexts by vm.rawFieldTexts.collectAsState()
+                val portForwardIds by vm.portForwardIds.collectAsState()
+
+                LaunchedEffect(saved.id) { vm.load(saved.id) }
+
+                val validation =
+                    remember(fieldErrors, rawFieldTexts, portForwardIds, vm) {
+                        EditorValidationCallbacks(
+                            fieldErrors = fieldErrors,
+                            rawFieldTexts = rawFieldTexts,
+                            portForwardIds = portForwardIds,
+                            onFieldErrorChange = vm::onFieldErrorChange,
+                            onRawFieldTextChange = vm::onRawFieldTextChange,
+                            onDeletePortForward = vm::deletePortForward,
+                        )
+                    }
+
+                network?.let { current ->
+                    Box(Modifier.size(width = 400.dp, height = 1600.dp)) {
+                        Column(Modifier.verticalScroll(rememberScrollState())) {
+                            PortForwardTab(
+                                config = current.config,
+                                update = vm::update,
+                                validation = validation,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        composeRule.waitUntil(timeoutMillis = 3_000L) {
+            composeRule
+                .onAllNodesWithText("0.0.0.0:8002 → 10.0.0.3:82")
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+
+        // Enter invalid text in row 1's destination port IntField
+        composeRule.onNodeWithText("81").performScrollTo().performTextReplacement("abc")
+        composeRule.waitForIdle()
+        assertEquals("abc", vm.rawFieldTexts.value[ConfigValidator.pfDstPort(1)])
+        composeRule.onNodeWithText(errNan).assertIsDisplayed()
+
+        // Focus a field inside surviving row 2; stable row keys must keep this card mounted and focused
+        composeRule.onNodeWithText("10.0.0.3").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("10.0.0.3").assertIsFocused()
+
+        val survivingIdsBeforeDelete = vm.portForwardIds.value.drop(1)
+
+        // Delete row 0
+        composeRule.runOnIdle { vm.deletePortForward(0) }
+        composeRule.waitForIdle()
+
+        assertEquals(survivingIdsBeforeDelete, vm.portForwardIds.value)
+        composeRule.onNodeWithText("0.0.0.0:8000 → 10.0.0.1:80").assertDoesNotExist()
+        composeRule.onNodeWithText("0.0.0.0:8001 → 10.0.0.2:81").assertIsDisplayed()
+        composeRule.onNodeWithText("0.0.0.0:8002 → 10.0.0.3:82").assertIsDisplayed()
+
+        // Surviving row 2 kept its composition state (focus preserved without teardown)
+        composeRule.onNodeWithText("10.0.0.3").assertIsFocused()
+
+        // Shifted row (formerly index 1, now index 0) displays remapped raw text and validation error
+        assertEquals("abc", vm.rawFieldTexts.value[ConfigValidator.pfDstPort(0)])
+        assertNull(vm.rawFieldTexts.value[ConfigValidator.pfDstPort(1)])
+        assertEquals(errNan, vm.fieldErrors.value[ConfigValidator.pfDstPort(0)])
+        composeRule.onNodeWithText("abc").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText(errNan).performScrollTo().assertIsDisplayed()
     }
 }
