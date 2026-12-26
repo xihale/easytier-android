@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
@@ -30,11 +31,14 @@ import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasProgressBarRangeInfo
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -960,6 +964,9 @@ class StatusScreenComposeTest {
                     get() = context.getSystemService(ClipboardManager::class.java)
             }
 
+        val parentSnackbarHostState = SnackbarHostState()
+        val copiedLabel = context.getString(R.string.common_copied)
+
         composeRule.setContent {
             EasyTierTheme {
                 CompositionLocalProvider(LocalClipboard provides fakeClipboard) {
@@ -970,6 +977,7 @@ class StatusScreenComposeTest {
                             isNetworkAvailable = true,
                             rxRateHistory = rxHistory,
                             txRateHistory = txHistory,
+                            snackbarHostState = parentSnackbarHostState,
                         )
                     }
                 }
@@ -980,21 +988,52 @@ class StatusScreenComposeTest {
         composeRule.onNodeWithText("home-nas").performClick()
         composeRule.waitForIdle()
 
-        composeRule
-            .onNode(hasText("home-nas.homelab.et.net") and hasAnyAncestor(isDialog()))
+        val ipRow = composeRule.onNode(hasText("10.144.144.2") and hasAnyAncestor(isDialog()))
+        ipRow
             .assertIsDisplayed()
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
+
+        val magicDnsRow = composeRule.onNode(hasText("home-nas.homelab.et.net") and hasAnyAncestor(isDialog()))
+        magicDnsRow
+            .assertIsDisplayed()
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
             .performSemanticsAction(SemanticsActions.OnClick)
         composeRule.waitForIdle()
 
-        val copiedText =
+        val copiedMagicDns =
             writtenEntry
                 ?.clipData
                 ?.takeIf { it.itemCount > 0 }
                 ?.getItemAt(0)
                 ?.text
                 ?.toString()
-        assertEquals("home-nas.homelab.et.net", copiedText)
-        composeRule.onNodeWithText(context.getString(R.string.common_copied)).assertIsDisplayed()
+        assertEquals("home-nas.homelab.et.net", copiedMagicDns)
+        assertNull(parentSnackbarHostState.currentSnackbarData)
+        composeRule.onNode(hasText(copiedLabel) and hasAnyAncestor(isDialog())).assertIsDisplayed()
+
+        ipRow.performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+
+        val copiedIp =
+            writtenEntry
+                ?.clipData
+                ?.takeIf { it.itemCount > 0 }
+                ?.getItemAt(0)
+                ?.text
+                ?.toString()
+        assertEquals("10.144.144.2", copiedIp)
+        assertNull(parentSnackbarHostState.currentSnackbarData)
+        composeRule.onNode(hasText(copiedLabel) and hasAnyAncestor(isDialog())).assertIsDisplayed()
+
+        composeRule
+            .onNode(hasContentDescription(context.getString(R.string.common_close)) and hasAnyAncestor(isDialog()))
+            .performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+
+        assertNull(parentSnackbarHostState.currentSnackbarData)
+        composeRule.onNodeWithText(copiedLabel).assertDoesNotExist()
     }
 
     @Test

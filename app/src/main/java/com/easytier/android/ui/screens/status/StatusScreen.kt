@@ -1364,6 +1364,14 @@ internal fun StatusScreenContent(
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboard.current
     val copiedLabel = stringResource(R.string.common_copied)
+    val writeIpToClipboard: (String) -> Unit =
+        remember(clipboard, scope) {
+            { ip ->
+                scope.launch {
+                    clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("ip", ip)))
+                }
+            }
+        }
     val copyIpToClipboard: (String) -> Unit =
         remember(clipboard, copiedLabel, scope, snackbarHostState) {
             { ip ->
@@ -1732,7 +1740,7 @@ internal fun StatusScreenContent(
                 pair = detail.pair,
                 hostnames = detail.hostnames,
                 magicDnsFqdn = detail.magicDnsFqdn,
-                onCopyIp = copyIpToClipboard,
+                onCopyIp = writeIpToClipboard,
                 onDismiss = {
                     if (onDismissPeerDetail != null) {
                         onDismissPeerDetail()
@@ -2445,6 +2453,19 @@ private fun PeerDetailDialog(
     val latencyFmt = stringResource(R.string.status_peer_latency)
     val copyIpLabel = stringResource(R.string.common_copy_ip)
     val copyMagicDnsLabel = stringResource(R.string.common_copy_magic_dns)
+    val copiedLabel = stringResource(R.string.common_copied)
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val handleCopyAddress: (String) -> Unit =
+        remember(onCopyIp, scope, snackbarHostState, copiedLabel) {
+            { value ->
+                onCopyIp(value)
+                scope.launch {
+                    snackbarHostState.currentSnackbarData?.dismiss()
+                    snackbarHostState.showSnackbar(copiedLabel)
+                }
+            }
+        }
 
     val dotColor =
         when {
@@ -2510,202 +2531,213 @@ private fun PeerDetailDialog(
     AppModalBottomSheet(
         onDismissRequest = onDismiss,
     ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 24.dp)
-                .verticalScroll(rememberScrollState()),
-        ) {
-            // 头部：状态点 + 22sp Bold 主机名 + 语义胶囊 + 关闭按钮
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.Top,
+        Box(Modifier.fillMaxWidth()) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 24.dp)
+                    .verticalScroll(rememberScrollState()),
             ) {
-                Column(Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        StatusDot(
-                            color = dotColor,
-                            size = 8.dp,
-                            pulse = false,
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Text(
-                            hostname,
-                            style =
-                                MaterialTheme.typography.titleLarge.copy(
-                                    fontSize = 22.sp,
-                                    lineHeight = 28.sp,
-                                    fontWeight = FontWeight.Bold,
-                                ),
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        PillBadge(
-                            text = shortBadgeText,
-                            containerColor = badgeContainer,
-                            labelColor = badgeLabel,
-                        )
-                    }
-                    if (ip != null) {
-                        Row(
-                            Modifier
-                                .padding(top = 6.dp)
-                                .clip(MaterialTheme.shapes.small)
-                                .clickable(onClickLabel = copyIpLabel) { onCopyIp(ip) }
-                                .padding(vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                ip,
-                                style =
-                                    MaterialTheme.typography.bodyMedium.copy(
-                                        fontFamily = FontFamily.Monospace,
-                                        fontFeatureSettings = "tnum",
-                                    ),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                // 头部：状态点 + 22sp Bold 主机名 + 语义胶囊 + 关闭按钮
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            StatusDot(
+                                color = dotColor,
+                                size = 8.dp,
+                                pulse = false,
                             )
-                            Icon(
-                                AppIcons.ContentCopy,
-                                contentDescription = copyIpLabel,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(start = 6.dp).size(14.dp),
-                            )
-                        }
-                    }
-                    if (magicDnsFqdn != null) {
-                        Row(
-                            Modifier
-                                .padding(top = if (ip != null) 4.dp else 6.dp)
-                                .clip(MaterialTheme.shapes.small)
-                                .clickable(onClickLabel = copyMagicDnsLabel) { onCopyIp(magicDnsFqdn) }
-                                .padding(vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
+                            Spacer(Modifier.width(10.dp))
                             Text(
-                                magicDnsFqdn,
+                                hostname,
                                 style =
-                                    MaterialTheme.typography.bodyMedium.copy(
-                                        fontFamily = FontFamily.Monospace,
+                                    MaterialTheme.typography.titleLarge.copy(
+                                        fontSize = 22.sp,
+                                        lineHeight = 28.sp,
+                                        fontWeight = FontWeight.Bold,
                                     ),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false),
                             )
-                            Icon(
-                                AppIcons.ContentCopy,
-                                contentDescription = copyMagicDnsLabel,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(start = 6.dp).size(14.dp),
+                            Spacer(Modifier.width(8.dp))
+                            PillBadge(
+                                text = shortBadgeText,
+                                containerColor = badgeContainer,
+                                labelColor = badgeLabel,
                             )
                         }
+                        if (ip != null) {
+                            Row(
+                                Modifier
+                                    .padding(top = 6.dp)
+                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                    .clip(MaterialTheme.shapes.small)
+                                    .clickable(onClickLabel = copyIpLabel) { handleCopyAddress(ip) }
+                                    .padding(vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    ip,
+                                    style =
+                                        MaterialTheme.typography.bodyMedium.copy(
+                                            fontFamily = FontFamily.Monospace,
+                                            fontFeatureSettings = "tnum",
+                                        ),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Icon(
+                                    AppIcons.ContentCopy,
+                                    contentDescription = copyIpLabel,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(start = 6.dp).size(14.dp),
+                                )
+                            }
+                        }
+                        if (magicDnsFqdn != null) {
+                            Row(
+                                Modifier
+                                    .padding(top = if (ip != null) 4.dp else 6.dp)
+                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                    .clip(MaterialTheme.shapes.small)
+                                    .clickable(onClickLabel = copyMagicDnsLabel) { handleCopyAddress(magicDnsFqdn) }
+                                    .padding(vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    magicDnsFqdn,
+                                    style =
+                                        MaterialTheme.typography.bodyMedium.copy(
+                                            fontFamily = FontFamily.Monospace,
+                                        ),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                Icon(
+                                    AppIcons.ContentCopy,
+                                    contentDescription = copyMagicDnsLabel,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(start = 6.dp).size(14.dp),
+                                )
+                            }
+                        }
+                    }
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.size(48.dp),
+                    ) {
+                        Icon(
+                            AppIcons.Close,
+                            contentDescription = stringResource(R.string.common_close),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp),
+                        )
                     }
                 }
-                IconButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.size(48.dp),
+
+                // 3 列核心遥测指标（直接落在纯净白底/深色底上，无灰框无分割线）
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(top = 24.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
-                    Icon(
-                        AppIcons.Close,
-                        contentDescription = stringResource(R.string.common_close),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp),
+                    HeroMetricColumn(
+                        value = heroLatencyText,
+                        label =
+                            if (conn == null && route.pathLatency > 0) {
+                                pathLatencyLabel
+                            } else {
+                                stringResource(R.string.status_latency)
+                            },
+                        valueColor = heroLatencyColor,
+                        modifier = Modifier.weight(1f),
+                    )
+                    HeroMetricColumn(
+                        value = heroLossText,
+                        label = stringResource(R.string.status_loss_rate),
+                        valueColor = heroLossColor,
+                        modifier = Modifier.weight(1f),
+                    )
+                    HeroMetricColumn(
+                        value = route.cost.toString(),
+                        label = stringResource(R.string.status_hops),
+                        modifier = Modifier.weight(1f),
                     )
                 }
-            }
 
-            // 3 列核心遥测指标（直接落在纯净白底/深色底上，无灰框无分割线）
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(top = 24.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                HeroMetricColumn(
-                    value = heroLatencyText,
-                    label =
-                        if (conn == null && route.pathLatency > 0) {
-                            pathLatencyLabel
-                        } else {
-                            stringResource(R.string.status_latency)
-                        },
-                    valueColor = heroLatencyColor,
-                    modifier = Modifier.weight(1f),
-                )
-                HeroMetricColumn(
-                    value = heroLossText,
-                    label = stringResource(R.string.status_loss_rate),
-                    valueColor = heroLossColor,
-                    modifier = Modifier.weight(1f),
-                )
-                HeroMetricColumn(
-                    value = route.cost.toString(),
-                    label = stringResource(R.string.status_hops),
-                    modifier = Modifier.weight(1f),
-                )
-            }
-
-            // 连接详情
-            Column(Modifier.fillMaxWidth().padding(top = 28.dp)) {
-                SheetSectionTitle(stringResource(R.string.status_section_connection))
-                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    SheetKeyValueRow(connTypeLabelTitle, connTypeLabel, monospace = false)
-                    SheetKeyValueRow(
-                        pathLatencyLabel,
-                        if (route.pathLatency > 0) latencyFmt.format(route.pathLatency) else "--",
-                    )
-                    SheetKeyValueRow(
-                        nextHopLabel,
-                        when {
-                            route.nextHopPeerId == 0L -> "--"
-                            route.nextHopPeerId == route.peerId -> nextHopNone
-                            else -> hostnames[route.nextHopPeerId] ?: nextHopFmt.format(route.nextHopPeerId)
-                        },
-                        monospace = false,
-                    )
-                    if (route.proxyCidrs.isNotEmpty()) {
-                        SheetKeyValueRow(proxyCidrsLabel, route.proxyCidrs.joinToString("\n"))
-                    }
-                    if (conn != null) {
-                        conn.tunnel?.let { tunnel ->
-                            SheetKeyValueRow(protoLabel, tunnel.protoLabel)
-                            tunnel.localAddr?.url?.takeIf { it.isNotBlank() }?.let {
-                                SheetKeyValueRow(localAddrLabel, it)
+                // 连接详情
+                Column(Modifier.fillMaxWidth().padding(top = 28.dp)) {
+                    SheetSectionTitle(stringResource(R.string.status_section_connection))
+                    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                        SheetKeyValueRow(connTypeLabelTitle, connTypeLabel, monospace = false)
+                        SheetKeyValueRow(
+                            pathLatencyLabel,
+                            if (route.pathLatency > 0) latencyFmt.format(route.pathLatency) else "--",
+                        )
+                        SheetKeyValueRow(
+                            nextHopLabel,
+                            when {
+                                route.nextHopPeerId == 0L -> "--"
+                                route.nextHopPeerId == route.peerId -> nextHopNone
+                                else -> hostnames[route.nextHopPeerId] ?: nextHopFmt.format(route.nextHopPeerId)
+                            },
+                            monospace = false,
+                        )
+                        if (route.proxyCidrs.isNotEmpty()) {
+                            SheetKeyValueRow(proxyCidrsLabel, route.proxyCidrs.joinToString("\n"))
+                        }
+                        if (conn != null) {
+                            conn.tunnel?.let { tunnel ->
+                                SheetKeyValueRow(protoLabel, tunnel.protoLabel)
+                                tunnel.localAddr?.url?.takeIf { it.isNotBlank() }?.let {
+                                    SheetKeyValueRow(localAddrLabel, it)
+                                }
+                                tunnel.remoteAddr?.url?.takeIf { it.isNotBlank() }?.let {
+                                    SheetKeyValueRow(remoteAddrLabel, it)
+                                }
                             }
-                            tunnel.remoteAddr?.url?.takeIf { it.isNotBlank() }?.let {
-                                SheetKeyValueRow(remoteAddrLabel, it)
+                            stats?.let {
+                                SheetKeyValueRow(
+                                    rxTxLabel,
+                                    "↓ ${Format.bytes(it.rxBytesLong)} / ↑ ${Format.bytes(it.txBytesLong)}",
+                                )
+                            }
+                            if (conn.connId.isNotBlank()) {
+                                SheetKeyValueRow(connIdLabel, conn.connId)
                             }
                         }
-                        stats?.let {
-                            SheetKeyValueRow(
-                                rxTxLabel,
-                                "↓ ${Format.bytes(it.rxBytesLong)} / ↑ ${Format.bytes(it.txBytesLong)}",
-                            )
-                        }
-                        if (conn.connId.isNotBlank()) {
-                            SheetKeyValueRow(connIdLabel, conn.connId)
-                        }
                     }
                 }
-            }
 
-            // 版本与环境
-            Column(Modifier.fillMaxWidth().padding(top = 28.dp, bottom = 24.dp)) {
-                SheetSectionTitle(stringResource(R.string.status_section_node_info))
-                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    SheetKeyValueRow(hostLabel, route.hostname.ifBlank { "--" }, monospace = false)
-                    SheetKeyValueRow("Peer ID", route.peerId.toString())
-                    SheetKeyValueRow(versionLabel, route.version.ifBlank { "--" })
-                    route.stunInfo?.let {
-                        SheetKeyValueRow(natTypeLabel, stringResource(it.udpNatType.labelRes), monospace = false)
+                // 版本与环境
+                Column(Modifier.fillMaxWidth().padding(top = 28.dp, bottom = 24.dp)) {
+                    SheetSectionTitle(stringResource(R.string.status_section_node_info))
+                    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                        SheetKeyValueRow(hostLabel, route.hostname.ifBlank { "--" }, monospace = false)
+                        SheetKeyValueRow("Peer ID", route.peerId.toString())
+                        SheetKeyValueRow(versionLabel, route.version.ifBlank { "--" })
+                        route.stunInfo?.let {
+                            SheetKeyValueRow(natTypeLabel, stringResource(it.udpNatType.labelRes), monospace = false)
+                        }
+                        SheetKeyValueRow(stringResource(R.string.status_network), network, monospace = false)
                     }
-                    SheetKeyValueRow(stringResource(R.string.status_network), network, monospace = false)
                 }
             }
+            AppSnackbarHost(
+                hostState = snackbarHostState,
+                modifier =
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding(),
+            )
         }
     }
 }
