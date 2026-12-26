@@ -871,38 +871,18 @@ class VpnController internal constructor(
             }
         }
         scope.launch {
-            // 运行中网络的按网络分应用代理覆写变更时防抖热重建 TUN（不重启 Rust 核心实例）
-            var networkSplitTunnelReloadJob: Job? = null
+            // 运行中网络重命名时同步展示名，保持实例 ID 与名称映射一致；分应用覆写与其余配置改动统一等待显式「保存并应用」或重启生效
             networksSource.networks.collect { networks ->
                 if (!_serviceRunning.value || _isSleeping.value) return@collect
-                var anyOverrideChanged = false
                 for (net in networks) {
                     val id = net.id
-                    val current = runningNetworks[id] ?: continue
+                    if (runningNetworks[id] == null) continue
                     val nameChanged = displayNames[id] != net.config.networkName
                     if (nameChanged && net.config.networkName.isNotBlank()) {
                         displayNames[id] = net.config.networkName
                         engine.updateDisplayName(id, net.config.networkName)
                     }
-                    if (current.splitTunnelOverride != net.splitTunnelOverride) {
-                        runningNetworks[id] = current.copy(splitTunnelOverride = net.splitTunnelOverride)
-                        lastTunPlanInputs.remove(id)
-                        anyOverrideChanged = true
-                    }
                 }
-                if (!anyOverrideChanged || !vpnEnabled) return@collect
-                networkSplitTunnelReloadJob?.cancel()
-                networkSplitTunnelReloadJob =
-                    scope.launch {
-                        delay(globalNetReloadDebounceMs)
-                        if (!_serviceRunning.value || _isSleeping.value || !vpnEnabled) return@launch
-                        startMutex.withLock {
-                            if (!_serviceRunning.value || _isSleeping.value || !vpnEnabled) return@withLock
-                            engine.states.value.forEach { (name, state) ->
-                                (state as? InstanceState.Running)?.info?.let { reconcileTunLocked(name, it) }
-                            }
-                        }
-                    }
             }
         }
         scope.launch {

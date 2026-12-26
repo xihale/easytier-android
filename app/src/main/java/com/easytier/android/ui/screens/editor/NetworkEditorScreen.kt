@@ -4,13 +4,18 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -49,6 +54,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -84,6 +91,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+
+/** 编辑器保存完成回调结果；当对运行中网络仅执行「保存」时 [deferredOnRunningNetwork] 为 true。 */
+data class EditorSaveResult(
+    val networkId: String,
+    val deferredOnRunningNetwork: Boolean = false,
+)
 
 /** 按现有网络名挑选首个未占用的默认名：default、default-2、default-3... */
 internal fun nextDefaultNetworkName(existingNames: Collection<String>): String {
@@ -650,6 +663,18 @@ class EditorViewModel internal constructor(
         startEnabled: Boolean,
         onSaved: (String) -> Unit,
     ) {
+        saveWithResult(startEnabled = startEnabled) { result ->
+            onSaved(result.networkId)
+        }
+    }
+
+    /**
+     * 保存（可选同时启用），并回调 [EditorSaveResult] 以区分是否推迟到重启后生效。
+     */
+    fun saveWithResult(
+        startEnabled: Boolean,
+        onSaved: (EditorSaveResult) -> Unit,
+    ) {
         val current = _network.value ?: return
         viewModelScope.launch {
             saveInternal(current = current, startEnabled = startEnabled, onSaved = onSaved)
@@ -664,14 +689,16 @@ class EditorViewModel internal constructor(
         val current = _network.value ?: return
         viewModelScope.launch {
             gateway.disableVpnWithSocks5()
-            saveInternal(current = current, startEnabled = true, onSaved = onSaved)
+            saveInternal(current = current, startEnabled = true) { result ->
+                onSaved(result.networkId)
+            }
         }
     }
 
     private suspend fun saveInternal(
         current: SavedNetwork,
         startEnabled: Boolean,
-        onSaved: (String) -> Unit,
+        onSaved: (EditorSaveResult) -> Unit,
     ) {
         val allNetworks = gateway.allNetworks()
         val existingNames =
@@ -707,6 +734,7 @@ class EditorViewModel internal constructor(
         gateway.saveNetwork(updated)
         _network.value = updated
         _original.value = updated
+        val deferredOnRunningNetwork = !startEnabled && updated.enabled && gateway.serviceRunning.value
         if (startEnabled) {
             if (gateway.serviceRunning.value) {
                 gateway.onEnabledChanged(updated, true)
@@ -723,7 +751,12 @@ class EditorViewModel internal constructor(
                     }
             }
         }
-        onSaved(updated.id)
+        onSaved(
+            EditorSaveResult(
+                networkId = updated.id,
+                deferredOnRunningNetwork = deferredOnRunningNetwork,
+            ),
+        )
     }
 }
 
@@ -734,7 +767,7 @@ fun NetworkEditorScreen(
     container: AppContainer,
     networkId: String?,
     onBack: () -> Unit,
-    onSaved: (String) -> Unit = { _ -> onBack() },
+    onSaved: (EditorSaveResult) -> Unit = { _ -> onBack() },
     onOpenExportToml: ((SavedNetwork) -> Unit)? = null,
     onOpenClashHelp: (() -> Unit)? = null,
     onRequestNotificationPermission: (() -> Unit)? = null,
@@ -947,9 +980,9 @@ fun NetworkEditorScreen(
                 }
             },
         ) {
-            vm.save(true) { id ->
+            vm.saveWithResult(true) { result ->
                 requestNotificationPermission()
-                onSaved(id)
+                onSaved(result)
             }
         }
 
@@ -967,7 +1000,7 @@ fun NetworkEditorScreen(
     }
 
     fun saveOnly() {
-        vm.save(false) { id -> onSaved(id) }
+        vm.saveWithResult(false) { result -> onSaved(result) }
     }
 
     Scaffold(
@@ -1206,41 +1239,16 @@ fun NetworkEditorScreen(
                         }
                     }
 
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                        tonalElevation = 0.dp,
-                    ) {
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            OutlinedButton(
-                                onClick = ::saveOnly,
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Icon(AppIcons.Save, null, Modifier.size(18.dp))
-                                Text(stringResource(R.string.editor_save), Modifier.padding(start = 6.dp))
-                            }
-                            Button(
-                                onClick = ::saveAndEnable,
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Icon(Icons.Filled.PlayArrow, null, Modifier.size(18.dp))
-                                Text(
-                                    text =
-                                        if (saved.enabled && serviceRunning) {
-                                            stringResource(R.string.editor_save_and_apply)
-                                        } else {
-                                            stringResource(R.string.editor_save_and_enable)
-                                        },
-                                    Modifier.padding(start = 6.dp),
-                                )
-                            }
-                        }
-                    }
+                    EditorBottomActionBar(
+                        primaryLabel =
+                            if (saved.enabled && serviceRunning) {
+                                stringResource(R.string.editor_save_and_apply)
+                            } else {
+                                stringResource(R.string.editor_save_and_enable)
+                            },
+                        onSaveOnly = ::saveOnly,
+                        onSaveAndApply = ::saveAndEnable,
+                    )
                 }
             }
         }
@@ -1258,6 +1266,125 @@ fun NetworkEditorScreen(
             },
             onDismiss = { showDiscardDialog = false },
         )
+    }
+}
+
+internal const val EDITOR_SAVE_BUTTON_TAG = "editor_save_button"
+internal const val EDITOR_PRIMARY_ACTION_BUTTON_TAG = "editor_primary_action_button"
+
+@Composable
+internal fun EditorBottomActionBar(
+    primaryLabel: String,
+    onSaveOnly: () -> Unit,
+    onSaveAndApply: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val fontScale = LocalDensity.current.fontScale
+    val compactPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        tonalElevation = 0.dp,
+    ) {
+        BoxWithConstraints(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+        ) {
+            val shouldStack = fontScale >= 1.5f || (maxWidth < 260.dp && fontScale >= 1.3f)
+            if (shouldStack) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Button(
+                        onClick = onSaveAndApply,
+                        contentPadding = compactPadding,
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag(EDITOR_PRIMARY_ACTION_BUTTON_TAG),
+                    ) {
+                        Icon(Icons.Filled.PlayArrow, null, Modifier.size(18.dp))
+                        Text(
+                            text = primaryLabel,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(start = 6.dp),
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onSaveOnly,
+                        contentPadding = compactPadding,
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag(EDITOR_SAVE_BUTTON_TAG),
+                    ) {
+                        Icon(AppIcons.Save, null, Modifier.size(18.dp))
+                        Text(
+                            text = stringResource(R.string.editor_save),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(start = 6.dp),
+                        )
+                    }
+                }
+            } else {
+                Row(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .height(IntrinsicSize.Min),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedButton(
+                        onClick = onSaveOnly,
+                        contentPadding = compactPadding,
+                        modifier =
+                            Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .heightIn(min = 48.dp)
+                                .testTag(EDITOR_SAVE_BUTTON_TAG),
+                    ) {
+                        Icon(AppIcons.Save, null, Modifier.size(18.dp))
+                        Text(
+                            text = stringResource(R.string.editor_save),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(start = 6.dp),
+                        )
+                    }
+                    Button(
+                        onClick = onSaveAndApply,
+                        contentPadding = compactPadding,
+                        modifier =
+                            Modifier
+                                .weight(1.45f)
+                                .fillMaxHeight()
+                                .heightIn(min = 48.dp)
+                                .testTag(EDITOR_PRIMARY_ACTION_BUTTON_TAG),
+                    ) {
+                        Icon(Icons.Filled.PlayArrow, null, Modifier.size(18.dp))
+                        Text(
+                            text = primaryLabel,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(start = 6.dp),
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

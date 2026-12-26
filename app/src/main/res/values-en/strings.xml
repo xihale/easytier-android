@@ -201,6 +201,8 @@
     <string name="editor_save">Save</string>
     <string name="editor_save_and_enable">Save &amp; enable</string>
     <string name="editor_save_and_apply">Save &amp; apply</string>
+    <string name="editor_saved_deferred_notice">Saved. Changes take effect after restart.</string>
+    <string name="editor_saved_deferred_apply_now">Apply now</string>
     <string name="editor_unsaved_badge">Unsaved</string>
     <string name="editor_search_placeholder">Search settings, flags, or addresses…</string>
     <string name="editor_search_empty_title">No matching settings</string>

@@ -223,6 +223,15 @@ class NetworksViewModel(
         container.vpnController.onEnabledChanged(network, enabled)
     }
 
+    /** 显式立即应用已保存的运行中网络配置（热更新 TUN 或按需重启该网络实例）。 */
+    fun applySavedNetwork(networkId: String) =
+        viewModelScope.launch {
+            val latest = container.networksRepository.get(networkId) ?: return@launch
+            if (latest.enabled && container.vpnController.serviceRunning.value) {
+                container.vpnController.onEnabledChanged(latest, true)
+            }
+        }
+
     /** 启动服务前的前置条件校验（不触发启动）。 */
     fun checkStartPreconditions(enabledNetworks: List<SavedNetwork>): String? =
         container.vpnController.checkStartPreconditions(enabledNetworks)
@@ -339,6 +348,8 @@ fun NetworksScreen(
     onOpenBatchImport: ((TomlZipCodec.ImportArchive, String) -> Unit)? = null,
     onOpenClashHelp: (() -> Unit)? = null,
     onRequestNotificationPermission: (() -> Unit)? = null,
+    pendingDeferredSaveNetworkId: String? = null,
+    onConsumeDeferredSaveNotice: () -> Unit = {},
 ) {
     val vm: NetworksViewModel = viewModel { NetworksViewModel(container) }
     val networks by vm.networks.collectAsStateWithLifecycle()
@@ -433,6 +444,31 @@ fun NetworksScreen(
     val openTomlIoOrFallback = {
         onOpenTomlIo?.invoke(null)
         Unit
+    }
+
+    val deferredNoticeJobHolder =
+        remember {
+            object {
+                var job: Job? = null
+            }
+        }
+
+    LaunchedEffect(pendingDeferredSaveNetworkId) {
+        val targetId = pendingDeferredSaveNetworkId ?: return@LaunchedEffect
+        onConsumeDeferredSaveNotice()
+        deferredNoticeJobHolder.job?.cancel()
+        deferredNoticeJobHolder.job =
+            scope.launch {
+                val result =
+                    snackbar.showSnackbar(
+                        message = resources.getString(R.string.editor_saved_deferred_notice),
+                        actionLabel = resources.getString(R.string.editor_saved_deferred_apply_now),
+                        duration = SnackbarDuration.Long,
+                    )
+                if (result == SnackbarResult.ActionPerformed) {
+                    vm.applySavedNetwork(targetId)
+                }
+            }
     }
 
     LaunchedEffect(Unit) {
