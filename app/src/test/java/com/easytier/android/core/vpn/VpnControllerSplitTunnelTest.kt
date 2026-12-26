@@ -420,7 +420,7 @@ class VpnControllerSplitTunnelTest {
         }
 
     @Test
-    fun `per-network split tunnel override takes precedence, hot-rebuilds on change, and ignores global updates`() =
+    fun `per-network split tunnel override defers on save-only and hot-rebuilds on explicit apply without engine restart`() =
         runBlocking {
             val selfPkg = "com.easytier.android.native"
             val workNet =
@@ -494,7 +494,7 @@ class VpnControllerSplitTunnelTest {
                 assertEquals(0, nativeBridge.runCalls.get())
                 assertEquals(0, nativeBridge.retainCalls.get())
 
-                // Updating the running network's splitTunnelOverride in NetworksSource debounces and hot-rebuilds TUN
+                // Save-only write (DataStore emission without explicit apply) must NOT reconcile live TUN
                 val updatedWork =
                     workNet.copy(
                         splitTunnelOverride =
@@ -504,6 +504,18 @@ class VpnControllerSplitTunnelTest {
                             ),
                     )
                 networksSource.state.value = listOf(updatedWork)
+                delay(100L)
+                assertEquals(
+                    "Save-only splitTunnelOverride write must not reconcile live TUN",
+                    countBeforeGlobalChange,
+                    platform.tunSpecs.size,
+                )
+                assertEquals(SplitTunnelMode.Include, platform.tunSpecs.last().splitTunnelMode)
+                assertEquals(0, nativeBridge.runCalls.get())
+                assertEquals(0, nativeBridge.retainCalls.get())
+
+                // Explicit Save & apply (startEnabled = true -> onEnabledChanged) hot-rebuilds TUN without restarting engine
+                controller.onEnabledChanged(updatedWork, enabled = true)
                 awaitCondition {
                     platform.tunSpecs.lastOrNull()?.splitTunnelMode == SplitTunnelMode.Exclude
                 }
@@ -512,8 +524,14 @@ class VpnControllerSplitTunnelTest {
                 assertEquals(0, nativeBridge.runCalls.get())
                 assertEquals(0, nativeBridge.retainCalls.get())
 
-                // Reverting override to null falls back to current global AppSettings
-                networksSource.state.value = listOf(workNet.copy(splitTunnelOverride = null))
+                // Reverting override to null on Save-only stays deferred until explicit apply
+                val countBeforeRevert = platform.tunSpecs.size
+                val revertedWork = workNet.copy(splitTunnelOverride = null)
+                networksSource.state.value = listOf(revertedWork)
+                delay(100L)
+                assertEquals(countBeforeRevert, platform.tunSpecs.size)
+
+                controller.onEnabledChanged(revertedWork, enabled = true)
                 awaitCondition {
                     platform.tunSpecs.lastOrNull()?.splitTunnelApps == listOf("com.other.global")
                 }

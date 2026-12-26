@@ -29,8 +29,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
@@ -188,6 +191,7 @@ private fun EasyTierAppNavHost(container: AppContainer) {
     val currentRoute = backStack?.destination?.route
     val scope = rememberCoroutineScope()
     val requestNotificationPermission = rememberFirstStartNotificationRequester(container.settingsRepository)
+    var pendingDeferredSaveNetworkId by rememberSaveable { mutableStateOf<String?>(null) }
 
     LaunchedEffect(container, currentRoute) {
         container.engine.setLiveTelemetryActive(currentRoute in LIVE_TELEMETRY_ROUTES)
@@ -307,6 +311,8 @@ private fun EasyTierAppNavHost(container: AppContainer) {
                     },
                     onOpenClashHelp = { navController.navigate("settings/clash") },
                     onRequestNotificationPermission = requestNotificationPermission,
+                    pendingDeferredSaveNetworkId = pendingDeferredSaveNetworkId,
+                    onConsumeDeferredSaveNotice = { pendingDeferredSaveNetworkId = null },
                 )
             }
             composable("status") {
@@ -512,7 +518,12 @@ private fun EasyTierAppNavHost(container: AppContainer) {
                 NetworkEditorScreen(
                     container = container,
                     networkId = id,
-                    onSaved = { _ -> navController.popBackStack() },
+                    onSaved = { result ->
+                        if (result.deferredOnRunningNetwork) {
+                            pendingDeferredSaveNetworkId = result.networkId
+                        }
+                        navController.popBackStack()
+                    },
                     onBack = { navController.popBackStack() },
                     onOpenExportToml = { draft ->
                         exportDraftHolder.setPendingDraft(draft)

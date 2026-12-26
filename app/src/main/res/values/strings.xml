@@ -202,6 +202,8 @@
     <string name="editor_save">保存</string>
     <string name="editor_save_and_enable">保存并启用</string>
     <string name="editor_save_and_apply">保存并应用</string>
+    <string name="editor_saved_deferred_notice">已保存，重启该网络后生效</string>
+    <string name="editor_saved_deferred_apply_now">立即应用</string>
     <string name="editor_unsaved_badge">未保存</string>
     <string name="editor_search_placeholder">搜索设置项、参数名或地址…</string>
     <string name="editor_search_empty_title">未找到匹配的设置</string>

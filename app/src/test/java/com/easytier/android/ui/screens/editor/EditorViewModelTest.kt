@@ -585,4 +585,100 @@ class EditorViewModelTest {
             assertEquals(0, onSavedCalls)
             assertEquals("no physical network", vm.saveError.value)
         }
+
+    @Test
+    fun saveWithResultReportsDeferredOnlyWhenSavingRunningNetworkWithoutApply() =
+        runTest(mainDispatcher) {
+            val runningNet =
+                SavedNetwork(
+                    id = "running-net",
+                    config =
+                        NetworkConfig(
+                            instanceId = "running-net",
+                            networkName = "office",
+                            publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+                        ),
+                    enabled = true,
+                )
+            val disabledNet =
+                SavedNetwork(
+                    id = "disabled-net",
+                    config =
+                        NetworkConfig(
+                            instanceId = "disabled-net",
+                            networkName = "lab",
+                            publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+                        ),
+                    enabled = false,
+                )
+            val serviceState = MutableStateFlow(true)
+            val storage = linkedMapOf(runningNet.id to runningNet, disabledNet.id to disabledNet)
+            var enabledCalls = 0
+            val gateway =
+                object : EditorGateway {
+                    override val serviceRunning: StateFlow<Boolean> = serviceState
+
+                    override suspend fun getNetwork(id: String): SavedNetwork? = storage[id]
+
+                    override suspend fun allNetworks(): List<SavedNetwork> = storage.values.toList()
+
+                    override suspend fun saveNetwork(network: SavedNetwork) {
+                        storage[network.id] = network
+                    }
+
+                    override suspend fun onEnabledChanged(
+                        network: SavedNetwork,
+                        enabled: Boolean,
+                    ) {
+                        enabledCalls++
+                    }
+
+                    override suspend fun startService(enabledNetworks: List<SavedNetwork>): Result<Unit> = Result.success(Unit)
+                }
+            val formatter =
+                object : EditorErrorFormatter {
+                    override fun formatError(error: com.easytier.android.core.validation.ValidationError) = error.toString()
+
+                    override fun formatFieldLabel(fieldKey: String) = fieldKey
+
+                    override fun formatFieldSummary(
+                        fieldKey: String,
+                        errorMessage: String,
+                    ) = "$fieldKey: $errorMessage"
+
+                    override fun startFailedFallback() = "failed"
+                }
+
+            val vm = EditorViewModel(gateway = gateway, formatter = formatter)
+            vm.load(runningNet.id)
+            advanceUntilIdle()
+
+            // Save-only on running network -> deferredOnRunningNetwork = true, no live apply
+            var result: EditorSaveResult? = null
+            vm.saveWithResult(startEnabled = false) { result = it }
+            advanceUntilIdle()
+            assertEquals(EditorSaveResult("running-net", deferredOnRunningNetwork = true), result)
+            assertEquals(0, enabledCalls)
+
+            // Save & apply on running network -> deferredOnRunningNetwork = false, invokes live apply
+            vm.saveWithResult(startEnabled = true) { result = it }
+            advanceUntilIdle()
+            assertEquals(EditorSaveResult("running-net", deferredOnRunningNetwork = false), result)
+            assertEquals(1, enabledCalls)
+
+            // Save-only on disabled network while service is running -> deferredOnRunningNetwork = false
+            vm.load(disabledNet.id)
+            advanceUntilIdle()
+            vm.saveWithResult(startEnabled = false) { result = it }
+            advanceUntilIdle()
+            assertEquals(EditorSaveResult("disabled-net", deferredOnRunningNetwork = false), result)
+
+            // Save-only on enabled network while service is stopped -> deferredOnRunningNetwork = false
+            serviceState.value = false
+            vm.load(runningNet.id)
+            advanceUntilIdle()
+            vm.saveWithResult(startEnabled = false) { result = it }
+            advanceUntilIdle()
+            assertEquals(EditorSaveResult("running-net", deferredOnRunningNetwork = false), result)
+        }
 }
