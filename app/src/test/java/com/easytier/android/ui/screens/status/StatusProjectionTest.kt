@@ -755,7 +755,8 @@ class StatusProjectionTest {
             listOf(
                 "mesh" to NetworkInstanceRunningInfo(peers = forbiddenPeers, running = true),
             )
-        val tracker = TrafficRateTracker()
+        var nowMs = 10_000L
+        val tracker = TrafficRateTracker(clockMs = { nowMs })
 
         // First sample establishes baseline -> 0 B/s
         tracker.sample(StatusUiState(running = runningStub, rxTotal = 1_000L, txTotal = 2_000L))
@@ -763,6 +764,7 @@ class StatusProjectionTest {
         assertEquals(listOf(0L), tracker.txRateHistory.value)
 
         // Second sample computes 2-second delta rate from projected totals only
+        nowMs += 2_000L
         tracker.sample(StatusUiState(running = runningStub, rxTotal = 3_000L, txTotal = 5_000L))
         assertEquals(listOf(0L, 1_000L), tracker.rxRateHistory.value)
         assertEquals(listOf(0L, 1_500L), tracker.txRateHistory.value)
@@ -771,6 +773,7 @@ class StatusProjectionTest {
         var rx = 3_000L
         var tx = 5_000L
         repeat(TrafficRateTracker.HISTORY_LEN) {
+            nowMs += 2_000L
             rx += 200L
             tx += 400L
             tracker.sample(StatusUiState(running = runningStub, rxTotal = rx, txTotal = tx))
@@ -782,60 +785,156 @@ class StatusProjectionTest {
     }
 
     @Test
-    fun `TrafficRateTracker resets baseline on service stop and empty running state`() {
+    fun `TrafficRateTracker clears history and resets baseline on service stop and empty running state`() {
         val runningStub = listOf("mesh" to NetworkInstanceRunningInfo(running = true))
-        val tracker = TrafficRateTracker()
+        var nowMs = 1_000L
+        val tracker = TrafficRateTracker(clockMs = { nowMs })
 
         tracker.sample(StatusUiState(running = runningStub, rxTotal = 1_000L, txTotal = 500L))
+        nowMs += 2_000L
         tracker.sample(StatusUiState(running = runningStub, rxTotal = 3_000L, txTotal = 1_500L))
         assertEquals(listOf(0L, 1_000L), tracker.rxRateHistory.value)
         assertEquals(listOf(0L, 500L), tracker.txRateHistory.value)
 
-        // Explicit baseline reset (service stopped)
+        // Explicit baseline reset (service stopped) clears history and saved snapshots
         tracker.resetBaseline()
+        assertEquals(emptyList<Long>(), tracker.rxRateHistory.value)
+        assertEquals(emptyList<Long>(), tracker.txRateHistory.value)
+
+        nowMs += 2_000L
         tracker.sample(StatusUiState(running = runningStub, rxTotal = 9_000L, txTotal = 7_500L))
-        assertEquals(listOf(0L, 1_000L, 0L), tracker.rxRateHistory.value)
-        assertEquals(listOf(0L, 500L, 0L), tracker.txRateHistory.value)
+        assertEquals(listOf(0L), tracker.rxRateHistory.value)
+        assertEquals(listOf(0L), tracker.txRateHistory.value)
 
-        // Empty running state while service is starting also resets baseline without emitting a sample
+        // Empty running state while all networks stop also clears history and snapshots
+        nowMs += 2_000L
         tracker.sample(StatusUiState(running = emptyList(), rxTotal = 0L, txTotal = 0L))
-        assertEquals(listOf(0L, 1_000L, 0L), tracker.rxRateHistory.value)
+        assertEquals(emptyList<Long>(), tracker.rxRateHistory.value)
+        assertEquals(emptyList<Long>(), tracker.txRateHistory.value)
 
-        // Next running sample establishes a fresh baseline -> 0 B/s (no spike from 9_000L)
+        // Next running sample establishes a fresh baseline -> 0 B/s (no stale history or spike from 9_000L)
+        nowMs += 2_000L
         tracker.sample(StatusUiState(running = runningStub, rxTotal = 20_000L, txTotal = 15_000L))
-        assertEquals(listOf(0L, 1_000L, 0L, 0L), tracker.rxRateHistory.value)
-        assertEquals(listOf(0L, 500L, 0L, 0L), tracker.txRateHistory.value)
+        assertEquals(listOf(0L), tracker.rxRateHistory.value)
+        assertEquals(listOf(0L), tracker.txRateHistory.value)
 
         // Following sample computes rate relative to the fresh baseline
+        nowMs += 2_000L
         tracker.sample(StatusUiState(running = runningStub, rxTotal = 24_000L, txTotal = 17_000L))
-        assertEquals(listOf(0L, 1_000L, 0L, 0L, 2_000L), tracker.rxRateHistory.value)
-        assertEquals(listOf(0L, 500L, 0L, 0L, 1_000L), tracker.txRateHistory.value)
+        assertEquals(listOf(0L, 2_000L), tracker.rxRateHistory.value)
+        assertEquals(listOf(0L, 1_000L), tracker.txRateHistory.value)
     }
 
     @Test
     fun `TrafficRateTracker clamps non-monotonic counter restarts to zero and resumes from new baseline`() {
         val runningStub = listOf("mesh" to NetworkInstanceRunningInfo(running = true))
-        val tracker = TrafficRateTracker()
+        var nowMs = 5_000L
+        val tracker = TrafficRateTracker(clockMs = { nowMs })
 
         tracker.sample(StatusUiState(running = runningStub, rxTotal = 10_000L, txTotal = 8_000L))
+        nowMs += 2_000L
         tracker.sample(StatusUiState(running = runningStub, rxTotal = 14_000L, txTotal = 10_000L))
         assertEquals(listOf(0L, 2_000L), tracker.rxRateHistory.value)
         assertEquals(listOf(0L, 1_000L), tracker.txRateHistory.value)
 
-        // Counter drops after a running network restarts -> rate clamped to 0L
+        // Counter drops after a running network restarts with the same name -> rate clamped to 0L
+        nowMs += 2_000L
         tracker.sample(StatusUiState(running = runningStub, rxTotal = 1_200L, txTotal = 600L))
         assertEquals(listOf(0L, 2_000L, 0L), tracker.rxRateHistory.value)
         assertEquals(listOf(0L, 1_000L, 0L), tracker.txRateHistory.value)
 
         // Next sample measures delta from the restarted counter
+        nowMs += 2_000L
         tracker.sample(StatusUiState(running = runningStub, rxTotal = 2_200L, txTotal = 1_000L))
         assertEquals(listOf(0L, 2_000L, 0L, 500L), tracker.rxRateHistory.value)
         assertEquals(listOf(0L, 1_000L, 0L, 200L), tracker.txRateHistory.value)
     }
 
+    @Test
+    fun `TrafficRateTracker computes per-network toggle deltas and scales by actual elapsed time`() {
+        var nowMs = 1_000L
+        val tracker = TrafficRateTracker(clockMs = { nowMs })
+
+        fun stateOf(vararg networks: Pair<String, Pair<Long, Long>>): StatusUiState {
+            val map =
+                networks.associate { (name, bytes) ->
+                    name to
+                        InstanceState.Running(
+                            NetworkInstanceRunningInfo(
+                                peers = listOf(makePeer(peerId = 1L, rxBytes = bytes.first, txBytes = bytes.second)),
+                                running = true,
+                            ),
+                        )
+                }
+            return projectStatusUiState(map)
+        }
+
+        // Tick 0: net-a baseline
+        tracker.sample(stateOf("net-a" to (1_000L to 500L)))
+        assertEquals(listOf(0L), tracker.rxRateHistory.value)
+        assertEquals(listOf(0L), tracker.txRateHistory.value)
+
+        // Tick 1 (+2s): net-b starts with large counters; only net-a delta is counted (no spike from net-b)
+        nowMs += 2_000L
+        tracker.sample(stateOf("net-a" to (3_000L to 1_500L), "net-b" to (500_000L to 250_000L)))
+        assertEquals(listOf(0L, 1_000L), tracker.rxRateHistory.value)
+        assertEquals(listOf(0L, 500L), tracker.txRateHistory.value)
+
+        // Tick 2 (+4s): both net-a (+4000/+2000) and net-b (+8000/+4000) divide by actual 4s elapsed
+        nowMs += 4_000L
+        tracker.sample(stateOf("net-a" to (7_000L to 3_500L), "net-b" to (508_000L to 254_000L)))
+        assertEquals(listOf(0L, 1_000L, 3_000L), tracker.rxRateHistory.value)
+        assertEquals(listOf(0L, 500L, 1_500L), tracker.txRateHistory.value)
+
+        // Tick 3 (+2s): net-b stops; net-a continues cleanly without negative drop or spike
+        nowMs += 2_000L
+        tracker.sample(stateOf("net-a" to (9_000L to 4_500L)))
+        assertEquals(listOf(0L, 1_000L, 3_000L, 1_000L), tracker.rxRateHistory.value)
+        assertEquals(listOf(0L, 500L, 1_500L, 500L), tracker.txRateHistory.value)
+    }
+
+    @Test
+    fun `TrafficRateTracker handles long resume gaps and rapid sub-second resumes safely`() {
+        val runningStub = listOf("mesh" to NetworkInstanceRunningInfo(running = true))
+        var nowMs = 1_000L
+        val tracker = TrafficRateTracker(clockMs = { nowMs })
+
+        // Baseline + normal 2s tick
+        tracker.sample(StatusUiState(running = runningStub, rxTotal = 1_000L, txTotal = 500L))
+        nowMs += 2_000L
+        tracker.sample(StatusUiState(running = runningStub, rxTotal = 5_000L, txTotal = 2_500L))
+        assertEquals(listOf(0L, 2_000L), tracker.rxRateHistory.value)
+        assertEquals(listOf(0L, 1_000L), tracker.txRateHistory.value)
+
+        // Rapid lifecycle resume (0ms and 200ms < MIN_ELAPSED_MS) skips division without emitting spikes or 0 dips
+        tracker.sample(StatusUiState(running = runningStub, rxTotal = 5_500L, txTotal = 2_700L))
+        nowMs += 200L
+        tracker.sample(StatusUiState(running = runningStub, rxTotal = 6_000L, txTotal = 3_000L))
+        assertEquals(listOf(0L, 2_000L), tracker.rxRateHistory.value)
+        assertEquals(listOf(0L, 1_000L), tracker.txRateHistory.value)
+
+        // Next normal tick (+2s from last recorded tick) computes accurate delta from preserved baseline
+        nowMs += 1_800L
+        tracker.sample(StatusUiState(running = runningStub, rxTotal = 9_000L, txTotal = 4_500L))
+        assertEquals(listOf(0L, 2_000L, 2_000L), tracker.rxRateHistory.value)
+        assertEquals(listOf(0L, 1_000L, 1_000L), tracker.txRateHistory.value)
+
+        // Long background resume gap (30s > MAX_ELAPSED_MS) refreshes baseline and emits 0L (no accumulation spike)
+        nowMs += 30_000L
+        tracker.sample(StatusUiState(running = runningStub, rxTotal = 10_009_000L, txTotal = 5_004_500L))
+        assertEquals(listOf(0L, 2_000L, 2_000L, 0L), tracker.rxRateHistory.value)
+        assertEquals(listOf(0L, 1_000L, 1_000L, 0L), tracker.txRateHistory.value)
+
+        // Next 2s tick measures rate relative to the refreshed post-resume baseline
+        nowMs += 2_000L
+        tracker.sample(StatusUiState(running = runningStub, rxTotal = 10_013_000L, txTotal = 5_006_500L))
+        assertEquals(listOf(0L, 2_000L, 2_000L, 0L, 2_000L), tracker.rxRateHistory.value)
+        assertEquals(listOf(0L, 1_000L, 1_000L, 0L, 1_000L), tracker.txRateHistory.value)
+    }
+
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
-    fun `runStatusRatePolling resets baseline and schedules no 2000ms wakeups when service is stopped`() =
+    fun `runStatusRatePolling resets baseline when stopped and ticks immediately on resume`() =
         runTest {
             val testDispatcher = StandardTestDispatcher(testScheduler)
             Dispatchers.setMain(testDispatcher)
@@ -868,7 +967,7 @@ class StatusProjectionTest {
                 runCurrent()
                 assertEquals(0, tickCalls)
 
-                // When service is running and lifecycle is RESUMED, ticks fire every 2000 ms
+                // When service is running and lifecycle is RESUMED, first tick fires immediately then every 2000 ms
                 val runningJob =
                     launch {
                         runStatusRatePolling(
@@ -879,20 +978,25 @@ class StatusProjectionTest {
                         )
                     }
                 runCurrent()
-                assertEquals(0, tickCalls)
+                assertEquals(1, tickCalls)
                 advanceTimeBy(2_000L)
                 runCurrent()
-                assertEquals(1, tickCalls)
+                assertEquals(2, tickCalls)
                 advanceTimeBy(4_000L)
                 runCurrent()
-                assertEquals(3, tickCalls)
+                assertEquals(4, tickCalls)
 
                 // Dropping below RESUMED stops ticks
                 owner.registry.currentState = Lifecycle.State.STARTED
                 runCurrent()
                 advanceTimeBy(6_000L)
                 runCurrent()
-                assertEquals(3, tickCalls)
+                assertEquals(4, tickCalls)
+
+                // Returning to RESUMED fires an immediate baseline/refresh tick
+                owner.registry.currentState = Lifecycle.State.RESUMED
+                runCurrent()
+                assertEquals(5, tickCalls)
 
                 runningJob.cancel()
             } finally {
@@ -1030,6 +1134,54 @@ class StatusProjectionTest {
             )
         val disabledState = projectStatusUiState(states, listOf(disabledSaved))
         assertNull(resolvePeerDetail(disabledState.running, "homelab", 1L, disabledState.magicDnsZones)?.magicDnsFqdn)
+    }
+
+    @Test
+    fun `projectStatusUiState maps UUID-keyed states to human-readable networkName across all sections`() {
+        val netId = "550e8400-e29b-41d4-a716-446655440099"
+        val info =
+            NetworkInstanceRunningInfo(
+                routes =
+                    listOf(
+                        makeRoute(
+                            peerId = 1L,
+                            ipAddr = 0x0A909005L,
+                            hostname = "studio-gw",
+                            proxyCidrs = listOf("0.0.0.0/0", "10.50.0.0/16"),
+                        ),
+                    ),
+                peers = listOf(makePeer(peerId = 1L, latencyUs = 12_000L)),
+                running = true,
+            )
+        val saved =
+            SavedNetwork(
+                id = netId,
+                config =
+                    NetworkConfig(
+                        networkName = "Studio Mesh",
+                        enableMagicDns = true,
+                        exitNodes = listOf("10.144.144.5"),
+                    ),
+            )
+
+        val projected =
+            projectStatusUiState(
+                states = mapOf(netId to InstanceState.Running(info)),
+                savedNetworks = listOf(saved),
+            )
+
+        assertEquals(listOf("Studio Mesh"), projected.running.map { it.first })
+        assertEquals(1, projected.peers.size)
+        assertEquals("Studio Mesh", projected.peers.single().network)
+        assertEquals("Studio Mesh", projected.exitNodes.single().network)
+        assertEquals(netId, projected.exitNodes.single().savedNetworkId)
+        assertEquals("studio-gw", projected.exitNodes.single().activePeerHostname)
+        assertEquals("Studio Mesh", projected.subnetRoutes.single().network)
+        assertEquals(setOf("Studio Mesh"), projected.magicDnsZones.keys)
+        assertEquals(
+            "studio-gw.Studio-Mesh.et.net",
+            resolvePeerDetail(projected.running, "Studio Mesh", 1L, projected.magicDnsZones)?.magicDnsFqdn,
+        )
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)

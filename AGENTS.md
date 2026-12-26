@@ -7,7 +7,7 @@
 
 ## Code Style & Local Setup
 
-- Enable the repository Git hooks once per clone: `git config core.hooksPath .githooks` (activates `.githooks/pre-commit` for Spotless and `patches/` filename/prefix checks, and `.githooks/commit-msg` for Conventional Commits validation).
+- Enable the repository Git hooks once per clone: `git config core.hooksPath .githooks` (activates `.githooks/pre-commit` for Spotless, `patches/` filename/prefix checks, and workflow action-pin checks, and `.githooks/commit-msg` for Conventional Commits validation).
 - Format Kotlin and Gradle Kotlin DSL files: `./gradlew spotlessApply`
 
 ## CI Verification
@@ -15,6 +15,8 @@
 - Run the same checks executed by `.github/workflows/ci.yml` locally before opening or updating a pull request:
   - `fetch-jni` action tests: `bash .github/actions/fetch-jni/test_fetch_jni.sh`
   - Commit-message check regression tests: `bash .github/scripts/test_check_commit_messages.sh`
+  - Action-pin check regression tests: `bash .github/scripts/test_check_action_pins.sh`
+  - Workflow action SHA pin verification: `bash .github/scripts/check_action_pins.sh`
   - Commit-message range check: `EVENT_NAME=pull_request PR_BASE_SHA=origin/main PR_HEAD_SHA=HEAD bash .github/scripts/check_commit_messages.sh`
   - Kotlin formatting: `./gradlew spotlessCheck`
   - Localization verification: `./gradlew :app:verifyLocalization`
@@ -22,7 +24,11 @@
   - Android Lint: `./gradlew :app:lintDebug`
   - Debug APK build: `./gradlew :app:assembleDebug`
   - Release R8 and vital lint verification: `./gradlew :app:minifyReleaseWithR8 :app:lintVitalRelease`
-- Note: `.github/workflows/ci.yml` runs these commands automatically on `pull_request` and `push` events targeting `main` (along with commit message validation via `.githooks/commit-msg`, and fetching/building the pinned JNI libraries via `.github/actions/fetch-jni` before running unit tests, Android Lint, the debug APK build, and release R8/vital lint verification).
+- Note: `.github/workflows/ci.yml` runs these commands automatically on `pull_request` and `push` events targeting `main` across four parallel jobs (`checks`, `unit-tests`, `lint-and-release-check`, and `debug-apk`) plus a final `build` aggregator job that requires all four upstream jobs to succeed:
+  - `checks` runs the shell script tests (`test_fetch_jni.sh`, `test_check_commit_messages.sh`, `test_check_action_pins.sh`), workflow action SHA pin check (`check_action_pins.sh`), commit-message range check (`check_commit_messages.sh`), `./gradlew spotlessCheck`, and `./gradlew :app:verifyLocalization`.
+  - `unit-tests` runs `./gradlew :app:testDebugUnitTest` without `.github/actions/fetch-jni` and always uploads HTML/XML test reports as `unit-test-reports`.
+  - `lint-and-release-check` runs `./gradlew :app:lintDebug` and `./gradlew :app:minifyReleaseWithR8 :app:lintVitalRelease` without `.github/actions/fetch-jni` and always uploads HTML/XML lint reports as `lint-reports`.
+  - `debug-apk` fetches/builds the pinned JNI library via `.github/actions/fetch-jni`, runs `./gradlew :app:assembleDebug`, and uploads `easytier-android-debug`.
 - Upstream patch validation (when modifying `patches/`):
   - Every `patches/*.patch` file must use a unique four-digit numeric prefix matching `^[0-9]{4}-.*\.patch$` (e.g. `0001-description.patch`); duplicate prefixes or non-matching filenames fail validation.
   - Run a fast local filename and prefix check without an upstream checkout (also run automatically by `.githooks/pre-commit` whenever changes under `patches/` are staged):

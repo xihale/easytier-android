@@ -198,6 +198,7 @@ fun ServiceHeroCard(
                         HeroStatColumn(
                             text = text,
                             icon = heroStatIcon(index),
+                            iconContentDescription = heroStatIconContentDescription(index),
                             modifier = Modifier.weight(1f),
                         )
                     }
@@ -216,22 +217,32 @@ private fun heroStatIcon(index: Int): ImageVector? =
         else -> null
     }
 
+/** 为上行/下行方向箭头提供 TalkBack 语义标签，避免读屏丢失收发方向。 */
+@Composable
+private fun heroStatIconContentDescription(index: Int): String? =
+    when (index) {
+        1 -> stringResource(R.string.a11y_hero_stat_tx)
+        2 -> stringResource(R.string.a11y_hero_stat_rx)
+        else -> null
+    }
+
 /** 单列轻量遥测指标：单色小图标 + 等宽 tnum 文本，无竖线分隔。 */
 @Composable
 private fun HeroStatColumn(
     text: String,
     icon: ImageVector?,
+    iconContentDescription: String?,
     modifier: Modifier = Modifier,
 ) {
     Row(
-        modifier = modifier,
+        modifier = modifier.semantics(mergeDescendants = true) {},
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         if (icon != null) {
             Icon(
                 imageVector = icon,
-                contentDescription = null,
+                contentDescription = iconContentDescription,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(14.dp),
             )

@@ -7,15 +7,12 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.drawable.Icon
-import android.net.Uri
-import android.net.VpnService
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.RequiresApi
 import androidx.annotation.StringRes
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -23,7 +20,6 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -80,6 +76,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
@@ -103,14 +100,16 @@ import com.easytier.android.ui.components.AppSnackbarHost
 import com.easytier.android.ui.components.ChoiceRow
 import com.easytier.android.ui.components.EmptyState
 import com.easytier.android.ui.components.GroupedSection
-import com.easytier.android.ui.components.InlineSearchBar
 import com.easytier.android.ui.components.OssLicensesDialog
 import com.easytier.android.ui.components.PillBadge
 import com.easytier.android.ui.components.RadioChoiceDialog
+import com.easytier.android.ui.components.SearchableTopBar
 import com.easytier.android.ui.components.SectionHeader
 import com.easytier.android.ui.components.SettingRow
 import com.easytier.android.ui.components.SwitchRow
 import com.easytier.android.ui.components.TextInputDialog
+import com.easytier.android.ui.components.rememberHaptics
+import com.easytier.android.ui.components.rememberWithVpnPermission
 import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.util.BackgroundPermission
 import com.easytier.android.util.Format
@@ -735,28 +734,17 @@ fun SettingsScreen(
             }
         }
 
-    var pendingVpnEnable by rememberSaveable { mutableStateOf(false) }
-
-    fun showVpnPermissionDeniedSnackbar() {
-        scope.launch {
-            snackbar.currentSnackbarData?.dismiss()
-            snackbar.showSnackbar(
-                context.getString(R.string.settings_vpn_permission_denied_snackbar),
-            )
-        }
-    }
-
-    val vpnPermLauncher =
-        rememberLauncherForActivityResult(
-            ActivityResultContracts.StartActivityForResult(),
-        ) { result ->
-            pendingVpnEnable =
-                handleVpnPermissionResult(
-                    pendingVpnEnable = pendingVpnEnable,
-                    resultCode = result.resultCode,
-                    onEnableVpn = { vm.setVpnEnabled(true) },
-                    onPermissionDenied = ::showVpnPermissionDeniedSnackbar,
-                )
+    val haptics = rememberHaptics()
+    val enableVpnWithPermission =
+        rememberWithVpnPermission(
+            enabled = true,
+            onDenied = { haptics.reject() },
+            onUseProxyMode = {
+                vm.disableVpnWithSocks5()
+                onOpenClashHelp()
+            },
+        ) {
+            vm.setVpnEnabled(true)
         }
 
     BackHandler(enabled = searchActive) {
@@ -887,45 +875,33 @@ fun SettingsScreen(
         snackbarHost = { AppSnackbarHost(snackbar) },
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
-            AnimatedContent(
-                targetState = searchActive,
-                transitionSpec = {
-                    fadeIn(tween(160, easing = FastOutSlowInEasing)) togetherWith
-                        fadeOut(tween(120))
-                },
+            SearchableTopBar(
+                searchActive = searchActive,
+                query = searchQuery,
+                onQueryChange = { searchQuery = it },
+                onCloseSearch = { searchActive = false },
+                placeholder = stringResource(R.string.settings_search_placeholder),
                 label = "settingsTopBarMode",
-            ) { searching ->
-                if (searching) {
-                    InlineSearchBar(
-                        query = searchQuery,
-                        onQueryChange = { searchQuery = it },
-                        onClose = {
-                            searchActive = false
-                            searchQuery = ""
-                        },
-                        placeholder = stringResource(R.string.settings_search_placeholder),
+            ) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(start = 20.dp, end = 8.dp, top = 16.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(R.string.settings_title),
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f),
                     )
-                } else {
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(start = 20.dp, end = 8.dp, top = 16.dp, bottom = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = stringResource(R.string.settings_title),
-                            style = MaterialTheme.typography.headlineMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.weight(1f),
+                    IconButton(onClick = { searchActive = true }) {
+                        Icon(
+                            Icons.Filled.Search,
+                            stringResource(R.string.common_search),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        IconButton(onClick = { searchActive = true }) {
-                            Icon(
-                                Icons.Filled.Search,
-                                stringResource(R.string.common_search),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
                     }
                 }
             }
@@ -941,31 +917,23 @@ fun SettingsScreen(
                         icon = AppIcons.Shield,
                         checked = s.enableVpn,
                         onCheckedChange = { want ->
-                            if (vpnToggleJob?.isActive != true) {
+                            if (want) {
+                                enableVpnWithPermission()
+                            } else if (vpnToggleJob?.isActive != true) {
                                 val appContext = context.applicationContext
                                 vpnToggleJob =
                                     scope.launch {
                                         try {
                                             handleVpnModeToggle(
-                                                want = want,
+                                                want = false,
                                                 isIgnoringBatteryOptimizations = {
                                                     BackgroundPermission.isIgnoringBatteryOptimizationsAsync(appContext)
                                                 },
                                                 isCustomBatteryPolicyRom = BackgroundPermission.hasCustomBatteryPolicy(),
                                                 batteryOptimizationPrompted = s.batteryOptimizationPrompted,
-                                                prepareVpn = {
-                                                    withContext(Dispatchers.IO) { VpnService.prepare(appContext) }
-                                                },
+                                                prepareVpn = { null },
                                                 onEnableVpn = { vm.setVpnEnabled(true) },
-                                                onRequestVpnPermission = { prepareIntent ->
-                                                    pendingVpnEnable = true
-                                                    runCatching {
-                                                        vpnPermLauncher.launch(prepareIntent)
-                                                    }.onFailure {
-                                                        pendingVpnEnable = false
-                                                        showVpnPermissionDeniedSnackbar()
-                                                    }
-                                                },
+                                                onRequestVpnPermission = {},
                                                 onDisableVpnWithSocks5 = { vm.disableVpnWithSocks5() },
                                                 onShowBatteryDialog = {
                                                     if (BackgroundPermission.hasCustomBatteryPolicy()) {
@@ -1174,7 +1142,7 @@ fun SettingsScreen(
                             context.startActivity(
                                 Intent(
                                     Intent.ACTION_VIEW,
-                                    Uri.parse("https://github.com/xihale/easytier-android"),
+                                    "https://github.com/xihale/easytier-android".toUri(),
                                 ),
                             )
                         },
@@ -1471,7 +1439,7 @@ fun SettingsScreen(
             onOpenBrowser = {
                 if (UpdateUrlValidator.isValidReleasePageUrl(info.url)) {
                     runCatching {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(info.url)))
+                        context.startActivity(Intent(Intent.ACTION_VIEW, info.url.toUri()))
                     }
                 }
                 isBackgrounded = false

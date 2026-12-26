@@ -2,12 +2,6 @@ package com.easytier.android.ui.screens.settings
 
 import android.content.Intent
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -28,7 +22,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.FilterChip
@@ -73,9 +66,10 @@ import com.easytier.android.core.diagnostics.DiagnosticLogLevel
 import com.easytier.android.core.diagnostics.DiagnosticLogStore
 import com.easytier.android.core.diagnostics.LogSeverityFilter
 import com.easytier.android.ui.components.AppSnackbarHost
+import com.easytier.android.ui.components.BackTopBar
 import com.easytier.android.ui.components.ConfirmDialog
 import com.easytier.android.ui.components.EmptyState
-import com.easytier.android.ui.components.InlineSearchBar
+import com.easytier.android.ui.components.SearchableTopBar
 import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.ui.theme.LocalStatusColors
 import com.easytier.android.util.SensitiveClipboard
@@ -379,89 +373,63 @@ internal fun DiagnosticLogsContent(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             Column(Modifier.fillMaxWidth()) {
-                AnimatedContent(
-                    targetState = searchActive,
-                    transitionSpec = {
-                        fadeIn(tween(160, easing = FastOutSlowInEasing)) togetherWith
-                            fadeOut(tween(120))
+                SearchableTopBar(
+                    searchActive = searchActive,
+                    query = uiState.searchQuery,
+                    onQueryChange = onSearchQueryChange,
+                    onCloseSearch = {
+                        searchActive = false
+                        onSearchQueryChange("")
                     },
+                    placeholder = stringResource(R.string.logs_search_placeholder),
                     label = "logsTopBarMode",
-                ) { searching ->
-                    if (searching) {
-                        InlineSearchBar(
-                            query = uiState.searchQuery,
-                            onQueryChange = onSearchQueryChange,
-                            onClose = {
-                                searchActive = false
-                                onSearchQueryChange("")
-                            },
-                            placeholder = stringResource(R.string.logs_search_placeholder),
-                        )
-                    } else {
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 4.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            IconButton(onClick = onBack) {
-                                Icon(
-                                    Icons.AutoMirrored.Filled.ArrowBack,
-                                    contentDescription = stringResource(R.string.common_back),
-                                    tint = MaterialTheme.colorScheme.onSurface,
-                                )
-                            }
-                            Text(
-                                text = stringResource(R.string.logs_title),
-                                style = MaterialTheme.typography.titleLarge,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
+                ) {
+                    BackTopBar(
+                        title = stringResource(R.string.logs_title),
+                        onBack = onBack,
+                    ) {
+                        val actionIconColors =
+                            IconButtonDefaults.iconButtonColors(
+                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            val actionIconColors =
-                                IconButtonDefaults.iconButtonColors(
-                                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            IconButton(
-                                onClick = { searchActive = true },
-                                colors = actionIconColors,
-                            ) {
-                                Icon(
-                                    Icons.Filled.Search,
-                                    contentDescription = stringResource(R.string.common_search),
-                                )
-                            }
-                            IconButton(
-                                onClick = onCopyAll,
-                                enabled = hasVisibleEntries,
-                                colors = actionIconColors,
-                            ) {
-                                Icon(
-                                    AppIcons.ContentCopy,
-                                    contentDescription = stringResource(R.string.logs_copy_all),
-                                )
-                            }
-                            IconButton(
-                                onClick = onShareFile,
-                                enabled = hasVisibleEntries,
-                                colors = actionIconColors,
-                            ) {
-                                Icon(
-                                    AppIcons.Share,
-                                    contentDescription = stringResource(R.string.logs_export_share),
-                                )
-                            }
-                            IconButton(
-                                onClick = { showClearConfirm = true },
-                                enabled = hasAnyEntries,
-                                colors = actionIconColors,
-                            ) {
-                                Icon(
-                                    Icons.Filled.Delete,
-                                    contentDescription = stringResource(R.string.logs_clear),
-                                )
-                            }
+                        IconButton(
+                            onClick = { searchActive = true },
+                            colors = actionIconColors,
+                        ) {
+                            Icon(
+                                Icons.Filled.Search,
+                                contentDescription = stringResource(R.string.common_search),
+                            )
+                        }
+                        IconButton(
+                            onClick = onCopyAll,
+                            enabled = hasVisibleEntries,
+                            colors = actionIconColors,
+                        ) {
+                            Icon(
+                                AppIcons.ContentCopy,
+                                contentDescription = stringResource(R.string.logs_copy_all),
+                            )
+                        }
+                        IconButton(
+                            onClick = onShareFile,
+                            enabled = hasVisibleEntries,
+                            colors = actionIconColors,
+                        ) {
+                            Icon(
+                                AppIcons.Share,
+                                contentDescription = stringResource(R.string.logs_export_share),
+                            )
+                        }
+                        IconButton(
+                            onClick = { showClearConfirm = true },
+                            enabled = hasAnyEntries,
+                            colors = actionIconColors,
+                        ) {
+                            Icon(
+                                Icons.Filled.Delete,
+                                contentDescription = stringResource(R.string.logs_clear),
+                            )
                         }
                     }
                 }

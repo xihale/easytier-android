@@ -22,24 +22,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -54,8 +48,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
@@ -66,11 +58,11 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -81,11 +73,14 @@ import com.easytier.android.R
 import com.easytier.android.ui.components.AppSnackbarHost
 import com.easytier.android.ui.components.BackTopBar
 import com.easytier.android.ui.components.GroupedSection
-import com.easytier.android.ui.components.applyQuickPrefix
+import com.easytier.android.ui.components.ListItemEditDialog
+import com.easytier.android.ui.components.appSecondaryIconTint
 import com.easytier.android.ui.components.rememberHaptics
 import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.util.DnsServers
 import kotlinx.coroutines.launch
+
+private val DNS_QUICK_PREFIXES = listOf("tls://", "https://", "udp://", "tcp://")
 
 /**
  * DNS 上游独立设置页（DESIGN.md v3）：
@@ -250,6 +245,40 @@ internal fun DnsSettingsContent(
                                     localServers = next
                                     onSetDnsServers(next)
                                 },
+                                onMoveUp =
+                                    if (index > 0) {
+                                        {
+                                            val list = currentServersState.value
+                                            val fromIndex = list.indexOf(server)
+                                            if (fromIndex > 0) {
+                                                val updated = list.toMutableList()
+                                                updated[fromIndex] = list[fromIndex - 1]
+                                                updated[fromIndex - 1] = server
+                                                localServers = updated
+                                                onSetDnsServers(updated)
+                                                haptics.toggle(true)
+                                            }
+                                        }
+                                    } else {
+                                        null
+                                    },
+                                onMoveDown =
+                                    if (index < localServers.lastIndex) {
+                                        {
+                                            val list = currentServersState.value
+                                            val fromIndex = list.indexOf(server)
+                                            if (fromIndex in 0 until list.lastIndex) {
+                                                val updated = list.toMutableList()
+                                                updated[fromIndex] = list[fromIndex + 1]
+                                                updated[fromIndex + 1] = server
+                                                localServers = updated
+                                                onSetDnsServers(updated)
+                                                haptics.toggle(true)
+                                            }
+                                        }
+                                    } else {
+                                        null
+                                    },
                             )
                         }
                     }
@@ -365,27 +394,55 @@ internal fun DnsSettingsContent(
             Spacer(Modifier.height(24.dp))
         }
 
+        val dnsDupMsg = stringResource(R.string.dns_dup_snack)
+        val dnsInvalidMsg = stringResource(R.string.dns_invalid_snack)
+        val dnsFieldLabel = stringResource(R.string.dns_add)
+        val dnsDialogTitleStyle =
+            MaterialTheme.typography.titleMedium.copy(
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.sp,
+            )
+
         if (showAddDialog) {
-            DnsEditDialog(
+            ListItemEditDialog(
                 title = stringResource(R.string.dns_add_server),
+                label = dnsFieldLabel,
                 initialValue = "",
-                existingServers = dnsServers,
+                placeholder = DnsServers.DEFAULT_SERVER,
+                quickPrefixes = DNS_QUICK_PREFIXES,
+                monospace = true,
+                existingItems = dnsServers,
                 editingIndex = -1,
+                validator = { value -> if (!DnsServers.isValid(value)) dnsInvalidMsg else null },
                 onDismiss = { showAddDialog = false },
                 onConfirm = { newUrl ->
                     onSetDnsServers(dnsServers + newUrl)
                     showAddDialog = false
                 },
+                duplicateError = dnsDupMsg,
+                shape = RoundedCornerShape(16.dp),
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                tonalElevation = 0.dp,
+                titleStyle = dnsDialogTitleStyle,
+                fieldSpacing = 12.dp,
+                textFieldShape = RoundedCornerShape(12.dp),
+                placeholderFontFamily = FontFamily.Monospace,
+                fontFeatureSettings = "tnum",
             )
         }
 
         val activeIndex = editingIndex
         if (activeIndex != null && activeIndex in dnsServers.indices) {
-            DnsEditDialog(
+            ListItemEditDialog(
                 title = stringResource(R.string.dns_edit_title),
+                label = dnsFieldLabel,
                 initialValue = dnsServers[activeIndex],
-                existingServers = dnsServers,
+                placeholder = DnsServers.DEFAULT_SERVER,
+                quickPrefixes = DNS_QUICK_PREFIXES,
+                monospace = true,
+                existingItems = dnsServers,
                 editingIndex = activeIndex,
+                validator = { value -> if (!DnsServers.isValid(value)) dnsInvalidMsg else null },
                 onDismiss = { editingIndex = null },
                 onConfirm = { newUrl ->
                     onSetDnsServers(
@@ -393,6 +450,15 @@ internal fun DnsSettingsContent(
                     )
                     editingIndex = null
                 },
+                duplicateError = dnsDupMsg,
+                shape = RoundedCornerShape(16.dp),
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                tonalElevation = 0.dp,
+                titleStyle = dnsDialogTitleStyle,
+                fieldSpacing = 12.dp,
+                textFieldShape = RoundedCornerShape(12.dp),
+                placeholderFontFamily = FontFamily.Monospace,
+                fontFeatureSettings = "tnum",
             )
         }
     }
@@ -403,7 +469,7 @@ internal fun DnsSettingsContent(
  * 左侧拖拽手柄（支持上下拖动调整优先级）+ 中间等宽 DNS 地址 + 右侧轻量编辑与删除图标。
  */
 @Composable
-private fun ServerRow(
+internal fun ServerRow(
     server: String,
     isDragging: Boolean,
     dragOffsetY: Float,
@@ -411,9 +477,37 @@ private fun ServerRow(
     onMeasured: (Int) -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
+    onMoveUp: (() -> Unit)? = null,
+    onMoveDown: (() -> Unit)? = null,
 ) {
     val deleteLabel = stringResource(R.string.common_delete_item, server)
     val editLabel = stringResource(R.string.common_edit_item, server)
+    val moveUpLabel = stringResource(R.string.dns_a11y_move_up)
+    val moveDownLabel = stringResource(R.string.dns_a11y_move_down)
+    val secondaryIconTint = appSecondaryIconTint()
+    val reorderActions =
+        if (isDragging) {
+            emptyList()
+        } else {
+            buildList {
+                if (onMoveUp != null) {
+                    add(
+                        CustomAccessibilityAction(moveUpLabel) {
+                            onMoveUp()
+                            true
+                        },
+                    )
+                }
+                if (onMoveDown != null) {
+                    add(
+                        CustomAccessibilityAction(moveDownLabel) {
+                            onMoveDown()
+                            true
+                        },
+                    )
+                }
+            }
+        }
     val rowBg by animateColorAsState(
         targetValue =
             if (isDragging) {
@@ -450,7 +544,13 @@ private fun ServerRow(
                     .defaultMinSize(minHeight = 52.dp)
                     .clip(rowShape)
                     .clickable(enabled = !isDragging, onClickLabel = editLabel, onClick = onEdit)
-                    .padding(start = 6.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                    .then(
+                        if (reorderActions.isNotEmpty()) {
+                            Modifier.semantics { customActions = reorderActions }
+                        } else {
+                            Modifier
+                        },
+                    ).padding(start = 6.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
@@ -467,7 +567,7 @@ private fun ServerRow(
                         if (isDragging) {
                             MaterialTheme.colorScheme.primary
                         } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                            secondaryIconTint
                         },
                     modifier = Modifier.size(18.dp),
                 )
@@ -499,7 +599,7 @@ private fun ServerRow(
                 Icon(
                     imageVector = Icons.Filled.Edit,
                     contentDescription = editLabel,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                    tint = secondaryIconTint,
                     modifier = Modifier.size(16.dp),
                 )
             }
@@ -512,142 +612,12 @@ private fun ServerRow(
                 Icon(
                     imageVector = AppIcons.Close,
                     contentDescription = deleteLabel,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                    tint = secondaryIconTint,
                     modifier = Modifier.size(18.dp),
                 )
             }
         }
     }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun DnsEditDialog(
-    title: String,
-    initialValue: String,
-    existingServers: List<String>,
-    editingIndex: Int,
-    onDismiss: () -> Unit,
-    onConfirm: (String) -> Unit,
-) {
-    var fieldValue by remember(initialValue) {
-        mutableStateOf(TextFieldValue(initialValue, selection = TextRange(initialValue.length)))
-    }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
-    val focusRequester = remember { FocusRequester() }
-    val haptics = rememberHaptics()
-    val dupMsg = stringResource(R.string.dns_dup_snack)
-    val invalidMsg = stringResource(R.string.dns_invalid_snack)
-
-    LaunchedEffect(Unit) {
-        focusRequester.requestFocus()
-    }
-
-    fun validate(raw: String): String? {
-        val v = raw.trim()
-        if (v.isEmpty()) return null
-        val isDup = existingServers.withIndex().any { (idx, item) -> idx != editingIndex && item == v }
-        return when {
-            isDup -> dupMsg
-            !DnsServers.isValid(v) -> invalidMsg
-            else -> null
-        }
-    }
-
-    fun trySubmit() {
-        val v = fieldValue.text.trim()
-        if (v.isEmpty()) {
-            haptics.reject()
-            return
-        }
-        val err = validate(v)
-        if (err != null) {
-            errorMessage = err
-            haptics.reject()
-            return
-        }
-        onConfirm(v)
-    }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(16.dp),
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-        tonalElevation = 0.dp,
-        title = {
-            Text(
-                text = title,
-                style =
-                    MaterialTheme.typography.titleMedium.copy(
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = 0.sp,
-                    ),
-            )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedTextField(
-                    value = fieldValue,
-                    onValueChange = { next ->
-                        fieldValue = next
-                        errorMessage = validate(next.text)
-                    },
-                    label = { Text(stringResource(R.string.dns_add)) },
-                    placeholder = {
-                        Text(
-                            text = DnsServers.DEFAULT_SERVER,
-                            fontFamily = FontFamily.Monospace,
-                        )
-                    },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    isError = errorMessage != null,
-                    supportingText = errorMessage?.let { err -> { Text(err) } },
-                    textStyle =
-                        MaterialTheme.typography.bodyLarge.copy(
-                            fontFamily = FontFamily.Monospace,
-                            fontFeatureSettings = "tnum",
-                        ),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { trySubmit() }),
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .focusRequester(focusRequester),
-                )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    listOf("tls://", "https://", "udp://", "tcp://").forEach { prefix ->
-                        AssistChip(
-                            onClick = {
-                                val updated = applyQuickPrefix(fieldValue.text, prefix)
-                                fieldValue = TextFieldValue(updated, selection = TextRange(updated.length))
-                                errorMessage = validate(updated)
-                            },
-                            label = {
-                                Text(
-                                    prefix,
-                                    fontFamily = FontFamily.Monospace,
-                                    style = MaterialTheme.typography.labelMedium,
-                                )
-                            },
-                        )
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = ::trySubmit,
-                enabled = fieldValue.text.isNotBlank(),
-            ) { Text(stringResource(R.string.common_ok)) }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) }
-        },
-    )
 }
 
 /**

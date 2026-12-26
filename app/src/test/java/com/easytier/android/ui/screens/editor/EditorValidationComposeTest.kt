@@ -25,10 +25,12 @@ import com.easytier.android.EasyTierApp
 import com.easytier.android.R
 import com.easytier.android.core.validation.ConfigValidator
 import com.easytier.android.data.model.NetworkConfig
+import com.easytier.android.data.model.NetworkingMethod
 import com.easytier.android.data.model.PortForwardEntry
 import com.easytier.android.data.store.NetworksRepository
 import com.easytier.android.ui.components.IntField
 import com.easytier.android.ui.components.LongField
+import com.easytier.android.ui.components.StringListEditor
 import com.easytier.android.ui.theme.EasyTierTheme
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -337,5 +339,137 @@ class EditorValidationComposeTest {
         composeRule.onNodeWithText(base.getString(R.string.editor_whitelist_cidrs)).assertIsDisplayed()
         composeRule.onNodeWithText(base.getString(R.string.editor_whitelist_empty)).assertIsDisplayed()
         composeRule.onNodeWithText(base.getString(R.string.editor_whitelist_add)).assertIsDisplayed()
+    }
+
+    @Test
+    fun `StringListEditor renders list-level error only when non-null`() {
+        var error by mutableStateOf<String?>(null)
+
+        composeRule.setContent {
+            EasyTierTheme {
+                StringListEditor(
+                    label = "Peers",
+                    items = emptyList(),
+                    onChange = {},
+                    embedded = true,
+                    error = error,
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Invalid peer URL").assertDoesNotExist()
+
+        error = "Invalid peer URL"
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Invalid peer URL").assertIsDisplayed()
+
+        error = null
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Invalid peer URL").assertDoesNotExist()
+    }
+
+    @Test
+    fun `BasicTab displays peerUrls list-level validation error via StringListEditor`() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val peerErr = ctx.getString(R.string.editor_err_peer_url_invalid)
+        val config =
+            NetworkConfig(
+                networkName = "mesh",
+                networkingMethod = NetworkingMethod.Manual,
+                peerUrls = listOf("bad-url"),
+            )
+        val validation =
+            EditorValidationCallbacks(
+                fieldErrors = mapOf(ConfigValidator.PEER_URLS to peerErr),
+            )
+
+        composeRule.setContent {
+            EasyTierTheme {
+                Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        BasicTab(
+                            config = config,
+                            update = {},
+                            validation = validation,
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText(peerErr).performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun `AdvancedTab toggleable list controls reveal list editor and error when enabled`() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val manualRoutesTitle = ctx.getString(R.string.flag_manual_routes)
+        val manualRoutesAdd = ctx.getString(R.string.editor_routes_add)
+        val manualRoutesErr = ctx.getString(R.string.editor_err_cidr_invalid)
+        val whitelistTitle = ctx.getString(R.string.flag_relay_whitelist)
+        val whitelistAdd = ctx.getString(R.string.editor_whitelist_add)
+        val whitelistErr = ctx.getString(R.string.editor_err_whitelist_invalid)
+
+        var config by mutableStateOf(
+            NetworkConfig(
+                networkName = "mesh",
+                enableManualRoutes = false,
+                enableRelayNetworkWhitelist = false,
+            ),
+        )
+        val validation =
+            EditorValidationCallbacks(
+                fieldErrors =
+                    mapOf(
+                        ConfigValidator.ROUTES to manualRoutesErr,
+                        ConfigValidator.RELAY_WHITELIST to whitelistErr,
+                    ),
+            )
+
+        composeRule.setContent {
+            EasyTierTheme {
+                Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        AdvancedTab(
+                            config = config,
+                            update = { transform -> config = transform(config) },
+                            validation = validation,
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Initially collapsed: neither list editor nor its error is shown
+        composeRule.onNodeWithText(manualRoutesAdd).assertDoesNotExist()
+        composeRule.onNodeWithText(manualRoutesErr).assertDoesNotExist()
+        composeRule.onNodeWithText(whitelistAdd).assertDoesNotExist()
+        composeRule.onNodeWithText(whitelistErr).assertDoesNotExist()
+
+        // Enable manual routes -> reveals StringListEditor and list-level error
+        composeRule.onNodeWithText(manualRoutesTitle).performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText(manualRoutesAdd).performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText(manualRoutesErr).performScrollTo().assertIsDisplayed()
+
+        // Enable relay whitelist -> reveals StringListEditor and list-level error
+        composeRule.onNodeWithText(whitelistTitle).performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText(whitelistAdd).performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText(whitelistErr).performScrollTo().assertIsDisplayed()
+
+        // Disable manual routes -> hides list editor and error again
+        composeRule.onNodeWithText(manualRoutesTitle).performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText(manualRoutesAdd).assertDoesNotExist()
+        composeRule.onNodeWithText(manualRoutesErr).assertDoesNotExist()
     }
 }

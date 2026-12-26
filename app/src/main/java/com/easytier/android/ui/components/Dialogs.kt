@@ -3,6 +3,7 @@ package com.easytier.android.ui.components
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.selection.selectable
@@ -172,6 +173,7 @@ fun RadioChoiceDialog(
                         modifier =
                             Modifier
                                 .fillMaxWidth()
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                                 .selectable(
                                     selected = value == selected,
                                     onClick = { onSelect(value) },

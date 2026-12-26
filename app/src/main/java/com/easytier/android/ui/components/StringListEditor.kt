@@ -19,11 +19,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AlertDialogDefaults
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -37,14 +39,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import com.easytier.android.R
 
 private val SCHEME_PREFIX_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*://")
@@ -62,17 +69,6 @@ fun applyQuickPrefix(
     }
 }
 
-/** 从 URL 中提取简短协议徽标（如 tcp:// -> TCP、tls:// -> DoT）。 */
-fun extractProtocolBadge(value: String): String? {
-    val idx = value.indexOf("://")
-    if (idx <= 0) return null
-    return when (val scheme = value.substring(0, idx).trim().lowercase()) {
-        "tls" -> "DoT"
-        "https" -> "DoH"
-        else -> scheme.uppercase()
-    }
-}
-
 /**
  * 字符串列表编辑器（peer urls / proxy cidrs / listeners / routes / exit nodes 等）。
  * 列表内每行独立展示，点按行可直接修改，右侧独立删除按钮防误触，底部 "+ 添加" 弹窗录入。
@@ -86,11 +82,11 @@ fun StringListEditor(
     placeholder: String = "",
     emptyHint: String? = null,
     addButtonText: String? = null,
-    badgeProvider: ((String) -> String?)? = null,
     quickPrefixes: List<String> = emptyList(),
     validator: ((String) -> String?)? = null,
     monospace: Boolean = true,
     embedded: Boolean = false,
+    error: String? = null,
 ) {
     // null = 弹窗关闭；-1 = 新增；>=0 = 编辑对应下标条目
     var editingIndex by remember { mutableStateOf<Int?>(null) }
@@ -108,7 +104,6 @@ fun StringListEditor(
                 )
             } else {
                 items.forEachIndexed { index, item ->
-                    val badge = badgeProvider?.invoke(item)
                     val deleteLabel = stringResource(R.string.common_delete_item, item)
                     val editLabel = stringResource(R.string.common_edit_item, item)
                     Row(
@@ -126,13 +121,6 @@ fun StringListEditor(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        if (badge != null) {
-                            PillBadge(
-                                text = badge,
-                                containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                labelColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                            )
-                        }
                         Text(
                             text = item,
                             style = MaterialTheme.typography.bodyMedium,
@@ -208,6 +196,15 @@ fun StringListEditor(
                 listContent()
             }
         }
+
+        if (error != null) {
+            Text(
+                text = error,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        }
     }
 
     val activeIndex = editingIndex
@@ -246,9 +243,14 @@ fun StringListEditor(
     }
 }
 
+/**
+ * 列表条目新增/编辑对话框：
+ * 支持自动聚焦并将光标置于末尾、输入实时校验、去重（排除当前编辑下标）、
+ * 快捷协议前缀切换、错误震动反馈以及可选容器/输入框样式覆盖。
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ListItemEditDialog(
+fun ListItemEditDialog(
     title: String,
     label: String,
     initialValue: String,
@@ -260,6 +262,16 @@ private fun ListItemEditDialog(
     validator: ((String) -> String?)?,
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit,
+    duplicateError: String? = null,
+    shape: Shape = AlertDialogDefaults.shape,
+    containerColor: Color = AlertDialogDefaults.containerColor,
+    tonalElevation: Dp = AlertDialogDefaults.TonalElevation,
+    titleStyle: TextStyle? = null,
+    fieldSpacing: Dp = 10.dp,
+    textFieldShape: Shape = OutlinedTextFieldDefaults.shape,
+    placeholderFontFamily: FontFamily? = null,
+    fontFeatureSettings: String? = null,
+    properties: DialogProperties = DialogProperties(),
 ) {
     var fieldValue by remember(initialValue) {
         mutableStateOf(TextFieldValue(initialValue, selection = TextRange(initialValue.length)))
@@ -267,7 +279,7 @@ private fun ListItemEditDialog(
     var errorMessage by remember { mutableStateOf<String?>(null) }
     val focusRequester = remember { FocusRequester() }
     val haptics = rememberHaptics()
-    val dupError = stringResource(R.string.list_dup_error)
+    val dupError = duplicateError ?: stringResource(R.string.list_dup_error)
     val okLabel = stringResource(R.string.common_ok)
     val cancelLabel = stringResource(R.string.common_cancel)
 
@@ -301,11 +313,34 @@ private fun ListItemEditDialog(
         onConfirm(trimmed)
     }
 
+    val baseTextStyle =
+        if (monospace) {
+            MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace)
+        } else {
+            MaterialTheme.typography.bodyLarge
+        }
+    val resolvedTextStyle =
+        if (fontFeatureSettings != null) {
+            baseTextStyle.copy(fontFeatureSettings = fontFeatureSettings)
+        } else {
+            baseTextStyle
+        }
+
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(title) },
+        properties = properties,
+        shape = shape,
+        containerColor = containerColor,
+        tonalElevation = tonalElevation,
+        title = {
+            if (titleStyle != null) {
+                Text(text = title, style = titleStyle)
+            } else {
+                Text(title)
+            }
+        },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(fieldSpacing)) {
                 OutlinedTextField(
                     value = fieldValue,
                     onValueChange = { next ->
@@ -313,16 +348,17 @@ private fun ListItemEditDialog(
                         errorMessage = validate(next.text)
                     },
                     label = if (label.isNotBlank()) ({ Text(label) }) else null,
-                    placeholder = if (placeholder.isNotBlank()) ({ Text(placeholder) }) else null,
+                    placeholder =
+                        if (placeholder.isNotBlank()) {
+                            { Text(text = placeholder, fontFamily = placeholderFontFamily) }
+                        } else {
+                            null
+                        },
                     singleLine = true,
+                    shape = textFieldShape,
                     isError = errorMessage != null,
                     supportingText = errorMessage?.let { err -> { Text(err) } },
-                    textStyle =
-                        if (monospace) {
-                            MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace)
-                        } else {
-                            MaterialTheme.typography.bodyLarge
-                        },
+                    textStyle = resolvedTextStyle,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(onDone = { trySubmit() }),
                     modifier =

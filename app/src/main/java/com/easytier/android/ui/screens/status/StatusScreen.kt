@@ -1,6 +1,7 @@
 package com.easytier.android.ui.screens.status
 
 import android.content.ClipData
+import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -36,6 +38,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -76,6 +79,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -144,6 +148,7 @@ import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlin.math.roundToLong
 
 /** 不可变对等节点行展示模型：仅包含 PeerRow 渲染所需的稳定基础类型，便于 Compose 跳过未变化行的重组。 */
 @Immutable
@@ -234,6 +239,13 @@ enum class PeerFilterType {
     PUBLIC_SERVER,
 }
 
+/** 单个运行中网络的累计收发字节快照，供速率采样器按网络独立计算增量。 */
+@Immutable
+data class NetworkTrafficBytes(
+    val rxBytes: Long,
+    val txBytes: Long,
+)
+
 /** 状态页不可变聚合快照：在后台线程完成排序、投影、筛选与流量汇总，主线程零推导开销。 */
 @Immutable
 data class StatusUiState(
@@ -247,6 +259,7 @@ data class StatusUiState(
     val hasMultiplePeerTypes: Boolean = false,
     val rxTotal: Long = 0L,
     val txTotal: Long = 0L,
+    val networkTrafficTotals: Map<String, NetworkTrafficBytes> = emptyMap(),
     val isStarting: Boolean = false,
     val errorMessage: String? = null,
 )
@@ -263,10 +276,17 @@ internal fun projectStatusUiState(
     states: Map<String, InstanceState>,
     savedNetworks: List<SavedNetwork> = emptyList(),
 ): StatusUiState {
-    val running =
+    val savedById = savedNetworks.associateBy { it.id }
+    val savedByName = savedNetworks.associateBy { it.config.networkName }
+    val runningEntries =
         states.entries
-            .mapNotNull { (name, state) -> (state as? InstanceState.Running)?.let { name to it.info } }
-            .sortedBy { it.first }
+            .mapNotNull { (instanceKey, state) ->
+                val runningState = state as? InstanceState.Running ?: return@mapNotNull null
+                val saved = savedById[instanceKey] ?: savedByName[instanceKey]
+                val displayName = saved?.config?.networkName?.takeIf { it.isNotBlank() } ?: instanceKey
+                Triple(displayName, runningState.info, saved)
+            }.sortedBy { it.first }
+    val running = runningEntries.map { (displayName, info, _) -> displayName to info }
     if (running.isEmpty()) {
         val isStarting = states.values.any { it is InstanceState.Starting }
         val errorMessage =
@@ -279,17 +299,16 @@ internal fun projectStatusUiState(
             errorMessage = errorMessage,
         )
     }
-    val savedByName = savedNetworks.associateBy { it.config.networkName }
     val multi = running.size > 1
     var hasDirectPeer = false
     var rxTotal = 0L
     var txTotal = 0L
+    val networkTrafficTotals = LinkedHashMap<String, NetworkTrafficBytes>(running.size)
     val magicDnsZones = LinkedHashMap<String, String>()
     val peers = ArrayList<PeerRowUiModel>()
     val exitNodes = ArrayList<NetworkExitNodeUiModel>(running.size)
     val subnetRoutes = ArrayList<NetworkSubnetRoutesUiModel>(running.size)
-    for ((network, info) in running) {
-        val saved = savedByName[network]
+    for ((network, info, saved) in runningEntries) {
         val config = saved?.config
         if (config?.enableMagicDns == true) {
             magicDnsZones[network] = TomlGenerator.effectiveDnsZone(config)
@@ -312,15 +331,20 @@ internal fun projectStatusUiState(
         val otherCandidates = ArrayList<ExitNodeCandidateUiModel>()
         val advertisedByCidr = LinkedHashMap<ParsedCidr, LinkedHashSet<String>>()
 
+        var networkRx = 0L
+        var networkTx = 0L
         for (peer in info.peers) {
             for (conn in peer.conns) {
                 val stats = conn.stats
                 if (stats != null) {
-                    rxTotal += stats.rxBytesLong
-                    txTotal += stats.txBytesLong
+                    networkRx += stats.rxBytesLong
+                    networkTx += stats.txBytesLong
                 }
             }
         }
+        networkTrafficTotals[network] = NetworkTrafficBytes(rxBytes = networkRx, txBytes = networkTx)
+        rxTotal += networkRx
+        txTotal += networkTx
         for (pair in info.peerRoutePairs()) {
             val route = pair.route
             val isDirect = route.isDirect
@@ -432,6 +456,7 @@ internal fun projectStatusUiState(
         hasMultiplePeerTypes = hasMultiplePeerTypes(peers),
         rxTotal = rxTotal,
         txTotal = txTotal,
+        networkTrafficTotals = networkTrafficTotals,
     )
 }
 
@@ -711,12 +736,16 @@ internal fun shouldEnableSharedPulse(
         !showSubnetRoutesSheet
 
 /**
- * 流量速率采样器：直接复用后台投影好的 [StatusUiState.rxTotal] / [StatusUiState.txTotal]，
- * 在 O(1) 时间内计算 2 秒窗口速率与 60 拍滚动历史，避免在主线程重复遍历实例与节点连接。
+ * 流量速率采样器：直接复用后台投影好的 [StatusUiState.networkTrafficTotals]，
+ * 按网络独立计算增量并除以实际单调经过时间，维护 60 拍滚动历史，避免网络切换、计数器重置或后台恢复产生伪峰值。
  */
 internal class TrafficRateTracker(
     private val historyLen: Int = HISTORY_LEN,
-    private val tickSec: Long = TICK_SEC,
+    private val clockMs: () -> Long = {
+        runCatching { SystemClock.elapsedRealtime() }.getOrElse { System.nanoTime() / 1_000_000L }
+    },
+    private val minElapsedMs: Long = MIN_ELAPSED_MS,
+    private val maxElapsedMs: Long = MAX_ELAPSED_MS,
 ) {
     private val rxHistoryDeque = ArrayDeque<Long>(historyLen)
     private val txHistoryDeque = ArrayDeque<Long>(historyLen)
@@ -727,28 +756,65 @@ internal class TrafficRateTracker(
     private val _txRateHistory = MutableStateFlow<List<Long>>(emptyList())
     val txRateHistory: StateFlow<List<Long>> = _txRateHistory.asStateFlow()
 
-    private var lastRxTotal: Long = -1L
-    private var lastTxTotal: Long = -1L
+    private var lastSnapshots: Map<String, NetworkTrafficBytes> = emptyMap()
+    private var lastSampleTimeMs: Long? = null
 
-    /** 重置采样基线（例如服务停止或尚无运行中实例时），避免下次启动产生跳变峰值。 */
+    /** 重置采样基线并清空历史（服务停止或尚无运行中实例时调用），避免下次启动残留旧曲线或产生跳变峰值。 */
     fun resetBaseline() {
-        lastRxTotal = -1L
-        lastTxTotal = -1L
+        lastSnapshots = emptyMap()
+        lastSampleTimeMs = null
+        rxHistoryDeque.clear()
+        txHistoryDeque.clear()
+        _rxRateHistory.value = emptyList()
+        _txRateHistory.value = emptyList()
     }
 
-    /** 根据已投影的 [StatusUiState] 累加字节总数记录一拍速率样本。 */
+    /** 根据已投影的 [StatusUiState] 按网络计算增量与实际耗时速率并记录一拍样本。 */
     fun sample(state: StatusUiState) {
         if (state.running.isEmpty()) {
             resetBaseline()
             return
         }
-        val rx = state.rxTotal
-        val tx = state.txTotal
+        val currentSnapshots = extractSnapshots(state)
+        val nowMs = clockMs()
+        val prevTimeMs = lastSampleTimeMs
 
-        val rxRate = if (lastRxTotal in 0 until rx) (rx - lastRxTotal) / tickSec else 0L
-        val txRate = if (lastTxTotal in 0 until tx) (tx - lastTxTotal) / tickSec else 0L
-        lastRxTotal = rx
-        lastTxTotal = tx
+        val rxRate: Long
+        val txRate: Long
+        if (prevTimeMs == null || lastSnapshots.isEmpty()) {
+            rxRate = 0L
+            txRate = 0L
+            lastSnapshots = currentSnapshots
+            lastSampleTimeMs = nowMs
+        } else {
+            val elapsedMs = nowMs - prevTimeMs
+            if (elapsedMs < 0L || elapsedMs > maxElapsedMs) {
+                // 长时间后台切回或时钟回退：刷新基线并发射 0 B/s，避免把后台累计字节除以短间隔造成假峰值
+                rxRate = 0L
+                txRate = 0L
+                lastSnapshots = currentSnapshots
+                lastSampleTimeMs = nowMs
+            } else if (elapsedMs < minElapsedMs) {
+                // 极短时间内快速生命周期重入：跳过除法，保留上一拍基线与历史
+                return
+            } else {
+                var rxDelta = 0L
+                var txDelta = 0L
+                for ((network, current) in currentSnapshots) {
+                    val previous = lastSnapshots[network] ?: continue
+                    if (current.rxBytes > previous.rxBytes) {
+                        rxDelta += current.rxBytes - previous.rxBytes
+                    }
+                    if (current.txBytes > previous.txBytes) {
+                        txDelta += current.txBytes - previous.txBytes
+                    }
+                }
+                rxRate = (rxDelta * 1_000.0 / elapsedMs).roundToLong().coerceAtLeast(0L)
+                txRate = (txDelta * 1_000.0 / elapsedMs).roundToLong().coerceAtLeast(0L)
+                lastSnapshots = currentSnapshots
+                lastSampleTimeMs = nowMs
+            }
+        }
 
         val rxWasFullAndZero = rxRate == 0L && rxHistoryDeque.size >= historyLen && _rxRateHistory.value.all { it == 0L }
         if (rxHistoryDeque.size >= historyLen) rxHistoryDeque.removeFirst()
@@ -765,17 +831,27 @@ internal class TrafficRateTracker(
         }
     }
 
+    private fun extractSnapshots(state: StatusUiState): Map<String, NetworkTrafficBytes> {
+        if (state.networkTrafficTotals.isNotEmpty()) {
+            return state.networkTrafficTotals
+        }
+        val singleNetwork = state.running.singleOrNull()?.first ?: return emptyMap()
+        return mapOf(singleNetwork to NetworkTrafficBytes(rxBytes = state.rxTotal, txBytes = state.txTotal))
+    }
+
     companion object {
         internal const val HISTORY_LEN = 60
         internal const val TICK_SEC = 2L
         internal const val TICK_INTERVAL_MS = TICK_SEC * 1_000L
+        internal const val MIN_ELAPSED_MS = 500L
+        internal const val MAX_ELAPSED_MS = TICK_INTERVAL_MS * 3L
     }
 }
 
 /**
  * 根据 [serviceRunning] 与生命周期状态门控 2 秒流量速率轮询：
- * - 服务未运行时立即重置采样基线并返回，不启动周期性协程唤醒；
- * - 服务运行时仅在 [Lifecycle.State.RESUMED] 期间以 [intervalMs] 节拍调用 [onTick]。
+ * - 服务未运行时立即重置采样基线并清空历史，不启动周期性协程唤醒；
+ * - 服务运行时仅在 [Lifecycle.State.RESUMED] 期间立即采样首拍，随后按 [intervalMs] 节拍调用 [onTick]。
  */
 internal suspend fun runStatusRatePolling(
     lifecycle: Lifecycle,
@@ -790,8 +866,8 @@ internal suspend fun runStatusRatePolling(
     }
     lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
         while (true) {
-            delay(intervalMs)
             onTick()
+            delay(intervalMs)
         }
     }
 }
@@ -1010,6 +1086,7 @@ fun StatusScreen(
     container: AppContainer,
     onOpenLogs: () -> Unit = {},
     onOpenNetworks: () -> Unit = {},
+    onOpenClashHelp: (() -> Unit)? = null,
 ) {
     val vm: StatusViewModel = viewModel { StatusViewModel(container) }
     val uiState by vm.uiState.collectAsStateWithLifecycle()
@@ -1037,8 +1114,23 @@ fun StatusScreen(
             .distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = container.settingsRepository.initialSettings().allowLanAccess)
 
+    val proxyModeEnabledMessage = stringResource(R.string.vpn_recovery_proxy_mode_enabled)
+
     val retryWithPermission =
-        rememberWithVpnPermission(enabled = enableVpn) {
+        rememberWithVpnPermission(
+            enabled = enableVpn,
+            onDenied = { haptics.reject() },
+            onUseProxyMode = {
+                scope.launch {
+                    container.settingsRepository.disableVpnWithSocks5()
+                    if (onOpenClashHelp != null) {
+                        onOpenClashHelp()
+                    } else {
+                        snackbarHostState.showSnackbar(proxyModeEnabledMessage)
+                    }
+                }
+            },
+        ) {
             vm.retry { message ->
                 haptics.reject()
                 scope.launch { snackbarHostState.showSnackbar(message) }
@@ -1352,7 +1444,6 @@ internal fun StatusScreenContent(
                     item(key = "peers_header", contentType = "peers_header") {
                         SectionHeader(
                             title = stringResource(R.string.status_peers_header, displayedPeers.size),
-                            modifier = Modifier.padding(top = 0.dp, bottom = 8.dp),
                             trailing =
                                 if (uiState.peers.isNotEmpty()) {
                                     {
@@ -1364,7 +1455,7 @@ internal fun StatusScreenContent(
                                                     openSearch()
                                                 }
                                             },
-                                            modifier = Modifier.size(32.dp),
+                                            modifier = Modifier.size(48.dp),
                                         ) {
                                             Icon(
                                                 imageVector = if (isSearchExpanded) AppIcons.Close else Icons.Filled.Search,
@@ -1641,7 +1732,7 @@ private val PROTO_ORDER = listOf("TCP", "UDP", "WG", "WS", "WSS", "QUIC", "TLS")
 
 /** 本机节点信息面板：扁平 16dp 圆角容器、零边框零分割线、等宽 tnum IP + 可折叠详情。 */
 @Composable
-private fun NodeInfoCard(
+internal fun NodeInfoCard(
     running: List<Pair<String, NetworkInstanceRunningInfo>>,
     onCopyIp: (String) -> Unit,
 ) {
@@ -1656,7 +1747,7 @@ private fun NodeInfoCard(
     val copyIpLabel = stringResource(R.string.common_copy_ip)
 
     AppCard {
-        Column(Modifier.padding(16.dp).fillMaxWidth()) {
+        Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 0.dp, bottom = 16.dp).fillMaxWidth()) {
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1670,10 +1761,12 @@ private fun NodeInfoCard(
                 )
                 Row(
                     Modifier
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                         .clip(RoundedCornerShape(8.dp))
-                        .clickable { expanded = !expanded }
+                        .clickable(role = Role.Button) { expanded = !expanded }
                         .padding(horizontal = 8.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
                 ) {
                     Text(
                         if (expanded) stringResource(R.string.common_collapse) else stringResource(R.string.common_details),
@@ -1694,7 +1787,7 @@ private fun NodeInfoCard(
                 if (ip != null) {
                     Row(
                         Modifier
-                            .padding(top = 10.dp)
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             .clip(MaterialTheme.shapes.small)
                             .clickable(onClickLabel = copyIpLabel) { onCopyIp(ip) }
                             .padding(vertical = 2.dp),
@@ -1718,7 +1811,7 @@ private fun NodeInfoCard(
                         )
                     }
                 }
-                Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Column(Modifier.padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     InfoRow(hostLabel, single.myNodeInfo?.hostname ?: "--", monospace = false)
                     InfoRow(
                         "Peer ID",
@@ -1738,12 +1831,13 @@ private fun NodeInfoCard(
                     }
                 }
             } else {
-                Column(Modifier.padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     running.forEach { (name, info) ->
                         val ip = info.myNodeInfo?.virtualIpv4?.toIpString()
                         Row(
                             Modifier
                                 .fillMaxWidth()
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                                 .clip(MaterialTheme.shapes.small)
                                 .then(
                                     if (ip != null) {
@@ -2755,7 +2849,7 @@ private fun ExitNodeSummaryCard(
 /** 出口节点选择底部弹窗（ModalBottomSheet）：按运行网络分组，优先展示通告默认路由的节点，支持一键切换或清空。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ExitNodePickerSheet(
+internal fun ExitNodePickerSheet(
     exitNodes: List<NetworkExitNodeUiModel>,
     allowLanAccess: Boolean,
     onToggleAllowLanAccess: (Boolean) -> Unit,
@@ -2811,7 +2905,7 @@ private fun ExitNodePickerSheet(
                     )
                     IconButton(
                         onClick = onDismiss,
-                        modifier = Modifier.size(36.dp),
+                        modifier = Modifier.size(48.dp),
                     ) {
                         Icon(
                             AppIcons.Close,
@@ -2945,7 +3039,7 @@ private fun ExitNodePickerSheet(
 }
 
 @Composable
-private fun ExitNodeOptionRow(
+internal fun ExitNodeOptionRow(
     title: String,
     subtitle: String,
     selected: Boolean,
@@ -2966,16 +3060,23 @@ private fun ExitNodeOptionRow(
         } else {
             Color.Transparent
         }
+    val rowShape = RoundedCornerShape(12.dp)
     Surface(
-        onClick = onClick,
-        enabled = enabled,
         color = rowBg,
-        shape = RoundedCornerShape(12.dp),
+        shape = rowShape,
         modifier =
             Modifier
                 .fillMaxWidth()
                 .padding(vertical = 2.dp)
-                .alpha(if (enabled) 1f else 0.45f),
+                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                .alpha(if (enabled) 1f else 0.45f)
+                .clip(rowShape)
+                .selectable(
+                    selected = selected,
+                    enabled = enabled,
+                    role = Role.RadioButton,
+                    onClick = onClick,
+                ),
     ) {
         Row(
             Modifier
@@ -3317,7 +3418,7 @@ private fun SubnetRoutesSheet(
                 }
                 IconButton(
                     onClick = onDismiss,
-                    modifier = Modifier.size(36.dp),
+                    modifier = Modifier.size(48.dp),
                 ) {
                     Icon(
                         AppIcons.Close,

@@ -1,0 +1,397 @@
+diff --git a/easytier-core/src/peers/route/peer_ospf_route.rs b/easytier-core/src/peers/route/peer_ospf_route.rs
+index 15acac8..bb036e7 100644
+--- a/easytier-core/src/peers/route/peer_ospf_route.rs
++++ b/easytier-core/src/peers/route/peer_ospf_route.rs
+@@ -2300,6 +2300,17 @@ impl SyncRouteSession {
+         true
+     }
+ 
++    fn dst_initiator_liveness_remaining(&self) -> Option<Duration> {
++        let _session_lock = self.lock.lock();
++        if !self.dst_is_initiator.load(Ordering::Relaxed)
++            || self.we_are_initiator.load(Ordering::Relaxed)
++        {
++            return None;
++        }
++        let elapsed = self.last_contact_instant.load().elapsed();
++        Some(INITIATOR_SESSION_LIVENESS_TIMEOUT.saturating_sub(elapsed))
++    }
++
+     fn clean_dst_saved_map(&self) {
+         self.dst_saved_peer_info_versions
+             .retain(|_, v| !v.is_expired());
+@@ -3553,6 +3564,7 @@ struct RouteSessionManager {
+     peer_rpc: Weak<PeerRpcManager>,
+ 
+     sync_now_broadcast: tokio::sync::broadcast::Sender<()>,
++    maintain_notify: Arc<tokio::sync::Notify>,
+ }
+ 
+ impl Debug for RouteSessionManager {
+@@ -3630,6 +3642,7 @@ impl RouteSessionManager {
+             peer_rpc: Arc::downgrade(&peer_rpc),
+ 
+             sync_now_broadcast: tokio::sync::broadcast::channel(100).0,
++            maintain_notify: Arc::new(tokio::sync::Notify::new()),
+         }
+     }
+ 
+@@ -3745,12 +3758,108 @@ impl RouteSessionManager {
+ 
+     async fn maintain_sessions(&self, service_impl: Arc<PeerRouteServiceImpl>) -> bool {
+         let mut cur_dst_peer_id_to_initiate = None;
+-        let mut next_sleep_ms = 0;
++        let mut sync_now_recv = self.sync_now_broadcast.subscribe();
++        let mut peer_event_receiver = service_impl.context.subscribe_peer_events();
++        let mut first_pass = true;
++        let mut next_liveness_sleep: Option<Duration> = None;
++
+         loop {
+-            let mut recv = self.sync_now_broadcast.subscribe();
+-            select! {
+-                _ = crate::foundation::time::sleep(Duration::from_millis(next_sleep_ms)) => {}
+-                _ = recv.recv() => {}
++            if !first_pass {
++                let maintain_notified = self.maintain_notify.notified();
++                tokio::pin!(maintain_notified);
++                maintain_notified.as_mut().enable();
++
++                // Re-check for any already-queued broadcast events before parking.
++                let mut woken = false;
++                loop {
++                    match sync_now_recv.try_recv() {
++                        Ok(()) | Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {
++                            woken = true;
++                        }
++                        Err(tokio::sync::broadcast::error::TryRecvError::Empty) => break,
++                        Err(tokio::sync::broadcast::error::TryRecvError::Closed) => return false,
++                    }
++                }
++                if let Some(receiver) = peer_event_receiver.as_mut() {
++                    loop {
++                        match receiver.try_recv() {
++                            Ok(_)
++                            | Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {
++                                service_impl.mark_interface_peers_dirty();
++                                woken = true;
++                            }
++                            Err(tokio::sync::broadcast::error::TryRecvError::Empty) => break,
++                            Err(tokio::sync::broadcast::error::TryRecvError::Closed) => {
++                                peer_event_receiver = service_impl.context.subscribe_peer_events();
++                                woken = true;
++                                break;
++                            }
++                        }
++                    }
++                }
++
++                if !woken {
++                    if let Some(sleep_dur) = next_liveness_sleep {
++                        select! {
++                            _ = crate::foundation::time::sleep(sleep_dur) => {}
++                            _ = &mut maintain_notified => {}
++                            res = sync_now_recv.recv() => {
++                                if matches!(res, Err(tokio::sync::broadcast::error::RecvError::Closed)) {
++                                    return false;
++                                }
++                            }
++                            res = async {
++                                match peer_event_receiver.as_mut() {
++                                    Some(rx) => rx.recv().await,
++                                    None => std::future::pending().await,
++                                }
++                            } => {
++                                service_impl.mark_interface_peers_dirty();
++                                if matches!(res, Err(tokio::sync::broadcast::error::RecvError::Closed)) {
++                                    peer_event_receiver = service_impl.context.subscribe_peer_events();
++                                }
++                            }
++                        }
++                    } else {
++                        select! {
++                            _ = &mut maintain_notified => {}
++                            res = sync_now_recv.recv() => {
++                                if matches!(res, Err(tokio::sync::broadcast::error::RecvError::Closed)) {
++                                    return false;
++                                }
++                            }
++                            res = async {
++                                match peer_event_receiver.as_mut() {
++                                    Some(rx) => rx.recv().await,
++                                    None => std::future::pending().await,
++                                }
++                            } => {
++                                service_impl.mark_interface_peers_dirty();
++                                if matches!(res, Err(tokio::sync::broadcast::error::RecvError::Closed)) {
++                                    peer_event_receiver = service_impl.context.subscribe_peer_events();
++                                }
++                            }
++                        }
++                    }
++                }
++            }
++            first_pass = false;
++
++            // Drain any burst of queued notifications so events emitted during the
++            // upcoming maintenance pass remain buffered for the next iteration.
++            while matches!(
++                sync_now_recv.try_recv(),
++                Ok(()) | Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_))
++            ) {}
++            if let Some(receiver) = peer_event_receiver.as_mut() {
++                while matches!(
++                    receiver.try_recv(),
++                    Ok(_) | Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_))
++                ) {}
++            }
++
++            if service_impl.stopped.load(Ordering::Acquire) {
++                return false;
+             }
+ 
+             let interface_snapshot = service_impl.interface_peer_snapshot().await;
+@@ -3808,65 +3917,70 @@ impl RouteSessionManager {
+                 }
+             }
+ 
+-            if initiator_candidates.is_empty() {
+-                next_sleep_ms = 1000;
+-                continue;
+-            }
+-
+-            let mut new_initiator_dst = None;
+-            // if any peer has NoPAT or OpenInternet stun type, we should use it.
+-            for peer_id in initiator_candidates.iter() {
+-                let Some(nat_type) = service_impl.route_table.get_udp_nat_type(*peer_id) else {
+-                    continue;
+-                };
+-                if nat_type == NatType::NoPat || nat_type == NatType::OpenInternet {
+-                    new_initiator_dst = Some(*peer_id);
+-                    break;
++            if !initiator_candidates.is_empty() {
++                let mut new_initiator_dst = None;
++                // if any peer has NoPAT or OpenInternet stun type, we should use it.
++                for peer_id in initiator_candidates.iter() {
++                    let Some(nat_type) = service_impl.route_table.get_udp_nat_type(*peer_id) else {
++                        continue;
++                    };
++                    if nat_type == NatType::NoPat || nat_type == NatType::OpenInternet {
++                        new_initiator_dst = Some(*peer_id);
++                        break;
++                    }
+                 }
+-            }
+-            if new_initiator_dst.is_none() {
+-                new_initiator_dst = Some(*initiator_candidates.first().unwrap());
+-            }
+-
+-            if new_initiator_dst != cur_dst_peer_id_to_initiate {
+-                tracing::warn!(
+-                    "new_initiator: {:?}, prev: {:?}, my_id: {:?}",
+-                    new_initiator_dst,
+-                    cur_dst_peer_id_to_initiate,
+-                    service_impl.my_peer_id
+-                );
+-                // update initiator flag for previous session
+-                if let Some(cur_peer_id_to_initiate) = cur_dst_peer_id_to_initiate
+-                    && let Some(session) = service_impl.get_session(cur_peer_id_to_initiate)
+-                {
+-                    session.update_initiator_flag(false);
++                if new_initiator_dst.is_none() {
++                    new_initiator_dst = Some(*initiator_candidates.first().unwrap());
+                 }
+ 
+-                cur_dst_peer_id_to_initiate = new_initiator_dst;
+-                // update initiator flag for new session
+-                let Ok(session) = self.get_or_start_session(new_initiator_dst.unwrap()) else {
+-                    tracing::warn!("get_or_start_session failed");
+-                    continue;
+-                };
+-                session.update_initiator_flag(true);
+-                self.sync_now("update_initiator_flag");
+-            }
+-
+-            // clear sessions that are neither dst_initiator or we_are_initiator.
+-            for peer_id in session_peers.iter() {
+-                if let Some(session) = service_impl.get_session(*peer_id) {
+-                    if (session.dst_is_initiator.load(Ordering::Relaxed)
+-                        || session.we_are_initiator.load(Ordering::Relaxed)
+-                        || session.need_sync_initiator_info.load(Ordering::Relaxed))
+-                        && session.task.is_running()
++                if new_initiator_dst != cur_dst_peer_id_to_initiate {
++                    tracing::warn!(
++                        "new_initiator: {:?}, prev: {:?}, my_id: {:?}",
++                        new_initiator_dst,
++                        cur_dst_peer_id_to_initiate,
++                        service_impl.my_peer_id
++                    );
++                    // update initiator flag for previous session
++                    if let Some(cur_peer_id_to_initiate) = cur_dst_peer_id_to_initiate
++                        && let Some(session) = service_impl.get_session(cur_peer_id_to_initiate)
+                     {
++                        session.update_initiator_flag(false);
++                    }
++
++                    cur_dst_peer_id_to_initiate = new_initiator_dst;
++                    // update initiator flag for new session
++                    let Ok(session) = self.get_or_start_session(new_initiator_dst.unwrap()) else {
++                        tracing::warn!("get_or_start_session failed");
++                        if service_impl.stopped.load(Ordering::Acquire) {
++                            return false;
++                        }
++                        next_liveness_sleep = Some(Duration::from_millis(1000));
+                         continue;
++                    };
++                    session.update_initiator_flag(true);
++                    self.sync_now("update_initiator_flag");
++                }
++
++                // clear sessions that are neither dst_initiator or we_are_initiator.
++                for peer_id in session_peers.iter() {
++                    if let Some(session) = service_impl.get_session(*peer_id) {
++                        if (session.dst_is_initiator.load(Ordering::Relaxed)
++                            || session.we_are_initiator.load(Ordering::Relaxed)
++                            || session.need_sync_initiator_info.load(Ordering::Relaxed))
++                            && session.task.is_running()
++                        {
++                            continue;
++                        }
++                        let _ = self.stop_session(*peer_id);
+                     }
+-                    let _ = self.stop_session(*peer_id);
+                 }
+             }
+ 
+-            next_sleep_ms = 1000;
++            next_liveness_sleep = service_impl
++                .sessions
++                .iter()
++                .filter_map(|entry| entry.value().dst_initiator_liveness_remaining())
++                .min();
+         }
+     }
+ 
+@@ -3991,6 +4105,7 @@ impl RouteSessionManager {
+         }
+ 
+         let _session_lock = session.lock.lock();
++        let prev_dst_is_initiator = session.dst_is_initiator.load(Ordering::Relaxed);
+ 
+         if !service_impl.is_current_session(from_peer_id, &session)
+             || !session.admit_inbound_locked(from_session_id, is_initiator)
+@@ -4004,6 +4119,9 @@ impl RouteSessionManager {
+             return Err(Error::Stopped);
+         }
+ 
++        let dst_is_initiator_changed =
++            prev_dst_is_initiator != session.dst_is_initiator.load(Ordering::Relaxed);
++
+         session.rpc_rx_count.fetch_add(1, Ordering::Relaxed);
+         session.last_contact_instant.store(Instant::now());
+ 
+@@ -4112,6 +4230,8 @@ impl RouteSessionManager {
+         // there was nothing new to propagate.
+         if need_update_route_table || foreign_network_changed {
+             self.sync_now("sync_route_info");
++        } else if dst_is_initiator_changed {
++            self.maintain_notify.notify_one();
+         }
+ 
+         Ok(SyncRouteInfoResponse {
+@@ -6088,4 +6208,96 @@ mod tests {
+             Some(3)
+         );
+     }
++
++    #[tokio::test(flavor = "current_thread")]
++    async fn maintain_sessions_parks_when_idle_and_schedules_exact_responder_liveness() {
++        let domain = 42_001;
++        let _domain = crate::wasi::time::enter_domain(domain);
++
++        struct StaticPeersInterface {
++            peers: Arc<std::sync::Mutex<Vec<PeerId>>>,
++        }
++
++        #[async_trait::async_trait]
++        impl RouteInterface for StaticPeersInterface {
++            async fn list_peers(&self) -> Vec<PeerId> {
++                self.peers.lock().unwrap().clone()
++            }
++
++            fn my_peer_id(&self) -> PeerId {
++                1
++            }
++
++            async fn get_peer_identity_type(&self, _peer_id: PeerId) -> Option<PeerIdentityType> {
++                Some(PeerIdentityType::Admin)
++            }
++        }
++
++        let peer_rpc = Arc::new(PeerRpcManager::new(TestPeerRpcTransport));
++        let route = PeerRoute::new(
++            1,
++            Arc::new(NoopPeerContext::default()),
++            Arc::new(TestPublicIpv6Runtime),
++            peer_rpc,
++        );
++        let peers = Arc::new(std::sync::Mutex::new(Vec::<PeerId>::new()));
++        *route.service_impl.interface.lock().await = Some(Box::new(StaticPeersInterface {
++            peers: peers.clone(),
++        }));
++
++        let maintain_task = tokio::spawn({
++            let session_mgr = route.session_mgr.clone();
++            let service_impl = route.service_impl.clone();
++            async move {
++                session_mgr.maintain_sessions(service_impl).await;
++            }
++        });
++
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        assert_eq!(
++            crate::wasi::time::next_deadline_millis(domain),
++            None,
++            "idle maintain_sessions with no peers must not schedule any periodic timer"
++        );
++
++        // Simulate a responder session (remote peer is initiator) and wake maintain_sessions.
++        peers.lock().unwrap().push(2);
++        route.service_impl.mark_interface_peers_dirty();
++        let session = route.service_impl.get_or_create_session(2);
++        {
++            let _guard = session.lock.lock();
++            session.update_remote_state_locked(100, true);
++        }
++        session.last_contact_instant.store(Instant::now());
++        route.session_mgr.maintain_notify.notify_one();
++
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        let deadline_ms = crate::wasi::time::next_deadline_millis(domain)
++            .expect("responder session should schedule liveness deadline");
++        assert!(
++            (40_000..=46_000).contains(&deadline_ms),
++            "expected responder liveness deadline near 45s, got {deadline_ms}ms"
++        );
++
++        // Disconnect peer 2 and wake via sync_now; session should be stopped and timer cleared.
++        peers.lock().unwrap().clear();
++        route.service_impl.mark_interface_peers_dirty();
++        route.session_mgr.sync_now("peer_disconnected");
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        assert!(route.service_impl.sessions.is_empty());
++        assert_eq!(
++            crate::wasi::time::next_deadline_millis(domain),
++            None,
++            "maintain_sessions should return to zero timers after responder session is removed"
++        );
++
++        maintain_task.abort();
++        let _ = maintain_task.await;
++    }
+ }

@@ -74,6 +74,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -228,6 +229,11 @@ private val MonoCodeStyle =
 internal const val MAX_IMPORT_TOML_BYTES = 1024 * 1024
 internal const val MAX_LIVE_HIGHLIGHT_CHARS = 32_768
 internal const val HIGHLIGHT_DEBOUNCE_MS = 60L
+
+internal val LocalExportPayloadBuilder =
+    staticCompositionLocalOf<(List<SavedNetwork>, String) -> ExportPayload> {
+        ::buildExportPayload
+    }
 
 internal data class CachedTomlHighlight(
     val palette: TomlPalette,
@@ -385,8 +391,8 @@ fun TomlIoScreen(
     val palette = if (isDark) DarkTomlPalette else LightTomlPalette
 
     var mode by rememberSaveable { mutableStateOf(initialMode) }
-    var showQrScanner by remember { mutableStateOf(false) }
-    var showQrExport by remember { mutableStateOf(false) }
+    var showQrScanner by rememberSaveable { mutableStateOf(false) }
+    var showQrExport by rememberSaveable { mutableStateOf(false) }
     // 单次页面会话内解锁状态；退到后台（ON_STOP）自动重新锁定
     var exportUnlocked by remember { mutableStateOf(false) }
 
@@ -416,14 +422,41 @@ fun TomlIoScreen(
     }
 
     val isZipExport = canExportAll && selectedScope == EXPORT_SCOPE_ALL
-    val exportPayload =
-        remember(effectiveNetworks, selectedScope) {
-            buildExportPayload(effectiveNetworks, selectedScope)
+    val exportPayloadBuilder = LocalExportPayloadBuilder.current
+    val exportPayload by produceState<ExportPayload?>(
+        initialValue = if (mode == TomlIoMode.Export && effectiveNetworks.isEmpty()) EmptyExportPayload else null,
+        keys = arrayOf(mode, effectiveNetworks, selectedScope, isZipExport, exportPayloadBuilder),
+    ) {
+        if (mode != TomlIoMode.Export || isZipExport) {
+            value = null
+            return@produceState
         }
-    val zipArchive =
-        remember(effectiveNetworks, isZipExport) {
-            if (isZipExport) TomlZipCodec.encode(effectiveNetworks) else null
+        if (effectiveNetworks.isEmpty()) {
+            value = EmptyExportPayload
+            return@produceState
         }
+        value = null
+        value =
+            withContext(Dispatchers.Default) {
+                exportPayloadBuilder(effectiveNetworks, selectedScope)
+            }
+    }
+    val zipArchive by produceState<TomlZipCodec.ExportArchive?>(
+        initialValue = null,
+        key1 = mode,
+        key2 = effectiveNetworks,
+        key3 = isZipExport,
+    ) {
+        if (mode != TomlIoMode.Export || !isZipExport || effectiveNetworks.isEmpty()) {
+            value = null
+            return@produceState
+        }
+        value = null
+        value =
+            withContext(Dispatchers.Default) {
+                TomlZipCodec.encode(effectiveNetworks)
+            }
+    }
     val zipFileName =
         remember(isZipExport) {
             TomlZipCodec.suggestedZipFileName()
@@ -545,13 +578,14 @@ fun TomlIoScreen(
             }
             return
         }
-        if (exportPayload.toml.isBlank()) return
+        val payload = exportPayload ?: return
+        if (payload.toml.isBlank()) return
         runWithExportUnlock {
             val send =
                 Intent(Intent.ACTION_SEND).apply {
                     type = "text/plain"
-                    putExtra(Intent.EXTRA_SUBJECT, exportPayload.fileName)
-                    putExtra(Intent.EXTRA_TEXT, exportPayload.toml)
+                    putExtra(Intent.EXTRA_SUBJECT, payload.fileName)
+                    putExtra(Intent.EXTRA_TEXT, payload.toml)
                 }
             context.startActivity(
                 Intent.createChooser(send, context.getString(R.string.toml_share_chooser)),
@@ -564,8 +598,9 @@ fun TomlIoScreen(
             ActivityResultContracts.CreateDocument("text/plain"),
         ) { uri ->
             if (uri == null) return@rememberLauncherForActivityResult
-            val tomlContent = exportPayload.toml
-            val fileName = exportPayload.fileName
+            val payload = exportPayload ?: return@rememberLauncherForActivityResult
+            val tomlContent = payload.toml
+            val fileName = payload.fileName
             val writeFailedMessage = context.getString(R.string.toml_write_failed)
             coroutineScope.launch {
                 writeTomlToStream(
@@ -659,7 +694,12 @@ fun TomlIoScreen(
             TomlTopBar(
                 mode = mode,
                 lockMode = lockMode,
-                canShare = if (isZipExport) (zipArchive?.networkCount ?: 0) > 0 else exportPayload.toml.isNotBlank(),
+                canShare =
+                    if (isZipExport) {
+                        (zipArchive?.networkCount ?: 0) > 0
+                    } else {
+                        exportPayload?.toml?.isNotBlank() == true
+                    },
                 canClear = importValue.text.isNotEmpty() || batchArchive != null,
                 onBack = onBack,
                 onShare = ::shareExport,
@@ -719,11 +759,16 @@ fun TomlIoScreen(
                                 }
                             },
                             onShowQr = {
-                                if (isZipExport || !exportPayload.isSingleNetwork) {
+                                if (isZipExport) {
                                     toast(context.getString(R.string.toml_qr_export_single_only))
-                                } else if (exportPayload.toml.isNotBlank()) {
-                                    runWithExportUnlock {
-                                        showQrExport = true
+                                } else {
+                                    val payload = exportPayload ?: return@ExportContent
+                                    if (!payload.isSingleNetwork) {
+                                        toast(context.getString(R.string.toml_qr_export_single_only))
+                                    } else if (payload.toml.isNotBlank()) {
+                                        runWithExportUnlock {
+                                            showQrExport = true
+                                        }
                                     }
                                 }
                             },
@@ -732,7 +777,7 @@ fun TomlIoScreen(
                                     toast(context.getString(R.string.toml_qr_export_single_only))
                                     return@ExportContent
                                 }
-                                val toml = exportPayload.toml
+                                val toml = exportPayload?.toml ?: return@ExportContent
                                 if (toml.isNotBlank()) {
                                     runWithExportUnlock {
                                         coroutineScope.launch {
@@ -752,9 +797,12 @@ fun TomlIoScreen(
                                             saveZipLauncher.launch(zipFileName)
                                         }
                                     }
-                                } else if (exportPayload.toml.isNotBlank()) {
-                                    runWithExportUnlock {
-                                        saveFileLauncher.launch(exportPayload.fileName)
+                                } else {
+                                    val payload = exportPayload ?: return@ExportContent
+                                    if (payload.toml.isNotBlank()) {
+                                        runWithExportUnlock {
+                                            saveFileLauncher.launch(payload.fileName)
+                                        }
                                     }
                                 }
                             },
@@ -888,16 +936,27 @@ fun TomlIoScreen(
                 selectedBatchEntries = emptySet()
                 importValue = TextFieldValue(decoded)
             },
+            hostLifecycleOwner = hostLifecycleOwner,
         )
     }
 
-    if (showQrExport && !isZipExport && exportPayload.isSingleNetwork && exportPayload.toml.isNotBlank()) {
+    val qrPayload = exportPayload
+    if (showQrExport && !isZipExport && qrPayload != null && qrPayload.isSingleNetwork && qrPayload.toml.isNotBlank()) {
         TomlQrExportSheet(
-            networkName = exportPayload.networkName,
-            toml = exportPayload.toml,
-            suggestedPngFileName = exportPayload.fileName.removeSuffix(".toml") + ".png",
+            networkName = qrPayload.networkName,
+            toml = qrPayload.toml,
+            suggestedPngFileName = qrPayload.fileName.removeSuffix(".toml") + ".png",
             palette = palette,
             onDismiss = { showQrExport = false },
+            onSaveToml = {
+                val currentPayload = exportPayload
+                if (currentPayload != null && currentPayload.toml.isNotBlank()) {
+                    runWithExportUnlock {
+                        saveFileLauncher.launch(currentPayload.fileName)
+                    }
+                }
+            },
+            onShareToml = ::shareExport,
             hostLifecycleOwner = hostLifecycleOwner,
         )
     }
@@ -1100,7 +1159,7 @@ private fun ExportContent(
     networks: List<SavedNetwork>,
     selectedScope: String,
     lockMode: Boolean,
-    payload: ExportPayload,
+    payload: ExportPayload?,
     zipArchive: TomlZipCodec.ExportArchive?,
     zipFileName: String,
     palette: TomlPalette,
@@ -1118,11 +1177,19 @@ private fun ExportContent(
             copied = false
         }
     }
-    val isZipExport = !lockMode && networks.size > 1 && selectedScope == EXPORT_SCOPE_ALL && zipArchive != null
+    val isZipScope = !lockMode && networks.size > 1 && selectedScope == EXPORT_SCOPE_ALL
+    val isZipExport = isZipScope && zipArchive != null
+    val isPayloadReady = payload != null && payload.toml.isNotBlank()
 
     val previewToml =
-        remember(payload.toml, payload.redactedToml, exportUnlocked) {
-            if (exportUnlocked) payload.toml else payload.redactedToml
+        remember(payload, exportUnlocked) {
+            if (payload == null) {
+                ""
+            } else if (exportUnlocked) {
+                payload.toml
+            } else {
+                payload.redactedToml
+            }
         }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -1163,7 +1230,7 @@ private fun ExportContent(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = if (isZipExport) zipFileName else payload.fileName,
+                text = if (isZipScope) zipFileName else payload?.fileName.orEmpty(),
                 style =
                     MonoCodeStyle.copy(
                         fontSize = 12.sp,
@@ -1176,14 +1243,22 @@ private fun ExportContent(
             Spacer(Modifier.width(12.dp))
             Text(
                 text =
-                    if (isZipExport) {
-                        stringResource(
-                            R.string.toml_zip_export_meta,
-                            zipArchive.networkCount,
-                            formatBytes(zipArchive.zipBytes.size),
-                        )
-                    } else {
-                        stringResource(R.string.toml_export_meta, payload.lineCount, formatBytes(payload.byteCount))
+                    when {
+                        isZipExport -> {
+                            stringResource(
+                                R.string.toml_zip_export_meta,
+                                zipArchive.networkCount,
+                                formatBytes(zipArchive.zipBytes.size),
+                            )
+                        }
+
+                        !isZipScope && payload != null -> {
+                            stringResource(R.string.toml_export_meta, payload.lineCount, formatBytes(payload.byteCount))
+                        }
+
+                        else -> {
+                            ""
+                        }
                     },
                 style =
                     MonoCodeStyle.copy(
@@ -1195,7 +1270,7 @@ private fun ExportContent(
         }
         Spacer(Modifier.height(10.dp))
 
-        if (payload.hasSecret) {
+        if (!isZipScope && payload?.hasSecret == true) {
             ExportSecretLockBanner(
                 unlocked = exportUnlocked,
                 onToggleUnlock = onToggleUnlock,
@@ -1219,6 +1294,8 @@ private fun ExportContent(
                     archive = zipArchive,
                     palette = palette,
                 )
+            } else if (isZipScope || payload == null) {
+                Box(modifier = Modifier.fillMaxSize())
             } else if (previewToml.isBlank()) {
                 Box(
                     modifier = Modifier.fillMaxSize(),
@@ -1232,15 +1309,28 @@ private fun ExportContent(
                 }
             } else {
                 val primaryColor = MaterialTheme.colorScheme.primary
-                val highlighted =
-                    remember(previewToml, palette, exportUnlocked, primaryColor) {
-                        highlightTomlExport(
-                            text = previewToml,
-                            palette = palette,
-                            redactedHighlightColor = if (!exportUnlocked) primaryColor else null,
-                        )
+                val redactedHighlightColor = if (!exportUnlocked) primaryColor else null
+                val highlighted by produceState(
+                    initialValue = AnnotatedString(previewToml),
+                    key1 = previewToml,
+                    key2 = palette,
+                    key3 = redactedHighlightColor,
+                ) {
+                    val plain = AnnotatedString(previewToml)
+                    value = plain
+                    if (previewToml.isEmpty() || previewToml.length > MAX_LIVE_HIGHLIGHT_CHARS) {
+                        return@produceState
                     }
-                val linesCount = remember(previewToml) { payload.lineCount.coerceAtLeast(1) }
+                    value =
+                        withContext(Dispatchers.Default) {
+                            highlightTomlExport(
+                                text = previewToml,
+                                palette = palette,
+                                redactedHighlightColor = redactedHighlightColor,
+                            )
+                        }
+                }
+                val linesCount = remember(payload.lineCount) { payload.lineCount.coerceAtLeast(1) }
                 val gutterWidth =
                     remember(linesCount) {
                         (linesCount.toString().length * 9 + 14).coerceAtLeast(32).dp
@@ -1297,7 +1387,7 @@ private fun ExportContent(
                     .padding(bottom = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            val qrActive = !isZipExport && payload.isSingleNetwork && payload.toml.isNotBlank()
+            val qrActive = !isZipScope && payload != null && payload.isSingleNetwork && payload.toml.isNotBlank()
             val qrTint =
                 if (qrActive) {
                     MaterialTheme.colorScheme.onSurface
@@ -1310,7 +1400,7 @@ private fun ExportContent(
                         .weight(1f)
                         .height(48.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .clickable(enabled = isZipExport || payload.toml.isNotBlank(), onClick = onShowQr),
+                        .clickable(enabled = isZipExport || isPayloadReady, onClick = onShowQr),
                 shape = RoundedCornerShape(12.dp),
                 color = palette.secondaryButtonBg,
                 tonalElevation = 0.dp,
@@ -1345,7 +1435,7 @@ private fun ExportContent(
                 }
             }
 
-            val copyActive = !isZipExport && payload.toml.isNotBlank()
+            val copyActive = !isZipScope && isPayloadReady
             val copyTint =
                 when {
                     copied && copyActive -> palette.validFg
@@ -1358,7 +1448,7 @@ private fun ExportContent(
                         .weight(1f)
                         .height(48.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .clickable(enabled = isZipExport || payload.toml.isNotBlank()) {
+                        .clickable(enabled = isZipExport || isPayloadReady) {
                             onCopy {
                                 if (copyActive) {
                                     copied = true
@@ -1401,7 +1491,7 @@ private fun ExportContent(
 
             Button(
                 onClick = onSave,
-                enabled = if (isZipExport) zipArchive.networkCount > 0 else payload.toml.isNotBlank(),
+                enabled = if (isZipScope) (zipArchive?.networkCount ?: 0) > 0 else isPayloadReady,
                 shape = RoundedCornerShape(12.dp),
                 contentPadding = PaddingValues(horizontal = 12.dp),
                 colors =
@@ -2403,21 +2493,24 @@ internal fun resolveInitialExportScope(
         else -> initialNetworkId.orEmpty()
     }
 
+private val EmptyExportPayload =
+    ExportPayload(
+        toml = "",
+        redactedToml = "",
+        hasSecret = false,
+        fileName = "easytier.toml",
+        byteCount = 0,
+        lineCount = 0,
+        isSingleNetwork = false,
+        networkName = "",
+    )
+
 internal fun buildExportPayload(
     networks: List<SavedNetwork>,
     scope: String,
 ): ExportPayload {
     if (networks.isEmpty()) {
-        return ExportPayload(
-            toml = "",
-            redactedToml = "",
-            hasSecret = false,
-            fileName = "easytier.toml",
-            byteCount = 0,
-            lineCount = 0,
-            isSingleNetwork = false,
-            networkName = "",
-        )
+        return EmptyExportPayload
     }
     val target = networks.firstOrNull { it.id == scope } ?: networks.first()
     val toml = TomlGenerator.generate(target.config, includeInstanceId = false).trimEnd()

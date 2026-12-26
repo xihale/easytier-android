@@ -20,7 +20,12 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.easytier.android.R
+import com.easytier.android.util.Format
 
 /** 极简双线面积速率图（下行 primary / 上行 tertiary，无噪点网格线，平滑贝塞尔曲线 + 末端锚点）。 */
 @Composable
@@ -29,10 +34,24 @@ fun RateChart(
     txHistory: List<Long>,
     modifier: Modifier = Modifier,
     maxPoints: Int = 60,
+    contentDescription: String? = null,
 ) {
     val lineColor = MaterialTheme.colorScheme.primary
     val secondary = MaterialTheme.colorScheme.tertiary
     val baselineColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+    val chartDescription =
+        contentDescription
+            ?: if (rxHistory.isEmpty() && txHistory.isEmpty()) {
+                stringResource(R.string.a11y_rate_chart_empty)
+            } else {
+                val latestRx = rxHistory.lastOrNull() ?: 0L
+                val latestTx = txHistory.lastOrNull() ?: 0L
+                stringResource(
+                    R.string.a11y_rate_chart_summary,
+                    Format.bps(latestRx),
+                    Format.bps(latestTx),
+                )
+            }
 
     val strokeWidthPx = with(LocalDensity.current) { 2.dp.toPx() }
     val lineStroke =
@@ -76,7 +95,8 @@ fun RateChart(
     Canvas(
         modifier
             .fillMaxWidth()
-            .height(104.dp),
+            .height(104.dp)
+            .semantics { this.contentDescription = chartDescription },
     ) {
         val n = maxOf(rxHistory.size, txHistory.size)
         // 仅保留极轻底线承托面积图，不绘制水平网格线以保持 Instrument 风格纯净
@@ -86,7 +106,7 @@ fun RateChart(
             end = Offset(size.width, size.height),
             strokeWidth = 0.75.dp.toPx(),
         )
-        if (n < 2) return@Canvas
+        if (n == 0) return@Canvas
 
         val topPad = 6.dp.toPx()
         val usableHeight = (size.height - topPad).coerceAtLeast(1f)
@@ -111,10 +131,18 @@ private fun DrawScope.drawSeries(
     areaPath: Path,
     lineStroke: Stroke,
 ) {
-    if (series.size < 2) return
+    if (series.isEmpty()) return
     val startIdx = (series.size - maxPoints).coerceAtLeast(0)
     val count = series.size - startIdx
-    if (count < 2) return
+    if (count == 0) return
+    if (count == 1) {
+        val v = series[startIdx]
+        val ratio = (v.toFloat() / maxV).coerceIn(0f, 1f)
+        val center = Offset(size.width * 0.5f, size.height - ratio * usableHeight * 0.92f)
+        drawCircle(color.copy(alpha = 0.22f), radius = haloRadius, center = center)
+        drawCircle(color, radius = dotRadius, center = center)
+        return
+    }
     val step = size.width / (count - 1).coerceAtLeast(1)
     linePath.reset()
     var prevX = 0f
@@ -162,8 +190,29 @@ fun LatencySparkline(
     lineColor: Color,
     modifier: Modifier = Modifier,
     maxPoints: Int = 30,
+    contentDescription: String? = null,
 ) {
     val baselineColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+    val chartDescription =
+        contentDescription
+            ?: if (samples.isEmpty()) {
+                stringResource(R.string.a11y_latency_chart_empty)
+            } else {
+                val startIdx = (samples.size - maxPoints).coerceAtLeast(0)
+                var minSample = Long.MAX_VALUE
+                var maxSample = Long.MIN_VALUE
+                for (i in startIdx until samples.size) {
+                    val v = samples[i]
+                    if (v < minSample) minSample = v
+                    if (v > maxSample) maxSample = v
+                }
+                stringResource(
+                    R.string.a11y_latency_chart_summary,
+                    samples.last(),
+                    minSample,
+                    maxSample,
+                )
+            }
     val strokeWidthPx = with(LocalDensity.current) { 2.dp.toPx() }
     val lineStroke =
         remember(strokeWidthPx) {
@@ -195,7 +244,8 @@ fun LatencySparkline(
     Canvas(
         modifier
             .fillMaxWidth()
-            .height(72.dp),
+            .height(72.dp)
+            .semantics { this.contentDescription = chartDescription },
     ) {
         drawLine(
             color = baselineColor,

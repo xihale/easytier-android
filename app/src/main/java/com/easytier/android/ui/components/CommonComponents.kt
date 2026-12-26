@@ -1,9 +1,9 @@
 package com.easytier.android.ui.components
 
 import android.os.Build
-import android.provider.Settings
 import android.view.HapticFeedbackConstants
 import android.view.View
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -17,6 +17,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -84,6 +85,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -92,38 +94,23 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
 import com.easytier.android.R
 import com.easytier.android.ui.icons.AppIcons
-
-/** 系统触感强度键（Settings.System.HAPTIC_FEEDBACK_INTENSITY，公开 SDK 未暴露该常量）。 */
-private const val HAPTIC_FEEDBACK_INTENSITY_KEY = "haptic_feedback_intensity"
+import com.easytier.android.ui.theme.OnSurfaceDark
+import com.easytier.android.ui.theme.SwitchUncheckedTrack
+import com.easytier.android.ui.theme.SwitchUncheckedTrackDark
 
 /**
  * 触感反馈封装：只保留有信息量的三类（开关拨动、拒绝告警、阈值越过），兼容 API 24+。
  *
  * 工具类应用不发明触感：普通点击/成功操作均不震动（系统 UI 与 Material 组件在
  * 这些场景也不震动，且成功操作已有可见反馈），避免「比系统更吵」。
- * 全部先过系统「触摸反馈」门闸：设置里关闭触摸反馈或把触感强度调到「关闭」时
- * 全程静默，开启时强度也随系统触感强度缩放（performHapticFeedback 走
+ * 直接调用单参数 [View.performHapticFeedback]，不传 `FLAG_IGNORE_GLOBAL_SETTING`，
+ * 将系统「触摸反馈」开关与触感强度门控交给 Android 平台原生处理（走
  * USAGE_TOUCH 通道），保证与应用外的系统 UI 手感一致。
  */
 class AppHaptics(
     private val view: View,
 ) {
-    /**
-     * 系统门闸：读系统「触摸反馈」开关与触感强度（与平台 VibratorManagerService 对
-     * USAGE_TOUCH 的门控同源）。Settings 内部有按代数失效的进程内缓存，逐次读取开销可忽略。
-     * 强度键 haptic_feedback_intensity 自 API 30 起存在但常量不在公开 SDK，用字面量读；
-     * 低版本读不到时按默认值放行。
-     */
-    private fun allowed(): Boolean {
-        val resolver = view.context.contentResolver
-        if (Settings.System.getInt(resolver, Settings.System.HAPTIC_FEEDBACK_ENABLED, 1) == 0) {
-            return false
-        }
-        return Settings.System.getInt(resolver, HAPTIC_FEEDBACK_INTENSITY_KEY, -1) != 0
-    }
-
     private fun perform(constant: Int) {
-        if (!allowed()) return
         view.performHapticFeedback(constant)
     }
 
@@ -209,7 +196,7 @@ fun AppCard(
 
 /**
  * 统一 Switch 配色：去掉 Material 默认关闭态生硬的死灰描边，
- * 采用轻盈无边框轨道 + 纯白滑块（iOS / Things 3 风格），浅深双主题自然通透。
+ * 采用轻盈无边框轨道 + 纯白/高亮滑块（iOS / Things 3 风格），浅深双主题均满足 WCAG 2.1 AA 3.0:1 轨道对比度。
  */
 @Composable
 fun appSwitchColors(): SwitchColors {
@@ -219,8 +206,8 @@ fun appSwitchColors(): SwitchColors {
             checkedThumbColor = Color.White,
             checkedTrackColor = MaterialTheme.colorScheme.primary,
             checkedBorderColor = Color.Transparent,
-            uncheckedThumbColor = Color(0xFFD1D5DB),
-            uncheckedTrackColor = Color(0xFF2A2E39),
+            uncheckedThumbColor = OnSurfaceDark,
+            uncheckedTrackColor = SwitchUncheckedTrackDark,
             uncheckedBorderColor = Color.Transparent,
             disabledCheckedThumbColor = Color.White.copy(alpha = 0.6f),
             disabledCheckedTrackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.4f),
@@ -234,7 +221,7 @@ fun appSwitchColors(): SwitchColors {
             checkedTrackColor = MaterialTheme.colorScheme.primary,
             checkedBorderColor = Color.Transparent,
             uncheckedThumbColor = Color.White,
-            uncheckedTrackColor = Color(0xFFE3E7EF),
+            uncheckedTrackColor = SwitchUncheckedTrack,
             uncheckedBorderColor = Color.Transparent,
             disabledCheckedThumbColor = Color.White.copy(alpha = 0.8f),
             disabledCheckedTrackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
@@ -244,6 +231,14 @@ fun appSwitchColors(): SwitchColors {
         )
     }
 }
+
+/** 满足 WCAG 2.1 AA（>= 3.0:1）的次级交互图标着色，替代低透明度的 onSurfaceVariant。 */
+@Composable
+fun appSecondaryIconTint(): Color = MaterialTheme.colorScheme.onSurfaceVariant
+
+/** 满足 WCAG 2.1 AA（>= 4.5:1）的全局 Snackbar 操作按钮着色。 */
+@Composable
+fun appSnackbarActionColor(): Color = MaterialTheme.colorScheme.onPrimaryContainer
 
 private val GroupedListItemSingleShape = RoundedCornerShape(16.dp)
 private val GroupedListItemFirstShape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
@@ -333,12 +328,13 @@ fun SettingsSectionLabel(
     )
 }
 
-/** 返回导航顶栏（返回图标按钮 + 标题，供二级设置页复用）。 */
+/** 返回导航顶栏（返回图标按钮 + 标题 + 可选尾部操作，供二级设置页复用）。 */
 @Composable
 fun BackTopBar(
     title: String,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    actions: @Composable RowScope.() -> Unit = {},
 ) {
     Row(
         modifier =
@@ -358,8 +354,11 @@ fun BackTopBar(
             text = title,
             style = MaterialTheme.typography.titleLarge,
             color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
+        actions()
     }
 }
 
@@ -478,8 +477,8 @@ private fun PulsingStatusDot(
 @Composable
 fun PillBadge(
     text: String,
-    containerColor: Color,
-    labelColor: Color,
+    containerColor: Color = MaterialTheme.colorScheme.primaryContainer,
+    labelColor: Color = MaterialTheme.colorScheme.onPrimaryContainer,
     modifier: Modifier = Modifier,
     icon: ImageVector? = null,
 ) {
@@ -526,7 +525,7 @@ fun SectionHeader(
         )
     } else {
         Row(
-            modifier.padding(top = 20.dp, bottom = 8.dp),
+            modifier.padding(top = 8.dp, bottom = 0.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
@@ -609,7 +608,7 @@ fun AppSnackbarHost(
             snackbarData = data,
             containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
             contentColor = MaterialTheme.colorScheme.onSurface,
-            actionColor = MaterialTheme.colorScheme.primary,
+            actionColor = appSnackbarActionColor(),
         )
     }
 }
@@ -744,6 +743,46 @@ fun InlineSearchBar(
                     }
                 }
             }
+        }
+    }
+}
+
+/**
+ * 可切换内联搜索栏的顶栏容器：在常规顶栏 [content] 与 [InlineSearchBar] 之间淡入淡出过渡，
+ * 关闭搜索时先调用 [onCloseSearch] 再清空查询词。
+ */
+@Composable
+fun SearchableTopBar(
+    searchActive: Boolean,
+    query: String,
+    onQueryChange: (String) -> Unit,
+    onCloseSearch: () -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+    label: String = "searchableTopBarMode",
+    content: @Composable () -> Unit,
+) {
+    AnimatedContent(
+        targetState = searchActive,
+        modifier = modifier,
+        transitionSpec = {
+            fadeIn(tween(160, easing = FastOutSlowInEasing)) togetherWith
+                fadeOut(tween(120))
+        },
+        label = label,
+    ) { searching ->
+        if (searching) {
+            InlineSearchBar(
+                query = query,
+                onQueryChange = onQueryChange,
+                onClose = {
+                    onCloseSearch()
+                    onQueryChange("")
+                },
+                placeholder = placeholder,
+            )
+        } else {
+            content()
         }
     }
 }

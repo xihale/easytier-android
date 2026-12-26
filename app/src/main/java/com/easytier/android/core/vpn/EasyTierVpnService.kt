@@ -106,6 +106,9 @@ class EasyTierVpnService : VpnService() {
         }
 
         val name = intent?.getStringExtra(EXTRA_INSTANCE_NAME)
+        val displayName =
+            intent?.getStringExtra(EXTRA_DISPLAY_NAME)?.takeIf { it.isNotBlank() }
+                ?: name
         val activeNetworkNamesRaw = intent?.getStringArrayListExtra(EXTRA_ACTIVE_NETWORK_NAMES).orEmpty()
         val ipv4 = intent?.getStringExtra(EXTRA_IPV4)
         val routes =
@@ -152,7 +155,7 @@ class EasyTierVpnService : VpnService() {
                 enterForeground(
                     formatRunningNotificationText(
                         activeNetworkNames = activeNames,
-                        fallbackInstanceName = activeSpec.instanceName,
+                        fallbackInstanceName = activeSpec.displayName,
                     ),
                 )
                 return START_STICKY
@@ -190,11 +193,12 @@ class EasyTierVpnService : VpnService() {
                 mtu = mtu.coerceIn(TunRoutePlanner.MIN_MTU, TunRoutePlanner.MAX_MTU),
                 splitTunnelMode = splitMode,
                 splitTunnelApps = splitApps,
+                displayName = displayName ?: name,
             )
         val targetActiveNetworkNames =
             normalizeActiveNetworkNames(
                 activeNetworkNames = activeNetworkNamesRaw,
-                fallbackInstanceName = name,
+                fallbackInstanceName = targetSpec.displayName,
             )
         // 服务已建立相同规格 TUN 且处于前台运行时，仅在活跃网络名称列表变更时刷新通知，避免重建 TUN
         var namesChanged = false
@@ -215,7 +219,7 @@ class EasyTierVpnService : VpnService() {
                 enterForeground(
                     formatRunningNotificationText(
                         activeNetworkNames = targetActiveNetworkNames,
-                        fallbackInstanceName = name,
+                        fallbackInstanceName = targetSpec.displayName,
                     ),
                 )
             }
@@ -226,7 +230,7 @@ class EasyTierVpnService : VpnService() {
         enterForeground(
             formatRunningNotificationText(
                 activeNetworkNames = targetActiveNetworkNames,
-                fallbackInstanceName = name,
+                fallbackInstanceName = targetSpec.displayName,
             ),
         )
 
@@ -321,14 +325,7 @@ class EasyTierVpnService : VpnService() {
 
         val defaultNetworkCallbackActive = registerDefaultNetworkCallbackIfNeeded()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val cm = connectivityManager()
-            val activeNetwork = runCatching { cm?.activeNetwork }.getOrNull()
-            val activeCaps =
-                activeNetwork?.let { network ->
-                    runCatching {
-                        inspectNetworkCapabilities(cm?.getNetworkCapabilities(network))
-                    }.getOrNull()
-                }
+            val (cm, _, activeCaps) = queryActiveNetworkCapabilities()
             val fallbackMetered =
                 if (!defaultNetworkCallbackActive && activeCaps == null) {
                     runCatching { cm?.isActiveNetworkMetered }.getOrNull()
@@ -456,6 +453,18 @@ class EasyTierVpnService : VpnService() {
 
     private fun connectivityManager(): ConnectivityManager? = runCatching { getSystemService(ConnectivityManager::class.java) }.getOrNull()
 
+    private fun queryActiveNetworkCapabilities(): Triple<ConnectivityManager?, Network?, PhysicalNetworkCapabilities?> {
+        val cm = connectivityManager()
+        val activeNetwork = runCatching { cm?.activeNetwork }.getOrNull()
+        val activeCaps =
+            activeNetwork?.let { network ->
+                runCatching {
+                    inspectNetworkCapabilities(cm?.getNetworkCapabilities(network))
+                }.getOrNull()
+            }
+        return Triple(cm, activeNetwork, activeCaps)
+    }
+
     private fun hasActiveTun(): Boolean =
         synchronized(fdLock) {
             !stopped && vpnInterface != null
@@ -523,45 +532,22 @@ class EasyTierVpnService : VpnService() {
                             connectivityManager()?.getNetworkCapabilities(network),
                         )
                     }.getOrNull()
-                if (resolveUnderlyingNetworkUpdate(caps) == UnderlyingNetworkAction.SET_NETWORK) {
-                    val epoch =
-                        synchronized(networkCallbackLock) {
-                            if (stopped || defaultNetworkCallback !== this) return
-                            activePhysicalNetwork = network
-                            if (!shouldApplyUnderlyingNetwork(appliedUnderlyingState, network)) return
-                            underlyingStateEpoch
-                        }
-                    if (hasActiveTun()) {
-                        applyUnderlyingNetworks(
-                            targetNetwork = network,
-                            expectedEpoch = epoch,
-                            expectedCallback = this,
-                        )
-                    }
-                }
+                handlePhysicalNetworkUpdate(
+                    network = network,
+                    capabilities = caps,
+                    callback = this,
+                )
             }
 
             override fun onCapabilitiesChanged(
                 network: Network,
                 networkCapabilities: NetworkCapabilities,
             ) {
-                val caps = inspectNetworkCapabilities(networkCapabilities)
-                if (resolveUnderlyingNetworkUpdate(caps) == UnderlyingNetworkAction.SET_NETWORK) {
-                    val epoch =
-                        synchronized(networkCallbackLock) {
-                            if (stopped || defaultNetworkCallback !== this) return
-                            activePhysicalNetwork = network
-                            if (!shouldApplyUnderlyingNetwork(appliedUnderlyingState, network)) return
-                            underlyingStateEpoch
-                        }
-                    if (hasActiveTun()) {
-                        applyUnderlyingNetworks(
-                            targetNetwork = network,
-                            expectedEpoch = epoch,
-                            expectedCallback = this,
-                        )
-                    }
-                }
+                handlePhysicalNetworkUpdate(
+                    network = network,
+                    capabilities = inspectNetworkCapabilities(networkCapabilities),
+                    callback = this,
+                )
             }
 
             override fun onLost(network: Network) {
@@ -584,16 +570,31 @@ class EasyTierVpnService : VpnService() {
             }
         }
 
+    private fun handlePhysicalNetworkUpdate(
+        network: Network,
+        capabilities: PhysicalNetworkCapabilities?,
+        callback: ConnectivityManager.NetworkCallback,
+    ) {
+        if (resolveUnderlyingNetworkUpdate(capabilities) != UnderlyingNetworkAction.SET_NETWORK) return
+        val epoch =
+            synchronized(networkCallbackLock) {
+                if (stopped || defaultNetworkCallback !== callback) return
+                activePhysicalNetwork = network
+                if (!shouldApplyUnderlyingNetwork(appliedUnderlyingState, network)) return
+                underlyingStateEpoch
+            }
+        if (hasActiveTun()) {
+            applyUnderlyingNetworks(
+                targetNetwork = network,
+                expectedEpoch = epoch,
+                expectedCallback = callback,
+            )
+        }
+    }
+
     internal fun syncUnderlyingNetworks() {
         if (!hasActiveTun()) return
-        val cm = connectivityManager()
-        val activeNetwork = runCatching { cm?.activeNetwork }.getOrNull()
-        val activeCaps =
-            activeNetwork?.let { network ->
-                runCatching {
-                    inspectNetworkCapabilities(cm?.getNetworkCapabilities(network))
-                }.getOrNull()
-            }
+        val (_, activeNetwork, activeCaps) = queryActiveNetworkCapabilities()
         val physicalNetwork =
             if (activeNetwork != null && isPhysicalNetwork(activeCaps)) {
                 activeNetwork
@@ -759,6 +760,7 @@ class EasyTierVpnService : VpnService() {
         const val EXTRA_MTU = "mtu"
         const val EXTRA_SPLIT_TUNNEL_MODE = "split_tunnel_mode"
         const val EXTRA_SPLIT_TUNNEL_APPS = "split_tunnel_apps"
+        const val EXTRA_DISPLAY_NAME = "display_name"
 
         /** 核心 Magic DNS 的固定 fake IP（MAGIC_DNS_FAKE_IP），查询由 TUN 数据面拦截应答 */
         private const val MAGIC_DNS_FAKE_IP = "100.100.100.101"
@@ -814,14 +816,15 @@ class EasyTierVpnService : VpnService() {
         internal fun start(
             context: Context,
             spec: TunSpec,
-            activeNetworkNames: List<String> = listOf(spec.instanceName),
+            activeNetworkNames: List<String> = listOf(spec.displayName),
         ) {
             val intent =
                 Intent(context, EasyTierVpnService::class.java)
                     .putExtra(EXTRA_INSTANCE_NAME, spec.instanceName)
+                    .putExtra(EXTRA_DISPLAY_NAME, spec.displayName)
                     .putStringArrayListExtra(
                         EXTRA_ACTIVE_NETWORK_NAMES,
-                        ArrayList(normalizeActiveNetworkNames(activeNetworkNames, spec.instanceName)),
+                        ArrayList(normalizeActiveNetworkNames(activeNetworkNames, spec.displayName)),
                     ).putExtra(EXTRA_IPV4, spec.ipv4Cidr)
                     .putExtra(EXTRA_MAGIC_DNS, spec.magicDns)
                     .putExtra(EXTRA_DNS_ZONE, spec.dnsZone)
@@ -879,16 +882,18 @@ class EasyTierVpnService : VpnService() {
             mtu: Int = TunRoutePlanner.DEFAULT_MTU,
             splitTunnelMode: SplitTunnelMode = SplitTunnelMode.Off,
             splitTunnelApps: List<String> = emptyList(),
-            activeNetworkNames: List<String> = listOf(instanceName),
+            displayName: String = instanceName,
+            activeNetworkNames: List<String> = listOf(displayName),
         ) {
             val normalizedActiveNames =
                 normalizeActiveNetworkNames(
                     activeNetworkNames = activeNetworkNames,
-                    fallbackInstanceName = instanceName,
+                    fallbackInstanceName = displayName,
                 )
             val intent =
                 Intent(context, EasyTierVpnService::class.java)
                     .putExtra(EXTRA_INSTANCE_NAME, instanceName)
+                    .putExtra(EXTRA_DISPLAY_NAME, displayName)
                     .putStringArrayListExtra(EXTRA_ACTIVE_NETWORK_NAMES, ArrayList(normalizedActiveNames))
                     .putExtra(EXTRA_IPV4, ipv4Cidr)
                     .putExtra(EXTRA_MAGIC_DNS, magicDns)
@@ -931,42 +936,16 @@ class EasyTierVpnService : VpnService() {
                     .onFailure(onSelfRuleError)
             }
 
-            when (mode) {
-                SplitTunnelMode.Off -> {
-                    disallowSelf()
-                }
-
-                SplitTunnelMode.Exclude -> {
-                    disallowSelf()
-                    val uniqueApps =
-                        apps
-                            .asSequence()
-                            .map { it.trim() }
-                            .filter { it.isNotEmpty() && it != selfPackageName }
-                            .distinct()
-                    for (pkg in uniqueApps) {
+            fun applyPackages(applyRule: (String) -> Unit): Int {
+                var appliedCount = 0
+                apps
+                    .asSequence()
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() && it != selfPackageName }
+                    .distinct()
+                    .forEach { pkg ->
                         try {
-                            addDisallowed(pkg)
-                        } catch (e: PackageManager.NameNotFoundException) {
-                            onPackageNotFound(pkg, e)
-                        } catch (t: Throwable) {
-                            onRuleError(pkg, t)
-                        }
-                    }
-                }
-
-                SplitTunnelMode.Include -> {
-                    val uniqueApps =
-                        apps
-                            .asSequence()
-                            .map { it.trim() }
-                            .filter { it.isNotEmpty() && it != selfPackageName }
-                            .distinct()
-                            .toList()
-                    var appliedCount = 0
-                    for (pkg in uniqueApps) {
-                        try {
-                            addAllowed(pkg)
+                            applyRule(pkg)
                             appliedCount++
                         } catch (e: PackageManager.NameNotFoundException) {
                             onPackageNotFound(pkg, e)
@@ -974,7 +953,21 @@ class EasyTierVpnService : VpnService() {
                             onRuleError(pkg, t)
                         }
                     }
-                    if (appliedCount == 0) {
+                return appliedCount
+            }
+
+            when (mode) {
+                SplitTunnelMode.Off -> {
+                    disallowSelf()
+                }
+
+                SplitTunnelMode.Exclude -> {
+                    disallowSelf()
+                    applyPackages(addDisallowed)
+                }
+
+                SplitTunnelMode.Include -> {
+                    if (applyPackages(addAllowed) == 0) {
                         // 白名单为空或所选应用均已卸载：尚未成功调用 addAllowed，安全回退为仅排除自身
                         disallowSelf()
                     }

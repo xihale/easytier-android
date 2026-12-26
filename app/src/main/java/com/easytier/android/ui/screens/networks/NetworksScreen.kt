@@ -71,7 +71,10 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -252,6 +255,7 @@ fun NetworksScreen(
     onEditNetwork: (String) -> Unit,
     onOpenStatus: () -> Unit,
     onOpenTomlIo: ((String?) -> Unit)? = null,
+    onOpenClashHelp: (() -> Unit)? = null,
     onRequestNotificationPermission: (() -> Unit)? = null,
 ) {
     val vm: NetworksViewModel = viewModel { NetworksViewModel(container) }
@@ -347,15 +351,22 @@ fun NetworksScreen(
 
     val defaultRequestNotification = rememberFirstStartNotificationRequester(container.settingsRepository)
     val requestNotificationPermission = onRequestNotificationPermission ?: defaultRequestNotification
-    val vpnDeniedMessage = stringResource(R.string.error_vpn_permission_denied)
+    val proxyModeEnabledMessage = stringResource(R.string.vpn_recovery_proxy_mode_enabled)
 
     // 开启服务（引擎）前先确保 VPN 已授权；授权通过后再真正启动
     val startServiceWithPermission =
         rememberWithVpnPermission(
             enabled = enableVpn,
-            onDenied = {
-                haptics.reject()
-                showSnack(vpnDeniedMessage)
+            onDenied = { haptics.reject() },
+            onUseProxyMode = {
+                scope.launch {
+                    container.settingsRepository.disableVpnWithSocks5()
+                    if (onOpenClashHelp != null) {
+                        onOpenClashHelp()
+                    } else {
+                        showSnack(proxyModeEnabledMessage)
+                    }
+                }
             },
         ) {
             val error = vm.startService(networks.filter { it.enabled })
@@ -772,27 +783,9 @@ private fun NetworkRow(
 
     val currentOnEdit by rememberUpdatedState(onEdit)
     val currentOnDelete by rememberUpdatedState(onDelete)
-    // 确认阈值即触发动作；返回 false 表示不停留在 dismissed，松手自动回弹
-    val dismissState =
-        rememberSwipeToDismissBoxState(
-            confirmValueChange = { v ->
-                when (v) {
-                    SwipeToDismissBoxValue.StartToEnd -> {
-                        currentOnEdit()
-                        false
-                    }
-
-                    SwipeToDismissBoxValue.EndToStart -> {
-                        currentOnDelete()
-                        false
-                    }
-
-                    else -> {
-                        false
-                    }
-                }
-            },
-        )
+    val scope = rememberCoroutineScope()
+    // 滑动越过阈值触发动作后立即 reset，松手自动回弹到 Settled
+    val dismissState = rememberSwipeToDismissBoxState()
     LaunchedEffect(dismissState) {
         snapshotFlow { dismissState.targetValue }
             .filter { it != SwipeToDismissBoxValue.Settled }
@@ -819,6 +812,14 @@ private fun NetworkRow(
     ) {
         SwipeToDismissBox(
             state = dismissState,
+            onDismiss = { direction ->
+                when (direction) {
+                    SwipeToDismissBoxValue.StartToEnd -> currentOnEdit()
+                    SwipeToDismissBoxValue.EndToStart -> currentOnDelete()
+                    SwipeToDismissBoxValue.Settled -> return@SwipeToDismissBox
+                }
+                scope.launch { dismissState.reset() }
+            },
             backgroundContent = {
                 val direction = dismissState.dismissDirection
                 val isSwiping =
@@ -936,7 +937,7 @@ private fun NetworkRow(
  * 未选：1.5dp outline 描边透明底；选中：primary 实心 + 白色 14dp 对勾，弹性缩放反馈。
  */
 @Composable
-private fun RoundCheckbox(
+internal fun RoundCheckbox(
     checked: Boolean,
     onCheckedChange: ((Boolean) -> Unit)?,
     modifier: Modifier = Modifier,
@@ -966,7 +967,10 @@ private fun RoundCheckbox(
                         },
                     )
                 } else {
-                    Modifier
+                    Modifier.semantics {
+                        role = Role.Checkbox
+                        toggleableState = ToggleableState(checked)
+                    }
                 },
             ),
         contentAlignment = Alignment.Center,
