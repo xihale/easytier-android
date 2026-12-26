@@ -2,6 +2,12 @@ package com.easytier.android.ui.screens.settings
 
 import android.content.Intent
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -11,6 +17,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -20,10 +27,15 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -35,6 +47,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -46,10 +59,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -61,11 +77,15 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.easytier.android.AppContainer
 import com.easytier.android.R
+import com.easytier.android.core.diagnostics.DefaultProcessLogcatReader
 import com.easytier.android.core.diagnostics.DiagnosticLogEntry
 import com.easytier.android.core.diagnostics.DiagnosticLogExporter
 import com.easytier.android.core.diagnostics.DiagnosticLogLevel
 import com.easytier.android.core.diagnostics.DiagnosticLogStore
 import com.easytier.android.core.diagnostics.LogSeverityFilter
+import com.easytier.android.core.diagnostics.LogSourceTab
+import com.easytier.android.core.diagnostics.ProcessLogcatBuffer
+import com.easytier.android.core.diagnostics.ProcessLogcatReader
 import com.easytier.android.ui.components.AppSnackbarHost
 import com.easytier.android.ui.components.BackTopBar
 import com.easytier.android.ui.components.ConfirmDialog
@@ -77,11 +97,14 @@ import com.easytier.android.util.SensitiveClipboard
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -97,37 +120,60 @@ private val LOG_ROW_TIME_FORMATTER: ThreadLocal<SimpleDateFormat> =
 
 @Immutable
 data class DiagnosticLogsUiState(
+    val sourceTab: LogSourceTab = LogSourceTab.APP_EVENTS,
     val totalCount: Int = 0,
     val visibleEntries: List<DiagnosticLogEntry> = emptyList(),
     val severityFilter: LogSeverityFilter = LogSeverityFilter.ALL,
     val searchQuery: String = "",
+    val logcatError: String? = null,
 )
 
 /**
  * 诊断日志页 ViewModel：在后台 [Dispatchers.Default] 线程完成级别筛选与关键字匹配，
- * 确保主线程在高频日志写入与输入搜索时零阻塞。
+ * 并仅在用户切换至「系统 Logcat」页签且页面活跃时按需启动当前进程 `logcat` 采集。
  */
 open class DiagnosticLogsViewModel(
     private val logStore: DiagnosticLogStore,
     filterDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val logcatReader: ProcessLogcatReader = DefaultProcessLogcatReader(),
+    logcatMaxLines: Int = ProcessLogcatBuffer.DEFAULT_MAX_LINES,
 ) : ViewModel() {
+    private val _sourceTab = MutableStateFlow(LogSourceTab.APP_EVENTS)
+    val sourceTab: StateFlow<LogSourceTab> = _sourceTab.asStateFlow()
+
     private val _severityFilter = MutableStateFlow(LogSeverityFilter.ALL)
     val severityFilter: StateFlow<LogSeverityFilter> = _severityFilter.asStateFlow()
 
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
 
+    private val logcatBuffer = ProcessLogcatBuffer(maxEntries = logcatMaxLines)
+    private val logcatEntries = MutableStateFlow<List<DiagnosticLogEntry>>(emptyList())
+    private val logcatError = MutableStateFlow<String?>(null)
+    private var logcatJob: Job? = null
+    private var isScreenActive: Boolean = true
+
+    @OptIn(ExperimentalCoroutinesApi::class)
     val uiState: StateFlow<DiagnosticLogsUiState> =
         combine(
-            logStore.entries,
+            _sourceTab,
+            _sourceTab.flatMapLatest { tab ->
+                when (tab) {
+                    LogSourceTab.APP_EVENTS -> logStore.entries
+                    LogSourceTab.SYSTEM_LOGCAT -> logcatEntries
+                }
+            },
             _severityFilter,
             _searchQuery,
-        ) { entries, filter, query ->
+            logcatError,
+        ) { tab, entries, filter, query, currentLogcatError ->
             DiagnosticLogsUiState(
+                sourceTab = tab,
                 totalCount = entries.size,
                 visibleEntries = DiagnosticLogStore.filterEntries(entries, filter, query),
                 severityFilter = filter,
                 searchQuery = query,
+                logcatError = if (tab == LogSourceTab.SYSTEM_LOGCAT) currentLogcatError else null,
             )
         }.flowOn(filterDispatcher)
             .stateIn(
@@ -135,10 +181,61 @@ open class DiagnosticLogsViewModel(
                 started = SharingStarted.WhileSubscribed(5_000),
                 initialValue =
                     DiagnosticLogsUiState(
+                        sourceTab = LogSourceTab.APP_EVENTS,
                         totalCount = logStore.snapshot().size,
                         visibleEntries = logStore.snapshot(),
                     ),
             )
+
+    fun selectSourceTab(tab: LogSourceTab) {
+        if (_sourceTab.value == tab) return
+        _sourceTab.value = tab
+        syncLogcatCapture()
+    }
+
+    fun setScreenActive(active: Boolean) {
+        if (isScreenActive == active) return
+        isScreenActive = active
+        syncLogcatCapture()
+    }
+
+    private fun syncLogcatCapture() {
+        val shouldCapture = isScreenActive && _sourceTab.value == LogSourceTab.SYSTEM_LOGCAT
+        if (shouldCapture) {
+            if (logcatJob?.isActive == true) return
+            logcatBuffer.clear()
+            logcatEntries.value = emptyList()
+            logcatError.value = null
+            logcatJob =
+                viewModelScope.launch {
+                    try {
+                        logcatReader.stream(
+                            buffer = logcatBuffer,
+                            knownSecretsProvider = logStore::currentKnownSecrets,
+                            onEntriesUpdated = { snapshot ->
+                                logcatEntries.value = snapshot
+                            },
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        logcatError.value = e.message ?: e.javaClass.simpleName
+                    }
+                }
+        } else {
+            stopLogcatCapture()
+        }
+    }
+
+    fun stopLogcatCapture() {
+        logcatJob?.cancel()
+        logcatJob = null
+    }
+
+    override fun onCleared() {
+        stopLogcatCapture()
+        super.onCleared()
+    }
 
     fun setSeverityFilter(filter: LogSeverityFilter) {
         _severityFilter.value = filter
@@ -149,7 +246,16 @@ open class DiagnosticLogsViewModel(
     }
 
     fun clearLogs() {
-        logStore.clear()
+        when (_sourceTab.value) {
+            LogSourceTab.APP_EVENTS -> {
+                logStore.clear()
+            }
+
+            LogSourceTab.SYSTEM_LOGCAT -> {
+                logcatBuffer.clear()
+                logcatEntries.value = emptyList()
+            }
+        }
     }
 
     open fun formatVisibleForCopy(entries: List<DiagnosticLogEntry>): String =
@@ -188,13 +294,83 @@ internal fun DiagnosticLogsScreen(
 
     val shareSubject = stringResource(R.string.logs_share_subject)
     val shareChooserTitle = stringResource(R.string.logs_share_chooser)
+    var pendingSaveRequest by remember { mutableStateOf<Pair<List<DiagnosticLogEntry>, String>?>(null) }
+
+    DisposableEffect(vm) {
+        vm.setScreenActive(true)
+        onDispose {
+            vm.setScreenActive(false)
+        }
+    }
+
+    val saveFileLauncher =
+        rememberLauncherForActivityResult(
+            ActivityResultContracts.CreateDocument("text/plain"),
+        ) { uri ->
+            val request = pendingSaveRequest
+            pendingSaveRequest = null
+            if (uri == null) return@rememberLauncherForActivityResult
+            val entriesToSave = request?.first ?: uiState.visibleEntries
+            val fileName = request?.second ?: DiagnosticLogExporter.buildExportFileName()
+            val writeFailedMessage = resources.getString(R.string.logs_write_failed)
+            scope.launch {
+                DiagnosticLogExporter
+                    .exportToOutputStream(
+                        entries = entriesToSave,
+                        knownSecrets = vm.knownSecretsSnapshot(),
+                        nullStreamErrorMessage = writeFailedMessage,
+                    ) {
+                        context.contentResolver.openOutputStream(uri)
+                    }.fold(
+                        onSuccess = {
+                            snackbar.showSnackbar(resources.getString(R.string.logs_saved, fileName))
+                        },
+                        onFailure = { err ->
+                            snackbar.showSnackbar(
+                                resources.getString(
+                                    R.string.logs_save_failed,
+                                    err.message ?: err.javaClass.simpleName,
+                                ),
+                            )
+                        },
+                    )
+            }
+        }
 
     DiagnosticLogsContent(
         uiState = uiState,
         snackbarHostState = snackbar,
         onBack = onBack,
+        onSelectSourceTab = vm::selectSourceTab,
         onSelectSeverity = vm::setSeverityFilter,
         onSearchQueryChange = vm::setSearchQuery,
+        onSaveFile = {
+            val entries = uiState.visibleEntries
+            if (entries.isEmpty()) {
+                scope.launch {
+                    snackbar.showSnackbar(resources.getString(R.string.logs_nothing_to_export))
+                }
+            } else {
+                val fileName = DiagnosticLogExporter.buildExportFileName()
+                pendingSaveRequest = entries to fileName
+                try {
+                    saveFileLauncher.launch(fileName)
+                } catch (e: CancellationException) {
+                    pendingSaveRequest = null
+                    throw e
+                } catch (err: Exception) {
+                    pendingSaveRequest = null
+                    scope.launch {
+                        snackbar.showSnackbar(
+                            resources.getString(
+                                R.string.logs_save_failed,
+                                err.message ?: err.javaClass.simpleName,
+                            ),
+                        )
+                    }
+                }
+            }
+        },
         onCopyAll = {
             val entries = uiState.visibleEntries
             if (entries.isEmpty()) {
@@ -297,8 +473,10 @@ internal fun DiagnosticLogsContent(
     uiState: DiagnosticLogsUiState,
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
     onBack: () -> Unit = {},
+    onSelectSourceTab: (LogSourceTab) -> Unit = {},
     onSelectSeverity: (LogSeverityFilter) -> Unit = {},
     onSearchQueryChange: (String) -> Unit = {},
+    onSaveFile: () -> Unit = {},
     onCopyAll: () -> Unit = {},
     onCopyEntry: (DiagnosticLogEntry) -> Unit = {},
     onClear: () -> Unit = {},
@@ -307,6 +485,7 @@ internal fun DiagnosticLogsContent(
     var searchActive by rememberSaveable { mutableStateOf(false) }
     var autoScroll by rememberSaveable { mutableStateOf(true) }
     var showClearConfirm by rememberSaveable { mutableStateOf(false) }
+    var overflowMenuExpanded by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     var programmaticScroll by remember { mutableStateOf(false) }
     var userScrolled by remember { mutableStateOf(false) }
@@ -413,13 +592,13 @@ internal fun DiagnosticLogsContent(
                             )
                         }
                         IconButton(
-                            onClick = onCopyAll,
+                            onClick = onSaveFile,
                             enabled = hasVisibleEntries,
                             colors = actionIconColors,
                         ) {
                             Icon(
-                                AppIcons.ContentCopy,
-                                contentDescription = stringResource(R.string.logs_copy_all),
+                                AppIcons.Download,
+                                contentDescription = stringResource(R.string.logs_save_to_device),
                             )
                         }
                         IconButton(
@@ -432,18 +611,81 @@ internal fun DiagnosticLogsContent(
                                 contentDescription = stringResource(R.string.logs_export_share),
                             )
                         }
-                        IconButton(
-                            onClick = { showClearConfirm = true },
-                            enabled = hasAnyEntries,
-                            colors = actionIconColors,
-                        ) {
-                            Icon(
-                                Icons.Filled.Delete,
-                                contentDescription = stringResource(R.string.logs_clear),
-                            )
+                        Box {
+                            IconButton(
+                                onClick = { overflowMenuExpanded = true },
+                                colors = actionIconColors,
+                            ) {
+                                Icon(
+                                    Icons.Filled.MoreVert,
+                                    contentDescription = stringResource(R.string.logs_more_options),
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = overflowMenuExpanded,
+                                onDismissRequest = { overflowMenuExpanded = false },
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.logs_copy_all)) },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = AppIcons.ContentCopy,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    },
+                                    enabled = hasVisibleEntries,
+                                    onClick = {
+                                        overflowMenuExpanded = false
+                                        onCopyAll()
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = stringResource(R.string.logs_clear),
+                                            color =
+                                                if (hasAnyEntries) {
+                                                    MaterialTheme.colorScheme.error
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                                                },
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Filled.Delete,
+                                            contentDescription = null,
+                                            tint =
+                                                if (hasAnyEntries) {
+                                                    MaterialTheme.colorScheme.error
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                                                },
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    },
+                                    enabled = hasAnyEntries,
+                                    onClick = {
+                                        overflowMenuExpanded = false
+                                        showClearConfirm = true
+                                    },
+                                )
+                            }
                         }
                     }
                 }
+
+                // 数据源分段切换（应用事件 / 系统 Logcat）
+                LogSourceSegmentedControl(
+                    selectedTab = uiState.sourceTab,
+                    onSelectTab = onSelectSourceTab,
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                )
 
                 // 严重级别筛选 + 自动滚动开关 + 条数统计
                 Row(
@@ -532,6 +774,21 @@ internal fun DiagnosticLogsContent(
     ) { padding ->
         if (uiState.visibleEntries.isEmpty()) {
             val isFilteredEmpty = uiState.totalCount > 0
+            val isLogcatError = uiState.sourceTab == LogSourceTab.SYSTEM_LOGCAT && !uiState.logcatError.isNullOrBlank()
+            val emptyTitle =
+                when {
+                    isFilteredEmpty -> stringResource(R.string.logs_filter_empty_title)
+                    isLogcatError -> stringResource(R.string.logs_logcat_error_title)
+                    uiState.sourceTab == LogSourceTab.SYSTEM_LOGCAT -> stringResource(R.string.logs_logcat_empty_title)
+                    else -> stringResource(R.string.logs_empty_title)
+                }
+            val emptyHint =
+                when {
+                    isFilteredEmpty -> stringResource(R.string.logs_filter_empty_hint)
+                    isLogcatError -> uiState.logcatError
+                    uiState.sourceTab == LogSourceTab.SYSTEM_LOGCAT -> stringResource(R.string.logs_logcat_empty_hint)
+                    else -> stringResource(R.string.logs_empty_hint)
+                }
             Box(
                 modifier =
                     Modifier
@@ -541,14 +798,8 @@ internal fun DiagnosticLogsContent(
             ) {
                 EmptyState(
                     icon = if (isFilteredEmpty) Icons.Filled.Search else AppIcons.Terminal,
-                    title =
-                        stringResource(
-                            if (isFilteredEmpty) R.string.logs_filter_empty_title else R.string.logs_empty_title,
-                        ),
-                    hint =
-                        stringResource(
-                            if (isFilteredEmpty) R.string.logs_filter_empty_hint else R.string.logs_empty_hint,
-                        ),
+                    title = emptyTitle,
+                    hint = emptyHint,
                 )
             }
         } else {
@@ -573,6 +824,97 @@ internal fun DiagnosticLogsContent(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun LogSourceSegmentedControl(
+    selectedTab: LogSourceTab,
+    onSelectTab: (LogSourceTab) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+    ) {
+        Row(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .selectableGroup()
+                    .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            LogSourceSegment(
+                label = stringResource(R.string.logs_source_app_events),
+                selected = selectedTab == LogSourceTab.APP_EVENTS,
+                onClick = { onSelectTab(LogSourceTab.APP_EVENTS) },
+                modifier = Modifier.weight(1f),
+            )
+            LogSourceSegment(
+                label = stringResource(R.string.logs_source_system_logcat),
+                selected = selectedTab == LogSourceTab.SYSTEM_LOGCAT,
+                onClick = { onSelectTab(LogSourceTab.SYSTEM_LOGCAT) },
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun LogSourceSegment(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val bgColor by animateColorAsState(
+        targetValue =
+            if (selected) {
+                MaterialTheme.colorScheme.primaryContainer
+            } else {
+                Color.Transparent
+            },
+        animationSpec = tween(160),
+        label = "logSourceBg",
+    )
+    val textColor by animateColorAsState(
+        targetValue =
+            if (selected) {
+                MaterialTheme.colorScheme.onPrimaryContainer
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+        animationSpec = tween(160),
+        label = "logSourceFg",
+    )
+    Box(
+        modifier =
+            modifier
+                .defaultMinSize(minHeight = 40.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .background(bgColor)
+                .selectable(
+                    selected = selected,
+                    onClick = onClick,
+                    role = Role.Tab,
+                ).padding(horizontal = 12.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            style =
+                MaterialTheme.typography.labelLarge.copy(
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                ),
+            color = textColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

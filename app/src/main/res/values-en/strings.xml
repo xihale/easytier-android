@@ -742,6 +742,8 @@
     <string name="settings_diagnostic_logs_subtitle">Inspect engine, controller, and VPN events or export for troubleshooting</string>
     <string name="status_view_logs">View diagnostic logs</string>
     <string name="logs_title">Diagnostic logs</string>
+    <string name="logs_source_app_events">App events</string>
+    <string name="logs_source_system_logcat">System logcat</string>
     <string name="logs_search_placeholder">Search logs or components…</string>
     <string name="logs_filter_all">All</string>
     <string name="logs_filter_warning">Warning+</string>
@@ -751,6 +753,8 @@
     <string name="logs_clear">Clear logs</string>
     <string name="logs_clear_confirm_title">Clear diagnostic logs?</string>
     <string name="logs_clear_confirm_message">This will permanently remove all %1$d buffered log entries.</string>
+    <string name="logs_save_to_device">Save to device</string>
+    <string name="logs_more_options">More options</string>
     <string name="logs_export_share">Share as file</string>
     <string name="logs_share_subject">EasyTier diagnostic logs</string>
     <string name="logs_share_chooser">Share diagnostic logs</string>
@@ -758,6 +762,9 @@
     <string name="logs_copy_entry">Copy log entry</string>
     <string name="logs_entry_copied">Log entry copied</string>
     <string name="logs_cleared">Diagnostic log buffer cleared</string>
+    <string name="logs_saved">Saved %1$s</string>
+    <string name="logs_save_failed">Failed to save logs: %1$s</string>
+    <string name="logs_write_failed">Unable to open output stream</string>
     <string name="logs_redaction_notice">Known network secrets and credentials are automatically redacted</string>
     <string name="logs_nothing_to_copy">No logs to copy</string>
     <string name="logs_nothing_to_export">No logs to export</string>
@@ -765,6 +772,9 @@
     <string name="logs_count_summary">%1$d / %2$d</string>
     <string name="logs_empty_title">No diagnostic logs yet</string>
     <string name="logs_empty_hint">Engine, controller, and VPN events will appear here in real time</string>
+    <string name="logs_logcat_empty_title">No process logcat entries yet</string>
+    <string name="logs_logcat_empty_hint">Native engine and Android runtime logs for this process will appear here in real time</string>
+    <string name="logs_logcat_error_title">Unable to read system logcat</string>
     <string name="logs_filter_empty_title">No matching logs</string>
     <string name="logs_filter_empty_hint">Try a different severity level or clear your search query</string>
 

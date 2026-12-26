@@ -743,6 +743,8 @@
     <string name="settings_diagnostic_logs_subtitle">查看引擎、控制器与 VPN 事件并导出排障</string>
     <string name="status_view_logs">查看诊断日志</string>
     <string name="logs_title">诊断日志</string>
+    <string name="logs_source_app_events">应用事件</string>
+    <string name="logs_source_system_logcat">系统 Logcat</string>
     <string name="logs_search_placeholder">搜索日志内容或组件…</string>
     <string name="logs_filter_all">全部</string>
     <string name="logs_filter_warning">警告及以上</string>
@@ -752,6 +754,8 @@
     <string name="logs_clear">清空日志</string>
     <string name="logs_clear_confirm_title">清空诊断日志？</string>
     <string name="logs_clear_confirm_message">将永久移除缓冲中的全部 %1$d 条诊断日志。</string>
+    <string name="logs_save_to_device">保存到设备</string>
+    <string name="logs_more_options">更多操作</string>
     <string name="logs_export_share">导出并分享</string>
     <string name="logs_share_subject">EasyTier 诊断日志</string>
     <string name="logs_share_chooser">分享诊断日志</string>
@@ -759,6 +763,9 @@
     <string name="logs_copy_entry">复制该条日志</string>
     <string name="logs_entry_copied">已复制该条日志</string>
     <string name="logs_cleared">已清空日志缓冲</string>
+    <string name="logs_saved">已保存 %1$s</string>
+    <string name="logs_save_failed">保存日志失败：%1$s</string>
+    <string name="logs_write_failed">无法打开输出文件</string>
     <string name="logs_redaction_notice">已知网络密钥与凭据已自动脱敏</string>
     <string name="logs_nothing_to_copy">当前没有可复制的日志</string>
     <string name="logs_nothing_to_export">当前没有可导出的日志</string>
@@ -766,6 +773,9 @@
     <string name="logs_count_summary">%1$d / %2$d 条</string>
     <string name="logs_empty_title">暂无诊断日志</string>
     <string name="logs_empty_hint">启动网络或触发连接事件后，引擎与 VPN 日志会实时显示在此处</string>
+    <string name="logs_logcat_empty_title">暂无进程 Logcat 日志</string>
+    <string name="logs_logcat_empty_hint">当前应用的原生引擎与 Android 运行时日志会实时显示在此处</string>
+    <string name="logs_logcat_error_title">无法读取系统 Logcat</string>
     <string name="logs_filter_empty_title">没有匹配的日志</string>
     <string name="logs_filter_empty_hint">请尝试切换日志级别或清除搜索关键词</string>
 
