@@ -540,13 +540,30 @@ class VpnController internal constructor(
     private val sleepEvalMutex = Mutex()
     private val screenSleepEvents = Channel<ScreenSleepSnapshot>(Channel.UNLIMITED)
 
-    private var idleSleepAlarmGeneration: Long = 0L
-    private var idleSleepAlarmPlatformSyncedGeneration: Long = 0L
-    private var idleSleepAlarmPlatformArmed: Boolean = false
+    private class SleepAlarmSlotState {
+        var generation: Long = 0L
+        var platformSyncedGeneration: Long = 0L
+        var platformArmed: Boolean = false
 
-    private var sleepScheduleGeneration: Long = 0L
-    private var sleepSchedulePlatformSyncedGeneration: Long = 0L
-    private var sleepSchedulePlatformArmed: Boolean = false
+        @Volatile
+        var deadlineMs: Long = 0L
+
+        fun clearLocked(extraDirty: Boolean = false): Boolean {
+            val hadPendingOrArmed =
+                deadlineMs != 0L ||
+                    extraDirty ||
+                    platformArmed ||
+                    platformSyncedGeneration != generation
+            deadlineMs = 0L
+            if (hadPendingOrArmed) {
+                generation++
+            }
+            return hadPendingOrArmed
+        }
+    }
+
+    private val idleSleepAlarmState = SleepAlarmSlotState()
+    private val boundarySleepAlarmState = SleepAlarmSlotState()
 
     private data class PendingAlarmCancels(
         val cancelIdle: Boolean,
@@ -561,9 +578,6 @@ class VpnController internal constructor(
 
     @Volatile
     private var sleepScheduleKey: Pair<Int, Int>? = null
-
-    @Volatile
-    private var sleepScheduleDeadlineMs: Long = 0L
 
     private val _serviceErrors = MutableSharedFlow<String>(extraBufferCapacity = 8)
 
@@ -612,9 +626,7 @@ class VpnController internal constructor(
     @Volatile
     private var autoRecoverMode = false
 
-    /** 息屏延迟休眠闹钟截止时刻、保持唤醒状态与休眠前网络快照。 */
-    @Volatile
-    private var idleSleepAlarmDeadlineMs: Long = 0L
+    /** 保持唤醒状态与休眠前网络快照。 */
     private val sleepingNetworks = ConcurrentHashMap<String, SavedNetwork>()
 
     @Volatile
@@ -1088,6 +1100,39 @@ class VpnController internal constructor(
         }
     }
 
+    private fun planAndCacheTunSpec(
+        name: String,
+        config: NetworkConfig,
+        info: NetworkInstanceRunningInfo,
+        splitTunnel: SplitTunnelOptions,
+        allowLanAccess: Boolean,
+        cacheNullPlan: Boolean,
+    ): TunSpec? {
+        val planned =
+            TunRoutePlanner.plan(
+                instanceName = name,
+                config = config,
+                info = info,
+                splitTunnelMode = splitTunnel.mode,
+                splitTunnelApps = splitTunnel.apps,
+                selfPackageName = selfPackageName,
+                allowLanAccess = allowLanAccess,
+                displayName = displayNameFor(name),
+            )
+        if (planned != null || cacheNullPlan) {
+            lastTunPlanInputs[name] =
+                TunPlanInputSnapshot(
+                    config = config,
+                    virtualIpv4 = info.myNodeInfo?.virtualIpv4,
+                    routes = info.routes,
+                    planned = planned,
+                    splitTunnel = splitTunnel,
+                    allowLanAccess = allowLanAccess,
+                )
+        }
+        return planned
+    }
+
     /** 无锁快路径：收集需要新建或更新的 [TunSpec]；拓扑输入未变或无变更时返回 null，避免额外分配与重算。 */
     private fun collectPendingTunUpdates(states: Map<String, InstanceState>): List<PendingTunUpdate>? {
         var pending: MutableList<PendingTunUpdate>? = null
@@ -1102,27 +1147,14 @@ class VpnController internal constructor(
                 if (cached != null && cached.matches(config, info, currentSplitTunnel, currentAllowLanAccess)) {
                     cached.planned
                 } else {
-                    TunRoutePlanner
-                        .plan(
-                            instanceName = name,
-                            config = config,
-                            info = info,
-                            splitTunnelMode = currentSplitTunnel.mode,
-                            splitTunnelApps = currentSplitTunnel.apps,
-                            selfPackageName = selfPackageName,
-                            allowLanAccess = currentAllowLanAccess,
-                            displayName = displayNameFor(name),
-                        ).also {
-                            lastTunPlanInputs[name] =
-                                TunPlanInputSnapshot(
-                                    config = config,
-                                    virtualIpv4 = info.myNodeInfo?.virtualIpv4,
-                                    routes = info.routes,
-                                    planned = it,
-                                    splitTunnel = currentSplitTunnel,
-                                    allowLanAccess = currentAllowLanAccess,
-                                )
-                        }
+                    planAndCacheTunSpec(
+                        name = name,
+                        config = config,
+                        info = info,
+                        splitTunnel = currentSplitTunnel,
+                        allowLanAccess = currentAllowLanAccess,
+                        cacheNullPlan = true,
+                    )
                 }
             if (planned != null && establishedTunSpecs[name] != planned) {
                 if (pending == null) pending = ArrayList(states.size)
@@ -1142,25 +1174,14 @@ class VpnController internal constructor(
         val currentSplitTunnel = resolveSplitTunnelOptions(runningNetworks[name], splitTunnelOptions)
         val currentAllowLanAccess = allowLanAccess
         val planned =
-            TunRoutePlanner.plan(
-                instanceName = name,
+            planAndCacheTunSpec(
+                name = name,
                 config = config,
                 info = info,
-                splitTunnelMode = currentSplitTunnel.mode,
-                splitTunnelApps = currentSplitTunnel.apps,
-                selfPackageName = selfPackageName,
-                allowLanAccess = currentAllowLanAccess,
-                displayName = displayNameFor(name),
-            ) ?: return
-        lastTunPlanInputs[name] =
-            TunPlanInputSnapshot(
-                config = config,
-                virtualIpv4 = info.myNodeInfo?.virtualIpv4,
-                routes = info.routes,
-                planned = planned,
                 splitTunnel = currentSplitTunnel,
                 allowLanAccess = currentAllowLanAccess,
-            )
+                cacheNullPlan = false,
+            ) ?: return
         applyTunSpecLocked(name, planned)
     }
 
@@ -1893,9 +1914,9 @@ class VpnController internal constructor(
 
     internal fun isStartMutexLocked(): Boolean = startMutex.isLocked
 
-    internal fun sleepScheduleSnapshot(): Pair<Long, Pair<Int, Int>?> = sleepScheduleDeadlineMs to sleepScheduleKey
+    internal fun sleepScheduleSnapshot(): Pair<Long, Pair<Int, Int>?> = boundarySleepAlarmState.deadlineMs to sleepScheduleKey
 
-    internal fun idleSleepAlarmDeadlineSnapshot(): Long = idleSleepAlarmDeadlineMs
+    internal fun idleSleepAlarmDeadlineSnapshot(): Long = idleSleepAlarmState.deadlineMs
 
     internal fun activeRecoveryJobsSnapshot(): Set<String> = recoveryJobs.keys.toSet()
 
@@ -1908,14 +1929,14 @@ class VpnController internal constructor(
         synchronized(sleepAlarmLock) {
             when (kind) {
                 SleepAlarmKind.Idle -> {
-                    idleSleepAlarmDeadlineMs = 0L
-                    idleSleepAlarmPlatformArmed = false
+                    idleSleepAlarmState.deadlineMs = 0L
+                    idleSleepAlarmState.platformArmed = false
                 }
 
                 SleepAlarmKind.ScheduleBoundary -> {
-                    sleepScheduleDeadlineMs = 0L
+                    boundarySleepAlarmState.deadlineMs = 0L
                     sleepScheduleKey = null
-                    sleepSchedulePlatformArmed = false
+                    boundarySleepAlarmState.platformArmed = false
                 }
             }
         }
@@ -2038,30 +2059,12 @@ class VpnController internal constructor(
         }
     }
 
-    private fun clearIdleSleepAlarmStateLocked(): Boolean {
-        val hadPendingOrArmed =
-            idleSleepAlarmDeadlineMs != 0L ||
-                idleSleepAlarmPlatformArmed ||
-                idleSleepAlarmPlatformSyncedGeneration != idleSleepAlarmGeneration
-        idleSleepAlarmDeadlineMs = 0L
-        if (hadPendingOrArmed) {
-            idleSleepAlarmGeneration++
-        }
-        return hadPendingOrArmed
-    }
+    private fun clearIdleSleepAlarmStateLocked(): Boolean = idleSleepAlarmState.clearLocked()
 
     private fun clearSleepScheduleAlarmStateLocked(): Boolean {
-        val hadPendingOrArmed =
-            sleepScheduleDeadlineMs != 0L ||
-                sleepScheduleKey != null ||
-                sleepSchedulePlatformArmed ||
-                sleepSchedulePlatformSyncedGeneration != sleepScheduleGeneration
-        sleepScheduleDeadlineMs = 0L
+        val hadKey = sleepScheduleKey != null
         sleepScheduleKey = null
-        if (hadPendingOrArmed) {
-            sleepScheduleGeneration++
-        }
-        return hadPendingOrArmed
+        return boundarySleepAlarmState.clearLocked(extraDirty = hadKey)
     }
 
     private fun clearAllSleepAlarmState(): PendingAlarmCancels =
@@ -2081,27 +2084,31 @@ class VpnController internal constructor(
         }
     }
 
-    private suspend fun reconcileIdleSleepAlarmOnIo() {
+    private suspend fun reconcileSleepAlarmOnIo(
+        slot: SleepAlarmSlotState,
+        scheduleAlarm: (Long) -> Unit,
+        cancelAlarm: () -> Unit,
+    ) {
         sleepAlarmIpcMutex.withLock {
             while (true) {
                 val snapshot =
                     synchronized(sleepAlarmLock) {
-                        if (idleSleepAlarmPlatformSyncedGeneration == idleSleepAlarmGeneration) {
+                        if (slot.platformSyncedGeneration == slot.generation) {
                             return@withLock
                         }
                         AlarmSyncSnapshot(
-                            generation = idleSleepAlarmGeneration,
-                            deadlineMs = idleSleepAlarmDeadlineMs,
-                            platformArmed = idleSleepAlarmPlatformArmed,
+                            generation = slot.generation,
+                            deadlineMs = slot.deadlineMs,
+                            platformArmed = slot.platformArmed,
                         )
                     }
                 if (snapshot.deadlineMs != 0L) {
-                    platform.scheduleIdleSleepAlarm(snapshot.deadlineMs)
+                    scheduleAlarm(snapshot.deadlineMs)
                     val converged =
                         synchronized(sleepAlarmLock) {
-                            idleSleepAlarmPlatformArmed = true
-                            if (idleSleepAlarmGeneration == snapshot.generation) {
-                                idleSleepAlarmPlatformSyncedGeneration = snapshot.generation
+                            slot.platformArmed = true
+                            if (slot.generation == snapshot.generation) {
+                                slot.platformSyncedGeneration = snapshot.generation
                                 true
                             } else {
                                 false
@@ -2110,13 +2117,13 @@ class VpnController internal constructor(
                     if (converged) return@withLock
                 } else {
                     if (snapshot.platformArmed) {
-                        platform.cancelIdleSleepAlarm()
+                        cancelAlarm()
                     }
                     val converged =
                         synchronized(sleepAlarmLock) {
-                            idleSleepAlarmPlatformArmed = false
-                            if (idleSleepAlarmGeneration == snapshot.generation) {
-                                idleSleepAlarmPlatformSyncedGeneration = snapshot.generation
+                            slot.platformArmed = false
+                            if (slot.generation == snapshot.generation) {
+                                slot.platformSyncedGeneration = snapshot.generation
                                 true
                             } else {
                                 false
@@ -2128,51 +2135,20 @@ class VpnController internal constructor(
         }
     }
 
+    private suspend fun reconcileIdleSleepAlarmOnIo() {
+        reconcileSleepAlarmOnIo(
+            slot = idleSleepAlarmState,
+            scheduleAlarm = platform::scheduleIdleSleepAlarm,
+            cancelAlarm = platform::cancelIdleSleepAlarm,
+        )
+    }
+
     private suspend fun reconcileBoundarySleepAlarmOnIo() {
-        sleepAlarmIpcMutex.withLock {
-            while (true) {
-                val snapshot =
-                    synchronized(sleepAlarmLock) {
-                        if (sleepSchedulePlatformSyncedGeneration == sleepScheduleGeneration) {
-                            return@withLock
-                        }
-                        AlarmSyncSnapshot(
-                            generation = sleepScheduleGeneration,
-                            deadlineMs = sleepScheduleDeadlineMs,
-                            platformArmed = sleepSchedulePlatformArmed,
-                        )
-                    }
-                if (snapshot.deadlineMs != 0L) {
-                    platform.scheduleBoundaryAlarm(snapshot.deadlineMs)
-                    val converged =
-                        synchronized(sleepAlarmLock) {
-                            sleepSchedulePlatformArmed = true
-                            if (sleepScheduleGeneration == snapshot.generation) {
-                                sleepSchedulePlatformSyncedGeneration = snapshot.generation
-                                true
-                            } else {
-                                false
-                            }
-                        }
-                    if (converged) return@withLock
-                } else {
-                    if (snapshot.platformArmed) {
-                        platform.cancelBoundaryAlarm()
-                    }
-                    val converged =
-                        synchronized(sleepAlarmLock) {
-                            sleepSchedulePlatformArmed = false
-                            if (sleepScheduleGeneration == snapshot.generation) {
-                                sleepSchedulePlatformSyncedGeneration = snapshot.generation
-                                true
-                            } else {
-                                false
-                            }
-                        }
-                    if (converged) return@withLock
-                }
-            }
-        }
+        reconcileSleepAlarmOnIo(
+            slot = boundarySleepAlarmState,
+            scheduleAlarm = platform::scheduleBoundaryAlarm,
+            cancelAlarm = platform::cancelBoundaryAlarm,
+        )
     }
 
     private suspend fun cancelIdleSleepAlarm() {
@@ -2300,12 +2276,12 @@ class VpnController internal constructor(
                 if (!_serviceRunning.value || _isSleeping.value) {
                     clearIdleSleepAlarmStateLocked()
                 } else {
-                    val existingDeadline = idleSleepAlarmDeadlineMs
+                    val existingDeadline = idleSleepAlarmState.deadlineMs
                     if (existingDeadline > nowElapsed && existingDeadline <= targetDeadlineMs) {
                         false
                     } else {
-                        idleSleepAlarmDeadlineMs = targetDeadlineMs
-                        idleSleepAlarmGeneration++
+                        idleSleepAlarmState.deadlineMs = targetDeadlineMs
+                        idleSleepAlarmState.generation++
                         logSchedule = true
                         true
                     }
@@ -2339,15 +2315,15 @@ class VpnController internal constructor(
                     } else {
                         val targetDeadlineMs = nowMillis + delayMs
                         val key = opts.scheduleStartMinutes to opts.scheduleEndMinutes
-                        if (sleepScheduleDeadlineMs > nowMillis &&
+                        if (boundarySleepAlarmState.deadlineMs > nowMillis &&
                             sleepScheduleKey == key &&
-                            kotlin.math.abs(sleepScheduleDeadlineMs - targetDeadlineMs) < 1_000L
+                            kotlin.math.abs(boundarySleepAlarmState.deadlineMs - targetDeadlineMs) < 1_000L
                         ) {
                             false
                         } else {
                             sleepScheduleKey = key
-                            sleepScheduleDeadlineMs = targetDeadlineMs
-                            sleepScheduleGeneration++
+                            boundarySleepAlarmState.deadlineMs = targetDeadlineMs
+                            boundarySleepAlarmState.generation++
                             true
                         }
                     }
