@@ -310,48 +310,6 @@ class VpnModeTransitionTest {
         }
 
     @Test
-    fun `handleVpnPermissionResult enables only on RESULT_OK and notifies on denial`() {
-        var enabled = 0
-        var denied = 0
-
-        // Denied consent does not enable VPN and triggers denied callback
-        val pendingAfterDeny =
-            handleVpnPermissionResult(
-                pendingVpnEnable = true,
-                resultCode = Activity.RESULT_CANCELED,
-                onEnableVpn = { enabled++ },
-                onPermissionDenied = { denied++ },
-            )
-        assertFalse(pendingAfterDeny)
-        assertEquals(0, enabled)
-        assertEquals(1, denied)
-
-        // Approved consent enables VPN
-        val pendingAfterApprove =
-            handleVpnPermissionResult(
-                pendingVpnEnable = true,
-                resultCode = Activity.RESULT_OK,
-                onEnableVpn = { enabled++ },
-                onPermissionDenied = { denied++ },
-            )
-        assertFalse(pendingAfterApprove)
-        assertEquals(1, enabled)
-        assertEquals(1, denied)
-
-        // Stale callback when not pending is ignored
-        val pendingWhenIdle =
-            handleVpnPermissionResult(
-                pendingVpnEnable = false,
-                resultCode = Activity.RESULT_OK,
-                onEnableVpn = { enabled++ },
-                onPermissionDenied = { denied++ },
-            )
-        assertFalse(pendingWhenIdle)
-        assertEquals(1, enabled)
-        assertEquals(1, denied)
-    }
-
-    @Test
     fun `SettingsScreen opens conflict recovery dialog on VPN enable denial and launches settings or Clash help`() {
         val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
         runBlocking { app.container.settingsRepository.disableVpnWithSocks5() }

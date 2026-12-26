@@ -1,7 +1,6 @@
 package com.easytier.android.ui.screens.settings
 
 import android.annotation.SuppressLint
-import android.app.Activity
 import android.app.StatusBarManager
 import android.content.ComponentName
 import android.content.Context
@@ -1531,21 +1530,6 @@ internal fun BatteryOptimizationDialog(
             }
         },
     )
-}
-
-internal fun handleVpnPermissionResult(
-    pendingVpnEnable: Boolean,
-    resultCode: Int,
-    onEnableVpn: () -> Unit,
-    onPermissionDenied: () -> Unit,
-): Boolean {
-    if (!pendingVpnEnable) return false
-    if (resultCode == Activity.RESULT_OK) {
-        onEnableVpn()
-    } else {
-        onPermissionDenied()
-    }
-    return false
 }
 
 @Composable

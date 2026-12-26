@@ -123,7 +123,7 @@ class RoutePipelineBenchmarkTest {
             }
         for (route in info.routes) {
             route.ipv4Addr?.toCidrString()?.let { peerCidr ->
-                val normalizedPeer = ClashRouteGenerator.normalizeCidr(peerCidr)
+                val normalizedPeer = ClashRouteGenerator.parseNormalizedCidr(peerCidr)?.format()
                 if (normalizedPeer != null && TunRoutePlanner.isSafePeerProxyCidr(normalizedPeer, allowDefaultRoute = false)) {
                     rawRoutes.add(normalizedPeer)
                 }
@@ -149,7 +149,7 @@ class RoutePipelineBenchmarkTest {
                 }
             }
         }
-        return rawRoutes.mapNotNull(ClashRouteGenerator::normalizeCidr).toHashSet()
+        return rawRoutes.mapNotNull { ClashRouteGenerator.parseNormalizedCidr(it)?.format() }.toHashSet()
     }
 
     /** 模拟旧版 2 秒状态投影中的 O(E) 线性出口节点扫描与重复字符串解析，用于性能对比。 */

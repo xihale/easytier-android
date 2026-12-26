@@ -113,12 +113,6 @@ object ClashRouteGenerator {
             .distinct()
             .sorted()
 
-    /**
-     * 归一化 CIDR：主机位归零（"10.147.0.3/24" → "10.147.0.0/24"），
-     * 容忍 "cidr->mapped" 映射写法（取箭头前网段）；非法输入返回 null。
-     */
-    fun normalizeCidr(raw: String): String? = parseNormalizedCidr(raw)?.format()
-
     internal fun parseNormalizedCidr(raw: String): ParsedCidr? {
         val cidr = raw.trim().substringBefore("->").trim()
         val slash = cidr.indexOf('/')

@@ -124,15 +124,15 @@ class ClashRouteGeneratorTest {
     }
 
     @Test
-    fun `normalizeCidr handles host bits and mapped syntax`() {
-        assertEquals("10.147.0.0/24", ClashRouteGenerator.normalizeCidr("10.147.0.3/24"))
-        assertEquals("172.16.1.0/24", ClashRouteGenerator.normalizeCidr("172.16.1.77/24 -> 10.0.0.0/24"))
-        assertEquals("10.0.0.0/8", ClashRouteGenerator.normalizeCidr("10.255.255.255/8"))
-        assertEquals("0.0.0.0/0", ClashRouteGenerator.normalizeCidr("1.2.3.4/0"))
-        assertNull(ClashRouteGenerator.normalizeCidr("not-a-cidr"))
-        assertNull(ClashRouteGenerator.normalizeCidr("10.0.0.0/33"))
-        assertNull(ClashRouteGenerator.normalizeCidr("256.1.1.1/24"))
-        assertNull(ClashRouteGenerator.normalizeCidr("10.147.0.3"))
+    fun `parseNormalizedCidr handles host bits and mapped syntax`() {
+        assertEquals("10.147.0.0/24", ClashRouteGenerator.parseNormalizedCidr("10.147.0.3/24")?.format())
+        assertEquals("172.16.1.0/24", ClashRouteGenerator.parseNormalizedCidr("172.16.1.77/24 -> 10.0.0.0/24")?.format())
+        assertEquals("10.0.0.0/8", ClashRouteGenerator.parseNormalizedCidr("10.255.255.255/8")?.format())
+        assertEquals("0.0.0.0/0", ClashRouteGenerator.parseNormalizedCidr("1.2.3.4/0")?.format())
+        assertNull(ClashRouteGenerator.parseNormalizedCidr("not-a-cidr")?.format())
+        assertNull(ClashRouteGenerator.parseNormalizedCidr("10.0.0.0/33")?.format())
+        assertNull(ClashRouteGenerator.parseNormalizedCidr("256.1.1.1/24")?.format())
+        assertNull(ClashRouteGenerator.parseNormalizedCidr("10.147.0.3")?.format())
     }
 
     @Test
@@ -169,9 +169,9 @@ class ClashRouteGeneratorTest {
         assertNull(ClashRouteGenerator.parseIpv4("10.a.0.1"))
         assertNull(ClashRouteGenerator.parseIpv4("99999999999999999999.0.0.1"))
 
-        assertEquals("192.168.1.0/24", ClashRouteGenerator.normalizeCidr("  192.168.1.42 /24 "))
-        assertNull(ClashRouteGenerator.normalizeCidr("192.168.1.1.1/24"))
-        assertNull(ClashRouteGenerator.normalizeCidr("192.168..1/24"))
+        assertEquals("192.168.1.0/24", ClashRouteGenerator.parseNormalizedCidr("  192.168.1.42 /24 ")?.format())
+        assertNull(ClashRouteGenerator.parseNormalizedCidr("192.168.1.1.1/24")?.format())
+        assertNull(ClashRouteGenerator.parseNormalizedCidr("192.168..1/24")?.format())
     }
 
     @Test
