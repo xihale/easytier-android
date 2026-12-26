@@ -439,7 +439,7 @@ class VpnControllerSplitTunnelTest {
                             apps = setOf("com.slack", "com.github.android", selfPkg),
                         ),
                 )
-            val nativeBridge = RunningInfoNativeBridge("work")
+            val nativeBridge = RunningInfoNativeBridge("work-id")
             val engine =
                 EasyTierEngine(
                     appContext = null,
@@ -474,6 +474,8 @@ class VpnControllerSplitTunnelTest {
                 awaitCondition { platform.tunSpecs.isNotEmpty() }
 
                 val initialSpec = platform.tunSpecs.last()
+                assertEquals("work-id", initialSpec.instanceName)
+                assertEquals("work", initialSpec.displayName)
                 assertEquals(SplitTunnelMode.Include, initialSpec.splitTunnelMode)
                 assertEquals(listOf("com.github.android", "com.slack"), initialSpec.splitTunnelApps)
 
@@ -556,7 +558,7 @@ class VpnControllerSplitTunnelTest {
                     enabled = true,
                     splitTunnelOverride = null, // inherits global Exclude
                 )
-            val nativeBridge = RunningInfoNativeBridge("work", "home")
+            val nativeBridge = RunningInfoNativeBridge("work-id", "home-id")
             val engine =
                 EasyTierEngine(
                     appContext = null,
@@ -590,12 +592,14 @@ class VpnControllerSplitTunnelTest {
                 // Start both networks; Work VPN and Home Lab plan distinct TunSpecs
                 assertTrue(controller.startServiceWithNetworksAndAwait(listOf(workNet, homeNet)).isSuccess)
                 awaitCondition {
-                    platform.tunSpecs.any { it.instanceName == "work" } &&
-                        platform.tunSpecs.any { it.instanceName == "home" }
+                    platform.tunSpecs.any { it.instanceName == "work-id" } &&
+                        platform.tunSpecs.any { it.instanceName == "home-id" }
                 }
 
-                val workSpec = platform.tunSpecs.last { it.instanceName == "work" }
-                val homeSpec = platform.tunSpecs.last { it.instanceName == "home" }
+                val workSpec = platform.tunSpecs.last { it.instanceName == "work-id" }
+                val homeSpec = platform.tunSpecs.last { it.instanceName == "home-id" }
+                assertEquals("work", workSpec.displayName)
+                assertEquals("home", homeSpec.displayName)
                 assertEquals(SplitTunnelMode.Include, workSpec.splitTunnelMode)
                 assertEquals(listOf("com.slack"), workSpec.splitTunnelApps)
                 assertEquals(SplitTunnelMode.Exclude, homeSpec.splitTunnelMode)
@@ -603,9 +607,10 @@ class VpnControllerSplitTunnelTest {
 
                 // Disable active TUN owner -> remaining network reclaims TUN with its policy without restarting
                 val lastOwner = platform.tunSpecs.last().instanceName
-                val toStop = if (lastOwner == "work") workNet else homeNet
-                val remainingName = if (lastOwner == "work") "home" else "work"
-                val expectedMode = if (remainingName == "home") SplitTunnelMode.Exclude else SplitTunnelMode.Include
+                val toStop = if (lastOwner == "work-id") workNet else homeNet
+                val remainingId = if (lastOwner == "work-id") "home-id" else "work-id"
+                val remainingDisplayName = if (lastOwner == "work-id") "home" else "work"
+                val expectedMode = if (remainingId == "home-id") SplitTunnelMode.Exclude else SplitTunnelMode.Include
                 val countBeforeStop = platform.tunSpecs.size
                 nativeBridge.runCalls.set(0)
 
@@ -613,7 +618,8 @@ class VpnControllerSplitTunnelTest {
                 awaitCondition { platform.tunSpecs.size > countBeforeStop }
 
                 val reclaimedSpec = platform.tunSpecs.last()
-                assertEquals(remainingName, reclaimedSpec.instanceName)
+                assertEquals(remainingId, reclaimedSpec.instanceName)
+                assertEquals(remainingDisplayName, reclaimedSpec.displayName)
                 assertEquals(expectedMode, reclaimedSpec.splitTunnelMode)
                 assertEquals("Remaining network Rust core must not restart", 0, nativeBridge.runCalls.get())
             } finally {

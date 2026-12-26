@@ -222,7 +222,7 @@ class EasyTierVpnServiceNotificationTest {
                         """
                         {
                           "map": {
-                            "home": {
+                            "n1": {
                               "running": true,
                               "my_node_info": {
                                 "virtual_ipv4": {
@@ -233,7 +233,7 @@ class EasyTierVpnServiceNotificationTest {
                               "routes": [],
                               "peers": []
                             },
-                            "office": {
+                            "n2": {
                               "running": true,
                               "my_node_info": {
                                 "virtual_ipv4": {
@@ -348,8 +348,8 @@ class EasyTierVpnServiceNotificationTest {
 
                 // Stopping whichever network is NOT the active TUN owner refreshes active names to the remaining one
                 val lastOwner = startedTunCalls.last().first.instanceName
-                val nonOwner = if (lastOwner == "home") netOffice else netHome
-                val remainingName = if (lastOwner == "home") "home" else "office"
+                val nonOwner = if (lastOwner == netHome.id) netOffice else netHome
+                val remainingName = if (lastOwner == netHome.id) "home" else "office"
                 val callsBeforeStop = startedTunCalls.size
                 controller.stopNetwork(nonOwner)
                 withTimeout(5_000) {

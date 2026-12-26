@@ -1136,6 +1136,54 @@ class StatusProjectionTest {
         assertNull(resolvePeerDetail(disabledState.running, "homelab", 1L, disabledState.magicDnsZones)?.magicDnsFqdn)
     }
 
+    @Test
+    fun `projectStatusUiState maps UUID-keyed states to human-readable networkName across all sections`() {
+        val netId = "550e8400-e29b-41d4-a716-446655440099"
+        val info =
+            NetworkInstanceRunningInfo(
+                routes =
+                    listOf(
+                        makeRoute(
+                            peerId = 1L,
+                            ipAddr = 0x0A909005L,
+                            hostname = "studio-gw",
+                            proxyCidrs = listOf("0.0.0.0/0", "10.50.0.0/16"),
+                        ),
+                    ),
+                peers = listOf(makePeer(peerId = 1L, latencyUs = 12_000L)),
+                running = true,
+            )
+        val saved =
+            SavedNetwork(
+                id = netId,
+                config =
+                    NetworkConfig(
+                        networkName = "Studio Mesh",
+                        enableMagicDns = true,
+                        exitNodes = listOf("10.144.144.5"),
+                    ),
+            )
+
+        val projected =
+            projectStatusUiState(
+                states = mapOf(netId to InstanceState.Running(info)),
+                savedNetworks = listOf(saved),
+            )
+
+        assertEquals(listOf("Studio Mesh"), projected.running.map { it.first })
+        assertEquals(1, projected.peers.size)
+        assertEquals("Studio Mesh", projected.peers.single().network)
+        assertEquals("Studio Mesh", projected.exitNodes.single().network)
+        assertEquals(netId, projected.exitNodes.single().savedNetworkId)
+        assertEquals("studio-gw", projected.exitNodes.single().activePeerHostname)
+        assertEquals("Studio Mesh", projected.subnetRoutes.single().network)
+        assertEquals(setOf("Studio Mesh"), projected.magicDnsZones.keys)
+        assertEquals(
+            "studio-gw.Studio-Mesh.et.net",
+            resolvePeerDetail(projected.running, "Studio Mesh", 1L, projected.magicDnsZones)?.magicDnsFqdn,
+        )
+    }
+
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun `deriveSelectedPeerDetailFlow skips route traversal when selectedPeerKey is null during polling`() =
