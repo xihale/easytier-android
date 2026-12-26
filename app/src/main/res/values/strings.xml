@@ -633,7 +633,7 @@
     <string name="toml_choose_file">选择文件</string>
     <string name="toml_zip_export_meta">%1$d 个网络 · %2$s</string>
     <string name="toml_zip_contents_title">ZIP 归档内容</string>
-    <string name="toml_zip_excludes_instance_id">不含本机 instance_id</string>
+    <string name="toml_zip_excludes_instance_id">不含本机设备标识</string>
     <string name="toml_zip_entry_enabled">已启用自启动</string>
     <string name="toml_zip_entry_disabled">已停用</string>
     <string name="toml_zip_manifest_desc">网络启用状态清单</string>
@@ -656,6 +656,11 @@
     <string name="toml_secret_unlocked_subtitle">明文密钥可见期间已禁止截屏</string>
     <string name="toml_secret_unlock">解锁</string>
     <string name="toml_secret_hide">隐藏</string>
+    <string name="toml_secret_lock">锁定</string>
+    <string name="toml_zip_secret_locked_title">压缩包包含网络密钥</string>
+    <string name="toml_zip_secret_locked_subtitle">分享或保存压缩包前需验证身份</string>
+    <string name="toml_zip_secret_unlocked_title">已解锁压缩包导出</string>
+    <string name="toml_zip_secret_unlocked_subtitle">当前会话可直接分享或保存，已禁止截屏</string>
     <string name="biometric_reveal_secret_title">查看网络密钥</string>
     <string name="biometric_reveal_secret_subtitle">验证身份以显示明文密钥</string>
     <string name="biometric_export_title">解锁配置导出</string>

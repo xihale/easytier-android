@@ -377,6 +377,13 @@ class SecretLockComposeTest {
             }
             composeRule.waitForIdle()
 
+            // ZIP scope with secrets shows ExportSecretLockBanner and Share/Save bottom bar
+            composeRule.onNodeWithText(context.getString(R.string.toml_zip_secret_locked_title)).assertIsDisplayed()
+            composeRule.onNodeWithText(context.getString(R.string.toml_share)).assertIsDisplayed()
+            composeRule.onNodeWithText(context.getString(R.string.common_save)).assertIsDisplayed()
+            composeRule.onNodeWithText(context.getString(R.string.toml_qr_export_action)).assertDoesNotExist()
+            composeRule.onNodeWithText(context.getString(R.string.common_copy)).assertDoesNotExist()
+
             val shadowActivity = Shadows.shadowOf(composeRule.activity)
             val shareCd = context.getString(R.string.toml_share)
 
@@ -389,9 +396,9 @@ class SecretLockComposeTest {
             assertNull(shadowActivity.nextStartedActivity)
             assertFalse(isActivityWindowSecure())
 
-            // Allowed auth: unlocks session, writes ZIP cache file, and launches ACTION_CHOOSER / ACTION_SEND
+            // Allowed auth via bottom-bar Share: unlocks session, writes ZIP cache file, and launches ACTION_CHOOSER
             fakeAuth.allow = true
-            composeRule.onNodeWithContentDescription(shareCd).performClick()
+            composeRule.onNodeWithText(shareCd).performClick()
             var chooserIntent: Intent? = null
             val firstDeadlineMs = System.currentTimeMillis() + 10_000L
             while (System.currentTimeMillis() < firstDeadlineMs) {
@@ -404,6 +411,7 @@ class SecretLockComposeTest {
 
             assertEquals(2, fakeAuth.promptCount)
             assertTrue(isActivityWindowSecure())
+            composeRule.onNodeWithText(context.getString(R.string.toml_zip_secret_unlocked_title)).assertIsDisplayed()
             val allowedZipFiles = zipCacheDir.listFiles { file -> file.extension == "zip" }.orEmpty()
             assertTrue("Expected ZIP file written after auth succeeds", allowedZipFiles.isNotEmpty())
             assertEquals(Intent.ACTION_CHOOSER, chooserIntent?.action)
@@ -416,7 +424,7 @@ class SecretLockComposeTest {
             val streamUri = targetIntent?.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
             assertNotNull(streamUri)
 
-            // Already unlocked in same session: sharing again does not re-prompt
+            // Already unlocked in same session: sharing again via top bar does not re-prompt
             composeRule.onNodeWithContentDescription(shareCd).performClick()
             var secondChooserIntent: Intent? = null
             val secondDeadlineMs = System.currentTimeMillis() + 10_000L
@@ -429,6 +437,142 @@ class SecretLockComposeTest {
             composeRule.waitForIdle()
             assertEquals(2, fakeAuth.promptCount)
             assertEquals(Intent.ACTION_CHOOSER, secondChooserIntent?.action)
+        } finally {
+            zipCacheDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `TomlIoScreen exports secret-free single network without lock banner or biometric prompt`() {
+        val fakeAuth = FakeSecretAuthenticator(allow = false)
+        val clipboard = RecordingClipboard()
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val openNetwork =
+            SavedNetwork(
+                id = "net-open",
+                config =
+                    NetworkConfig(
+                        networkName = "open-mesh",
+                        networkSecret = null,
+                        networkingMethod = NetworkingMethod.Standalone,
+                    ),
+            )
+
+        composeRule.setContent {
+            EasyTierTheme {
+                CompositionLocalProvider(
+                    LocalSecretAuthenticator provides fakeAuth,
+                    LocalClipboard provides clipboard,
+                ) {
+                    Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                        TomlIoScreen(
+                            networks = listOf(openNetwork),
+                            onBack = {},
+                            onImported = {},
+                            initialMode = TomlIoMode.Export,
+                            initialNetworkId = openNetwork.id,
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("open-mesh.toml").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+
+        // No lock banner and FLAG_SECURE off
+        composeRule.onNodeWithText(context.getString(R.string.toml_secret_locked_title)).assertDoesNotExist()
+        assertFalse(isActivityWindowSecure())
+
+        // Copy completes immediately without biometric prompt
+        composeRule.onNodeWithText(context.getString(R.string.common_copy)).performClick()
+        composeRule.waitForIdle()
+        assertEquals(0, fakeAuth.promptCount)
+        assertEquals(1, clipboard.setCalls)
+        assertFalse(isActivityWindowSecure())
+
+        // Share launches chooser immediately without biometric prompt
+        val shadowActivity = Shadows.shadowOf(composeRule.activity)
+        composeRule.onNodeWithContentDescription(context.getString(R.string.toml_share)).performClick()
+        composeRule.waitForIdle()
+        assertEquals(0, fakeAuth.promptCount)
+        assertEquals(Intent.ACTION_CHOOSER, shadowActivity.nextStartedActivity?.action)
+
+        // QR Code opens sheet immediately without biometric prompt
+        composeRule.onNodeWithText(context.getString(R.string.toml_qr_export_action)).performClick()
+        composeRule.waitForIdle()
+        assertEquals(0, fakeAuth.promptCount)
+        composeRule.onNodeWithText(context.getString(R.string.toml_qr_export_title)).assertIsDisplayed()
+    }
+
+    @Test
+    fun `TomlIoScreen exports secret-free bulk ZIP without lock banner or biometric prompt`() {
+        val fakeAuth = FakeSecretAuthenticator(allow = false)
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val zipCacheDir = File(context.cacheDir, ZIP_EXPORT_CACHE_DIR)
+        zipCacheDir.deleteRecursively()
+
+        val openNetworks =
+            listOf(
+                SavedNetwork(
+                    id = "open-1",
+                    config = NetworkConfig(networkName = "open-a", networkSecret = null),
+                ),
+                SavedNetwork(
+                    id = "open-2",
+                    config = NetworkConfig(networkName = "open-b", networkSecret = ""),
+                ),
+            )
+
+        try {
+            composeRule.setContent {
+                EasyTierTheme {
+                    CompositionLocalProvider(LocalSecretAuthenticator provides fakeAuth) {
+                        Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                            TomlIoScreen(
+                                networks = openNetworks,
+                                onBack = {},
+                                onImported = {},
+                                initialMode = TomlIoMode.Export,
+                                initialNetworkId = "open-1",
+                            )
+                        }
+                    }
+                }
+            }
+            composeRule.waitUntil(timeoutMillis = 5_000) {
+                composeRule.onAllNodesWithText("open-a.toml").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithText(context.getString(R.string.toml_export_all)).performClick()
+            composeRule.waitUntil(timeoutMillis = 5_000) {
+                composeRule.onAllNodesWithText("open-b.toml").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.waitForIdle()
+
+            // No lock banner shown when archive has no secrets
+            composeRule.onNodeWithText(context.getString(R.string.toml_zip_secret_locked_title)).assertDoesNotExist()
+            composeRule.onNodeWithText(context.getString(R.string.toml_secret_locked_title)).assertDoesNotExist()
+            assertFalse(isActivityWindowSecure())
+
+            // Bottom-bar Share exports ZIP immediately with zero biometric prompts
+            val shadowActivity = Shadows.shadowOf(composeRule.activity)
+            composeRule.onNodeWithText(context.getString(R.string.toml_share)).performClick()
+            var chooserIntent: Intent? = null
+            val deadlineMs = System.currentTimeMillis() + 10_000L
+            while (System.currentTimeMillis() < deadlineMs) {
+                Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                chooserIntent = shadowActivity.nextStartedActivity
+                if (chooserIntent != null) break
+                Thread.sleep(25L)
+            }
+            composeRule.waitForIdle()
+
+            assertEquals(0, fakeAuth.promptCount)
+            assertFalse(isActivityWindowSecure())
+            assertEquals(Intent.ACTION_CHOOSER, chooserIntent?.action)
         } finally {
             zipCacheDir.deleteRecursively()
         }

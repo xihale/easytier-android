@@ -485,6 +485,12 @@ fun TomlIoScreen(
         remember(isZipExport) {
             TomlZipCodec.suggestedZipFileName()
         }
+    val currentScopeHasSecret =
+        if (isZipExport) {
+            zipArchive?.hasSecret == true
+        } else {
+            exportPayload?.hasSecret == true
+        }
 
     // --- Import state ---
     var importValue by rememberSaveable(stateSaver = TextFieldValue.Saver) {
@@ -545,7 +551,7 @@ fun TomlIoScreen(
     fun toast(message: String) = Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
 
     fun runWithExportUnlock(action: () -> Unit) {
-        if (exportUnlocked) {
+        if (!currentScopeHasSecret || exportUnlocked) {
             action()
             return
         }
@@ -819,6 +825,7 @@ fun TomlIoScreen(
                             payload = exportPayload,
                             zipArchive = zipArchive,
                             zipFileName = zipFileName,
+                            hasSecret = currentScopeHasSecret,
                             palette = palette,
                             exportUnlocked = exportUnlocked,
                             onSelectScope = { selectedScope = it },
@@ -845,10 +852,6 @@ fun TomlIoScreen(
                                 }
                             },
                             onCopy = { onCopied ->
-                                if (isZipExport) {
-                                    toast(resources.getString(R.string.toml_qr_export_single_only))
-                                    return@ExportContent
-                                }
                                 val toml = exportPayload?.toml ?: return@ExportContent
                                 if (toml.isNotBlank()) {
                                     runWithExportUnlock {
@@ -862,6 +865,7 @@ fun TomlIoScreen(
                                     }
                                 }
                             },
+                            onShare = ::shareExport,
                             onSave = {
                                 if (isZipExport) {
                                     if ((zipArchive?.networkCount ?: 0) > 0) {
@@ -1014,7 +1018,14 @@ fun TomlIoScreen(
     }
 
     val qrPayload = exportPayload
-    if (showQrExport && exportUnlocked && !isZipExport && qrPayload != null && qrPayload.isSingleNetwork && qrPayload.toml.isNotBlank()) {
+    if (
+        showQrExport &&
+        !isZipExport &&
+        qrPayload != null &&
+        (!qrPayload.hasSecret || exportUnlocked) &&
+        qrPayload.isSingleNetwork &&
+        qrPayload.toml.isNotBlank()
+    ) {
         TomlQrExportSheet(
             networkName = qrPayload.networkName,
             toml = qrPayload.toml,
@@ -1243,12 +1254,14 @@ private fun ExportContent(
     payload: ExportPayload?,
     zipArchive: TomlZipCodec.ExportArchive?,
     zipFileName: String,
+    hasSecret: Boolean,
     palette: TomlPalette,
     exportUnlocked: Boolean,
     onSelectScope: (String) -> Unit,
     onToggleUnlock: () -> Unit,
     onShowQr: () -> Unit,
     onCopy: (onCopied: () -> Unit) -> Unit,
+    onShare: () -> Unit,
     onSave: () -> Unit,
 ) {
     var copied by remember { mutableStateOf(false) }
@@ -1355,9 +1368,10 @@ private fun ExportContent(
         }
         Spacer(Modifier.height(10.dp))
 
-        if (!isZipScope && payload?.hasSecret == true) {
+        if (hasSecret) {
             ExportSecretLockBanner(
                 unlocked = exportUnlocked,
+                isZipScope = isZipScope,
                 onToggleUnlock = onToggleUnlock,
             )
             Spacer(Modifier.height(10.dp))
@@ -1475,7 +1489,7 @@ private fun ExportContent(
 
         Spacer(Modifier.height(14.dp))
 
-        // Bottom pinned action bar (QR, Copy, Save)
+        // Bottom pinned action bar (ZIP: Share + Save; Single network: QR + Copy + Save)
         Row(
             modifier =
                 Modifier
@@ -1483,105 +1497,155 @@ private fun ExportContent(
                     .padding(bottom = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            val qrActive = !isZipScope && payload != null && payload.isSingleNetwork && payload.toml.isNotBlank()
-            val qrTint =
-                if (qrActive) {
-                    MaterialTheme.colorScheme.onSurface
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
-                }
-            Surface(
-                modifier =
-                    Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable(enabled = isZipExport || isPayloadReady, onClick = onShowQr),
-                shape = RoundedCornerShape(12.dp),
-                color = palette.secondaryButtonBg,
-                tonalElevation = 0.dp,
-                shadowElevation = 0.dp,
-            ) {
-                Row(
+            if (isZipScope) {
+                val zipReady = (zipArchive?.networkCount ?: 0) > 0
+                val shareTint =
+                    if (zipReady) {
+                        MaterialTheme.colorScheme.onSurface
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                    }
+                Surface(
                     modifier =
                         Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 8.dp),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically,
+                            .weight(1f)
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(enabled = zipReady, onClick = onShare),
+                    shape = RoundedCornerShape(12.dp),
+                    color = palette.secondaryButtonBg,
+                    tonalElevation = 0.dp,
+                    shadowElevation = 0.dp,
                 ) {
-                    Icon(
-                        imageVector = AppIcons.QrCode2,
-                        contentDescription = null,
-                        tint = qrTint,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = stringResource(R.string.toml_qr_export_action),
-                        style =
-                            MaterialTheme.typography.labelLarge.copy(
-                                fontWeight = FontWeight.Medium,
-                                letterSpacing = 0.sp,
-                            ),
-                        color = qrTint,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Row(
+                        modifier =
+                            Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 8.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Share,
+                            contentDescription = null,
+                            tint = shareTint,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.toml_share),
+                            style =
+                                MaterialTheme.typography.labelLarge.copy(
+                                    fontWeight = FontWeight.Medium,
+                                    letterSpacing = 0.sp,
+                                ),
+                            color = shareTint,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
-            }
+            } else {
+                val qrActive = payload != null && payload.isSingleNetwork && payload.toml.isNotBlank()
+                val qrTint =
+                    if (qrActive) {
+                        MaterialTheme.colorScheme.onSurface
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                    }
+                Surface(
+                    modifier =
+                        Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(enabled = isPayloadReady, onClick = onShowQr),
+                    shape = RoundedCornerShape(12.dp),
+                    color = palette.secondaryButtonBg,
+                    tonalElevation = 0.dp,
+                    shadowElevation = 0.dp,
+                ) {
+                    Row(
+                        modifier =
+                            Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 8.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = AppIcons.QrCode2,
+                            contentDescription = null,
+                            tint = qrTint,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.toml_qr_export_action),
+                            style =
+                                MaterialTheme.typography.labelLarge.copy(
+                                    fontWeight = FontWeight.Medium,
+                                    letterSpacing = 0.sp,
+                                ),
+                            color = qrTint,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
 
-            val copyActive = !isZipScope && isPayloadReady
-            val copyTint =
-                when {
-                    copied && copyActive -> palette.validFg
-                    copyActive -> MaterialTheme.colorScheme.onSurface
-                    else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
-                }
-            Surface(
-                modifier =
-                    Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable(enabled = isZipExport || isPayloadReady) {
-                            onCopy {
-                                if (copyActive) {
-                                    copied = true
-                                }
-                            }
-                        },
-                shape = RoundedCornerShape(12.dp),
-                color = palette.secondaryButtonBg,
-                tonalElevation = 0.dp,
-                shadowElevation = 0.dp,
-            ) {
-                Row(
+                val copyActive = isPayloadReady
+                val copyTint =
+                    when {
+                        copied && copyActive -> palette.validFg
+                        copyActive -> MaterialTheme.colorScheme.onSurface
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                    }
+                Surface(
                     modifier =
                         Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 8.dp),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically,
+                            .weight(1f)
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(enabled = isPayloadReady) {
+                                onCopy {
+                                    if (copyActive) {
+                                        copied = true
+                                    }
+                                }
+                            },
+                    shape = RoundedCornerShape(12.dp),
+                    color = palette.secondaryButtonBg,
+                    tonalElevation = 0.dp,
+                    shadowElevation = 0.dp,
                 ) {
-                    Icon(
-                        imageVector = if (copied && copyActive) AppIcons.Check else AppIcons.ContentCopy,
-                        contentDescription = null,
-                        tint = copyTint,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = stringResource(if (copied && copyActive) R.string.common_copied else R.string.common_copy),
-                        style =
-                            MaterialTheme.typography.labelLarge.copy(
-                                fontWeight = FontWeight.Medium,
-                                letterSpacing = 0.sp,
-                            ),
-                        color = copyTint,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Row(
+                        modifier =
+                            Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 8.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = if (copied && copyActive) AppIcons.Check else AppIcons.ContentCopy,
+                            contentDescription = null,
+                            tint = copyTint,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(if (copied && copyActive) R.string.common_copied else R.string.common_copy),
+                            style =
+                                MaterialTheme.typography.labelLarge.copy(
+                                    fontWeight = FontWeight.Medium,
+                                    letterSpacing = 0.sp,
+                                ),
+                            color = copyTint,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
 
@@ -1761,12 +1825,33 @@ private fun ZipExportPreviewCard(
 @Composable
 private fun ExportSecretLockBanner(
     unlocked: Boolean,
+    isZipScope: Boolean,
     onToggleUnlock: () -> Unit,
 ) {
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val bannerBg = MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.14f else 0.09f)
     val bannerBorder = MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.28f else 0.18f)
     val iconBoxBg = MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = if (isDark) 0.9f else 0.85f)
+    val titleRes =
+        when {
+            isZipScope && unlocked -> R.string.toml_zip_secret_unlocked_title
+            isZipScope -> R.string.toml_zip_secret_locked_title
+            unlocked -> R.string.toml_secret_unlocked_title
+            else -> R.string.toml_secret_locked_title
+        }
+    val subtitleRes =
+        when {
+            isZipScope && unlocked -> R.string.toml_zip_secret_unlocked_subtitle
+            isZipScope -> R.string.toml_zip_secret_locked_subtitle
+            unlocked -> R.string.toml_secret_unlocked_subtitle
+            else -> R.string.toml_secret_locked_subtitle
+        }
+    val actionRes =
+        when {
+            !unlocked -> R.string.toml_secret_unlock
+            isZipScope -> R.string.toml_secret_lock
+            else -> R.string.toml_secret_hide
+        }
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -1804,10 +1889,7 @@ private fun ExportSecretLockBanner(
 
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text =
-                        stringResource(
-                            if (unlocked) R.string.toml_secret_unlocked_title else R.string.toml_secret_locked_title,
-                        ),
+                    text = stringResource(titleRes),
                     style =
                         MaterialTheme.typography.labelLarge.copy(
                             fontWeight = FontWeight.SemiBold,
@@ -1818,14 +1900,7 @@ private fun ExportSecretLockBanner(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text =
-                        stringResource(
-                            if (unlocked) {
-                                R.string.toml_secret_unlocked_subtitle
-                            } else {
-                                R.string.toml_secret_locked_subtitle
-                            },
-                        ),
+                    text = stringResource(subtitleRes),
                     style =
                         MaterialTheme.typography.bodySmall.copy(
                             lineHeight = 16.sp,
@@ -1854,7 +1929,7 @@ private fun ExportSecretLockBanner(
                 modifier = Modifier.defaultMinSize(minHeight = 36.dp),
             ) {
                 Text(
-                    text = stringResource(if (unlocked) R.string.toml_secret_hide else R.string.toml_secret_unlock),
+                    text = stringResource(actionRes),
                     style =
                         MaterialTheme.typography.labelMedium.copy(
                             fontWeight = FontWeight.Medium,
@@ -2545,31 +2620,9 @@ internal data class ExportPayload(
 
 internal const val REDACTED_SECRET_PLACEHOLDER = "••••••••••••"
 
-private val NETWORK_SECRET_LINE_REGEX =
-    Regex(
-        pattern = """^(\s*network_secret\s*=\s*)(?:"((?:\\.|[^"\\])*)"|'([^']*)')(.*)$""",
-        option = RegexOption.MULTILINE,
-    )
+internal fun hasTomlSecret(toml: String): Boolean = TomlGenerator.hasSecret(toml)
 
-internal fun hasTomlSecret(toml: String): Boolean =
-    NETWORK_SECRET_LINE_REGEX.findAll(toml).any { match ->
-        val doubleQuoted = match.groupValues[2]
-        val singleQuoted = match.groupValues[3]
-        doubleQuoted.isNotEmpty() || singleQuoted.isNotEmpty()
-    }
-
-internal fun redactTomlSecrets(toml: String): String =
-    NETWORK_SECRET_LINE_REGEX.replace(toml) { match ->
-        val prefix = match.groupValues[1]
-        val doubleQuoted = match.groupValues[2]
-        val singleQuoted = match.groupValues[3]
-        val suffix = match.groupValues[4]
-        if (doubleQuoted.isEmpty() && singleQuoted.isEmpty()) {
-            match.value
-        } else {
-            "$prefix\"$REDACTED_SECRET_PLACEHOLDER\"$suffix"
-        }
-    }
+internal fun redactTomlSecrets(toml: String): String = TomlGenerator.redactSecrets(toml, REDACTED_SECRET_PLACEHOLDER)
 
 private fun highlightTomlExport(
     text: String,

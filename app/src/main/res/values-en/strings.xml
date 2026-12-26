@@ -632,7 +632,7 @@
     <string name="toml_choose_file">Choose file</string>
     <string name="toml_zip_export_meta">%1$d networks · %2$s</string>
     <string name="toml_zip_contents_title">ZIP archive contents</string>
-    <string name="toml_zip_excludes_instance_id">Excludes local instance ID</string>
+    <string name="toml_zip_excludes_instance_id">Excludes local device ID</string>
     <string name="toml_zip_entry_enabled">Auto-start enabled</string>
     <string name="toml_zip_entry_disabled">Disabled</string>
     <string name="toml_zip_manifest_desc">Network enabled states</string>
@@ -655,6 +655,11 @@
     <string name="toml_secret_unlocked_subtitle">Screenshots blocked while plaintext secrets are visible</string>
     <string name="toml_secret_unlock">Unlock</string>
     <string name="toml_secret_hide">Hide</string>
+    <string name="toml_secret_lock">Lock</string>
+    <string name="toml_zip_secret_locked_title">Archive contains network secrets</string>
+    <string name="toml_zip_secret_locked_subtitle">Verify identity before sharing or saving this archive</string>
+    <string name="toml_zip_secret_unlocked_title">Archive export unlocked</string>
+    <string name="toml_zip_secret_unlocked_subtitle">Ready to share or save this session; screenshots blocked</string>
     <string name="biometric_reveal_secret_title">Reveal network secret</string>
     <string name="biometric_reveal_secret_subtitle">Verify identity to view plaintext secret</string>
     <string name="biometric_export_title">Unlock configuration export</string>

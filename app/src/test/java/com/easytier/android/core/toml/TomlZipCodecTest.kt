@@ -265,4 +265,33 @@ class TomlZipCodecTest {
             Regex("^easytier-networks-\\d{8}\\.zip$").matches(name),
         )
     }
+
+    @Test
+    fun `encode reports hasSecret accurately based on encoded network TOML`() {
+        val noSecretNetworks =
+            listOf(
+                SavedNetwork(
+                    id = "1",
+                    config = NetworkConfig(networkName = "open-a", networkSecret = null),
+                ),
+                SavedNetwork(
+                    id = "2",
+                    config = NetworkConfig(networkName = "open-b", networkSecret = ""),
+                ),
+            )
+        assertFalse(TomlZipCodec.encode(noSecretNetworks).hasSecret)
+
+        val mixedNetworks =
+            listOf(
+                SavedNetwork(
+                    id = "1",
+                    config = NetworkConfig(networkName = "open-a", networkSecret = null),
+                ),
+                SavedNetwork(
+                    id = "2",
+                    config = NetworkConfig(networkName = "private-b", networkSecret = "mesh-secret"),
+                ),
+            )
+        assertTrue(TomlZipCodec.encode(mixedNetworks).hasSecret)
+    }
 }

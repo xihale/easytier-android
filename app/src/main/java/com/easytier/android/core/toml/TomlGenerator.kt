@@ -382,4 +382,33 @@ object TomlGenerator {
                 }
             }
         }
+
+    private val NETWORK_SECRET_LINE_REGEX =
+        Regex(
+            pattern = """^(\s*network_secret\s*=\s*)(?:"((?:\\.|[^"\\])*)"|'([^']*)')(.*)$""",
+            option = RegexOption.MULTILINE,
+        )
+
+    fun hasSecret(toml: String): Boolean =
+        NETWORK_SECRET_LINE_REGEX.findAll(toml).any { match ->
+            val doubleQuoted = match.groupValues[2]
+            val singleQuoted = match.groupValues[3]
+            doubleQuoted.isNotEmpty() || singleQuoted.isNotEmpty()
+        }
+
+    fun redactSecrets(
+        toml: String,
+        placeholder: String,
+    ): String =
+        NETWORK_SECRET_LINE_REGEX.replace(toml) { match ->
+            val prefix = match.groupValues[1]
+            val doubleQuoted = match.groupValues[2]
+            val singleQuoted = match.groupValues[3]
+            val suffix = match.groupValues[4]
+            if (doubleQuoted.isEmpty() && singleQuoted.isEmpty()) {
+                match.value
+            } else {
+                "$prefix\"$placeholder\"$suffix"
+            }
+        }
 }
