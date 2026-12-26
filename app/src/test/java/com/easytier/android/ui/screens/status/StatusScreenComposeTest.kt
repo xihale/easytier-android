@@ -1641,9 +1641,9 @@ class StatusScreenComposeTest {
                 )
 
             runBlocking {
-                assertTrue(engine.start(savedInitial, "instance_name = \"solo-mesh\"").isSuccess)
+                assertTrue(engine.start(savedInitial, "instance_name = \"${savedInitial.id}\"").isSuccess)
             }
-            engine.applyPolledInfos(mapOf("solo-mesh" to runningInfo), nowElapsed = 2_000L)
+            engine.applyPolledInfos(mapOf(savedInitial.id to runningInfo), nowElapsed = 2_000L)
 
             var uiState by mutableStateOf(projectStatusUiState(engine.states.value, listOf(savedInitial)))
             composeRule.setContent {
