@@ -8,6 +8,12 @@
     <string name="tile_no_network">No network selected. Select one in the app first.</string>
     <string name="tile_need_vpn_permission">VPN not authorized. Grant permission in the prompt to connect.</string>
 
+    <!-- Launcher static shortcuts -->
+    <string name="shortcut_connect_short">Connect</string>
+    <string name="shortcut_connect_long">Connect EasyTier</string>
+    <string name="shortcut_disconnect_short">Disconnect</string>
+    <string name="shortcut_disconnect_long">Disconnect EasyTier</string>
+
     <!-- Common -->
     <string name="common_ok">OK</string>
     <string name="common_cancel">Cancel</string>
