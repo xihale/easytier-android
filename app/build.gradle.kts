@@ -63,6 +63,28 @@ val signingEnv =
 val missingSigningEnv = signingEnvVars.filter { signingEnv[it] == null }
 val hasReleaseSigning = missingSigningEnv.isEmpty()
 
+val easytierCoreVersion: String =
+    runCatching {
+        val lockText =
+            providers
+                .fileContents(
+                    rootProject.layout.projectDirectory.file(".github/actions/fetch-jni/jni-lock.json"),
+                ).asText
+                .orNull
+        Regex(""""tag"\s*:\s*"([^"]+)"""")
+            .find(lockText.orEmpty())
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.trim()
+            ?.removePrefix("jni-")
+            ?.takeIf { it.isNotBlank() }
+    }.getOrNull() ?: "unknown"
+
+val escapedEasytierCoreVersion: String =
+    easytierCoreVersion
+        .replace("\\", "\\\\")
+        .replace("\"", "\\\"")
+
 android {
     namespace = "com.easytier.android"
     compileSdk {
@@ -80,6 +102,7 @@ android {
         targetSdk = 36
         versionCode = appVersion.second
         versionName = appVersion.first
+        buildConfigField("String", "EASYTIER_CORE_VERSION", "\"$escapedEasytierCoreVersion\"")
 
         ndk {
             abiFilters += listOf("arm64-v8a")

@@ -468,6 +468,8 @@
     <string name="update_freq_weekly">每周</string>
     <string name="settings_check_update">检查更新</string>
     <string name="settings_project_home">项目主页</string>
+    <string name="settings_report_bug">反馈问题</string>
+    <string name="settings_open_link_failed">无法打开浏览器，请检查系统默认应用</string>
     <string name="settings_licenses">开源许可</string>
     <string name="settings_uptodate">已是最新版本</string>
     <string name="settings_check_failed">检查更新失败，请检查网络</string>
@@ -501,7 +503,9 @@
     <string name="update_install_failed">无法调起系统安装器：%1$s</string>
     <string name="settings_new_badge">新</string>
     <string name="about_desc">去中心化 P2P 虚拟网状网络客户端</string>
-    <string name="about_version">v%1$s (Native)</string>
+    <string name="about_version">v%1$s (Native) · 核心 %2$s</string>
+    <string name="about_copy_version_cd">复制版本信息</string>
+    <string name="about_version_copied_snackbar">已复制版本信息</string>
     <string name="settings_port_invalid">端口需为 %1$d - %2$d 之间的数字</string>
     <string name="settings_port_dialog_label">端口（1024 - 65535）</string>
     <string name="settings_auto_check_dialog_title">自动检查更新</string>
@@ -521,6 +525,7 @@
     <string name="settings_keywords_check_update">update version release 更新 版本</string>
     <string name="settings_keywords_auto_check">update interval auto 自动 检查</string>
     <string name="settings_keywords_project_home">github repo homepage 开源 主页</string>
+    <string name="settings_keywords_report_bug">bug issue feedback report github 问题 反馈 报错 提交 缺陷</string>
     <string name="settings_keywords_licenses">license lgpl mit oss 许可</string>
 
     <!-- Clash 对接帮助页 -->

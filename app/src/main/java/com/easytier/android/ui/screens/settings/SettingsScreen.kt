@@ -2,6 +2,7 @@ package com.easytier.android.ui.screens.settings
 
 import android.annotation.SuppressLint
 import android.app.StatusBarManager
+import android.content.ClipData
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -67,6 +68,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
@@ -75,12 +78,14 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.easytier.android.BuildConfig
 import com.easytier.android.EasyTierApp
 import com.easytier.android.R
 import com.easytier.android.core.vpn.AutomationComponents
@@ -369,8 +374,17 @@ internal enum class AppSettingId {
     CheckUpdate,
     AutoCheckInterval,
     ProjectHome,
+    ReportBug,
     Licenses,
 }
+
+internal const val REPORT_BUG_URL = "https://github.com/xihale/easytier-android/issues/new"
+
+internal fun formatAboutVersionCopyText(
+    appVersion: String = BuildConfig.VERSION_NAME,
+    coreVersion: String = BuildConfig.EASYTIER_CORE_VERSION,
+    androidSdk: Int = Build.VERSION.SDK_INT,
+): String = "EasyTier v$appVersion (Native)\nCore: $coreVersion\nAndroid SDK: $androidSdk"
 
 internal data class AppSettingMeta(
     val id: AppSettingId,
@@ -476,6 +490,12 @@ internal val APP_SETTINGS_META =
             AppSettingSection.About,
             R.string.settings_project_home,
             R.string.settings_keywords_project_home,
+        ),
+        AppSettingMeta(
+            AppSettingId.ReportBug,
+            AppSettingSection.About,
+            R.string.settings_report_bug,
+            R.string.settings_keywords_report_bug,
         ),
         AppSettingMeta(
             AppSettingId.Licenses,
@@ -599,6 +619,7 @@ fun SettingsScreen(
     val settings by vm.settings.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val resources = LocalResources.current
+    val clipboard = LocalClipboard.current
     val snackbar = remember { SnackbarHostState() }
 
     var searchActive by rememberSaveable { mutableStateOf(false) }
@@ -1163,6 +1184,39 @@ fun SettingsScreen(
                     )
                 }
 
+                AppSettingId.ReportBug -> {
+                    SettingRow(
+                        title = stringResource(R.string.settings_report_bug),
+                        icon = AppIcons.BugReport,
+                        onClick = {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(
+                                        Intent.ACTION_VIEW,
+                                        REPORT_BUG_URL.toUri(),
+                                    ),
+                                )
+                            }.onFailure {
+                                scope.launch {
+                                    snackbar.currentSnackbarData?.dismiss()
+                                    snackbar.showSnackbar(
+                                        message = resources.getString(R.string.settings_open_link_failed),
+                                        duration = SnackbarDuration.Short,
+                                    )
+                                }
+                            }
+                        },
+                        trailing = {
+                            Icon(
+                                AppIcons.OpenInNew,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        },
+                    )
+                }
+
                 AppSettingId.Licenses -> {
                     SettingRow(
                         title = stringResource(R.string.settings_licenses),
@@ -1254,7 +1308,26 @@ fun SettingsScreen(
                         modifier = Modifier.padding(horizontal = 4.dp),
                     )
                     GroupedSection {
-                        AboutHeader(s.themeMode)
+                        AboutHeader(
+                            themeMode = s.themeMode,
+                            onCopyVersion = {
+                                scope.launch {
+                                    clipboard.setClipEntry(
+                                        ClipEntry(
+                                            ClipData.newPlainText(
+                                                "easytier_version",
+                                                formatAboutVersionCopyText(),
+                                            ),
+                                        ),
+                                    )
+                                    snackbar.currentSnackbarData?.dismiss()
+                                    snackbar.showSnackbar(
+                                        message = resources.getString(R.string.about_version_copied_snackbar),
+                                        duration = SnackbarDuration.Short,
+                                    )
+                                }
+                            },
+                        )
                         AnimatedVisibility(
                             visible = s.pendingUpdateVersion.isNotEmpty(),
                             enter = expandVertically(tween(220, easing = FastOutSlowInEasing)) + fadeIn(tween(180)),
@@ -1287,6 +1360,7 @@ fun SettingsScreen(
                         RenderSettingRow(AppSettingId.CheckUpdate)
                         RenderSettingRow(AppSettingId.AutoCheckInterval)
                         RenderSettingRow(AppSettingId.ProjectHome)
+                        RenderSettingRow(AppSettingId.ReportBug)
                         RenderSettingRow(AppSettingId.Licenses)
                     }
                 }
@@ -1769,7 +1843,12 @@ private fun InAppUpdateDialog(
 }
 
 @Composable
-private fun AboutHeader(themeMode: String) {
+internal fun AboutHeader(
+    themeMode: String,
+    appVersion: String = BuildConfig.VERSION_NAME,
+    coreVersion: String = BuildConfig.EASYTIER_CORE_VERSION,
+    onCopyVersion: () -> Unit = {},
+) {
     Column(
         modifier =
             Modifier
@@ -1803,23 +1882,42 @@ private fun AboutHeader(themeMode: String) {
             style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.Bold,
         )
-        Spacer(Modifier.height(4.dp))
-        Surface(
-            color = MaterialTheme.colorScheme.secondaryContainer,
-            shape = RoundedCornerShape(8.dp),
-        ) {
-            Text(
-                text =
-                    stringResource(
-                        R.string.about_version,
-                        com.easytier.android.BuildConfig.VERSION_NAME,
-                    ),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-            )
-        }
         Spacer(Modifier.height(6.dp))
+        Surface(
+            onClick = onCopyVersion,
+            color = MaterialTheme.colorScheme.secondaryContainer,
+            shape = RoundedCornerShape(50),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text =
+                        stringResource(
+                            R.string.about_version,
+                            appVersion,
+                            coreVersion,
+                        ),
+                    style =
+                        MaterialTheme.typography.labelMedium.copy(
+                            fontFamily = FontFamily.Monospace,
+                        ),
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Icon(
+                    imageVector = AppIcons.ContentCopy,
+                    contentDescription = stringResource(R.string.about_copy_version_cd),
+                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
         Text(
             text = stringResource(R.string.about_desc),
             style = MaterialTheme.typography.bodySmall,

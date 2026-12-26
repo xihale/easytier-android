@@ -37,6 +37,7 @@ object DiagnosticLogExporter {
         knownSecrets: Collection<String> = emptyList(),
         nowMs: Long = System.currentTimeMillis(),
         appVersion: String = BuildConfig.VERSION_NAME,
+        coreVersion: String = BuildConfig.EASYTIER_CORE_VERSION,
         androidSdk: Int = Build.VERSION.SDK_INT,
     ): File {
         val dir = File(cacheDir, DIAGNOSTICS_DIR_NAME)
@@ -53,6 +54,7 @@ object DiagnosticLogExporter {
                 knownSecrets = knownSecrets,
                 nowMs = nowMs,
                 appVersion = appVersion,
+                coreVersion = coreVersion,
                 androidSdk = androidSdk,
             )
         targetFile.writeText(content, StandardCharsets.UTF_8)
@@ -78,6 +80,7 @@ object DiagnosticLogExporter {
         knownSecrets: Collection<String> = emptyList(),
         nowMs: Long = System.currentTimeMillis(),
         appVersion: String = BuildConfig.VERSION_NAME,
+        coreVersion: String = BuildConfig.EASYTIER_CORE_VERSION,
         androidSdk: Int = Build.VERSION.SDK_INT,
     ): String {
         val exportedAt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss z", Locale.US).format(Date(nowMs))
@@ -85,6 +88,7 @@ object DiagnosticLogExporter {
         return buildString(body.length + 192) {
             appendLine("# EasyTier Android Diagnostic Logs")
             appendLine("# App Version: $appVersion")
+            appendLine("# Core Version: $coreVersion")
             appendLine("# Android SDK: $androidSdk")
             appendLine("# Exported At: $exportedAt")
             appendLine("# Entries: ${entries.size}")
