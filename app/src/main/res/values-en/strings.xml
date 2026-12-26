@@ -79,6 +79,15 @@
     <string name="networks_a11y_delete">Delete network</string>
     <string name="networks_a11y_swipe_delete">Swipe left to delete</string>
     <string name="networks_row_more_actions">More actions for %1$s</string>
+    <string name="networks_selection_count">%1$d selected</string>
+    <string name="networks_selection_close">Close selection</string>
+    <string name="networks_selection_select_all">Select all</string>
+    <string name="networks_selection_deselect_all">Deselect all</string>
+    <string name="networks_selection_duplicate">Duplicate</string>
+    <string name="networks_delete_bulk_title">Delete selected networks</string>
+    <string name="networks_delete_bulk_message">Delete %1$d selected networks?</string>
+    <string name="networks_deleted_bulk">Deleted %1$d networks</string>
+    <string name="networks_duplicated">Duplicated as "%1$s"</string>
 
     <!-- Networking method (mapped in UI via stringResource) -->
     <string name="method_public_server">Public server</string>

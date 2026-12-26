@@ -415,6 +415,7 @@ fun TomlIoScreen(
     onImported: (TomlImportAction) -> Unit,
     initialMode: TomlIoMode = TomlIoMode.Import,
     initialNetworkId: String? = null,
+    selectedExportNetworkIds: List<String>? = null,
     initialImportText: String = "",
     initialReviewReason: DirectImportReviewReason? = null,
     initialBatchArchive: TomlZipCodec.ImportArchive? = null,
@@ -464,54 +465,72 @@ fun TomlIoScreen(
         remember(networks, draftNetwork) {
             mergeDraftNetwork(networks, draftNetwork)
         }
-    val canExportAll = !lockMode && effectiveNetworks.size > 1
+    val exportTargetNetworks =
+        remember(effectiveNetworks, selectedExportNetworkIds) {
+            if (selectedExportNetworkIds.isNullOrEmpty()) {
+                effectiveNetworks
+            } else {
+                val idSet = selectedExportNetworkIds.toSet()
+                effectiveNetworks.filter { it.id in idSet }
+            }
+        }
+    val isSelectiveZipExport = !selectedExportNetworkIds.isNullOrEmpty() && exportTargetNetworks.size > 1
+    val canExportZip = isSelectiveZipExport || (!lockMode && exportTargetNetworks.size > 1)
     val initialScope =
-        remember(effectiveNetworks, initialNetworkId) {
-            resolveInitialExportScope(effectiveNetworks, initialNetworkId)
+        remember(exportTargetNetworks, initialNetworkId, isSelectiveZipExport) {
+            if (isSelectiveZipExport) {
+                EXPORT_SCOPE_ALL
+            } else {
+                resolveInitialExportScope(exportTargetNetworks, initialNetworkId)
+            }
         }
     var selectedScope by rememberSaveable { mutableStateOf(initialScope) }
-    LaunchedEffect(effectiveNetworks, initialNetworkId, lockMode) {
-        if (effectiveNetworks.isEmpty()) return@LaunchedEffect
-        val validAllScope = !lockMode && effectiveNetworks.size > 1 && selectedScope == EXPORT_SCOPE_ALL
-        if (!validAllScope && effectiveNetworks.none { it.id == selectedScope }) {
-            selectedScope = resolveInitialExportScope(effectiveNetworks, initialNetworkId)
+    LaunchedEffect(exportTargetNetworks, initialNetworkId, lockMode, isSelectiveZipExport) {
+        if (exportTargetNetworks.isEmpty()) return@LaunchedEffect
+        val validZipScope = canExportZip && selectedScope == EXPORT_SCOPE_ALL
+        if (isSelectiveZipExport) {
+            if (selectedScope != EXPORT_SCOPE_ALL) {
+                selectedScope = EXPORT_SCOPE_ALL
+            }
+        } else if (!validZipScope && exportTargetNetworks.none { it.id == selectedScope }) {
+            selectedScope = resolveInitialExportScope(exportTargetNetworks, initialNetworkId)
         }
     }
 
-    val isZipExport = canExportAll && selectedScope == EXPORT_SCOPE_ALL
+    val isZipExport = canExportZip && selectedScope == EXPORT_SCOPE_ALL
     val exportPayloadBuilder = LocalExportPayloadBuilder.current
     val exportPayload by produceState<ExportPayload?>(
-        initialValue = if (mode == TomlIoMode.Export && effectiveNetworks.isEmpty()) EmptyExportPayload else null,
-        keys = arrayOf(mode, effectiveNetworks, selectedScope, isZipExport, exportPayloadBuilder),
+        initialValue = if (mode == TomlIoMode.Export && exportTargetNetworks.isEmpty()) EmptyExportPayload else null,
+        keys = arrayOf(mode, exportTargetNetworks, selectedScope, isZipExport, exportPayloadBuilder),
     ) {
         if (mode != TomlIoMode.Export || isZipExport) {
             value = null
             return@produceState
         }
-        if (effectiveNetworks.isEmpty()) {
+        if (exportTargetNetworks.isEmpty()) {
             value = EmptyExportPayload
             return@produceState
         }
         value = null
         value =
             withContext(Dispatchers.Default) {
-                exportPayloadBuilder(effectiveNetworks, selectedScope)
+                exportPayloadBuilder(exportTargetNetworks, selectedScope)
             }
     }
     val zipArchive by produceState<TomlZipCodec.ExportArchive?>(
         initialValue = null,
         key1 = mode,
-        key2 = effectiveNetworks,
+        key2 = exportTargetNetworks,
         key3 = isZipExport,
     ) {
-        if (mode != TomlIoMode.Export || !isZipExport || effectiveNetworks.isEmpty()) {
+        if (mode != TomlIoMode.Export || !isZipExport || exportTargetNetworks.isEmpty()) {
             value = null
             return@produceState
         }
         value = null
         value =
             withContext(Dispatchers.Default) {
-                TomlZipCodec.encode(effectiveNetworks)
+                TomlZipCodec.encode(exportTargetNetworks)
             }
     }
     val zipFileName =
@@ -889,8 +908,9 @@ fun TomlIoScreen(
                 when (currentMode) {
                     TomlIoMode.Export -> {
                         ExportContent(
-                            networks = effectiveNetworks,
+                            networks = exportTargetNetworks,
                             selectedScope = selectedScope,
+                            isZipScope = isZipExport,
                             lockMode = lockMode,
                             payload = exportPayload,
                             zipArchive = zipArchive,
@@ -1335,6 +1355,7 @@ private fun SegmentedPill(
 private fun ExportContent(
     networks: List<SavedNetwork>,
     selectedScope: String,
+    isZipScope: Boolean,
     lockMode: Boolean,
     payload: ExportPayload?,
     zipArchive: TomlZipCodec.ExportArchive?,
@@ -1356,7 +1377,6 @@ private fun ExportContent(
             copied = false
         }
     }
-    val isZipScope = !lockMode && networks.size > 1 && selectedScope == EXPORT_SCOPE_ALL
     val isZipExport = isZipScope && zipArchive != null
     val isPayloadReady = payload != null && payload.toml.isNotBlank()
 

@@ -123,6 +123,13 @@ object AppIcons {
         )
     }
 
+    val Deselect: ImageVector by lazy {
+        icon(
+            "Deselect",
+            "M3,13h2v-2H3V13z M7,21h2v-2H7V21z M13,3h-2v2h2V3z M19,3v2h2C21,3.9,20.1,3,19,3z M5,21v-2H3C3,20.1,3.9,21,5,21z M3,17h2v-2H3V17z M11,21h2v-2h-2V21z M19,13h2v-2h-2V13z M19,9h2V7h-2V9z M15,5h2V3h-2V5z M7.83,5L7,4.17V3h2v2H7.83z M19.83,17L19,16.17V15h2v2H19.83z M21.19,21.19L2.81,2.81L1.39,4.22L4.17,7H3v2h2V7.83l2,2V17h7.17l2,2H15v2h2v-1.17l2.78,2.78L21.19,21.19z M9,15v-3.17L12.17,15H9z M15,12.17V9h-3.17l-2-2H17v7.17L15,12.17z",
+        )
+    }
+
     val Dns: ImageVector by lazy {
         icon(
             "Dns",
@@ -163,6 +170,13 @@ object AppIcons {
             "GppMaybe",
             "M12 2L4 5v6.09c0 5.05 3.41 9.76 8 10.91 4.59-1.15 8-5.86 8-10.91V5l-8-3zm6 9.09c0 4-2.55 7.7-6 8.83-3.45-1.13-6-4.82-6-8.83v-4.7l6-2.25 6 2.25v4.7z",
             "M11 14h2v2h-2zm0-7h2v5h-2z",
+        )
+    }
+
+    val IosShare: ImageVector by lazy {
+        icon(
+            "IosShare",
+            "M16,5l-1.42,1.42l-1.59-1.59V16h-1.98V4.83L9.42,6.42L8,5l4-4L16,5z M20,10v11c0,1.1-0.9,2-2,2H6c-1.11,0-2-0.9-2-2V10c0-1.11,0.89-2,2-2h3v2H6v11h12V10h-3V8h3C19.1,8,20,8.89,20,10z",
         )
     }
 
@@ -234,6 +248,17 @@ object AppIcons {
             "Schedule",
             "M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zM12 20c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8z",
             "M12.5 7H11v6l5.25 3.15.75-1.23-4.5-2.67z",
+        )
+    }
+
+    val SelectAll: ImageVector by lazy {
+        icon(
+            "SelectAll",
+            "M3 3h2v2H3V3z M7 3h2v2H7V3z M11 3h2v2h-2V3z M15 3h2v2h-2V3z M19 3h2v2h-2V3z " +
+                "M3 7h2v2H3V7z M19 7h2v2h-2V7z M3 11h2v2H3v-2z M19 11h2v2h-2v-2z " +
+                "M3 15h2v2H3v-2z M19 15h2v2h-2v-2z M3 19h2v2H3v-2z M7 19h2v2H7v-2z " +
+                "M11 19h2v2h-2v-2z M15 19h2v2h-2v-2z M19 19h2v2h-2v-2z " +
+                "M7 7h10v10H7V7z M9 9v6h6V9H9z",
         )
     }
 

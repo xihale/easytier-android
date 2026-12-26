@@ -103,6 +103,18 @@ class NetworksRepository internal constructor(
         decodeCache.remove(id)
     }
 
+    suspend fun deleteAll(ids: Collection<String>) {
+        if (ids.isEmpty()) return
+        dataStore.edit { prefs ->
+            for (id in ids) {
+                prefs.remove(stringPreferencesKey(id))
+            }
+        }
+        for (id in ids) {
+            decodeCache.remove(id)
+        }
+    }
+
     suspend fun getAll(): List<SavedNetwork> =
         withContext(decodeDispatcher) {
             decodeAll(dataStore.data.first())

@@ -80,6 +80,15 @@
     <string name="networks_a11y_delete">删除网络</string>
     <string name="networks_a11y_swipe_delete">左滑删除</string>
     <string name="networks_row_more_actions">更多操作：%1$s</string>
+    <string name="networks_selection_count">已选 %1$d 项</string>
+    <string name="networks_selection_close">退出多选</string>
+    <string name="networks_selection_select_all">全选</string>
+    <string name="networks_selection_deselect_all">取消全选</string>
+    <string name="networks_selection_duplicate">复制网络</string>
+    <string name="networks_delete_bulk_title">删除所选网络</string>
+    <string name="networks_delete_bulk_message">确定删除选中的 %1$d 个网络吗？</string>
+    <string name="networks_deleted_bulk">已删除 %1$d 个网络</string>
+    <string name="networks_duplicated">已复制为「%1$s」</string>
 
     <!-- 联网方式（数据层展示映射，UI 用 stringResource 解析） -->
     <string name="method_public_server">公共服务器</string>
