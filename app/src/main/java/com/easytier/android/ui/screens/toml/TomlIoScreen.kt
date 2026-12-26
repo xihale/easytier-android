@@ -114,11 +114,13 @@ import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.ui.components.rememberHaptics
 import com.easytier.android.ui.icons.AppIcons
+import com.easytier.android.util.Format
 import com.easytier.android.util.LocalSecretAuthenticator
 import com.easytier.android.util.SecureWindowEffect
 import com.easytier.android.util.SensitiveClipboard
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -131,7 +133,6 @@ import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.OutputStream
 import java.io.PushbackInputStream
-import java.util.Locale
 
 /** TOML 导入/导出子页面模式。 */
 enum class TomlIoMode {
@@ -488,16 +489,10 @@ fun TomlIoScreen(
         }
     LaunchedEffect(batchArchive) {
         selectedBatchEntries =
-            batchArchive
-                ?.let { archive ->
-                    buildBatchImportItems(
-                        archive = archive,
-                        existingNetworkNames = existingNetworkNames,
-                        fallbackError = parseFailedFallback,
-                    ).filter { it.status is BatchImportItemStatus.Ready }
-                        .map { it.entryName }
-                        .toSet()
-                }.orEmpty()
+            batchItems
+                .filter { it.status is BatchImportItemStatus.Ready }
+                .map { it.entryName }
+                .toSet()
     }
 
     val validation by produceState<ImportValidation>(
@@ -593,26 +588,36 @@ fun TomlIoScreen(
         }
     }
 
+    fun saveBytesToUri(
+        uri: Uri,
+        bytes: ByteArray,
+        fileName: String,
+    ) {
+        val writeFailedMessage = context.getString(R.string.toml_write_failed)
+        coroutineScope.launch {
+            writeBytesToStream(
+                bytes = bytes,
+                nullStreamErrorMessage = writeFailedMessage,
+            ) {
+                context.contentResolver.openOutputStream(uri)
+            }.fold(
+                onSuccess = { toast(context.getString(R.string.toml_saved, fileName)) },
+                onFailure = { e -> toast(context.getString(R.string.toml_save_failed, e.message ?: "")) },
+            )
+        }
+    }
+
     val saveFileLauncher =
         rememberLauncherForActivityResult(
             ActivityResultContracts.CreateDocument("text/plain"),
         ) { uri ->
             if (uri == null) return@rememberLauncherForActivityResult
             val payload = exportPayload ?: return@rememberLauncherForActivityResult
-            val tomlContent = payload.toml
-            val fileName = payload.fileName
-            val writeFailedMessage = context.getString(R.string.toml_write_failed)
-            coroutineScope.launch {
-                writeTomlToStream(
-                    content = tomlContent,
-                    nullStreamErrorMessage = writeFailedMessage,
-                ) {
-                    context.contentResolver.openOutputStream(uri)
-                }.fold(
-                    onSuccess = { toast(context.getString(R.string.toml_saved, fileName)) },
-                    onFailure = { e -> toast(context.getString(R.string.toml_save_failed, e.message ?: "")) },
-                )
-            }
+            saveBytesToUri(
+                uri = uri,
+                bytes = payload.toml.toByteArray(Charsets.UTF_8),
+                fileName = payload.fileName,
+            )
         }
 
     val saveZipLauncher =
@@ -621,19 +626,11 @@ fun TomlIoScreen(
         ) { uri ->
             if (uri == null) return@rememberLauncherForActivityResult
             val bytes = zipArchive?.zipBytes ?: return@rememberLauncherForActivityResult
-            val fileName = zipFileName
-            val writeFailedMessage = context.getString(R.string.toml_write_failed)
-            coroutineScope.launch {
-                writeBytesToStream(
-                    bytes = bytes,
-                    nullStreamErrorMessage = writeFailedMessage,
-                ) {
-                    context.contentResolver.openOutputStream(uri)
-                }.fold(
-                    onSuccess = { toast(context.getString(R.string.toml_saved, fileName)) },
-                    onFailure = { e -> toast(context.getString(R.string.toml_save_failed, e.message ?: "")) },
-                )
-            }
+            saveBytesToUri(
+                uri = uri,
+                bytes = bytes,
+                fileName = zipFileName,
+            )
         }
 
     val openFileLauncher =
@@ -1248,12 +1245,16 @@ private fun ExportContent(
                             stringResource(
                                 R.string.toml_zip_export_meta,
                                 zipArchive.networkCount,
-                                formatBytes(zipArchive.zipBytes.size),
+                                Format.bytes(zipArchive.zipBytes.size.toLong()),
                             )
                         }
 
                         !isZipScope && payload != null -> {
-                            stringResource(R.string.toml_export_meta, payload.lineCount, formatBytes(payload.byteCount))
+                            stringResource(
+                                R.string.toml_export_meta,
+                                payload.lineCount,
+                                Format.bytes(payload.byteCount.toLong()),
+                            )
                         }
 
                         else -> {
@@ -1648,7 +1649,7 @@ private fun ZipExportPreviewCard(
                     }
                     Spacer(Modifier.width(12.dp))
                     Text(
-                        text = formatBytes(entry.byteSize),
+                        text = Format.bytes(entry.byteSize.toLong()),
                         style =
                             MonoCodeStyle.copy(
                                 fontSize = 12.sp,
@@ -2600,20 +2601,7 @@ internal suspend fun readImportFileFromStream(
                     val decoded = TomlZipCodec.decode(pushback).getOrThrow()
                     Result.success(OpenedImportFile.ZipArchive(decoded))
                 } else {
-                    val out = ByteArrayOutputStream()
-                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-                    var totalRead = 0
-                    while (true) {
-                        ensureActive()
-                        val read = pushback.read(buffer)
-                        if (read == -1) break
-                        if (read > maxTomlBytes - totalRead) {
-                            throw IllegalStateException("File exceeds maximum size of $maxTomlBytes bytes")
-                        }
-                        out.write(buffer, 0, read)
-                        totalRead += read
-                    }
-                    Result.success(OpenedImportFile.SingleToml(out.toString(Charsets.UTF_8.name())))
+                    Result.success(OpenedImportFile.SingleToml(readBoundedUtf8(pushback, maxTomlBytes)))
                 }
             }
         } catch (e: CancellationException) {
@@ -2682,24 +2670,38 @@ private fun queryDisplayName(
             }
     }.getOrNull() ?: uri.lastPathSegment
 
+private fun CoroutineScope.readBoundedUtf8(
+    input: InputStream,
+    maxBytes: Int,
+): String {
+    val out = ByteArrayOutputStream()
+    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+    var totalRead = 0
+    while (true) {
+        ensureActive()
+        val read = input.read(buffer)
+        if (read == -1) break
+        if (read > maxBytes - totalRead) {
+            throw IllegalStateException("File exceeds maximum size of $maxBytes bytes")
+        }
+        out.write(buffer, 0, read)
+        totalRead += read
+    }
+    return out.toString(Charsets.UTF_8.name())
+}
+
 internal suspend fun writeTomlToStream(
     content: String,
     nullStreamErrorMessage: String,
     dispatcher: CoroutineDispatcher = Dispatchers.IO,
     openOutputStream: () -> OutputStream?,
 ): Result<Unit> =
-    withContext(dispatcher) {
-        try {
-            openOutputStream()?.use { out ->
-                out.write(content.toByteArray(Charsets.UTF_8))
-            } ?: throw IllegalStateException(nullStreamErrorMessage)
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
-    }
+    writeBytesToStream(
+        bytes = content.toByteArray(Charsets.UTF_8),
+        nullStreamErrorMessage = nullStreamErrorMessage,
+        dispatcher = dispatcher,
+        openOutputStream = openOutputStream,
+    )
 
 internal suspend fun readTomlFromStream(
     maxBytes: Int = MAX_IMPORT_TOML_BYTES,
@@ -2711,20 +2713,7 @@ internal suspend fun readTomlFromStream(
         try {
             val text =
                 openInputStream()?.use { input ->
-                    val out = ByteArrayOutputStream()
-                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-                    var totalRead = 0
-                    while (true) {
-                        ensureActive()
-                        val read = input.read(buffer)
-                        if (read == -1) break
-                        if (read > maxBytes - totalRead) {
-                            throw IllegalStateException("File exceeds maximum size of $maxBytes bytes")
-                        }
-                        out.write(buffer, 0, read)
-                        totalRead += read
-                    }
-                    out.toString(Charsets.UTF_8.name())
+                    readBoundedUtf8(input, maxBytes)
                 }
             Result.success(text)
         } catch (e: CancellationException) {
@@ -2980,12 +2969,6 @@ private fun isTripleQuoteAt(
     idx: Int,
     quote: Char,
 ): Boolean = idx + 2 < text.length && text[idx] == quote && text[idx + 1] == quote && text[idx + 2] == quote
-
-private fun formatBytes(bytes: Int): String =
-    when {
-        bytes < 1024 -> "$bytes B"
-        else -> String.format(Locale.US, "%.1f KB", bytes / 1024f)
-    }
 
 /**
  * 主题感知的 TOML 语法高亮（浅色/深色双色板高对比度）。
