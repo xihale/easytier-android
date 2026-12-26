@@ -59,6 +59,14 @@ class TomlIoScreenQrComposeTest {
     @get:Rule
     val composeRule = createComposeRule()
 
+    @org.junit.Before
+    fun clearFileProviderCache() {
+        val field = androidx.core.content.FileProvider::class.java.getDeclaredField("sCache")
+        field.isAccessible = true
+        val cache = field.get(null) as MutableMap<*, *>
+        synchronized(cache) { cache.clear() }
+    }
+
     private val context: Context
         get() = ApplicationProvider.getApplicationContext()
 
@@ -517,11 +525,17 @@ class TomlIoScreenQrComposeTest {
             .performSemanticsAction(SemanticsActions.OnClick)
 
         var startedIntent: Intent? = null
-        composeRule.waitUntil(timeoutMillis = 15_000) {
+        val deadlineMs = System.currentTimeMillis() + 10_000L
+        while (System.currentTimeMillis() < deadlineMs) {
             shadowOf(android.os.Looper.getMainLooper()).idle()
             startedIntent = shadowOf(app).nextStartedActivity
-            startedIntent != null
+            if (startedIntent != null) break
+            Thread.sleep(25L)
         }
+        assertNotNull(
+            "No chooser intent started; latestToast=${org.robolectric.shadows.ShadowToast.getTextOfLatestToast()}",
+            startedIntent,
+        )
         assertEquals(Intent.ACTION_CHOOSER, startedIntent?.action)
         @Suppress("DEPRECATION")
         val targetIntent = startedIntent?.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)

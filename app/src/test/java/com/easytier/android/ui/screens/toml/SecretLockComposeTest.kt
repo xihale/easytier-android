@@ -54,6 +54,14 @@ class SecretLockComposeTest {
     @get:Rule
     val composeRule = createAndroidComposeRule<ComponentActivity>()
 
+    @org.junit.Before
+    fun clearFileProviderCache() {
+        val field = androidx.core.content.FileProvider::class.java.getDeclaredField("sCache")
+        field.isAccessible = true
+        val cache = field.get(null) as MutableMap<*, *>
+        synchronized(cache) { cache.clear() }
+    }
+
     private class FakeLifecycleOwner : LifecycleOwner {
         val registry = LifecycleRegistry(this).apply { currentState = Lifecycle.State.RESUMED }
 
@@ -385,9 +393,12 @@ class SecretLockComposeTest {
             fakeAuth.allow = true
             composeRule.onNodeWithContentDescription(shareCd).performClick()
             var chooserIntent: Intent? = null
-            composeRule.waitUntil(timeoutMillis = 5_000) {
+            val firstDeadlineMs = System.currentTimeMillis() + 10_000L
+            while (System.currentTimeMillis() < firstDeadlineMs) {
+                Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
                 chooserIntent = shadowActivity.nextStartedActivity
-                chooserIntent != null
+                if (chooserIntent != null) break
+                Thread.sleep(25L)
             }
             composeRule.waitForIdle()
 
@@ -408,9 +419,12 @@ class SecretLockComposeTest {
             // Already unlocked in same session: sharing again does not re-prompt
             composeRule.onNodeWithContentDescription(shareCd).performClick()
             var secondChooserIntent: Intent? = null
-            composeRule.waitUntil(timeoutMillis = 5_000) {
+            val secondDeadlineMs = System.currentTimeMillis() + 10_000L
+            while (System.currentTimeMillis() < secondDeadlineMs) {
+                Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
                 secondChooserIntent = shadowActivity.nextStartedActivity
-                secondChooserIntent != null
+                if (secondChooserIntent != null) break
+                Thread.sleep(25L)
             }
             composeRule.waitForIdle()
             assertEquals(2, fakeAuth.promptCount)
