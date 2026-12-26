@@ -77,6 +77,7 @@ internal interface VpnServiceActions {
         context: Context,
         spec: TunSpec,
         activeNetworkNames: List<String>,
+        activeExitNodeLabel: String? = null,
     ) = startVpn(context, spec)
 
     fun stopTun(context: Context)
@@ -99,7 +100,8 @@ private object DefaultVpnServiceActions : VpnServiceActions {
         context: Context,
         spec: TunSpec,
         activeNetworkNames: List<String>,
-    ) = EasyTierVpnService.start(context, spec, activeNetworkNames)
+        activeExitNodeLabel: String?,
+    ) = EasyTierVpnService.start(context, spec, activeNetworkNames, activeExitNodeLabel)
 
     override fun stopTun(context: Context) = EasyTierVpnService.stopTun(context)
 
@@ -137,6 +139,7 @@ internal interface VpnPlatformBridge : SleepAlarmScheduler {
     fun startVpnTun(
         spec: TunSpec,
         activeNetworkNames: List<String>,
+        activeExitNodeLabel: String? = null,
     ) = startVpnTun(spec)
 
     fun stopVpnTun()
@@ -195,8 +198,9 @@ internal class AndroidVpnPlatformBridge(
     override fun startVpnTun(
         spec: TunSpec,
         activeNetworkNames: List<String>,
+        activeExitNodeLabel: String?,
     ) {
-        EasyTierVpnService.start(context, spec, activeNetworkNames)
+        EasyTierVpnService.start(context, spec, activeNetworkNames, activeExitNodeLabel)
     }
 
     override fun stopVpnTun() {
@@ -371,7 +375,8 @@ class VpnController internal constructor(
                 override fun startVpnTun(
                     spec: TunSpec,
                     activeNetworkNames: List<String>,
-                ) = serviceActions.startVpn(context, spec, activeNetworkNames)
+                    activeExitNodeLabel: String?,
+                ) = serviceActions.startVpn(context, spec, activeNetworkNames, activeExitNodeLabel)
 
                 override fun stopVpnTun() = serviceActions.stopTun(context)
 
@@ -617,6 +622,10 @@ class VpnController internal constructor(
     /** 当前持有系统唯一活动 TUN 接口的实例名（多网络并发时用于停止后接管）。 */
     @Volatile
     private var activeTunOwner: String? = null
+
+    /** 最近一次同步到 VPN 前台通知的生效出口节点标签，用于在拓扑变化时按需刷新通知。 */
+    @Volatile
+    private var lastNotifiedExitNodeLabel: String? = null
 
     /** 上次规划 TUN 的拓扑输入快照：避免 2s 流量计数刷新时反复执行 [TunRoutePlanner.plan]。 */
     private val lastTunPlanInputs = ConcurrentHashMap<String, TunPlanInputSnapshot>()
@@ -962,7 +971,11 @@ class VpnController internal constructor(
                         ServiceLifecycleState.Running -> runningConfigs.keys.none { states[it] is InstanceState.Running }
                         else -> false
                     }
-                if (!hasFailedRunning && updates == null && !needsLifecycleReconcile) return@collect
+                val exitNodeLabelChanged =
+                    vpnEnabled &&
+                        activeTunOwner != null &&
+                        resolveActiveExitNodeLabel(states) != lastNotifiedExitNodeLabel
+                if (!hasFailedRunning && updates == null && !needsLifecycleReconcile && !exitNodeLabelChanged) return@collect
 
                 val teardownPlan =
                     startMutex.withLock {
@@ -986,17 +999,20 @@ class VpnController internal constructor(
                             if (runningConfigs.isEmpty() && !autoRecoverMode) {
                                 return@withLock prepareTeardownServiceResourcesLocked(clearDesiredRunning = true)
                             }
-                            refreshVpnNotificationLocked()
+                            refreshVpnNotificationLocked(states)
                         }
                         if (vpnEnabled && updates != null) {
                             updates.forEach { update ->
                                 val currentConfig = runningConfigs[update.name] ?: return@forEach
                                 if (currentConfig == update.config) {
-                                    applyTunSpecLocked(update.name, update.spec)
+                                    applyTunSpecLocked(update.name, update.spec, states)
                                 } else {
                                     reconcileTunLocked(update.name, update.info)
                                 }
                             }
+                        }
+                        if (vpnEnabled && activeTunOwner != null && resolveActiveExitNodeLabel(states) != lastNotifiedExitNodeLabel) {
+                            refreshVpnNotificationLocked(states)
                         }
                         reconcileLifecycleStateLocked(states)
                         null
@@ -1177,14 +1193,56 @@ class VpnController internal constructor(
 
     private fun activeVpnNetworkNamesLocked(): List<String> = runningDisplayNames().sorted()
 
-    private fun refreshVpnNotificationLocked() {
+    internal fun resolveActiveExitNodeLabel(states: Map<String, InstanceState> = engine.states.value): String? {
+        var labels: MutableList<String>? = null
+        for ((name, config) in runningConfigs) {
+            if (config.noTun == true) continue
+            if (config.enableManualRoutes == true && !config.routes.isNullOrEmpty()) continue
+            val configuredExitNodes = config.exitNodes.orEmpty()
+            if (configuredExitNodes.isEmpty()) continue
+            val exitNodeIndex = TunRoutePlanner.ExitNodeIndex.from(configuredExitNodes)
+            if (exitNodeIndex.isEmpty()) continue
+            val info = (states[name] as? InstanceState.Running)?.info ?: continue
+            for (route in info.routes) {
+                if (!TunRoutePlanner.matchesExitNode(route, exitNodeIndex)) continue
+                val peerIpv4Addr = route.ipv4Addr?.address?.addr ?: continue
+                if ((peerIpv4Addr and 0xFFFFFFFFL) == 0L) continue
+                val isExitCapable =
+                    route.proxyCidrs.any { proxy ->
+                        val parsed = TunRoutePlanner.parseTargetCidr(proxy)
+                        parsed != null && TunRoutePlanner.isDefaultRouteCidr(parsed)
+                    }
+                if (!isExitCapable) continue
+                val label =
+                    route.hostname.trim().takeIf { it.isNotEmpty() }
+                        ?: route.ipv4Addr
+                            ?.toIpString()
+                            ?.trim()
+                            ?.takeIf { it.isNotEmpty() }
+                        ?: continue
+                (labels ?: ArrayList<String>(2).also { labels = it }).add(label)
+                break
+            }
+        }
+        val resolved = labels ?: return null
+        return resolved
+            .asSequence()
+            .distinct()
+            .sorted()
+            .joinToString(", ")
+            .takeIf { it.isNotEmpty() }
+    }
+
+    private fun refreshVpnNotificationLocked(states: Map<String, InstanceState> = engine.states.value) {
         if (!vpnEnabled || _isSleeping.value || !isServiceActive()) return
         val owner = activeTunOwner ?: return
         val ownerSpec = establishedTunSpecs[owner] ?: return
         val activeNames = activeVpnNetworkNamesLocked()
         if (activeNames.isEmpty()) return
+        val exitNodeLabel = resolveActiveExitNodeLabel(states)
         runCatching {
-            platform.startVpnTun(ownerSpec, activeNames)
+            platform.startVpnTun(ownerSpec, activeNames, exitNodeLabel)
+            lastNotifiedExitNodeLabel = exitNodeLabel
         }.onFailure { err ->
             platform.logW(TAG, "刷新 VPN 通知失败: ${err.message}")
         }
@@ -1193,18 +1251,22 @@ class VpnController internal constructor(
     private fun applyTunSpecLocked(
         name: String,
         planned: TunSpec,
+        states: Map<String, InstanceState> = engine.states.value,
     ) {
         if (establishedTunSpecs[name] == planned) return
         establishedTunSpecs[name] = planned
         val activeNames = activeVpnNetworkNamesLocked().ifEmpty { listOf(displayNameFor(name)) }
+        val exitNodeLabel = resolveActiveExitNodeLabel(states)
         runCatching {
-            platform.startVpnTun(planned, activeNames)
+            platform.startVpnTun(planned, activeNames, exitNodeLabel)
             activeTunOwner = name
+            lastNotifiedExitNodeLabel = exitNodeLabel
             platform.stopForegroundService()
         }.onFailure { err ->
             establishedTunSpecs.remove(name)
             if (activeTunOwner == name) {
                 activeTunOwner = null
+                lastNotifiedExitNodeLabel = null
             }
             platform.logE(TAG, "VPN 服务启动失败", err)
             emitServiceError(
@@ -1335,6 +1397,7 @@ class VpnController internal constructor(
                     lastTunPlanInputs.remove(id)
                     if (activeTunOwner == id) {
                         activeTunOwner = null
+                        lastNotifiedExitNodeLabel = null
                     }
                 }
                 reportInstanceStartFailure(network.config.networkName, err)
@@ -1667,6 +1730,7 @@ class VpnController internal constructor(
         establishedTunSpecs.remove(name)
         if (activeTunOwner == name) {
             activeTunOwner = null
+            lastNotifiedExitNodeLabel = null
         }
         lastTunPlanInputs.remove(name)
     }
@@ -2464,6 +2528,7 @@ class VpnController internal constructor(
         displayNames.clear()
         establishedTunSpecs.clear()
         activeTunOwner = null
+        lastNotifiedExitNodeLabel = null
         lastTunPlanInputs.clear()
     }
 

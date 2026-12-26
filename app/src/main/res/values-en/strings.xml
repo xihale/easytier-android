@@ -697,6 +697,7 @@
     <string name="vpn_state_starting">Starting</string>
     <string name="vpn_state_stopping">Stopping</string>
     <string name="vpn_state_running">Running · %1$s</string>
+    <string name="vpn_state_running_exit_node">Running · %1$s · Exit node: %2$s</string>
     <string name="vpn_action_stop">Stop</string>
     <string name="vpn_alert_channel_name">Connection errors</string>
     <string name="vpn_alert_channel_desc">Errors that require attention, such as VPN setup failures</string>
