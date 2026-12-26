@@ -11,9 +11,11 @@ import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.NetworkingMethod
 import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.data.store.AppSettings
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -963,6 +965,410 @@ class VpnControllerLifecycleTest {
                 engine.shutdown()
                 runCatching { ioExecutor.submit {}.get(2, TimeUnit.SECONDS) }
                 ioExecutor.shutdownNow()
+            }
+        }
+
+    @Test
+    fun `stopService releases startMutex before stopAllEngineInstances so rapid restart acquires startMutex immediately`() =
+        runBlocking {
+            val stopAllEntered = CompletableDeferred<Unit>()
+            val allowStopAllFinish = CompletableDeferred<Unit>()
+            val blockNextStopAll = AtomicBoolean(false)
+            val stopAllCalls = AtomicInteger(0)
+
+            val bridge =
+                object : NativeEngineBridge {
+                    override fun runNetworkInstance(config: String): Int = 0
+
+                    override fun retainNetworkInstance(instanceNames: Array<String>?): Int {
+                        if (instanceNames == null || instanceNames.isEmpty()) {
+                            stopAllCalls.incrementAndGet()
+                            if (blockNextStopAll.compareAndSet(true, false)) {
+                                stopAllEntered.complete(Unit)
+                                runBlocking { allowStopAllFinish.await() }
+                            }
+                        }
+                        return 0
+                    }
+
+                    override fun collectNetworkInfos(maxLength: Int): String? = null
+
+                    override fun getLastError(): String? = null
+                }
+
+            val engine = EasyTierEngine(appContext = null, nativeBridge = bridge, ioDispatcher = Dispatchers.IO)
+            val settingsFlow = MutableStateFlow(AppSettings(enableVpn = false))
+            val networks = listOf(sampleNetwork("fast-1"), sampleNetwork("fast-2"))
+            val networksFlow = MutableStateFlow(networks)
+            val desiredRunningHistory = Collections.synchronizedList(mutableListOf<Boolean>())
+            val connectivityStartCount = AtomicInteger(0)
+            val connectivityMonitor =
+                object : ConnectivityMonitorPort {
+                    override val hasPhysicalNetwork = MutableStateFlow(true)
+
+                    override fun querySnapshot() =
+                        NetworkConnectivityMonitor.ConnectivitySnapshot(
+                            hasPhysicalNetwork = true,
+                            hasValidatedInternet = true,
+                        )
+
+                    override fun start() {
+                        connectivityStartCount.incrementAndGet()
+                    }
+
+                    override fun stop() = Unit
+
+                    override fun triggerDiscoveryBurst() = Unit
+
+                    override fun cancelDiscoveryBurst() = Unit
+                }
+            val sleepMonitor =
+                object : ScreenSleepMonitorPort {
+                    @Volatile
+                    override var isStarted: Boolean = false
+                        private set
+
+                    override val screenInteractive: Boolean = true
+
+                    override fun start() {
+                        isStarted = true
+                    }
+
+                    override fun stop() {
+                        isStarted = false
+                    }
+
+                    override fun currentSnapshot() =
+                        ScreenSleepSnapshot(
+                            screenInteractive = true,
+                            isCharging = false,
+                            isWirelessDebugging = false,
+                        )
+
+                    override fun refresh() = currentSnapshot()
+                }
+            val platform =
+                object : VpnPlatformBridge {
+                    override fun prepareVpn() = null
+
+                    override fun startVpnTun(spec: TunSpec) = Unit
+
+                    override fun stopVpnTun() = Unit
+
+                    override fun startForegroundService(text: String) = Unit
+
+                    override fun stopForegroundService() = Unit
+
+                    override fun showToast(message: String) = Unit
+
+                    override fun getString(
+                        resId: Int,
+                        vararg formatArgs: Any,
+                    ): String = "res_$resId"
+
+                    override fun currentElapsedRealtimeMs(): Long = 1_000L
+
+                    override fun currentTimeMillis(): Long = 1_000L
+
+                    override fun scheduleIdleSleepAlarm(triggerAtElapsedMs: Long) = Unit
+
+                    override fun cancelIdleSleepAlarm() = Unit
+
+                    override fun scheduleBoundaryAlarm(triggerAtWallClockMs: Long) = Unit
+
+                    override fun cancelBoundaryAlarm() = Unit
+
+                    override fun logD(
+                        tag: String,
+                        msg: String,
+                    ) = Unit
+
+                    override fun logI(
+                        tag: String,
+                        msg: String,
+                    ) = Unit
+
+                    override fun logW(
+                        tag: String,
+                        msg: String,
+                    ) = Unit
+
+                    override fun logE(
+                        tag: String,
+                        msg: String,
+                        throwable: Throwable?,
+                    ) = Unit
+                }
+            val controller =
+                VpnController(
+                    engine = engine,
+                    settingsSource =
+                        object : com.easytier.android.data.store.SettingsSource {
+                            override val settings = settingsFlow
+
+                            override suspend fun setServiceDesiredRunning(running: Boolean) {
+                                desiredRunningHistory.add(running)
+                                settingsFlow.value = settingsFlow.value.copy(serviceDesiredRunning = running)
+                            }
+                        },
+                    networksSource =
+                        object : com.easytier.android.data.store.NetworksSource {
+                            override val networks = networksFlow
+                        },
+                    platform = platform,
+                    connectivityMonitorFactory = { _, _ -> connectivityMonitor },
+                    screenSleepMonitorFactory = { _ -> sleepMonitor },
+                    dispatcher = Dispatchers.IO,
+                )
+
+            try {
+                assertTrue(controller.startServiceAndAwait(networks).isSuccess)
+                assertEquals(setOf("fast-1", "fast-2"), controller.runningConfigsSnapshot().keys)
+
+                blockNextStopAll.set(true)
+                val stopJob = async(Dispatchers.IO) { controller.stopServiceAndAwait() }
+                withTimeout(2_000L) { stopAllEntered.await() }
+
+                // While stop's engine.stopAll() is blocked, startMutex MUST already be released.
+                assertFalse("startMutex must be released before engine.stopAll()", controller.isStartMutexLocked())
+                assertFalse(controller.serviceRunning.value)
+
+                val startsBeforeRestart = connectivityStartCount.get()
+                assertTrue(controller.startService(networks).isSuccess)
+
+                // Rapid restart must acquire startMutex immediately and start monitors
+                // even before stop's stopAllEngineInstances is unblocked.
+                withTimeout(2_000L) {
+                    while (connectivityStartCount.get() <= startsBeforeRestart || !sleepMonitor.isStarted) {
+                        delay(10L)
+                    }
+                }
+                assertTrue(controller.serviceRunning.value)
+
+                // Now unblock stop's stopAll and wait for stop teardown and restart to settle.
+                allowStopAllFinish.complete(Unit)
+                withTimeout(3_000L) {
+                    stopJob.await()
+                    while (controller.lifecycleState.value != ServiceLifecycleState.Running ||
+                        controller.runningConfigsSnapshot().keys != setOf("fast-1", "fast-2")
+                    ) {
+                        delay(10L)
+                    }
+                }
+
+                assertTrue(controller.serviceRunning.value)
+                assertEquals(ServiceLifecycleState.Running, controller.lifecycleState.value)
+                assertEquals(setOf("fast-1", "fast-2"), controller.runningConfigsSnapshot().keys)
+                assertTrue(engine.states.value["fast-1"] is InstanceState.Running)
+                assertTrue(engine.states.value["fast-2"] is InstanceState.Running)
+            } finally {
+                if (!allowStopAllFinish.isCompleted) allowStopAllFinish.complete(Unit)
+                controller.shutdown()
+                engine.shutdown()
+            }
+        }
+
+    @Test
+    fun `delayed stop teardown aborts on newer lifecycleEpoch and does not stop newly started resources`() =
+        runBlocking {
+            val sleepStopEntered = CompletableDeferred<Unit>()
+            val allowSleepStopResume = CompletableDeferred<Unit>()
+            val pauseNextSleepStop = AtomicBoolean(false)
+
+            val connectivityStopCount = AtomicInteger(0)
+            val desiredRunningFalseCount = AtomicInteger(0)
+            val stopTunCount = AtomicInteger(0)
+            val stopForegroundCount = AtomicInteger(0)
+            val stopAllCalls = AtomicInteger(0)
+
+            val bridge =
+                object : NativeEngineBridge {
+                    override fun runNetworkInstance(config: String): Int = 0
+
+                    override fun retainNetworkInstance(instanceNames: Array<String>?): Int {
+                        if (instanceNames == null || instanceNames.isEmpty()) {
+                            stopAllCalls.incrementAndGet()
+                        }
+                        return 0
+                    }
+
+                    override fun collectNetworkInfos(maxLength: Int): String? = null
+
+                    override fun getLastError(): String? = null
+                }
+
+            val engine = EasyTierEngine(appContext = null, nativeBridge = bridge, ioDispatcher = Dispatchers.IO)
+            val settingsFlow = MutableStateFlow(AppSettings(enableVpn = false))
+            val net = sampleNetwork("epoch-guarded")
+            val networksFlow = MutableStateFlow(listOf(net))
+            val connectivityMonitor =
+                object : ConnectivityMonitorPort {
+                    override val hasPhysicalNetwork = MutableStateFlow(true)
+
+                    override fun querySnapshot() =
+                        NetworkConnectivityMonitor.ConnectivitySnapshot(
+                            hasPhysicalNetwork = true,
+                            hasValidatedInternet = true,
+                        )
+
+                    override fun start() = Unit
+
+                    override fun stop() {
+                        connectivityStopCount.incrementAndGet()
+                    }
+
+                    override fun triggerDiscoveryBurst() = Unit
+
+                    override fun cancelDiscoveryBurst() = Unit
+                }
+            val sleepMonitor =
+                object : ScreenSleepMonitorPort {
+                    @Volatile
+                    override var isStarted: Boolean = false
+                        private set
+
+                    override val screenInteractive: Boolean = true
+
+                    override fun start() {
+                        isStarted = true
+                    }
+
+                    override fun stop() {
+                        isStarted = false
+                        if (pauseNextSleepStop.compareAndSet(true, false)) {
+                            sleepStopEntered.complete(Unit)
+                            runBlocking { allowSleepStopResume.await() }
+                        }
+                    }
+
+                    override fun currentSnapshot() =
+                        ScreenSleepSnapshot(
+                            screenInteractive = true,
+                            isCharging = false,
+                            isWirelessDebugging = false,
+                        )
+
+                    override fun refresh() = currentSnapshot()
+                }
+            val platform =
+                object : VpnPlatformBridge {
+                    override fun prepareVpn() = null
+
+                    override fun startVpnTun(spec: TunSpec) = Unit
+
+                    override fun stopVpnTun() {
+                        stopTunCount.incrementAndGet()
+                    }
+
+                    override fun startForegroundService(text: String) = Unit
+
+                    override fun stopForegroundService() {
+                        stopForegroundCount.incrementAndGet()
+                    }
+
+                    override fun showToast(message: String) = Unit
+
+                    override fun getString(
+                        resId: Int,
+                        vararg formatArgs: Any,
+                    ): String = "res_$resId"
+
+                    override fun currentElapsedRealtimeMs(): Long = 1_000L
+
+                    override fun currentTimeMillis(): Long = 1_000L
+
+                    override fun scheduleIdleSleepAlarm(triggerAtElapsedMs: Long) = Unit
+
+                    override fun cancelIdleSleepAlarm() = Unit
+
+                    override fun scheduleBoundaryAlarm(triggerAtWallClockMs: Long) = Unit
+
+                    override fun cancelBoundaryAlarm() = Unit
+
+                    override fun logD(
+                        tag: String,
+                        msg: String,
+                    ) = Unit
+
+                    override fun logI(
+                        tag: String,
+                        msg: String,
+                    ) = Unit
+
+                    override fun logW(
+                        tag: String,
+                        msg: String,
+                    ) = Unit
+
+                    override fun logE(
+                        tag: String,
+                        msg: String,
+                        throwable: Throwable?,
+                    ) = Unit
+                }
+            val controller =
+                VpnController(
+                    engine = engine,
+                    settingsSource =
+                        object : com.easytier.android.data.store.SettingsSource {
+                            override val settings = settingsFlow
+
+                            override suspend fun setServiceDesiredRunning(running: Boolean) {
+                                if (!running) desiredRunningFalseCount.incrementAndGet()
+                                settingsFlow.value = settingsFlow.value.copy(serviceDesiredRunning = running)
+                            }
+                        },
+                    networksSource =
+                        object : com.easytier.android.data.store.NetworksSource {
+                            override val networks = networksFlow
+                        },
+                    platform = platform,
+                    connectivityMonitorFactory = { _, _ -> connectivityMonitor },
+                    screenSleepMonitorFactory = { _ -> sleepMonitor },
+                    dispatcher = Dispatchers.IO,
+                )
+
+            try {
+                assertTrue(controller.startServiceAndAwait(listOf(net)).isSuccess)
+                assertEquals(setOf("epoch-guarded"), controller.runningConfigsSnapshot().keys)
+
+                // Pause unlocked stop teardown inside screenSleepMonitor.stop().
+                pauseNextSleepStop.set(true)
+                val stopJob = async(Dispatchers.IO) { controller.stopServiceAndAwait() }
+                withTimeout(2_000L) { sleepStopEntered.await() }
+                assertFalse("startMutex must be released during unlocked teardown", controller.isStartMutexLocked())
+
+                // Run a fresh startService to completion while the old stop teardown is paused.
+                assertTrue(controller.startServiceAndAwait(listOf(net)).isSuccess)
+                assertTrue(controller.serviceRunning.value)
+                assertTrue(sleepMonitor.isStarted)
+                assertTrue(settingsFlow.value.serviceDesiredRunning)
+
+                val connectivityStopsBeforeResume = connectivityStopCount.get()
+                val desiredRunningFalseBeforeResume = desiredRunningFalseCount.get()
+                val stopTunBeforeResume = stopTunCount.get()
+                val stopForegroundBeforeResume = stopForegroundCount.get()
+                val stopAllBeforeResume = stopAllCalls.get()
+
+                // Resume the stale stop teardown; epoch guards must abort all remaining steps.
+                allowSleepStopResume.complete(Unit)
+                withTimeout(2_000L) { stopJob.await() }
+
+                assertEquals(connectivityStopsBeforeResume, connectivityStopCount.get())
+                assertEquals(desiredRunningFalseBeforeResume, desiredRunningFalseCount.get())
+                assertEquals(stopTunBeforeResume, stopTunCount.get())
+                assertEquals(stopForegroundBeforeResume, stopForegroundCount.get())
+                assertEquals(stopAllBeforeResume, stopAllCalls.get())
+                assertTrue(sleepMonitor.isStarted)
+                assertTrue(settingsFlow.value.serviceDesiredRunning)
+                assertTrue(controller.serviceRunning.value)
+                assertEquals(ServiceLifecycleState.Running, controller.lifecycleState.value)
+                assertEquals(setOf("epoch-guarded"), controller.runningConfigsSnapshot().keys)
+                assertTrue(engine.states.value["epoch-guarded"] is InstanceState.Running)
+            } finally {
+                if (!allowSleepStopResume.isCompleted) allowSleepStopResume.complete(Unit)
+                controller.shutdown()
+                engine.shutdown()
             }
         }
 }
