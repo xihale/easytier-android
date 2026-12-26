@@ -24,6 +24,7 @@ internal data class TunSpec(
     val mtu: Int,
     val splitTunnelMode: SplitTunnelMode = SplitTunnelMode.Off,
     val splitTunnelApps: List<String> = emptyList(),
+    val displayName: String = instanceName,
 )
 
 /**
@@ -104,6 +105,7 @@ internal object TunRoutePlanner {
         splitTunnelApps: Collection<String> = emptyList(),
         selfPackageName: String? = null,
         allowLanAccess: Boolean = false,
+        displayName: String = config.networkName,
     ): TunSpec? {
         if (config.noTun == true) return null
         val virtualIpv4 = info.myNodeInfo?.virtualIpv4 ?: return null
@@ -174,6 +176,7 @@ internal object TunRoutePlanner {
             mtu = mtu,
             splitTunnelMode = effectiveSplitMode,
             splitTunnelApps = effectiveSplitApps,
+            displayName = displayName.ifBlank { instanceName },
         )
     }
 

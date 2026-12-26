@@ -128,6 +128,7 @@ class EasyTierEngine internal constructor(
 
     private var pollJob: Job? = null
     private val runningInstances = ConcurrentHashMap.newKeySet<String>()
+    private val displayNames = ConcurrentHashMap<String, String>()
     private val restartingInstances = ConcurrentHashMap.newKeySet<String>()
     internal val pollWakeSignal = Channel<Unit>(Channel.CONFLATED)
 
@@ -193,8 +194,18 @@ class EasyTierEngine internal constructor(
     /** 物理底层网络切换（Wi-Fi ↔ 蜂窝 / 重连 / 互联网验证恢复）时触发原生 STUN 重探测并唤醒快速巡检。 */
     fun onPhysicalNetworkChanged() {
         if (runningInstances.isEmpty()) return
-        runCatching { nativeBridge.refreshStunInfo() }.onFailure { err ->
-            runCatching { Log.w(TAG, "刷新原生 STUN 探测失败: ${err.message}") }
+        try {
+            nativeBridge.refreshStunInfo()
+        } catch (err: UnsatisfiedLinkError) {
+            val detail = err.message?.takeIf { it.isNotBlank() } ?: "refreshStunInfo"
+            val msg = "原生 JNI 缺少必需符号 refreshStunInfo（二进制版本可能过旧，请更新 JNI 库）: $detail"
+            emitEvent(msg, DiagnosticLogLevel.ERROR)
+            runCatching { Log.e(TAG, msg, err) }
+        } catch (err: Exception) {
+            val detail = err.message?.takeIf { it.isNotBlank() } ?: err.javaClass.simpleName
+            val msg = "刷新原生 STUN 探测失败: $detail"
+            emitEvent(msg, DiagnosticLogLevel.WARN)
+            runCatching { Log.w(TAG, msg, err) }
         }
         idleBackoffSteps = 0
         markFastBootstrap(NETWORK_HANDOFF_WINDOW_MS)
@@ -213,6 +224,18 @@ class EasyTierEngine internal constructor(
 
     private fun currentElapsedMs(): Long = clockMs()
 
+    /** 更新指定运行时实例的用户可读显示名称（用于重命名后保持诊断日志可读）。 */
+    internal fun updateDisplayName(
+        networkId: String,
+        displayName: String,
+    ) {
+        if (displayName.isNotBlank()) {
+            displayNames[networkId] = displayName
+        }
+    }
+
+    private fun displayLabel(networkId: String): String = displayNames[networkId]?.takeIf { it.isNotBlank() } ?: networkId
+
     /** 启动单个网络实例。 */
     suspend fun start(
         network: SavedNetwork,
@@ -224,7 +247,7 @@ class EasyTierEngine internal constructor(
             entries = listOf(network to toml),
             resetIdleClock = resetIdleClock,
             enableFastBootstrap = enableFastBootstrap,
-        ).getValue(network.config.networkName)
+        ).getValue(network.id)
 
     /**
      * 原子重启单个网络实例：单次持有 [mutex] 完成核心实例替换，不在停启之间发射 [InstanceState.Stopped]
@@ -237,21 +260,23 @@ class EasyTierEngine internal constructor(
     ): Result<Unit> =
         mutex.withLock {
             withContext(ioDispatcher) {
-                val name = network.config.networkName
-                val preservedInfo = (_states.value[name] as? InstanceState.Running)?.info ?: NetworkInstanceRunningInfo()
-                emitEvent("重启实例 $name")
-                restartingInstances.add(name)
+                val instanceId = network.id
+                val label = network.config.networkName.ifBlank { instanceId }
+                displayNames[instanceId] = label
+                val preservedInfo = (_states.value[instanceId] as? InstanceState.Running)?.info ?: NetworkInstanceRunningInfo()
+                emitEvent("重启实例 $label")
+                restartingInstances.add(instanceId)
                 val result =
                     try {
-                        val keep = runningInstances.toMutableSet().apply { remove(name) }
+                        val keep = runningInstances.toMutableSet().apply { remove(instanceId) }
                         val syncResult = runCatching { syncCoreInstances(keep) }
                         if (syncResult.isFailure) {
                             val err = syncResult.exceptionOrNull()!!
                             coreSynced = false
-                            runningInstances.remove(name)
+                            runningInstances.remove(instanceId)
                             val msg = err.message ?: "restart failed"
-                            updateInstanceState(name, InstanceState.Error(msg))
-                            emitEvent("实例 $name 重启失败: $msg", DiagnosticLogLevel.ERROR)
+                            updateInstanceState(instanceId, InstanceState.Error(msg))
+                            emitEvent("实例 $label 重启失败: $msg", DiagnosticLogLevel.ERROR)
                             if (runningInstances.isEmpty()) stopPolling()
                             return@withContext Result.failure(err)
                         }
@@ -262,21 +287,21 @@ class EasyTierEngine internal constructor(
                                 val err = nativeBridge.getLastError() ?: "unknown error (rc=$rc)"
                                 throw IllegalStateException(err)
                             }
-                            runningInstances.add(name)
+                            runningInstances.add(instanceId)
                             Unit
                         }.onSuccess {
-                            updateInstanceState(name, InstanceState.Running(preservedInfo))
-                            emitEvent("实例 $name 已重启")
+                            updateInstanceState(instanceId, InstanceState.Running(preservedInfo))
+                            emitEvent("实例 $label 已重启")
                         }.onFailure { err ->
                             coreSynced = false
-                            runningInstances.remove(name)
+                            runningInstances.remove(instanceId)
                             val msg = err.message ?: "restart failed"
-                            updateInstanceState(name, InstanceState.Error(msg))
-                            emitEvent("实例 $name 重启失败: $msg", DiagnosticLogLevel.ERROR)
+                            updateInstanceState(instanceId, InstanceState.Error(msg))
+                            emitEvent("实例 $label 重启失败: $msg", DiagnosticLogLevel.ERROR)
                             if (runningInstances.isEmpty()) stopPolling()
                         }
                     } finally {
-                        restartingInstances.remove(name)
+                        restartingInstances.remove(instanceId)
                     }
                 if (result.isSuccess) {
                     idleBackoffSteps = 0
@@ -306,9 +331,11 @@ class EasyTierEngine internal constructor(
                 val results = LinkedHashMap<String, Result<Unit>>(entries.size)
                 val startingUpdates = LinkedHashMap<String, InstanceState>(entries.size)
                 for ((network, _) in entries) {
-                    val name = network.config.networkName
-                    startingUpdates[name] = InstanceState.Starting
-                    emitEvent("启动实例 $name")
+                    val instanceId = network.id
+                    val label = network.config.networkName.ifBlank { instanceId }
+                    displayNames[instanceId] = label
+                    startingUpdates[instanceId] = InstanceState.Starting
+                    emitEvent("启动实例 $label")
                 }
                 _states.value = _states.value + startingUpdates
                 _topologyStates.value = _topologyStates.value + startingUpdates
@@ -323,7 +350,8 @@ class EasyTierEngine internal constructor(
                 var startedAny = false
                 val finalUpdates = LinkedHashMap<String, InstanceState>(entries.size)
                 for ((network, toml) in entries) {
-                    val name = network.config.networkName
+                    val instanceId = network.id
+                    val label = displayLabel(instanceId)
                     val result =
                         runCatching {
                             val rc = nativeBridge.runNetworkInstance(toml)
@@ -331,19 +359,19 @@ class EasyTierEngine internal constructor(
                                 val err = nativeBridge.getLastError() ?: "unknown error (rc=$rc)"
                                 throw IllegalStateException(err)
                             }
-                            runningInstances.add(name)
+                            runningInstances.add(instanceId)
                             startedAny = true
                             Unit
                         }.onSuccess {
-                            finalUpdates[name] = InstanceState.Running(NetworkInstanceRunningInfo())
-                            emitEvent("实例 $name 已启动")
+                            finalUpdates[instanceId] = InstanceState.Running(NetworkInstanceRunningInfo())
+                            emitEvent("实例 $label 已启动")
                         }.onFailure { err ->
                             coreSynced = false
                             val msg = err.message ?: "start failed"
-                            finalUpdates[name] = InstanceState.Error(msg)
-                            emitEvent("实例 $name 启动失败: $msg", DiagnosticLogLevel.ERROR)
+                            finalUpdates[instanceId] = InstanceState.Error(msg)
+                            emitEvent("实例 $label 启动失败: $msg", DiagnosticLogLevel.ERROR)
                         }
-                    results[name] = result
+                    results[instanceId] = result
                 }
                 _states.value = _states.value + finalUpdates
                 _topologyStates.value = _topologyStates.value + finalUpdates
@@ -367,28 +395,29 @@ class EasyTierEngine internal constructor(
     }
 
     /** 停止指定实例（保留其他运行中实例）。 */
-    suspend fun stop(networkName: String) =
+    suspend fun stop(networkId: String) =
         mutex.withLock {
             withContext(ioDispatcher) {
-                val keep = runningInstances.toMutableSet().apply { remove(networkName) }
+                val label = displayLabel(networkId)
+                val keep = runningInstances.toMutableSet().apply { remove(networkId) }
                 runCatching { syncCoreInstances(keep) }
                     .onSuccess {
                         coreSynced = true
-                        runningInstances.remove(networkName)
-                        updateInstanceState(networkName, InstanceState.Stopped)
-                        emitEvent("实例 $networkName 已停止")
+                        runningInstances.remove(networkId)
+                        updateInstanceState(networkId, InstanceState.Stopped)
+                        emitEvent("实例 $label 已停止")
                         if (runningInstances.isEmpty()) stopPolling()
                     }.onFailure {
                         coreSynced = false
-                        emitEvent("停止 $networkName 失败: ${it.message}", DiagnosticLogLevel.ERROR)
+                        emitEvent("停止 $label 失败: ${it.message}", DiagnosticLogLevel.ERROR)
                     }
             }
         }
 
     /** 批量停止指定实例集（单次 `retainNetworkInstance` JNI 调用）。 */
-    suspend fun stopMany(networkNames: Collection<String>) {
-        if (networkNames.isEmpty()) return
-        val targets = networkNames.toSet()
+    suspend fun stopMany(networkIds: Collection<String>) {
+        if (networkIds.isEmpty()) return
+        val targets = networkIds.toSet()
         mutex.withLock {
             withContext(ioDispatcher) {
                 val keep = runningInstances.toMutableSet().apply { removeAll(targets) }
@@ -398,19 +427,20 @@ class EasyTierEngine internal constructor(
                         runningInstances.removeAll(targets)
                         val updated = _states.value.toMutableMap()
                         val updatedTopology = _topologyStates.value.toMutableMap()
-                        for (name in targets) {
-                            updated[name] = InstanceState.Stopped
-                            updatedTopology[name] = InstanceState.Stopped
+                        for (id in targets) {
+                            updated[id] = InstanceState.Stopped
+                            updatedTopology[id] = InstanceState.Stopped
                         }
                         _states.value = updated
                         _topologyStates.value = updatedTopology
-                        for (name in targets) {
-                            emitEvent("实例 $name 已停止")
+                        for (id in targets) {
+                            emitEvent("实例 ${displayLabel(id)} 已停止")
                         }
                         if (runningInstances.isEmpty()) stopPolling()
                     }.onFailure {
                         coreSynced = false
-                        emitEvent("批量停止 ${targets.joinToString(", ")} 失败: ${it.message}", DiagnosticLogLevel.ERROR)
+                        val labels = targets.joinToString(", ") { id -> displayLabel(id) }
+                        emitEvent("批量停止 $labels 失败: ${it.message}", DiagnosticLogLevel.ERROR)
                     }
             }
         }
@@ -418,20 +448,21 @@ class EasyTierEngine internal constructor(
 
     /** 将指定实例标记为失败并从核心停止（用于连接超时/无网络等控制器侧判定）。 */
     suspend fun failInstance(
-        networkName: String,
+        networkId: String,
         message: String,
     ) = mutex.withLock {
         withContext(ioDispatcher) {
-            val keep = runningInstances.toMutableSet().apply { remove(networkName) }
+            val label = displayLabel(networkId)
+            val keep = runningInstances.toMutableSet().apply { remove(networkId) }
             runCatching { syncCoreInstances(keep) }
                 .onSuccess { coreSynced = true }
                 .onFailure {
                     coreSynced = false
-                    runCatching { Log.w(TAG, "停止失败实例 $networkName 异常: ${it.message}") }
+                    runCatching { Log.w(TAG, "停止失败实例 $label 异常: ${it.message}") }
                 }
-            runningInstances.remove(networkName)
-            updateInstanceState(networkName, InstanceState.Error(message))
-            emitEvent("实例 $networkName 连接失败: $message", DiagnosticLogLevel.ERROR)
+            runningInstances.remove(networkId)
+            updateInstanceState(networkId, InstanceState.Error(message))
+            emitEvent("实例 $label 连接失败: $message", DiagnosticLogLevel.ERROR)
             if (runningInstances.isEmpty()) stopPolling()
         }
     }
@@ -584,7 +615,7 @@ class EasyTierEngine internal constructor(
                     coreSynced = false
                     runningInstances.remove(name)
                     val errMsg = info.errorMsg ?: notRunningMessage
-                    emitEvent("实例 $name 异常停止: $errMsg", DiagnosticLogLevel.ERROR)
+                    emitEvent("实例 ${displayLabel(name)} 异常停止: $errMsg", DiagnosticLogLevel.ERROR)
                     InstanceState.Error(errMsg)
                 }
             val prevTopologyState = oldTopologyStates[name]
