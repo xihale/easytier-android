@@ -1,0 +1,1017 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index b980c87..88e78ab 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -2421,6 +2421,7 @@ dependencies = [
+  "once_cell",
+  "serde",
+  "serde_json",
++ "tracing",
+ ]
+ 
+ [[package]]
+diff --git a/easytier-core/src/peers/route/peer_ospf_route.rs b/easytier-core/src/peers/route/peer_ospf_route.rs
+index bb036e7..5fda214 100644
+--- a/easytier-core/src/peers/route/peer_ospf_route.rs
++++ b/easytier-core/src/peers/route/peer_ospf_route.rs
+@@ -1984,6 +1984,44 @@ impl VersionAndTouchTime {
+ // restarted) without telling us.
+ const INITIATOR_SESSION_LIVENESS_TIMEOUT: Duration = Duration::from_secs(45);
+ 
++#[derive(Clone, Copy, Debug)]
++struct OspfSessionTimingConfig {
++    initiator_sync_interval: Duration,
++    session_idle_poll_interval: Option<Duration>,
++    my_info_idle_poll_interval: Option<Duration>,
++}
++
++impl OspfSessionTimingConfig {
++    #[cfg(any(target_os = "android", test))]
++    const fn android() -> Self {
++        Self {
++            initiator_sync_interval: Duration::from_secs(30),
++            session_idle_poll_interval: None,
++            my_info_idle_poll_interval: None,
++        }
++    }
++
++    #[cfg(any(not(target_os = "android"), test))]
++    const fn standard() -> Self {
++        Self {
++            initiator_sync_interval: Duration::from_secs(10),
++            session_idle_poll_interval: Some(Duration::from_secs(1)),
++            my_info_idle_poll_interval: Some(Duration::from_secs(1)),
++        }
++    }
++
++    const fn for_target() -> Self {
++        #[cfg(target_os = "android")]
++        {
++            Self::android()
++        }
++        #[cfg(not(target_os = "android"))]
++        {
++            Self::standard()
++        }
++    }
++}
++
+ // if we need to sync route info with one peer, we create a SyncRouteSession with that peer.
+ #[derive(Debug)]
+ #[allow(dead_code)]
+@@ -2024,6 +2062,8 @@ struct SyncRouteSession {
+ 
+     task: SessionTask,
+ 
++    sync_now_notify: Arc<tokio::sync::Notify>,
++
+     lock: parking_lot::Mutex<()>,
+ }
+ 
+@@ -2057,6 +2097,8 @@ impl SyncRouteSession {
+ 
+             task: SessionTask::new(my_peer_id),
+ 
++            sync_now_notify: Arc::new(tokio::sync::Notify::new()),
++
+             lock: parking_lot::Mutex::new(()),
+         }
+     }
+@@ -2187,12 +2229,19 @@ impl SyncRouteSession {
+     }
+ 
+     fn update_initiator_flag(&self, is_initiator: bool) {
+-        let _session_lock = self.lock.lock();
+-        if self.we_are_initiator.load(Ordering::Relaxed) != is_initiator {
+-            self.we_are_initiator.store(is_initiator, Ordering::Relaxed);
+-            self.state_revision.fetch_add(1, Ordering::Relaxed);
++        let role_changed = {
++            let _session_lock = self.lock.lock();
++            let changed = self.we_are_initiator.load(Ordering::Relaxed) != is_initiator;
++            if changed {
++                self.we_are_initiator.store(is_initiator, Ordering::Release);
++                self.state_revision.fetch_add(1, Ordering::Relaxed);
++            }
++            self.need_sync_initiator_info.store(true, Ordering::Release);
++            changed
++        };
++        if role_changed {
++            self.sync_now_notify.notify_one();
+         }
+-        self.need_sync_initiator_info.store(true, Ordering::Relaxed);
+     }
+ 
+     // Must be called with the session lock held.
+@@ -2311,7 +2360,16 @@ impl SyncRouteSession {
+         Some(INITIATOR_SESSION_LIVENESS_TIMEOUT.saturating_sub(elapsed))
+     }
+ 
++    fn has_dst_saved_entries(&self) -> bool {
++        !self.dst_saved_peer_info_versions.is_empty()
++            || !self.dst_saved_conn_info_version.is_empty()
++            || !self.dst_saved_foreign_network_versions.is_empty()
++    }
++
+     fn clean_dst_saved_map(&self) {
++        if !self.has_dst_saved_entries() {
++            return;
++        }
+         self.dst_saved_peer_info_versions
+             .retain(|_, v| !v.is_expired());
+         self.dst_saved_peer_info_versions.shrink_to_fit();
+@@ -2382,7 +2440,7 @@ struct PeerRouteServiceImpl {
+     applied_interface_peers: std::sync::Mutex<BTreeSet<PeerId>>,
+     self_conn_info_withdrawn: AtomicBool,
+ 
+-    last_update_my_foreign_network: AtomicCell<Option<Instant>>,
++    last_update_my_foreign_network: AtomicCell<Option<crate::foundation::time::Instant>>,
+ 
+     peer_info_last_update: AtomicCell<Instant>,
+ }
+@@ -2770,15 +2828,14 @@ impl PeerRouteServiceImpl {
+ 
+     async fn update_my_foreign_network(&self) -> bool {
+         let last_time = self.last_update_my_foreign_network.load();
+-        if last_time.is_some()
+-            && last_time.unwrap().elapsed().as_secs()
+-                < self.context.ospf_update_my_foreign_network_interval_sec()
+-        {
++        let interval =
++            Duration::from_secs(self.context.ospf_update_my_foreign_network_interval_sec());
++        if last_time.is_some_and(|t| t.elapsed() < interval) {
+             return false;
+         }
+ 
+         self.last_update_my_foreign_network
+-            .store(Some(Instant::now()));
++            .store(Some(crate::foundation::time::Instant::now()));
+ 
+         let foreign_networks = self
+             .interface
+@@ -2795,6 +2852,19 @@ impl PeerRouteServiceImpl {
+             .update_my_foreign_network(self.my_peer_id, foreign_networks)
+     }
+ 
++    fn next_my_peer_info_refresh_delay(&self) -> Option<Duration> {
++        let interval_sec = self.context.ospf_update_my_foreign_network_interval_sec();
++        if interval_sec == 0 {
++            return None;
++        }
++        let interval = Duration::from_secs(interval_sec);
++        let remaining = match self.last_update_my_foreign_network.load() {
++            Some(last_time) => interval.saturating_sub(last_time.elapsed()),
++            None => interval,
++        };
++        Some(remaining)
++    }
++
+     fn local_route_snapshot(&self) -> OspfRouteSnapshot {
+         let mut snapshot = self.synced_route_info.route_snapshot();
+         if !self.peer_relay_projection_enabled()
+@@ -3647,20 +3717,48 @@ impl RouteSessionManager {
+     }
+ 
+     async fn session_task(
++        peer_rpc: Weak<PeerRpcManager>,
++        service_impl: Weak<PeerRouteServiceImpl>,
++        dst_peer_id: PeerId,
++        sync_now: tokio::sync::broadcast::Receiver<()>,
++    ) {
++        Self::session_task_with_config(
++            peer_rpc,
++            service_impl,
++            dst_peer_id,
++            sync_now,
++            OspfSessionTimingConfig::for_target(),
++        )
++        .await;
++    }
++
++    async fn session_task_with_config(
+         peer_rpc: Weak<PeerRpcManager>,
+         service_impl: Weak<PeerRouteServiceImpl>,
+         dst_peer_id: PeerId,
+         mut sync_now: tokio::sync::broadcast::Receiver<()>,
++        timing: OspfSessionTimingConfig,
+     ) {
+         const RETRY_BASE_MS: u64 = 50;
+         const RETRY_MAX_MS: u64 = 5000;
++        const CLEAN_DST_SAVED_MAP_INTERVAL: Duration = Duration::from_secs(60);
+ 
+-        let mut last_sync = Instant::now();
+-        let mut last_clean_dst_saved_map = Instant::now();
++        let mut last_sync = crate::foundation::time::Instant::now();
++        let mut last_clean_dst_saved_map = crate::foundation::time::Instant::now();
+         // Keep retry_delay_ms across outer iterations so that rapid
+         // connect/disconnect flaps don't fully reset the backoff.
+         let mut retry_delay_ms = RETRY_BASE_MS;
+         loop {
++            // Drain any burst of already-queued notifications before running the
++            // sync pass so notifications emitted during the pass stay buffered.
++            loop {
++                match sync_now.try_recv() {
++                    Ok(()) | Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {}
++                    Err(tokio::sync::broadcast::error::TryRecvError::Empty) => break,
++                    Err(tokio::sync::broadcast::error::TryRecvError::Closed) => return,
++                }
++            }
++
+             loop {
+                 let Some(service_impl) = service_impl.clone().upgrade() else {
+                     return;
+@@ -3671,13 +3769,13 @@ impl RouteSessionManager {
+                 };
+ 
+                 // if we are initiator, we should ensure the dst has the session.
+-                #[cfg(target_os = "android")]
+-                const OSPF_INITIATOR_SYNC_INTERVAL_SECS: u64 = 40;
+-                #[cfg(not(target_os = "android"))]
+-                const OSPF_INITIATOR_SYNC_INTERVAL_SECS: u64 = 10;
++                let we_are_initiator = service_impl
++                    .get_session(dst_peer_id)
++                    .map(|session| session.we_are_initiator.load(Ordering::Acquire))
++                    .unwrap_or(false);
+                 let sync_as_initiator =
+-                    if last_sync.elapsed().as_secs() > OSPF_INITIATOR_SYNC_INTERVAL_SECS {
+-                        last_sync = Instant::now();
++                    if we_are_initiator && last_sync.elapsed() >= timing.initiator_sync_interval {
++                        last_sync = crate::foundation::time::Instant::now();
+                         true
+                     } else {
+                         false
+@@ -3687,8 +3785,8 @@ impl RouteSessionManager {
+                     .sync_route_with_peer(dst_peer_id, peer_rpc.clone(), sync_as_initiator)
+                     .await
+                 {
+-                    if last_clean_dst_saved_map.elapsed().as_secs() > 60 {
+-                        last_clean_dst_saved_map = Instant::now();
++                    if last_clean_dst_saved_map.elapsed() >= CLEAN_DST_SAVED_MAP_INTERVAL {
++                        last_clean_dst_saved_map = crate::foundation::time::Instant::now();
+                         service_impl.clean_dst_saved_map(dst_peer_id);
+                     }
+                     // Successful sync: decay backoff towards base so the next
+@@ -3705,17 +3803,67 @@ impl RouteSessionManager {
+                 retry_delay_ms = (retry_delay_ms * 2).min(RETRY_MAX_MS);
+             }
+ 
+-            sync_now = sync_now.resubscribe();
++            let Some(service_impl_arc) = service_impl.upgrade() else {
++                return;
++            };
++            let Some(session) = service_impl_arc.get_session(dst_peer_id) else {
++                return;
++            };
++            let sync_notify = session.sync_now_notify.clone();
++            let notified = sync_notify.notified();
++            tokio::pin!(notified);
++            notified.as_mut().enable();
+ 
+-            #[cfg(target_os = "android")]
+-            const OSPF_SESSION_IDLE_POLL_SECS: u64 = 10;
+-            #[cfg(not(target_os = "android"))]
+-            const OSPF_SESSION_IDLE_POLL_SECS: u64 = 1;
+-            select! {
+-                _ = crate::foundation::time::sleep(Duration::from_secs(OSPF_SESSION_IDLE_POLL_SECS)) => {}
+-                ret = sync_now.recv() => if let Err(e) = ret {
+-                    tracing::debug!(?e, "session_task sync_now recv failed, ospf route may exit");
+-                    break;
++            let mut woken = session.need_sync_initiator_info.load(Ordering::Acquire);
++            let we_are_initiator = session.we_are_initiator.load(Ordering::Acquire);
++            drop(session);
++            drop(service_impl_arc);
++
++            loop {
++                match sync_now.try_recv() {
++                    Ok(()) | Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {
++                        woken = true;
++                    }
++                    Err(tokio::sync::broadcast::error::TryRecvError::Empty) => break,
++                    Err(tokio::sync::broadcast::error::TryRecvError::Closed) => return,
++                }
++            }
++            if woken {
++                continue;
++            }
++
++            let wait_duration = if let Some(idle_poll) = timing.session_idle_poll_interval {
++                Some(idle_poll)
++            } else if we_are_initiator {
++                Some(
++                    timing
++                        .initiator_sync_interval
++                        .saturating_sub(last_sync.elapsed()),
++                )
++            } else {
++                None
++            };
++
++            if wait_duration == Some(Duration::ZERO) {
++                continue;
++            }
++
++            if let Some(sleep_dur) = wait_duration {
++                select! {
++                    _ = crate::foundation::time::sleep(sleep_dur) => {}
++                    _ = &mut notified => {}
++                    ret = sync_now.recv() => if matches!(ret, Err(tokio::sync::broadcast::error::RecvError::Closed)) {
++                        tracing::debug!("session_task sync_now recv failed, ospf route may exit");
++                        break;
++                    }
++                }
++            } else {
++                select! {
++                    _ = &mut notified => {}
++                    ret = sync_now.recv() => if matches!(ret, Err(tokio::sync::broadcast::error::RecvError::Closed)) {
++                        tracing::debug!("session_task sync_now recv failed, ospf route may exit");
++                        break;
++                    }
+                 }
+             }
+         }
+@@ -4447,6 +4595,19 @@ impl PeerRoute {
+     async fn update_my_peer_info_routine(
+         service_impl: Arc<PeerRouteServiceImpl>,
+         session_mgr: RouteSessionManager,
++    ) {
++        Self::update_my_peer_info_routine_with_config(
++            service_impl,
++            session_mgr,
++            OspfSessionTimingConfig::for_target(),
++        )
++        .await;
++    }
++
++    async fn update_my_peer_info_routine_with_config(
++        service_impl: Arc<PeerRouteServiceImpl>,
++        session_mgr: RouteSessionManager,
++        timing: OspfSessionTimingConfig,
+     ) {
+         let mut peer_event_receiver = service_impl.context.subscribe_peer_events();
+         let mut runtime_change_receiver = service_impl.context.subscribe_runtime_changes();
+@@ -4465,6 +4626,14 @@ impl PeerRoute {
+                 }
+             }
+ 
++            let wait_duration = match timing.my_info_idle_poll_interval {
++                Some(idle_poll) => Some(idle_poll),
++                None => service_impl.next_my_peer_info_refresh_delay(),
++            };
++            if wait_duration == Some(Duration::ZERO) {
++                continue;
++            }
++
+             let peer_event = async {
+                 match peer_event_receiver.as_mut() {
+                     Some(receiver) => Some(receiver.recv().await),
+@@ -4478,30 +4647,49 @@ impl PeerRoute {
+                 }
+             };
+ 
+-            #[cfg(target_os = "android")]
+-            const OSPF_MY_INFO_IDLE_POLL_SECS: u64 = 10;
+-            #[cfg(not(target_os = "android"))]
+-            const OSPF_MY_INFO_IDLE_POLL_SECS: u64 = 1;
+-            select! {
+-                Some(ev) = peer_event => {
+-                    if let Ok(ev_ref) = &ev {
+-                        service_impl.handle_peer_context_event(ev_ref);
+-                    } else {
+-                        service_impl.mark_interface_peers_dirty();
+-                        peer_event_receiver = service_impl.context.subscribe_peer_events();
++            if let Some(sleep_dur) = wait_duration {
++                select! {
++                    Some(ev) = peer_event => {
++                        if let Ok(ev_ref) = &ev {
++                            service_impl.handle_peer_context_event(ev_ref);
++                        } else {
++                            service_impl.mark_interface_peers_dirty();
++                            peer_event_receiver = service_impl.context.subscribe_peer_events();
++                        }
++                        tracing::info!(
++                            ?ev,
++                            "peer context event received in update_my_peer_info_routine"
++                        );
+                     }
+-                    tracing::info!(
+-                        ?ev,
+-                        "peer context event received in update_my_peer_info_routine"
+-                    );
++                    Some(change) = runtime_change => {
++                        if change.is_err() {
++                            runtime_change_receiver =
++                                service_impl.context.subscribe_runtime_changes();
++                        }
++                    }
++                    _ = crate::foundation::time::sleep(sleep_dur) => {}
+                 }
+-                Some(change) = runtime_change => {
+-                    if change.is_err() {
+-                        runtime_change_receiver =
+-                            service_impl.context.subscribe_runtime_changes();
++            } else {
++                select! {
++                    Some(ev) = peer_event => {
++                        if let Ok(ev_ref) = &ev {
++                            service_impl.handle_peer_context_event(ev_ref);
++                        } else {
++                            service_impl.mark_interface_peers_dirty();
++                            peer_event_receiver = service_impl.context.subscribe_peer_events();
++                        }
++                        tracing::info!(
++                            ?ev,
++                            "peer context event received in update_my_peer_info_routine"
++                        );
++                    }
++                    Some(change) = runtime_change => {
++                        if change.is_err() {
++                            runtime_change_receiver =
++                                service_impl.context.subscribe_runtime_changes();
++                        }
+                     }
+                 }
+-                _ = crate::foundation::time::sleep(Duration::from_secs(OSPF_MY_INFO_IDLE_POLL_SECS)) => {}
+             }
+         }
+     }
+@@ -6300,4 +6488,581 @@ mod tests {
+         maintain_task.abort();
+         let _ = maintain_task.await;
+     }
++
++    struct InMemoryPeerRpcTransport {
++        my_peer_id: PeerId,
++        tx: tokio::sync::mpsc::UnboundedSender<ZCPacket>,
++        rx: tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<ZCPacket>>,
++    }
++
++    #[async_trait::async_trait]
++    impl PeerRpcManagerTransport for InMemoryPeerRpcTransport {
++        fn my_peer_id(&self) -> PeerId {
++            self.my_peer_id
++        }
++
++        async fn send(&self, msg: ZCPacket, _dst_peer_id: PeerId) -> anyhow::Result<()> {
++            self.tx
++                .send(msg)
++                .map_err(|e| anyhow::anyhow!("in-memory rpc send failed: {e}"))
++        }
++
++        async fn recv(&self) -> anyhow::Result<ZCPacket> {
++            self.rx
++                .lock()
++                .await
++                .recv()
++                .await
++                .ok_or_else(|| anyhow::anyhow!("in-memory rpc channel closed"))
++        }
++    }
++
++    fn connected_peer_rpc_pair(
++        peer_a: PeerId,
++        peer_b: PeerId,
++    ) -> (Arc<PeerRpcManager>, Arc<PeerRpcManager>) {
++        let (a_to_b_tx, a_to_b_rx) = tokio::sync::mpsc::unbounded_channel();
++        let (b_to_a_tx, b_to_a_rx) = tokio::sync::mpsc::unbounded_channel();
++
++        let rpc_a = Arc::new(PeerRpcManager::new(InMemoryPeerRpcTransport {
++            my_peer_id: peer_a,
++            tx: a_to_b_tx,
++            rx: tokio::sync::Mutex::new(b_to_a_rx),
++        }));
++        let rpc_b = Arc::new(PeerRpcManager::new(InMemoryPeerRpcTransport {
++            my_peer_id: peer_b,
++            tx: b_to_a_tx,
++            rx: tokio::sync::Mutex::new(a_to_b_rx),
++        }));
++        rpc_a.run();
++        rpc_b.run();
++        (rpc_a, rpc_b)
++    }
++
++    #[tokio::test(flavor = "current_thread")]
++    async fn android_initiator_session_sends_30s_keepalives_and_avoids_remote_liveness_timeout() {
++        // 1. Verify production Android config schedules exact 30s keepalive deadline (< 45s timeout)
++        // in an isolated timer domain with no background RPC manager timers.
++        assert_eq!(
++            OspfSessionTimingConfig::android().initiator_sync_interval,
++            Duration::from_secs(30)
++        );
++        assert!(
++            OspfSessionTimingConfig::android().initiator_sync_interval + Duration::from_secs(15)
++                <= INITIATOR_SESSION_LIVENESS_TIMEOUT
++        );
++
++        {
++            let domain = 42_010;
++            let _domain = crate::wasi::time::enter_domain(domain);
++            let peer_rpc = Arc::new(PeerRpcManager::new(TestPeerRpcTransport));
++            let route = PeerRoute::new(
++                1,
++                Arc::new(NoopPeerContext::default()),
++                Arc::new(TestPublicIpv6Runtime),
++                peer_rpc.clone(),
++            );
++            let session = route.service_impl.get_or_create_session(2);
++            session.we_are_initiator.store(true, Ordering::Release);
++            session
++                .need_sync_initiator_info
++                .store(false, Ordering::Release);
++
++            let task = tokio::spawn(RouteSessionManager::session_task_with_config(
++                Arc::downgrade(&peer_rpc),
++                Arc::downgrade(&route.service_impl),
++                2,
++                route.session_mgr.sync_now_broadcast.subscribe(),
++                OspfSessionTimingConfig::android(),
++            ));
++            for _ in 0..12 {
++                tokio::task::yield_now().await;
++            }
++            let deadline_ms = crate::wasi::time::next_deadline_millis(domain)
++                .expect("Android initiator session_task should schedule 30s keepalive deadline");
++            assert!(
++                (28_000..=30_500).contains(&deadline_ms),
++                "expected Android initiator keepalive deadline near 30s, got {deadline_ms}ms"
++            );
++            task.abort();
++            let _ = task.await;
++        }
++
++        // 2. Run 4 consecutive deadline-driven keepalive cycles over real in-memory RPC
++        // (representing 30s/60s/90s/120s at 300x speed: 100ms == 30s) and confirm >= Duration
++        // comparison fires on time and never triggers clear_stale_dst_initiator on the remote responder.
++        let (rpc_initiator, rpc_responder) = connected_peer_rpc_pair(1, 2);
++
++        let initiator_route = PeerRoute::new(
++            1,
++            Arc::new(NoopPeerContext::default()),
++            Arc::new(TestPublicIpv6Runtime),
++            rpc_initiator.clone(),
++        );
++        let responder_route = PeerRoute::new(
++            2,
++            Arc::new(NoopPeerContext::default()),
++            Arc::new(TestPublicIpv6Runtime),
++            rpc_responder.clone(),
++        );
++
++        *initiator_route.service_impl.interface.lock().await = Some(Box::new(CountingInterface {
++            my_peer_id: 1,
++            peers: Arc::new(Mutex::new(vec![2])),
++            peer_identity_types: Arc::new(Mutex::new(HashMap::from([(
++                2,
++                Some(PeerIdentityType::Admin),
++            )]))),
++            list_peers_calls: Arc::new(AtomicU32::new(0)),
++            get_peer_identity_type_calls: Arc::new(AtomicU32::new(0)),
++        }));
++        *responder_route.service_impl.interface.lock().await = Some(Box::new(CountingInterface {
++            my_peer_id: 2,
++            peers: Arc::new(Mutex::new(vec![1])),
++            peer_identity_types: Arc::new(Mutex::new(HashMap::from([(
++                1,
++                Some(PeerIdentityType::Admin),
++            )]))),
++            list_peers_calls: Arc::new(AtomicU32::new(0)),
++            get_peer_identity_type_calls: Arc::new(AtomicU32::new(0)),
++        }));
++
++        rpc_responder.rpc_server().registry().register(
++            OspfRouteRpcServer::new(responder_route.session_mgr.clone()),
++            &responder_route.context.network_name(),
++        );
++
++        let init_session = initiator_route.service_impl.get_or_create_session(2);
++        init_session.update_initiator_flag(true);
++
++        let fast_interval = Duration::from_millis(100);
++        let fast_timing = OspfSessionTimingConfig {
++            initiator_sync_interval: fast_interval,
++            session_idle_poll_interval: None,
++            my_info_idle_poll_interval: None,
++        };
++        let fast_task = tokio::spawn(RouteSessionManager::session_task_with_config(
++            Arc::downgrade(&rpc_initiator),
++            Arc::downgrade(&initiator_route.service_impl),
++            2,
++            initiator_route.session_mgr.sync_now_broadcast.subscribe(),
++            fast_timing,
++        ));
++
++        crate::foundation::time::timeout(Duration::from_secs(2), async {
++            while responder_route.service_impl.get_session(1).is_none() {
++                tokio::task::yield_now().await;
++            }
++        })
++        .await
++        .expect("initial initiator sync should establish remote responder session");
++
++        let resp_session = responder_route
++            .service_impl
++            .get_session(1)
++            .expect("remote responder session should exist");
++        assert!(resp_session.dst_is_initiator.load(Ordering::Relaxed));
++
++        let mut last_rx = resp_session.rpc_rx_count.load(Ordering::Relaxed);
++        let mut last_rx_time = std::time::Instant::now();
++        let mut keepalive_count = 0u32;
++        crate::foundation::time::timeout(Duration::from_secs(3), async {
++            while keepalive_count < 4 {
++                tokio::time::sleep(Duration::from_millis(10)).await;
++                let cur_rx = resp_session.rpc_rx_count.load(Ordering::Relaxed);
++                let real_gap = last_rx_time.elapsed();
++                // Scale observed gap proportionally to the 30s Android interval (100ms -> 30s).
++                let scaled_silence = Duration::from_secs_f64(
++                    real_gap.as_secs_f64()
++                        * (OspfSessionTimingConfig::android()
++                            .initiator_sync_interval
++                            .as_secs_f64()
++                            / fast_interval.as_secs_f64()),
++                );
++                if cur_rx > last_rx {
++                    assert!(
++                        scaled_silence < INITIATOR_SESSION_LIVENESS_TIMEOUT,
++                        "keepalive #{} arrived after scaled {scaled_silence:?} (>= 45s liveness timeout)",
++                        keepalive_count + 1
++                    );
++                    resp_session
++                        .last_contact_instant
++                        .store(Instant::now() - scaled_silence);
++                    assert!(
++                        !resp_session.clear_stale_dst_initiator(),
++                        "remote responder must not clear stale initiator during 120s idle window"
++                    );
++                    assert!(resp_session.dst_is_initiator.load(Ordering::Relaxed));
++                    keepalive_count += 1;
++                    last_rx = cur_rx;
++                    last_rx_time = std::time::Instant::now();
++                }
++            }
++        })
++        .await
++        .expect("initiator should send 4 consecutive deadline-driven keepalives");
++
++        fast_task.abort();
++        let _ = fast_task.await;
++        initiator_route.stop().await;
++        responder_route.stop().await;
++    }
++
++    #[tokio::test(flavor = "current_thread")]
++    async fn android_responder_session_parks_without_timers_and_wakes_on_promotion_or_sync_now() {
++        // 1. Verify an idle Android responder session_task schedules zero periodic timers
++        // in an isolated timer domain (even when clean_dst_saved_map has empty maps).
++        {
++            let domain = 42_011;
++            let _domain = crate::wasi::time::enter_domain(domain);
++            let peer_rpc = Arc::new(PeerRpcManager::new(TestPeerRpcTransport));
++            let route = PeerRoute::new(
++                1,
++                Arc::new(NoopPeerContext::default()),
++                Arc::new(TestPublicIpv6Runtime),
++                peer_rpc.clone(),
++            );
++            let session = route.service_impl.get_or_create_session(2);
++            {
++                let _guard = session.lock.lock();
++                session.update_remote_state_locked(100, true);
++            }
++            assert!(!session.has_dst_saved_entries());
++            route.service_impl.clean_dst_saved_map(2);
++
++            let task = tokio::spawn(RouteSessionManager::session_task_with_config(
++                Arc::downgrade(&peer_rpc),
++                Arc::downgrade(&route.service_impl),
++                2,
++                route.session_mgr.sync_now_broadcast.subscribe(),
++                OspfSessionTimingConfig::android(),
++            ));
++            for _ in 0..12 {
++                tokio::task::yield_now().await;
++            }
++            assert_eq!(
++                crate::wasi::time::next_deadline_millis(domain),
++                None,
++                "idle Android responder session_task must not schedule any periodic timer"
++            );
++            assert_eq!(session.rpc_tx_count.load(Ordering::Relaxed), 0);
++
++            task.abort();
++            let _ = task.await;
++        }
++
++        // 2. Verify a parked responder wakes immediately on sync_now and on direct
++        // update_initiator_flag(true) promotion over real in-memory RPC.
++        let (rpc_local, rpc_remote) = connected_peer_rpc_pair(1, 2);
++
++        let local_route = PeerRoute::new(
++            1,
++            Arc::new(NoopPeerContext::default()),
++            Arc::new(TestPublicIpv6Runtime),
++            rpc_local.clone(),
++        );
++        let remote_route = PeerRoute::new(
++            2,
++            Arc::new(NoopPeerContext::default()),
++            Arc::new(TestPublicIpv6Runtime),
++            rpc_remote.clone(),
++        );
++
++        *local_route.service_impl.interface.lock().await = Some(Box::new(CountingInterface {
++            my_peer_id: 1,
++            peers: Arc::new(Mutex::new(vec![2])),
++            peer_identity_types: Arc::new(Mutex::new(HashMap::from([(
++                2,
++                Some(PeerIdentityType::Admin),
++            )]))),
++            list_peers_calls: Arc::new(AtomicU32::new(0)),
++            get_peer_identity_type_calls: Arc::new(AtomicU32::new(0)),
++        }));
++        *remote_route.service_impl.interface.lock().await = Some(Box::new(CountingInterface {
++            my_peer_id: 2,
++            peers: Arc::new(Mutex::new(vec![1])),
++            peer_identity_types: Arc::new(Mutex::new(HashMap::from([(
++                1,
++                Some(PeerIdentityType::Admin),
++            )]))),
++            list_peers_calls: Arc::new(AtomicU32::new(0)),
++            get_peer_identity_type_calls: Arc::new(AtomicU32::new(0)),
++        }));
++
++        rpc_remote.rpc_server().registry().register(
++            OspfRouteRpcServer::new(remote_route.session_mgr.clone()),
++            &remote_route.context.network_name(),
++        );
++
++        let local_session = local_route.service_impl.get_or_create_session(2);
++        let remote_session = remote_route.service_impl.get_or_create_session(1);
++        remote_session.update_initiator_flag(true);
++        let remote_session_id = remote_session.my_session_id.load(Ordering::Relaxed);
++        {
++            let _guard = local_session.lock.lock();
++            local_session.update_remote_state_locked(remote_session_id, true);
++        }
++
++        let session_task = tokio::spawn(RouteSessionManager::session_task_with_config(
++            Arc::downgrade(&rpc_local),
++            Arc::downgrade(&local_route.service_impl),
++            2,
++            local_route.session_mgr.sync_now_broadcast.subscribe(),
++            OspfSessionTimingConfig::android(),
++        ));
++
++        for _ in 0..12 {
++            tokio::task::yield_now().await;
++        }
++        assert_eq!(local_session.rpc_tx_count.load(Ordering::Relaxed), 0);
++
++        // Wake responder via sync_now with new local route data; it should sync once and re-park.
++        local_route.service_impl.update_my_infos().await;
++        local_route.session_mgr.sync_now("test_route_update");
++        crate::foundation::time::timeout(Duration::from_secs(2), async {
++            while local_session.rpc_tx_count.load(Ordering::Relaxed) < 1 {
++                tokio::task::yield_now().await;
++            }
++        })
++        .await
++        .expect("responder session_task should wake immediately on sync_now");
++
++        // Wait for the post-sync confirmation iteration (50ms retry backoff) to settle back to idle.
++        tokio::time::sleep(Duration::from_millis(120)).await;
++        let tx_after_sync_now = local_session.rpc_tx_count.load(Ordering::Relaxed);
++
++        // Promote responder directly via update_initiator_flag(true) without calling sync_now.
++        // The parked task must wake immediately and transmit the initiator sync RPC.
++        local_session.update_initiator_flag(true);
++        crate::foundation::time::timeout(Duration::from_secs(2), async {
++            while local_session.rpc_tx_count.load(Ordering::Relaxed) <= tx_after_sync_now {
++                tokio::task::yield_now().await;
++            }
++        })
++        .await
++        .expect("parked responder must wake immediately when promoted to initiator");
++
++        session_task.abort();
++        let _ = session_task.await;
++        local_route.stop().await;
++        remote_route.stop().await;
++    }
++
++    #[tokio::test(flavor = "current_thread")]
++    async fn android_update_my_peer_info_routine_is_event_driven_and_preserves_cost_updates() {
++        let domain = 42_012;
++        let _domain = crate::wasi::time::enter_domain(domain);
++
++        struct EventDrivenTestContext {
++            peer_event_tx: tokio::sync::broadcast::Sender<PeerContextEvent>,
++            runtime_change_tx: tokio::sync::watch::Sender<u64>,
++            foreign_interval_sec: AtomicU64,
++            hostname: Mutex<String>,
++        }
++
++        impl PeerContext for EventDrivenTestContext {
++            fn network_identity(&self) -> CoreNetworkIdentity {
++                CoreNetworkIdentity::default()
++            }
++
++            fn hostname(&self) -> String {
++                self.hostname.lock().clone()
++            }
++
++            fn ospf_update_my_foreign_network_interval_sec(&self) -> u64 {
++                self.foreign_interval_sec.load(Ordering::Relaxed)
++            }
++
++            fn subscribe_peer_events(
++                &self,
++            ) -> Option<crate::peers::context::PeerContextEventSubscriber> {
++                Some(self.peer_event_tx.subscribe())
++            }
++
++            fn subscribe_runtime_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
++                Some(self.runtime_change_tx.subscribe())
++            }
++        }
++
++        struct ForeignCountingInterface {
++            peers: Arc<Mutex<Vec<PeerId>>>,
++            list_peers_calls: Arc<AtomicU32>,
++            list_foreign_calls: Arc<AtomicU32>,
++        }
++
++        #[async_trait::async_trait]
++        impl RouteInterface for ForeignCountingInterface {
++            async fn list_peers(&self) -> Vec<PeerId> {
++                self.list_peers_calls.fetch_add(1, Ordering::Relaxed);
++                self.peers.lock().clone()
++            }
++
++            async fn list_foreign_networks(&self) -> ForeignNetworkRouteInfoMap {
++                self.list_foreign_calls.fetch_add(1, Ordering::Relaxed);
++                ForeignNetworkRouteInfoMap::new()
++            }
++
++            fn my_peer_id(&self) -> PeerId {
++                1
++            }
++
++            async fn get_peer_identity_type(&self, _peer_id: PeerId) -> Option<PeerIdentityType> {
++                Some(PeerIdentityType::Admin)
++            }
++        }
++
++        struct ToggleCostCalculator {
++            dirty: Arc<AtomicBool>,
++            updates: Arc<AtomicU32>,
++        }
++
++        impl RouteCostCalculatorInterface for ToggleCostCalculator {
++            fn need_update(&self) -> bool {
++                self.dirty.load(Ordering::Acquire)
++            }
++
++            fn end_update(&mut self) {
++                self.dirty.store(false, Ordering::Release);
++                self.updates.fetch_add(1, Ordering::Relaxed);
++            }
++        }
++
++        let (peer_event_tx, _) = tokio::sync::broadcast::channel(16);
++        let (runtime_change_tx, _) = tokio::sync::watch::channel(0u64);
++        let context = Arc::new(EventDrivenTestContext {
++            peer_event_tx: peer_event_tx.clone(),
++            runtime_change_tx: runtime_change_tx.clone(),
++            foreign_interval_sec: AtomicU64::new(60),
++            hostname: Mutex::new("node-initial".to_owned()),
++        });
++
++        let peer_rpc = Arc::new(PeerRpcManager::new(TestPeerRpcTransport));
++        let route = PeerRoute::new(
++            1,
++            context.clone(),
++            Arc::new(TestPublicIpv6Runtime),
++            peer_rpc,
++        );
++
++        let peers = Arc::new(Mutex::new(vec![2]));
++        let list_peers_calls = Arc::new(AtomicU32::new(0));
++        let list_foreign_calls = Arc::new(AtomicU32::new(0));
++        *route.service_impl.interface.lock().await = Some(Box::new(ForeignCountingInterface {
++            peers: peers.clone(),
++            list_peers_calls: list_peers_calls.clone(),
++            list_foreign_calls: list_foreign_calls.clone(),
++        }));
++
++        let cost_dirty = Arc::new(AtomicBool::new(false));
++        let cost_updates = Arc::new(AtomicU32::new(0));
++        *route.service_impl.cost_calculator.write().unwrap() = Some(Box::new(ToggleCostCalculator {
++            dirty: cost_dirty.clone(),
++            updates: cost_updates.clone(),
++        }));
++
++        let routine_task = tokio::spawn(PeerRoute::update_my_peer_info_routine_with_config(
++            route.service_impl.clone(),
++            route.session_mgr.clone(),
++            OspfSessionTimingConfig::android(),
++        ));
++
++        for _ in 0..12 {
++            tokio::task::yield_now().await;
++        }
++        assert_eq!(list_peers_calls.load(Ordering::Relaxed), 1);
++        assert_eq!(list_foreign_calls.load(Ordering::Relaxed), 1);
++
++        let deadline_ms = crate::wasi::time::next_deadline_millis(domain)
++            .expect("routine should schedule 60s foreign-network deadline");
++        assert!(
++            (58_000..=61_000).contains(&deadline_ms),
++            "expected deadline aligned to 60s foreign-network interval (not 10s), got {deadline_ms}ms"
++        );
++
++        // Peer event must wake the routine immediately without waiting for any timer.
++        peers.lock().push(3);
++        let _ = peer_event_tx.send(PeerContextEvent::PeerConnAdded);
++        for _ in 0..12 {
++            tokio::task::yield_now().await;
++        }
++        assert_eq!(
++            list_peers_calls.load(Ordering::Relaxed),
++            2,
++            "peer_event_receiver must wake routine immediately"
++        );
++        assert_eq!(
++            list_foreign_calls.load(Ordering::Relaxed),
++            1,
++            "peer event before 60s must not trigger premature foreign network refresh"
++        );
++        let deadline_after_peer_event = crate::wasi::time::next_deadline_millis(domain)
++            .expect("routine should keep 60s deadline after peer event");
++        assert!(
++            (55_000..=61_000).contains(&deadline_after_peer_event),
++            "expected deadline still aligned to 60s, got {deadline_after_peer_event}ms"
++        );
++
++        // Runtime change event must wake the routine immediately and update peer info.
++        *context.hostname.lock() = "node-updated".to_owned();
++        let _ = runtime_change_tx.send(1);
++        for _ in 0..12 {
++            tokio::task::yield_now().await;
++        }
++        let my_info = route
++            .service_impl
++            .synced_route_info
++            .peer_infos
++            .read()
++            .get(&1)
++            .cloned()
++            .expect("local peer info should exist");
++        assert_eq!(my_info.hostname.as_deref(), Some("node-updated"));
++
++        // Verify cost_calculator_need_update() and foreign network deadline refresh work
++        // when the configured foreign-network deadline elapses.
++        cost_dirty.store(true, Ordering::Release);
++        let prev_cost_updates = cost_updates.load(Ordering::Relaxed);
++        context.foreign_interval_sec.store(1, Ordering::Relaxed);
++        let _ = runtime_change_tx.send(2);
++        for _ in 0..12 {
++            tokio::task::yield_now().await;
++        }
++        assert!(
++            cost_updates.load(Ordering::Relaxed) > prev_cost_updates,
++            "cost_calculator_need_update() must still trigger route table updates"
++        );
++
++        // Wait for the 1s foreign-network deadline to fire and verify both foreign network
++        // refresh and cost_calculator_need_update() run on the deadline wakeup.
++        cost_dirty.store(true, Ordering::Release);
++        let prev_cost_updates = cost_updates.load(Ordering::Relaxed);
++        let prev_foreign_calls = list_foreign_calls.load(Ordering::Relaxed);
++        tokio::time::sleep(Duration::from_millis(1150)).await;
++        for _ in 0..12 {
++            tokio::task::yield_now().await;
++        }
++        assert!(
++            list_foreign_calls.load(Ordering::Relaxed) > prev_foreign_calls,
++            "foreign networks should refresh when deadline elapses"
++        );
++        assert!(
++            cost_updates.load(Ordering::Relaxed) > prev_cost_updates,
++            "cost_calculator_need_update() should run when deadline elapses"
++        );
++
++        // When foreign_interval_sec is 0 (disabled), routine parks with zero periodic timers.
++        context.foreign_interval_sec.store(0, Ordering::Relaxed);
++        let _ = runtime_change_tx.send(3);
++        for _ in 0..12 {
++            tokio::task::yield_now().await;
++        }
++        assert_eq!(
++            crate::wasi::time::next_deadline_millis(domain),
++            None,
++            "routine should schedule zero timers when foreign network refresh interval is 0"
++        );
++
++        routine_task.abort();
++        let _ = routine_task.await;
++    }
+ }
