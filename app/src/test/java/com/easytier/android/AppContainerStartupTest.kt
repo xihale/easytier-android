@@ -13,8 +13,10 @@ import com.easytier.android.core.vpn.QuickSettingsTileService
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.data.store.SettingsRepository
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
@@ -172,68 +174,77 @@ class AppContainerStartupTest {
     }
 
     @Test
-    fun quickSettingsTileColdStartDoesNotAccessContainerSynchronouslyOnMainThread() {
-        val freshApp = EasyTierApp()
-        val baseApp = RuntimeEnvironment.getApplication()
-        val attachMethod = android.content.ContextWrapper::class.java.getDeclaredMethod("attachBaseContext", Context::class.java)
-        attachMethod.isAccessible = true
-        attachMethod.invoke(freshApp, baseApp)
-        freshApp.onCreate()
+    fun quickSettingsTileColdStartDoesNotAccessContainerSynchronouslyOnMainThread(): Unit =
+        runBlocking {
+            val freshApp = EasyTierApp()
+            val baseApp = RuntimeEnvironment.getApplication() as EasyTierApp
+            val attachMethod = android.content.ContextWrapper::class.java.getDeclaredMethod("attachBaseContext", Context::class.java)
+            attachMethod.isAccessible = true
+            attachMethod.invoke(freshApp, baseApp)
+            freshApp.onCreate()
 
-        val tileService = Robolectric.buildService(QuickSettingsTileService::class.java).create().get()
-        // Point the service's base context to freshApp so applicationContext returns freshApp
-        val baseField = ContextWrapper::class.java.getDeclaredField("mBase")
-        baseField.isAccessible = true
-        baseField.set(tileService, freshApp)
-        val shadowTile = Shadow.extract<ControllableShadowTileService>(tileService)
-        shadowTile.setLocked(false)
+            val tileService = Robolectric.buildService(QuickSettingsTileService::class.java).create().get()
+            // Point the service's base context to freshApp so applicationContext returns freshApp
+            val baseField = ContextWrapper::class.java.getDeclaredField("mBase")
+            baseField.isAccessible = true
+            baseField.set(tileService, freshApp)
+            val shadowTile = Shadow.extract<ControllableShadowTileService>(tileService)
+            shadowTile.setLocked(false)
 
-        assertFalse(freshApp.isContainerInitialized)
+            assertFalse(freshApp.isContainerInitialized)
 
-        tileService.onStartListening()
-        // Main-thread call returned without synchronously initializing container on main thread
-        // (background coroutine may initialize it asynchronously; verify no main-thread block)
-        tileService.onStopListening()
+            tileService.onStartListening()
+            // Main-thread call returned without synchronously initializing container on main thread
+            // (background coroutine may initialize it asynchronously; verify no main-thread block)
+            tileService.onStopListening()
 
-        // Also test cold onClick() on a second fresh app instance
-        val clickApp = EasyTierApp()
-        attachMethod.invoke(clickApp, baseApp)
-        clickApp.onCreate()
-        baseField.set(tileService, clickApp)
-        assertFalse(clickApp.isContainerInitialized)
+            // Also test cold onClick() on a second fresh app instance
+            val clickApp = EasyTierApp()
+            attachMethod.invoke(clickApp, baseApp)
+            clickApp.onCreate()
+            baseField.set(tileService, clickApp)
+            assertFalse(clickApp.isContainerInitialized)
 
-        // Lock tile so unlockAndRun executes callback synchronously when unlocked;
-        // verify handleToggleClick delegates container access to applicationScope.
-        val mainThreadContainerAccesses = AtomicInteger(0)
-        val mainThread = Looper.getMainLooper().thread
-        val guardedApp = EasyTierApp()
-        attachMethod.invoke(guardedApp, baseApp)
-        guardedApp.onCreate()
-        val containerLazyField = EasyTierApp::class.java.getDeclaredField("containerLazy")
-        containerLazyField.isAccessible = true
-        containerLazyField.set(
-            guardedApp,
-            lazy(LazyThreadSafetyMode.PUBLICATION) {
-                if (Thread.currentThread() == mainThread) {
-                    mainThreadContainerAccesses.incrementAndGet()
-                }
-                AppContainer(guardedApp)
-            },
-        )
-        baseField.set(tileService, guardedApp)
+            // Lock tile so unlockAndRun executes callback synchronously when unlocked;
+            // verify handleToggleClick delegates container access to applicationScope.
+            val mainThreadContainerAccesses = AtomicInteger(0)
+            val mainThread = Looper.getMainLooper().thread
+            val guardedApp = EasyTierApp()
+            attachMethod.invoke(guardedApp, baseApp)
+            guardedApp.onCreate()
+            val containerLazyField = EasyTierApp::class.java.getDeclaredField("containerLazy")
+            containerLazyField.isAccessible = true
+            containerLazyField.set(
+                guardedApp,
+                lazy(LazyThreadSafetyMode.PUBLICATION) {
+                    if (Thread.currentThread() == mainThread) {
+                        mainThreadContainerAccesses.incrementAndGet()
+                    }
+                    AppContainer(guardedApp)
+                },
+            )
+            baseField.set(tileService, guardedApp)
 
-        tileService.onStartListening()
-        tileService.onClick()
-        shadowOf(Looper.getMainLooper()).idle()
-        tileService.onStopListening()
+            tileService.onStartListening()
+            tileService.onClick()
+            shadowOf(Looper.getMainLooper()).idle()
+            tileService.onStopListening()
 
-        freshApp.applicationScope.cancel()
-        clickApp.applicationScope.cancel()
-        guardedApp.applicationScope.cancel()
-        shadowOf(Looper.getMainLooper()).idle()
+            // Await background coroutine cancellation before draining the main looper so no
+            // in-flight Toast/update runnable can be posted after this test finishes.
+            freshApp.applicationScope.coroutineContext[Job]?.cancelAndJoin()
+            clickApp.applicationScope.coroutineContext[Job]?.cancelAndJoin()
+            guardedApp.applicationScope.coroutineContext[Job]?.cancelAndJoin()
+            shadowOf(Looper.getMainLooper()).idle()
 
-        assertEquals(0, mainThreadContainerAccesses.get())
-    }
+            baseApp.container.settingsRepository.setQuickTileAdded(false)
+            withTimeout(5_000) {
+                baseApp.container.settingsRepository.settings
+                    .first { !it.quickTileAdded }
+            }
+
+            assertEquals(0, mainThreadContainerAccesses.get())
+        }
 
     @Test
     fun headlessOnCreateLeavesContainerAndUpdateCheckerUninitializedAfterAutoUpdateDelay() =
@@ -264,7 +275,7 @@ class AppContainerStartupTest {
             delay(200L)
             assertFalse(freshApp.container.isUpdateCheckerInitialized)
             callbacks.forEach { it.onActivityStopped(trampolineLikeActivity) }
-            freshApp.applicationScope.cancel()
+            freshApp.applicationScope.coroutineContext[Job]?.cancelAndJoin()
             freshApp.onTerminate()
         }
 
@@ -300,7 +311,7 @@ class AppContainerStartupTest {
             }
             assertEquals("dark", cachedThemeField.get(null))
             assertFalse(preloadApp.isContainerInitialized)
-            preloadApp.applicationScope.cancel()
+            preloadApp.applicationScope.coroutineContext[Job]?.cancelAndJoin()
 
             app.autoUpdateCheckDelayMs = 100L
             val previousPolicy = StrictMode.getThreadPolicy()
@@ -333,14 +344,15 @@ class AppContainerStartupTest {
     fun mainActivityStopBeforeAutoUpdateDelayCancelsAndResetsForNextForegroundOpen(): Unit =
         runBlocking {
             val app = RuntimeEnvironment.getApplication() as EasyTierApp
-            app.autoUpdateCheckDelayMs = 250L
 
-            val controller = Robolectric.buildActivity(MainActivity::class.java).create().start()
+            val controller = Robolectric.buildActivity(MainActivity::class.java).create()
+            app.autoUpdateCheckDelayMs = 500L
+            controller.start()
             assertFalse(app.container.isUpdateCheckerInitialized)
 
             // Stop before delay expires -> pending check should be canceled and guard reset
             controller.stop()
-            delay(350L)
+            delay(650L)
             assertFalse(app.container.isUpdateCheckerInitialized)
 
             // Re-open in foreground -> check should run once delay elapses

@@ -15,8 +15,9 @@ import com.easytier.android.core.engine.NativeEngineBridge
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.data.store.AppSettings
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.asCoroutineDispatcher
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -636,7 +637,7 @@ class QuickSettingsTileServiceTest {
                 assertEquals(app.getString(R.string.tile_subtitle_active), coldService.qsTile.subtitle)
             } finally {
                 coldService.onStopListening()
-                coldApp.applicationScope.cancel()
+                coldApp.applicationScope.coroutineContext[Job]?.cancelAndJoin()
                 ShadowLooper.idleMainLooper()
             }
         }
@@ -668,7 +669,7 @@ class QuickSettingsTileServiceTest {
                 assertEquals(app.getString(R.string.tile_subtitle_active), coldService.qsTile.subtitle)
             } finally {
                 coldService.onStopListening()
-                coldApp.applicationScope.cancel()
+                coldApp.applicationScope.coroutineContext[Job]?.cancelAndJoin()
                 ShadowLooper.idleMainLooper()
             }
         }
