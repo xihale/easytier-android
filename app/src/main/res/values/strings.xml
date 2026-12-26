@@ -422,6 +422,7 @@
     <string name="settings_battery_body">关闭系统 VPN 后，SOCKS5 代理依赖应用在后台常驻。\n\n请允许「忽略电池优化」以免连接中断；小米 / Redmi 等机型若已设为「无限制」，点「仍然继续」即可（仅提醒这一次）。</string>
     <string name="settings_battery_continue_anyway">仍然继续</string>
     <string name="settings_battery_not_whitelisted_snackbar">未开启电池优化白名单，已保持 VPN 模式开启</string>
+    <string name="settings_battery_open_failed_snackbar">无法打开电池设置，已保持 VPN 模式开启</string>
     <string name="settings_start_on_boot">开机自启</string>
     <string name="settings_start_on_boot_subtitle">设备重启后自动恢复运行</string>
     <string name="settings_quick_tile">添加快捷设置磁贴</string>
@@ -543,9 +544,12 @@
     <string name="clash_help_battery_title">电池优化白名单</string>
     <string name="clash_help_battery_ok">已加入白名单，可后台常驻</string>
     <string name="clash_help_battery_missing">未加白名单，后台易被回收导致断连</string>
+    <string name="clash_help_battery_custom_rom_hint">此机型系统 API 无法自动检测无限制状态，请在应用信息中手动确认省电策略</string>
+    <string name="clash_help_battery_custom_rom_action">应用信息</string>
     <string name="clash_help_battery_badge">已允许</string>
     <string name="clash_help_autostart_title">自启动与省电策略</string>
     <string name="clash_help_autostart_hint">在系统应用信息中允许自启动与无限制后台</string>
+    <string name="clash_help_open_settings_failed_snackbar">无法打开系统设置，请手动前往系统设置调整后台权限</string>
     <string name="clash_help_section_faq">排障速查</string>
     <string name="clash_help_faq_deadline_title">context deadline exceeded</string>
     <string name="clash_help_faq_deadline_body">节点未连通、底层端点被代理回环，或规则端口与当前 SOCKS5 端口不一致。</string>

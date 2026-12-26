@@ -1,11 +1,16 @@
 package com.easytier.android.ui.screens.settings
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.content.pm.ResolveInfo
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.result.ActivityResult
@@ -19,6 +24,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.core.app.ActivityOptionsCompat
+import androidx.core.net.toUri
 import androidx.test.core.app.ApplicationProvider
 import com.easytier.android.EasyTierApp
 import com.easytier.android.R
@@ -29,6 +35,7 @@ import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
@@ -42,6 +49,7 @@ import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowNetworkCapabilities
 import org.robolectric.shadows.ShadowVpnService
+import org.robolectric.util.ReflectionHelpers
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicReference
 
@@ -90,11 +98,52 @@ class VpnModeTransitionTest {
         Shadows.shadowOf(cm).setNetworkCapabilities(network, caps)
     }
 
+    private lateinit var originalManufacturer: String
+    private lateinit var originalBrand: String
+
+    private fun setDeviceRom(
+        manufacturer: String,
+        brand: String,
+    ) {
+        ReflectionHelpers.setStaticField(Build::class.java, "MANUFACTURER", manufacturer)
+        ReflectionHelpers.setStaticField(Build::class.java, "BRAND", brand)
+    }
+
+    private fun registerResolvableIntent(
+        app: Context,
+        action: String,
+    ) {
+        val intent = Intent(action, "package:${app.packageName}".toUri())
+        val resolveInfo =
+            ResolveInfo().apply {
+                activityInfo =
+                    ActivityInfo().apply {
+                        packageName = "com.android.settings"
+                        name = "com.android.settings.StubActivity"
+                    }
+            }
+        Shadows.shadowOf(app.packageManager).addResolveInfoForIntent(intent, resolveInfo)
+    }
+
     @Before
     fun resetVpnState() {
+        originalManufacturer = Build.MANUFACTURER.orEmpty()
+        originalBrand = Build.BRAND.orEmpty()
+        setDeviceRom(manufacturer = "Google", brand = "google")
         val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
         setActiveVpnTransport(app, active = false)
         ShadowVpnService.setPrepareResult(null)
+        val pm = app.getSystemService(Context.POWER_SERVICE) as PowerManager
+        Shadows.shadowOf(pm).setIgnoringBatteryOptimizations(app.packageName, false)
+        runBlocking {
+            app.container.settingsRepository.setVpnEnabled(true)
+            app.container.settingsRepository.setBatteryOptimizationPrompted(false)
+        }
+    }
+
+    @After
+    fun restoreDeviceRom() {
+        setDeviceRom(manufacturer = originalManufacturer, brand = originalBrand)
     }
 
     @Test
@@ -406,5 +455,183 @@ class VpnModeTransitionTest {
                     .enableVpn
             },
         )
+    }
+
+    @Test
+    fun `canceling battery dialog on custom-battery ROM does not persist dismissal and prompts again`() {
+        val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
+        setDeviceRom(manufacturer = "Xiaomi", brand = "Redmi")
+
+        composeRule.setContent {
+            EasyTierTheme {
+                SettingsScreen()
+            }
+        }
+
+        val vpnModeLabel = app.getString(R.string.settings_vpn_mode)
+        val dialogTitle = app.getString(R.string.settings_battery_title)
+        composeRule.waitUntil(timeoutMillis = 3_000L) {
+            composeRule.onAllNodesWithText(vpnModeLabel).fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // First toggle off -> dialog opens -> tap Cancel
+        composeRule.onNodeWithText(vpnModeLabel).performClick()
+        composeRule.waitUntil(timeoutMillis = 3_000L) {
+            composeRule.onAllNodesWithText(dialogTitle).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText(app.getString(R.string.common_cancel)).performClick()
+        composeRule.waitForIdle()
+
+        val afterCancel =
+            runBlocking {
+                app.container.settingsRepository.settings
+                    .first()
+            }
+        assertTrue(afterCancel.enableVpn)
+        assertFalse(afterCancel.batteryOptimizationPrompted)
+
+        // Second toggle off -> dialog appears again
+        composeRule.onNodeWithText(vpnModeLabel).performClick()
+        composeRule.waitUntil(timeoutMillis = 3_000L) {
+            composeRule.onAllNodesWithText(dialogTitle).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText(dialogTitle).assertIsDisplayed()
+
+        // Tap Continue anyway -> persists prompted and disables VPN with SOCKS5
+        composeRule.onNodeWithText(app.getString(R.string.settings_battery_continue_anyway)).performClick()
+        composeRule.waitUntil(timeoutMillis = 3_000L) {
+            val s =
+                runBlocking {
+                    app.container.settingsRepository.settings
+                        .first()
+                }
+            !s.enableVpn && s.enableSocks5 && s.batteryOptimizationPrompted
+        }
+        val afterContinue =
+            runBlocking {
+                app.container.settingsRepository.settings
+                    .first()
+            }
+        assertFalse(afterContinue.enableVpn)
+        assertTrue(afterContinue.enableSocks5)
+        assertTrue(afterContinue.batteryOptimizationPrompted)
+    }
+
+    @Test
+    fun `returning from batteryLauncher on custom-battery ROM persists dismissal and disables VPN`() {
+        val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
+        setDeviceRom(manufacturer = "Xiaomi", brand = "POCO")
+        registerResolvableIntent(app, Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+
+        val registry =
+            FakeActivityResultRegistry { _, _ ->
+                ActivityResult(Activity.RESULT_OK, null)
+            }
+
+        composeRule.setContent {
+            EasyTierTheme {
+                CompositionLocalProvider(LocalActivityResultRegistryOwner provides registryOwner(registry)) {
+                    SettingsScreen()
+                }
+            }
+        }
+
+        val vpnModeLabel = app.getString(R.string.settings_vpn_mode)
+        val dialogTitle = app.getString(R.string.settings_battery_title)
+        composeRule.waitUntil(timeoutMillis = 3_000L) {
+            composeRule.onAllNodesWithText(vpnModeLabel).fetchSemanticsNodes().isNotEmpty()
+        }
+
+        composeRule.onNodeWithText(vpnModeLabel).performClick()
+        composeRule.waitUntil(timeoutMillis = 3_000L) {
+            composeRule.onAllNodesWithText(dialogTitle).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText(app.getString(R.string.common_turn_on)).performClick()
+        composeRule.waitUntil(timeoutMillis = 3_000L) {
+            val s =
+                runBlocking {
+                    app.container.settingsRepository.settings
+                        .first()
+                }
+            !s.enableVpn && s.enableSocks5 && s.batteryOptimizationPrompted
+        }
+
+        // Primary intent was unresolvable, so it fell back to ACTION_APPLICATION_DETAILS_SETTINGS
+        val launched = registry.launchedInputs.singleOrNull() as? Intent
+        assertEquals(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, launched?.action)
+        val settingsAfter =
+            runBlocking {
+                app.container.settingsRepository.settings
+                    .first()
+            }
+        assertFalse(settingsAfter.enableVpn)
+        assertTrue(settingsAfter.enableSocks5)
+        assertTrue(settingsAfter.batteryOptimizationPrompted)
+    }
+
+    @Test
+    fun `when both battery intents fail in Settings, VPN stays enabled and snackbar offers Continue anyway`() {
+        val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
+        registerResolvableIntent(app, Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+        registerResolvableIntent(app, Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+
+        val registry =
+            FakeActivityResultRegistry { _, _ ->
+                throw ActivityNotFoundException("settings unavailable")
+            }
+
+        composeRule.setContent {
+            EasyTierTheme {
+                CompositionLocalProvider(LocalActivityResultRegistryOwner provides registryOwner(registry)) {
+                    SettingsScreen()
+                }
+            }
+        }
+
+        val vpnModeLabel = app.getString(R.string.settings_vpn_mode)
+        val dialogTitle = app.getString(R.string.settings_battery_title)
+        val failedMessage = app.getString(R.string.settings_battery_open_failed_snackbar)
+        val continueAction = app.getString(R.string.settings_battery_continue_anyway)
+
+        composeRule.waitUntil(timeoutMillis = 3_000L) {
+            composeRule.onAllNodesWithText(vpnModeLabel).fetchSemanticsNodes().isNotEmpty()
+        }
+
+        composeRule.onNodeWithText(vpnModeLabel).performClick()
+        composeRule.waitUntil(timeoutMillis = 3_000L) {
+            composeRule.onAllNodesWithText(dialogTitle).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText(app.getString(R.string.common_turn_on)).performClick()
+        composeRule.waitUntil(timeoutMillis = 3_000L) {
+            composeRule.onAllNodesWithText(failedMessage).fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // Both intents were attempted; VPN stays enabled
+        assertEquals(
+            listOf(
+                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            ),
+            registry.launchedInputs.map { (it as? Intent)?.action },
+        )
+        composeRule.onNodeWithText(failedMessage).assertIsDisplayed()
+        assertTrue(
+            runBlocking {
+                app.container.settingsRepository.settings
+                    .first()
+                    .enableVpn
+            },
+        )
+
+        // Tapping Continue anyway on the snackbar switches to engine-only SOCKS5 mode
+        composeRule.onNodeWithText(continueAction).performClick()
+        composeRule.waitUntil(timeoutMillis = 3_000L) {
+            val s =
+                runBlocking {
+                    app.container.settingsRepository.settings
+                        .first()
+                }
+            !s.enableVpn && s.enableSocks5
+        }
     }
 }
