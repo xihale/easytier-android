@@ -2054,9 +2054,7 @@ internal fun ImportContent(
                         )
                     }
 
-                    ImportValidation.Empty -> {
-                        Unit
-                    }
+                    ImportValidation.Empty -> {}
                 }
             }
 
