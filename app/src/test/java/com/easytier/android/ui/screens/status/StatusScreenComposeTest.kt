@@ -35,6 +35,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasProgressBarRangeInfo
+import androidx.compose.ui.test.hasScrollToKeyAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
@@ -44,6 +45,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
@@ -1810,6 +1812,8 @@ class StatusScreenComposeTest {
                 }
             }
         }
+        composeRule.waitForIdle()
+        composeRule.onNode(hasScrollToKeyAction()).performScrollToKey("exit_node")
         composeRule.waitForIdle()
 
         // All 4 status badges appear in the unmerged tree: 1 ACTIVE, 2 WAITING/OFFLINE, 1 OVERRIDDEN_BY_MANUAL_ROUTES
