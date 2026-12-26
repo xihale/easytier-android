@@ -1,5 +1,7 @@
 package com.easytier.android.core.engine
 
+import com.easytier.android.core.diagnostics.DiagnosticLogLevel
+import com.easytier.android.core.diagnostics.DiagnosticLogStore
 import com.easytier.android.data.model.Ipv4Addr
 import com.easytier.android.data.model.Ipv4Inet
 import com.easytier.android.data.model.MyNodeInfo
@@ -655,6 +657,76 @@ class EasyTierEnginePollingTest {
             assertEquals(1, wakeCalls)
         } finally {
             engine.shutdown()
+        }
+    }
+
+    @Test
+    fun `onPhysicalNetworkChanged logs ERROR for UnsatisfiedLinkError and WARN for runtime exceptions`() {
+        val uleLogs = DiagnosticLogStore()
+        var uleWakeCalls = 0
+        val uleBridge =
+            object : NativeEngineBridge {
+                override fun runNetworkInstance(config: String): Int = 0
+
+                override fun retainNetworkInstance(instanceNames: Array<String>?): Int = 0
+
+                override fun collectNetworkInfos(maxLength: Int): String? = null
+
+                override fun refreshStunInfo(): Int =
+                    throw UnsatisfiedLinkError("No implementation found for int EasyTierJNI.refreshStunInfo()")
+
+                override fun getLastError(): String? = null
+            }
+        val uleEngine =
+            EasyTierEngine(
+                nativeBridge = uleBridge,
+                ioDispatcher = Dispatchers.Unconfined,
+                onPollWake = { uleWakeCalls++ },
+                diagnosticLogStore = uleLogs,
+            )
+        try {
+            uleEngine.registerRunningInstance("mesh-a")
+            uleEngine.onPhysicalNetworkChanged()
+            assertEquals(1, uleWakeCalls)
+            val entries = uleLogs.snapshot()
+            assertEquals(1, entries.size)
+            assertEquals(DiagnosticLogLevel.ERROR, entries[0].level)
+            assertTrue(entries[0].message.contains("refreshStunInfo"))
+        } finally {
+            uleEngine.shutdown()
+        }
+
+        val runtimeLogs = DiagnosticLogStore()
+        var runtimeWakeCalls = 0
+        val runtimeBridge =
+            object : NativeEngineBridge {
+                override fun runNetworkInstance(config: String): Int = 0
+
+                override fun retainNetworkInstance(instanceNames: Array<String>?): Int = 0
+
+                override fun collectNetworkInfos(maxLength: Int): String? = null
+
+                override fun refreshStunInfo(): Int = throw IllegalStateException("socket temporarily unavailable")
+
+                override fun getLastError(): String? = null
+            }
+        val runtimeEngine =
+            EasyTierEngine(
+                nativeBridge = runtimeBridge,
+                ioDispatcher = Dispatchers.Unconfined,
+                onPollWake = { runtimeWakeCalls++ },
+                diagnosticLogStore = runtimeLogs,
+            )
+        try {
+            runtimeEngine.registerRunningInstance("mesh-a")
+            runtimeEngine.onPhysicalNetworkChanged()
+            assertEquals(1, runtimeWakeCalls)
+            val entries = runtimeLogs.snapshot()
+            assertEquals(1, entries.size)
+            assertEquals(DiagnosticLogLevel.WARN, entries[0].level)
+            assertTrue(entries[0].message.contains("socket temporarily unavailable"))
+        } finally {
+            runtimeEngine.shutdown()
         }
     }
 

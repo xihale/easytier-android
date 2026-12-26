@@ -442,12 +442,15 @@ dependencies {
 // android-all jar（不经过 Gradle 依赖缓存），CI runner 上该下载偶发网络失败
 // 会同时挂掉所有 Robolectric 测试。改为由 Gradle 解析一次、测试运行期用
 // Robolectric offline 模式直接读本地目录，彻底去掉测试对网络的依赖。
-// 测试实际用到的 SDK：@Config(sdk=[33]/[34])，未显式指定的测试按 targetSdk 36
-// 回退到 Robolectric 4.14.1 支持的最高 SDK 35。
+// 测试实际用到的 SDK：@Config(sdk=[24]/[29]/[32]/[33]/[34])，未显式指定的测试按
+// targetSdk 36 回退到 Robolectric 4.14.1 支持的最高 SDK 35。
 // 同一 module 的不同版本放在一个 configuration 里会被版本冲突裁决成最高版，
 // 所以每个 SDK 各建一个 configuration。
 val robolectricSdkConfigurations =
     listOf(
+        "robolectricSdk24" to "org.robolectric:android-all-instrumented:7.0.0_r1-robolectric-r1-i7",
+        "robolectricSdk29" to "org.robolectric:android-all-instrumented:10-robolectric-5803371-i7",
+        "robolectricSdk32" to "org.robolectric:android-all-instrumented:12.1-robolectric-8229987-i7",
         "robolectricSdk33" to "org.robolectric:android-all-instrumented:13-robolectric-9030017-i7",
         "robolectricSdk34" to "org.robolectric:android-all-instrumented:14-robolectric-10818077-i7",
         "robolectricSdk35" to "org.robolectric:android-all-instrumented:15-robolectric-12650502-i7",

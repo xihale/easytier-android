@@ -58,8 +58,11 @@ jobs:
       - name: Verify localization
         run: ./gradlew :app:verifyLocalization
 
-      - name: Build EasyTier JNI .so from upstream source
+      - name: Fetch and verify prebuilt EasyTier JNI .so
         uses: ./.github/actions/fetch-jni
+        with:
+          allow-patch-drift: 'false'
+          required-symbols: 'Java_com_easytier_jni_EasyTierJNI_refreshStunInfo'
 
       - name: Unit tests
         run: ./gradlew testDebugUnitTest --stacktrace
