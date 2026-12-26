@@ -48,8 +48,6 @@
     <string name="networks_mine">My networks</string>
     <string name="networks_empty_title">No networks yet</string>
     <string name="networks_empty_hint">Create your first mesh network,\nor import one from a TOML config file</string>
-    <string name="networks_import_toml">Import TOML config</string>
-    <string name="networks_new">New network</string>
     <string name="networks_add_sheet_title">Add network</string>
     <string name="networks_add_scan_qr">Scan QR code</string>
     <string name="networks_add_scan_qr_subtitle">Scan a camera QR or pick a QR image to import instantly</string>
@@ -79,8 +77,8 @@
     <string name="state_connecting">Connecting…</string>
     <string name="networks_a11y_edit">Edit network</string>
     <string name="networks_a11y_delete">Delete network</string>
-    <string name="networks_a11y_swipe_edit">Swipe right to edit</string>
     <string name="networks_a11y_swipe_delete">Swipe left to delete</string>
+    <string name="networks_row_more_actions">More actions for %1$s</string>
 
     <!-- Networking method (mapped in UI via stringResource) -->
     <string name="method_public_server">Public server</string>
@@ -608,6 +606,9 @@
     <string name="toml_duplicate_name_exists">A network named "%1$s" already exists</string>
     <string name="toml_parse_failed">Failed to parse</string>
     <string name="toml_import_warnings">Skipped %1$d invalid entries: %2$s</string>
+    <string name="toml_review_banner_parse_error">Couldn\'t import automatically because the TOML config has syntax errors. Fix them below to import.</string>
+    <string name="toml_review_banner_warnings">Review required before importing: some fields were skipped or need attention.</string>
+    <string name="toml_review_banner_duplicate_name">A network with this name already exists. Review below, then tap Import to replace or rename it.</string>
     <string name="toml_file_empty">Selected file is empty or unreadable</string>
     <string name="toml_file_read_failed">Failed to read file: %1$s</string>
     <string name="toml_write_failed">Cannot write to selected location</string>

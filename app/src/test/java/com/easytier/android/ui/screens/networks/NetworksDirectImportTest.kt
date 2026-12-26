@@ -193,14 +193,18 @@ class NetworksDirectImportTest {
     fun `ExportDraftHolderViewModel consumes pending import text once and supports clearing`() {
         val holder = ExportDraftHolderViewModel()
         assertNull(holder.consumePendingImportText())
+        assertNull(holder.consumePendingImportReviewReason())
 
-        holder.setPendingImportText("ipv4 = \"10.0.0.1\"")
+        holder.setPendingImportText("ipv4 = \"10.0.0.1\"", DirectImportReviewReason.Warnings)
         assertEquals("ipv4 = \"10.0.0.1\"", holder.consumePendingImportText())
+        assertEquals(DirectImportReviewReason.Warnings, holder.consumePendingImportReviewReason())
         assertNull(holder.consumePendingImportText())
+        assertNull(holder.consumePendingImportReviewReason())
 
-        holder.setPendingImportText("stale")
+        holder.setPendingImportText("stale", DirectImportReviewReason.ParseError)
         holder.clearPendingImportText()
         assertNull(holder.consumePendingImportText())
+        assertNull(holder.consumePendingImportReviewReason())
     }
 
     @Test

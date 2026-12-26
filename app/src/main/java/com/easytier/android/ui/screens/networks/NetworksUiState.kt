@@ -6,6 +6,18 @@ import com.easytier.android.data.model.NetworkingMethod
 import com.easytier.android.data.model.SavedNetwork
 
 /**
+ * 首页网络列表加载状态：在 DataStore 首次发射前保持 [Loading]，避免冷启动闪现空态。
+ */
+@Immutable
+sealed interface NetworksListState {
+    data object Loading : NetworksListState
+
+    data class Loaded(
+        val networks: List<SavedNetwork>,
+    ) : NetworksListState
+}
+
+/**
  * 首页服务 Hero 卡片的聚合快照。
  * 在后台线程（Dispatchers.Default）投影，避免主线程组合期间遍历全量 peer/conn。
  */

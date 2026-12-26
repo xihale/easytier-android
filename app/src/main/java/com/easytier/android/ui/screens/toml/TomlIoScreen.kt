@@ -118,6 +118,7 @@ import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.ui.components.rememberHaptics
 import com.easytier.android.ui.icons.AppIcons
+import com.easytier.android.ui.screens.networks.DirectImportReviewReason
 import com.easytier.android.util.Format
 import com.easytier.android.util.LocalSecretAuthenticator
 import com.easytier.android.util.SecureWindowEffect
@@ -415,6 +416,7 @@ fun TomlIoScreen(
     initialMode: TomlIoMode = TomlIoMode.Import,
     initialNetworkId: String? = null,
     initialImportText: String = "",
+    initialReviewReason: DirectImportReviewReason? = null,
     initialBatchArchive: TomlZipCodec.ImportArchive? = null,
     initialBatchArchiveName: String = "",
     lockMode: Boolean = false,
@@ -526,6 +528,9 @@ fun TomlIoScreen(
     // --- Import state ---
     var importValue by rememberSaveable(stateSaver = TextFieldValue.Saver) {
         mutableStateOf(TextFieldValue(initialImportText))
+    }
+    var reviewBannerDismissed by rememberSaveable(initialReviewReason) {
+        mutableStateOf(false)
     }
     var batchArchive by remember { mutableStateOf(initialBatchArchive) }
     var batchArchiveName by remember {
@@ -954,6 +959,8 @@ fun TomlIoScreen(
                         ImportContent(
                             value = importValue,
                             validation = validation,
+                            reviewReason = if (reviewBannerDismissed || batchArchive != null) null else initialReviewReason,
+                            onDismissReviewBanner = { reviewBannerDismissed = true },
                             batchArchiveName = batchArchiveName,
                             batchItems = batchItems,
                             selectedBatchEntries = selectedBatchEntries,
@@ -2078,6 +2085,8 @@ internal fun ImportContent(
     onPickFile: () -> Unit,
     onPasteClipboard: () -> Unit,
     onConfirmImport: () -> Unit,
+    reviewReason: DirectImportReviewReason? = null,
+    onDismissReviewBanner: () -> Unit = {},
     batchDuplicatePolicy: BatchDuplicatePolicy = BatchDuplicatePolicy.Skip,
     onBatchDuplicatePolicyChange: (BatchDuplicatePolicy) -> Unit = {},
     isImportingFile: Boolean = false,
@@ -2128,6 +2137,23 @@ internal fun ImportContent(
         }
 
     Column(modifier = Modifier.fillMaxSize()) {
+        AnimatedVisibility(
+            visible = reviewReason != null,
+            enter = fadeIn(tween(150)),
+            exit = fadeOut(tween(120)),
+        ) {
+            reviewReason?.let { reason ->
+                Column {
+                    DirectImportReviewBanner(
+                        reason = reason,
+                        palette = palette,
+                        onDismiss = onDismissReviewBanner,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                }
+            }
+        }
+
         // Top quick actions (Scan QR, Pick file, Paste)
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -2774,6 +2800,66 @@ private fun QuickActionButton(
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DirectImportReviewBanner(
+    reason: DirectImportReviewReason,
+    palette: TomlPalette,
+    onDismiss: () -> Unit,
+) {
+    val isError = reason == DirectImportReviewReason.ParseError
+    val bgColor = if (isError) palette.errorBg else palette.warningBg
+    val fgColor = if (isError) palette.errorFg else palette.warningFg
+    val message =
+        when (reason) {
+            DirectImportReviewReason.ParseError -> stringResource(R.string.toml_review_banner_parse_error)
+            DirectImportReviewReason.Warnings -> stringResource(R.string.toml_review_banner_warnings)
+            DirectImportReviewReason.DuplicateName -> stringResource(R.string.toml_review_banner_duplicate_name)
+        }
+    Row(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(bgColor)
+                .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier =
+                Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(fgColor),
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = message,
+            style =
+                MaterialTheme.typography.bodySmall.copy(
+                    fontSize = 12.5.sp,
+                    lineHeight = 18.sp,
+                    letterSpacing = 0.sp,
+                ),
+            color = fgColor,
+            modifier =
+                Modifier
+                    .weight(1f)
+                    .padding(vertical = 6.dp),
+        )
+        IconButton(
+            onClick = onDismiss,
+            modifier = Modifier.size(48.dp),
+        ) {
+            Icon(
+                imageVector = AppIcons.Close,
+                contentDescription = stringResource(R.string.common_close),
+                tint = fgColor,
+                modifier = Modifier.size(18.dp),
             )
         }
     }
