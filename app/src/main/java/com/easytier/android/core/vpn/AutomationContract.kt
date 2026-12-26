@@ -18,6 +18,8 @@ object AutomationContract {
     const val MAX_NETWORK_NAME_LENGTH = 128
 
     const val PERMISSION_SUFFIX = ".permission.CONTROL_VPN"
+
+    fun controlVpnPermission(packageName: String): String = "$packageName$PERMISSION_SUFFIX"
 }
 
 /** 统一启用/禁用外部自动化导出组件（默认全部禁用，由设置项开关控制）。 */
