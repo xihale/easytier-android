@@ -737,7 +737,11 @@
     <string name="automation_enable_title">允许外部自动化</string>
     <string name="automation_enable_subtitle">允许 Tasker、MacroDroid 和三星日常程序控制 VPN</string>
     <string name="automation_security_notice_prefix">安全提示：外部应用必须持有 </string>
-    <string name="automation_security_notice_suffix"> 权限。关闭此开关将同时禁用广播接收器和透明跳板 Activity。</string>
+    <string name="automation_security_notice_suffix"> 权限。关闭此开关将拒绝所有外部自动化请求。</string>
+    <string name="automation_copy_permission_cd">复制权限名称</string>
+    <string name="automation_section_target_package">目标包名</string>
+    <string name="automation_package_title">应用包名</string>
+    <string name="automation_package_hint">Android 8 及以上版本发送显式广播时必须指定</string>
     <string name="automation_section_actions">Intent 动作</string>
     <string name="automation_action_connect">连接</string>
     <string name="automation_action_disconnect">断开</string>

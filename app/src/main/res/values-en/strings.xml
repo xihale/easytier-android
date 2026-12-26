@@ -736,7 +736,11 @@
     <string name="automation_enable_title">Allow external automation</string>
     <string name="automation_enable_subtitle">Let Tasker, MacroDroid, and Samsung Routines control the VPN</string>
     <string name="automation_security_notice_prefix">Security: External apps must hold the </string>
-    <string name="automation_security_notice_suffix"> permission. Turning this off disables both the broadcast receiver and trampoline activity.</string>
+    <string name="automation_security_notice_suffix"> permission. Turning this off blocks all external automation requests.</string>
+    <string name="automation_copy_permission_cd">Copy permission name</string>
+    <string name="automation_section_target_package">Target package</string>
+    <string name="automation_package_title">Package name</string>
+    <string name="automation_package_hint">Required by Android 8+ when sending explicit broadcasts</string>
     <string name="automation_section_actions">Intent actions</string>
     <string name="automation_action_connect">Connect</string>
     <string name="automation_action_disconnect">Disconnect</string>
