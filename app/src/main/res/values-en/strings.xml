@@ -575,6 +575,8 @@
     <string name="toml_clipboard_empty">Clipboard is empty</string>
     <string name="toml_export_meta">%1$d lines · %2$s</string>
     <string name="toml_export_empty">No configurations to export</string>
+    <string name="toml_export_loading">Generating export configuration…</string>
+    <string name="toml_import_loading">Reading configuration file…</string>
     <string name="toml_import_placeholder"># Paste TOML config here\n[network_identity]\nnetwork_name = \"office-mesh\"\nnetwork_secret = \"\"</string>
     <string name="toml_detected_network">Detected network: %1$s</string>
     <string name="toml_duplicate_banner">Network "%1$s" already exists. Tap Import to replace or rename.</string>
@@ -604,7 +606,9 @@
     <string name="toml_qr_camera_permission_desc">Grant camera access to scan a QR code, or pick a saved QR image from your gallery instead.</string>
     <string name="toml_qr_grant_camera">Grant camera access</string>
     <string name="toml_qr_open_settings">Open App Settings</string>
+    <string name="toml_qr_camera_unavailable_title">Camera unavailable</string>
     <string name="toml_qr_camera_unavailable">Camera unavailable. Pick a saved QR image from your gallery instead.</string>
+    <string name="toml_qr_camera_retry">Retry</string>
     <string name="toml_qr_image_not_found">No QR code found in the selected image</string>
     <string name="toml_qr_image_read_failed">Failed to read QR image</string>
     <string name="toml_qr_invalid_payload">QR code is not a valid EasyTier configuration</string>
@@ -747,7 +751,11 @@
     <string name="automation_enable_title">Allow external automation</string>
     <string name="automation_enable_subtitle">Let Tasker, MacroDroid, and Samsung Routines control the VPN</string>
     <string name="automation_security_notice_prefix">Security: External apps must hold the </string>
-    <string name="automation_security_notice_suffix"> permission. Turning this off disables both the broadcast receiver and trampoline activity.</string>
+    <string name="automation_security_notice_suffix"> permission. Turning this off blocks all external automation requests.</string>
+    <string name="automation_copy_permission_cd">Copy permission name</string>
+    <string name="automation_section_target_package">Target package</string>
+    <string name="automation_package_title">Package name</string>
+    <string name="automation_package_hint">Required by Android 8+ when sending explicit broadcasts</string>
     <string name="automation_section_actions">Intent actions</string>
     <string name="automation_action_connect">Connect</string>
     <string name="automation_action_disconnect">Disconnect</string>

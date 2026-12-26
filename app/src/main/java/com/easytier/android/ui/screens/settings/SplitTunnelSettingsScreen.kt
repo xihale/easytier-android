@@ -2,6 +2,7 @@ package com.easytier.android.ui.screens.settings
 
 import android.content.Context
 import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.util.LruCache
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -88,6 +89,7 @@ import com.easytier.android.ui.components.PillBadge
 import com.easytier.android.ui.components.SectionHeader
 import com.easytier.android.ui.components.rememberHaptics
 import com.easytier.android.ui.icons.AppIcons
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -751,6 +753,36 @@ internal suspend fun loadInstalledApps(context: Context): List<InstalledAppItem>
         rawItems
             .distinctBy { it.packageName }
             .sortedWith(compareBy<InstalledAppItem> { it.labelLower }.thenBy { it.packageName })
+    }
+}
+
+internal suspend fun loadAppLabels(
+    context: Context,
+    packageNames: List<String>,
+): Map<String, String> {
+    if (packageNames.isEmpty()) return emptyMap()
+    return withContext(Dispatchers.IO) {
+        val pm = context.packageManager
+        buildMap(packageNames.size) {
+            for (pkg in packageNames) {
+                if (pkg in this) continue
+                val label =
+                    try {
+                        val info = pm.getApplicationInfo(pkg, 0)
+                        pm
+                            .getApplicationLabel(info)
+                            .toString()
+                            .takeIf(String::isNotBlank)
+                            ?: pkg
+                    } catch (_: PackageManager.NameNotFoundException) {
+                        pkg
+                    } catch (e: RuntimeException) {
+                        if (e is CancellationException) throw e
+                        pkg
+                    }
+                put(pkg, label)
+            }
+        }
     }
 }
 

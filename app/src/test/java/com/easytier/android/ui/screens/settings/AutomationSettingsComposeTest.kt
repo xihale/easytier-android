@@ -14,6 +14,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ApplicationProvider
 import com.easytier.android.core.vpn.AutomationContract
 import com.easytier.android.ui.theme.EasyTierTheme
@@ -51,15 +52,18 @@ class AutomationSettingsComposeTest {
     }
 
     @Test
-    fun `automation settings screen toggles opt-in and copies each intent action and network extra`() {
+    fun `automation settings screen toggles opt-in and copies package, permission, actions, and network extra`() {
         val clipboard = FakeClipboard()
         var enabled by mutableStateOf(false)
+        val packageName = "com.easytier.android.native"
+        val expectedPermission = AutomationContract.controlVpnPermission(packageName)
 
         composeRule.setContent {
             EasyTierTheme {
                 CompositionLocalProvider(LocalClipboard provides clipboard) {
                     AutomationSettingsContent(
                         allowAutomationIntents = enabled,
+                        packageName = packageName,
                         onToggleAutomation = { enabled = it },
                         onBack = {},
                     )
@@ -69,37 +73,88 @@ class AutomationSettingsComposeTest {
 
         composeRule.onNodeWithText("External automation").assertIsDisplayed()
         composeRule.onNodeWithText("Allow external automation").assertIsDisplayed()
-        composeRule.onNodeWithText("CONTROL_VPN", substring = true).assertIsDisplayed()
-        composeRule.onNodeWithText(AutomationContract.ACTION_CONNECT).assertIsDisplayed()
-        composeRule.onNodeWithText(AutomationContract.ACTION_DISCONNECT).assertIsDisplayed()
-        composeRule.onNodeWithText(AutomationContract.ACTION_TOGGLE).assertIsDisplayed()
-        composeRule.onNodeWithText("Target network").assertIsDisplayed()
+        composeRule.onNodeWithText(expectedPermission, substring = true).assertIsDisplayed()
+        composeRule
+            .onNodeWithText("blocks all external automation requests", substring = true)
+            .assertIsDisplayed()
+        composeRule.onNodeWithText("trampoline", substring = true, ignoreCase = true).assertDoesNotExist()
+        composeRule.onNodeWithText("broadcast receiver", substring = true, ignoreCase = true).assertDoesNotExist()
+        composeRule.onNodeWithText("Target package").assertIsDisplayed()
+        composeRule.onNodeWithText("Package name").assertIsDisplayed()
+        composeRule.onNodeWithText(packageName).assertIsDisplayed()
+        composeRule.onNodeWithText(AutomationContract.ACTION_CONNECT).performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText(AutomationContract.ACTION_DISCONNECT).performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText(AutomationContract.ACTION_TOGGLE).performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Target network").performScrollTo().assertIsDisplayed()
 
         // Toggle switch on
         assertFalse(enabled)
-        composeRule.onNodeWithText("Allow external automation").performClick()
+        composeRule.onNodeWithText("Allow external automation").performScrollTo().performClick()
         composeRule.waitForIdle()
         assertTrue(enabled)
 
+        // Copy full runtime permission
+        composeRule.onNodeWithContentDescription("Copy permission name").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(expectedPermission, clipboard.lastCopied)
+
+        // Copy Target package name
+        composeRule.onNodeWithContentDescription("Copy Package name").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(packageName, clipboard.lastCopied)
+
         // Copy Connect
-        composeRule.onNodeWithContentDescription("Copy Connect").performClick()
+        composeRule.onNodeWithContentDescription("Copy Connect").performScrollTo().performClick()
         composeRule.waitForIdle()
         assertEquals(AutomationContract.ACTION_CONNECT, clipboard.lastCopied)
 
         // Copy Disconnect
-        composeRule.onNodeWithContentDescription("Copy Disconnect").performClick()
+        composeRule.onNodeWithContentDescription("Copy Disconnect").performScrollTo().performClick()
         composeRule.waitForIdle()
         assertEquals(AutomationContract.ACTION_DISCONNECT, clipboard.lastCopied)
 
         // Copy Toggle
-        composeRule.onNodeWithContentDescription("Copy Toggle").performClick()
+        composeRule.onNodeWithContentDescription("Copy Toggle").performScrollTo().performClick()
         composeRule.waitForIdle()
         assertEquals(AutomationContract.ACTION_TOGGLE, clipboard.lastCopied)
 
         // Copy Target network extra key
-        composeRule.onNodeWithContentDescription("Copy Target network").performClick()
+        composeRule.onNodeWithContentDescription("Copy Target network").performScrollTo().performClick()
         composeRule.waitForIdle()
         assertEquals(AutomationContract.EXTRA_NETWORK, clipboard.lastCopied)
+    }
+
+    @Test
+    fun `automation settings screen displays and copies custom debug package name and permission`() {
+        val clipboard = FakeClipboard()
+        val debugPackageName = "com.easytier.android.native.debug"
+        val expectedPermission = "com.easytier.android.native.debug.permission.CONTROL_VPN"
+
+        assertEquals(expectedPermission, AutomationContract.controlVpnPermission(debugPackageName))
+
+        composeRule.setContent {
+            EasyTierTheme {
+                CompositionLocalProvider(LocalClipboard provides clipboard) {
+                    AutomationSettingsContent(
+                        allowAutomationIntents = true,
+                        packageName = debugPackageName,
+                        onToggleAutomation = {},
+                        onBack = {},
+                    )
+                }
+            }
+        }
+
+        composeRule.onNodeWithText(debugPackageName).assertIsDisplayed()
+        composeRule.onNodeWithText(expectedPermission, substring = true).assertIsDisplayed()
+
+        composeRule.onNodeWithContentDescription("Copy permission name").performClick()
+        composeRule.waitForIdle()
+        assertEquals(expectedPermission, clipboard.lastCopied)
+
+        composeRule.onNodeWithContentDescription("Copy Package name").performClick()
+        composeRule.waitForIdle()
+        assertEquals(debugPackageName, clipboard.lastCopied)
     }
 
     @Test

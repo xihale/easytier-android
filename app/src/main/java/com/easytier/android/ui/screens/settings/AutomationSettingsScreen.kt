@@ -67,6 +67,7 @@ fun AutomationSettingsScreen(onBack: () -> Unit) {
 
     AutomationSettingsContent(
         allowAutomationIntents = settings.allowAutomationIntents,
+        packageName = context.packageName,
         onToggleAutomation = { enabled -> vm.setAllowAutomationIntents(context, enabled) },
         onBack = onBack,
     )
@@ -75,6 +76,7 @@ fun AutomationSettingsScreen(onBack: () -> Unit) {
 @Composable
 internal fun AutomationSettingsContent(
     allowAutomationIntents: Boolean,
+    packageName: String,
     onToggleAutomation: (Boolean) -> Unit,
     onBack: () -> Unit,
 ) {
@@ -83,6 +85,8 @@ internal fun AutomationSettingsContent(
     val scope = rememberCoroutineScope()
     val copiedMessage = stringResource(R.string.automation_copied_snackbar)
     var recentlyCopiedKey by remember { mutableStateOf<String?>(null) }
+    val controlVpnPermission =
+        remember(packageName) { AutomationContract.controlVpnPermission(packageName) }
 
     LaunchedEffect(recentlyCopiedKey) {
         if (recentlyCopiedKey != null) {
@@ -149,11 +153,35 @@ internal fun AutomationSettingsContent(
             Spacer(Modifier.height(16.dp))
 
             // 2. Security Info Banner
-            AutomationSecurityBanner()
+            AutomationSecurityBanner(
+                permission = controlVpnPermission,
+                copied = recentlyCopiedKey == controlVpnPermission,
+                copyContentDescription = stringResource(R.string.automation_copy_permission_cd),
+                onCopy = { copyValue(controlVpnPermission, controlVpnPermission) },
+            )
 
             Spacer(Modifier.height(20.dp))
 
-            // 3. Intent Actions
+            // 3. Target Package
+            SettingsSectionLabel(stringResource(R.string.automation_section_target_package))
+            GroupedSection(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                contentPadding = PaddingValues(0.dp),
+            ) {
+                val packageTitle = stringResource(R.string.automation_package_title)
+                AutomationCopyRow(
+                    title = packageTitle,
+                    codeText = packageName,
+                    helperText = stringResource(R.string.automation_package_hint),
+                    copied = recentlyCopiedKey == packageName,
+                    copyContentDescription = stringResource(R.string.automation_copy_cd, packageTitle),
+                    onCopy = { copyValue(packageName, packageName) },
+                )
+            }
+
+            Spacer(Modifier.height(20.dp))
+
+            // 4. Intent Actions
             SettingsSectionLabel(stringResource(R.string.automation_section_actions))
             GroupedSection(
                 containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
@@ -194,7 +222,7 @@ internal fun AutomationSettingsContent(
 
             Spacer(Modifier.height(20.dp))
 
-            // 4. Optional Extra
+            // 5. Optional Extra
             SettingsSectionLabel(stringResource(R.string.automation_section_optional_extra))
             GroupedSection(
                 containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
@@ -217,11 +245,16 @@ internal fun AutomationSettingsContent(
 }
 
 @Composable
-private fun AutomationSecurityBanner() {
+private fun AutomationSecurityBanner(
+    permission: String,
+    copied: Boolean,
+    copyContentDescription: String,
+    onCopy: () -> Unit,
+) {
     val prefix = stringResource(R.string.automation_security_notice_prefix)
     val suffix = stringResource(R.string.automation_security_notice_suffix)
     val noticeText =
-        remember(prefix, suffix) {
+        remember(prefix, permission, suffix) {
             buildAnnotatedString {
                 append(prefix)
                 withStyle(
@@ -230,7 +263,7 @@ private fun AutomationSecurityBanner() {
                         fontWeight = FontWeight.Medium,
                     ),
                 ) {
-                    append("CONTROL_VPN")
+                    append(permission)
                 }
                 append(suffix)
             }
@@ -244,7 +277,7 @@ private fun AutomationSecurityBanner() {
         shadowElevation = 0.dp,
     ) {
         Row(
-            modifier = Modifier.padding(16.dp),
+            modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 12.dp, end = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.Top,
         ) {
@@ -254,14 +287,31 @@ private fun AutomationSecurityBanner() {
                 tint = MaterialTheme.colorScheme.primary,
                 modifier =
                     Modifier
-                        .padding(top = 1.dp)
+                        .padding(top = 5.dp)
                         .size(18.dp),
             )
             Text(
                 text = noticeText,
                 style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp),
                 color = MaterialTheme.colorScheme.onPrimaryContainer,
+                modifier =
+                    Modifier
+                        .weight(1f)
+                        .padding(vertical = 4.dp),
             )
+            IconButton(onClick = onCopy) {
+                Icon(
+                    imageVector = if (copied) AppIcons.Check else AppIcons.ContentCopy,
+                    contentDescription = copyContentDescription,
+                    tint =
+                        if (copied) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        },
+                    modifier = Modifier.size(20.dp),
+                )
+            }
         }
     }
 }
