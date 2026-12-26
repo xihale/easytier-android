@@ -48,6 +48,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.easytier.android.core.toml.TomlZipCodec
 import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.data.store.NetworksRepository
 import com.easytier.android.ui.components.rememberFirstStartNotificationRequester
@@ -63,6 +64,7 @@ import com.easytier.android.ui.screens.settings.SettingsScreen
 import com.easytier.android.ui.screens.settings.SleepSettingsScreen
 import com.easytier.android.ui.screens.settings.SplitTunnelSettingsScreen
 import com.easytier.android.ui.screens.status.StatusScreen
+import com.easytier.android.ui.screens.toml.BatchImportNetwork
 import com.easytier.android.ui.screens.toml.TomlImportAction
 import com.easytier.android.ui.screens.toml.TomlIoMode
 import com.easytier.android.ui.screens.toml.TomlIoScreen
@@ -109,9 +111,15 @@ class MainActivity : FragmentActivity() {
 private val TOP_LEVEL_ROUTES = setOf("networks", "status", "settings")
 private val LIVE_TELEMETRY_ROUTES = setOf("networks", "status")
 
+internal data class PendingBatchImport(
+    val archive: TomlZipCodec.ImportArchive,
+    val archiveName: String,
+)
+
 internal class ExportDraftHolderViewModel : ViewModel() {
     private var pendingDraft: SavedNetwork? = null
     private var pendingImportText: String? = null
+    private var pendingBatchImport: PendingBatchImport? = null
 
     fun setPendingDraft(draft: SavedNetwork) {
         pendingDraft = draft
@@ -132,6 +140,7 @@ internal class ExportDraftHolderViewModel : ViewModel() {
     }
 
     fun setPendingImportText(rawToml: String) {
+        pendingBatchImport = null
         pendingImportText = rawToml
     }
 
@@ -144,11 +153,31 @@ internal class ExportDraftHolderViewModel : ViewModel() {
     fun clearPendingImportText() {
         pendingImportText = null
     }
+
+    fun setPendingBatchImport(
+        archive: TomlZipCodec.ImportArchive,
+        archiveName: String,
+    ) {
+        pendingImportText = null
+        pendingBatchImport = PendingBatchImport(archive = archive, archiveName = archiveName)
+    }
+
+    fun consumePendingBatchImport(): PendingBatchImport? {
+        val pending = pendingBatchImport
+        pendingBatchImport = null
+        return pending
+    }
+
+    fun clearPendingBatchImport() {
+        pendingBatchImport = null
+    }
 }
 
 internal class TomlExportDraftViewModel(
     val draft: SavedNetwork?,
     val initialImportText: String = "",
+    val initialBatchArchive: TomlZipCodec.ImportArchive? = null,
+    val initialBatchArchiveName: String = "",
 ) : ViewModel()
 
 @Composable
@@ -264,11 +293,16 @@ private fun EasyTierAppNavHost(container: AppContainer) {
                     onEditNetwork = { id -> navController.navigate("editor/$id") },
                     onOpenStatus = { navController.navigateTopLevel("status") },
                     onOpenTomlIo = { prefillToml ->
+                        exportDraftHolder.clearPendingBatchImport()
                         if (prefillToml != null) {
                             exportDraftHolder.setPendingImportText(prefillToml)
                         } else {
                             exportDraftHolder.clearPendingImportText()
                         }
+                        navController.navigate("toml_io?mode=import&locked=true")
+                    },
+                    onOpenBatchImport = { archive, archiveName ->
+                        exportDraftHolder.setPendingBatchImport(archive, archiveName)
                         navController.navigate("toml_io?mode=import&locked=true")
                     },
                     onOpenClashHelp = { navController.navigate("settings/clash") },
@@ -292,6 +326,7 @@ private fun EasyTierAppNavHost(container: AppContainer) {
                     onOpenSleep = { navController.navigate("settings/sleep") },
                     onOpenTomlIo = {
                         exportDraftHolder.clearPendingImportText()
+                        exportDraftHolder.clearPendingBatchImport()
                         navController.navigate("toml_io?mode=import")
                     },
                     onOpenLogs = { navController.navigate("settings/logs") },
@@ -358,9 +393,17 @@ private fun EasyTierAppNavHost(container: AppContainer) {
                             } else {
                                 ""
                             }
+                        val pendingBatch =
+                            if (modeArg != "export") {
+                                exportDraftHolder.consumePendingBatchImport()
+                            } else {
+                                null
+                            }
                         TomlExportDraftViewModel(
                             draft = draft,
                             initialImportText = importText,
+                            initialBatchArchive = pendingBatch?.archive,
+                            initialBatchArchiveName = pendingBatch?.archiveName.orEmpty(),
                         )
                     }
                 TomlIoScreen(
@@ -368,11 +411,14 @@ private fun EasyTierAppNavHost(container: AppContainer) {
                     initialMode = if (modeArg == "export") TomlIoMode.Export else TomlIoMode.Import,
                     initialNetworkId = networkIdArg,
                     initialImportText = entryDraftVm.initialImportText,
+                    initialBatchArchive = entryDraftVm.initialBatchArchive,
+                    initialBatchArchiveName = entryDraftVm.initialBatchArchiveName,
                     lockMode = lockedArg,
                     draftNetwork = entryDraftVm.draft,
                     onBack = {
                         exportDraftHolder.clearPendingDraft()
                         exportDraftHolder.clearPendingImportText()
+                        exportDraftHolder.clearPendingBatchImport()
                         navController.popBackStack()
                     },
                     onImported = { action ->
@@ -411,32 +457,8 @@ private fun EasyTierAppNavHost(container: AppContainer) {
                         scope.launch {
                             if (batch.isEmpty()) return@launch
                             val currentNetworks = container.networksRepository.networks.first()
-                            val existingNames =
-                                currentNetworks
-                                    .map { it.config.networkName.trim() }
-                                    .toMutableSet()
-                            val toSave = ArrayList<com.easytier.android.data.model.SavedNetwork>(batch.size)
-                            val now = System.currentTimeMillis()
-                            for ((index, item) in batch.withIndex()) {
-                                val normalizedName =
-                                    item.config.networkName
-                                        .trim()
-                                        .ifBlank { "default" }
-                                if (!existingNames.add(normalizedName)) {
-                                    continue
-                                }
-                                val saved =
-                                    NetworksRepository
-                                        .newNetwork(item.config.copy(networkName = normalizedName))
-                                        .copy(
-                                            enabled = item.enabled,
-                                            createdAt = now + index,
-                                            updatedAt = now + index,
-                                        )
-                                toSave.add(saved)
-                            }
-                            val skippedCount = batch.size - toSave.size
-                            if (toSave.isEmpty()) {
+                            val resolved = resolveBatchImportedNetworks(batch, currentNetworks)
+                            if (resolved.toSave.isEmpty()) {
                                 Toast
                                     .makeText(
                                         context,
@@ -445,16 +467,38 @@ private fun EasyTierAppNavHost(container: AppContainer) {
                                     ).show()
                                 return@launch
                             }
-                            container.networksRepository.saveAll(toSave)
+                            container.networksRepository.saveAll(resolved.toSave)
                             val message =
-                                if (skippedCount == 0) {
-                                    resources.getString(R.string.networks_batch_import_total, toSave.size)
-                                } else {
-                                    resources.getString(
-                                        R.string.networks_batch_import_partial,
-                                        toSave.size,
-                                        skippedCount,
-                                    )
+                                when {
+                                    resolved.replacedCount > 0 && resolved.createdCount > 0 -> {
+                                        resources.getString(
+                                            R.string.networks_batch_import_created_and_replaced,
+                                            resolved.createdCount,
+                                            resolved.replacedCount,
+                                        )
+                                    }
+
+                                    resolved.replacedCount > 0 -> {
+                                        resources.getString(
+                                            R.string.networks_batch_import_replaced,
+                                            resolved.replacedCount,
+                                        )
+                                    }
+
+                                    resolved.skippedCount == 0 -> {
+                                        resources.getString(
+                                            R.string.networks_batch_import_total,
+                                            resolved.toSave.size,
+                                        )
+                                    }
+
+                                    else -> {
+                                        resources.getString(
+                                            R.string.networks_batch_import_partial,
+                                            resolved.toSave.size,
+                                            resolved.skippedCount,
+                                        )
+                                    }
                                 }
                             Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
                             navController.popBackStack()
@@ -480,6 +524,85 @@ private fun EasyTierAppNavHost(container: AppContainer) {
             }
         }
     }
+}
+
+internal data class ResolvedBatchImport(
+    val toSave: List<SavedNetwork>,
+    val createdCount: Int,
+    val replacedCount: Int,
+    val skippedCount: Int,
+)
+
+internal fun resolveBatchImportedNetworks(
+    batch: List<BatchImportNetwork>,
+    currentNetworks: List<SavedNetwork>,
+    nowMillis: Long = System.currentTimeMillis(),
+): ResolvedBatchImport {
+    val existingByName = LinkedHashMap<String, SavedNetwork>(currentNetworks.size)
+    for (network in currentNetworks) {
+        existingByName.putIfAbsent(network.config.networkName.trim(), network)
+    }
+    val existingNames = existingByName.keys.toMutableSet()
+    val claimedNames = HashSet<String>(batch.size)
+    val toSave = ArrayList<SavedNetwork>(batch.size)
+    var createdCount = 0
+    var replacedCount = 0
+    for ((index, item) in batch.withIndex()) {
+        val normalizedName =
+            item.config.networkName
+                .trim()
+                .ifBlank { "default" }
+        val normalizedConfig = item.config.copy(networkName = normalizedName)
+        if (!claimedNames.add(normalizedName)) {
+            continue
+        }
+        if (item.replaceExisting) {
+            val existing = existingByName[normalizedName]
+            if (existing != null) {
+                val preservedInstanceId = existing.config.instanceId ?: existing.id
+                toSave.add(
+                    existing.copy(
+                        config = normalizedConfig.copy(instanceId = preservedInstanceId),
+                        enabled = item.enabled,
+                        updatedAt = nowMillis + index,
+                    ),
+                )
+                replacedCount++
+            } else {
+                existingNames.add(normalizedName)
+                toSave.add(
+                    NetworksRepository
+                        .newNetwork(normalizedConfig)
+                        .copy(
+                            enabled = item.enabled,
+                            createdAt = nowMillis + index,
+                            updatedAt = nowMillis + index,
+                        ),
+                )
+                createdCount++
+            }
+        } else {
+            if (!existingNames.add(normalizedName)) {
+                continue
+            }
+            toSave.add(
+                NetworksRepository
+                    .newNetwork(normalizedConfig)
+                    .copy(
+                        enabled = item.enabled,
+                        createdAt = nowMillis + index,
+                        updatedAt = nowMillis + index,
+                    ),
+            )
+            createdCount++
+        }
+    }
+    return ResolvedBatchImport(
+        toSave = toSave,
+        createdCount = createdCount,
+        replacedCount = replacedCount,
+        skippedCount = batch.size - toSave.size,
+    )
 }
 
 internal sealed interface ResolvedImport {

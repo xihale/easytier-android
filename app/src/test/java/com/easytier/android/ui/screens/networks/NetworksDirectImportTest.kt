@@ -2,7 +2,9 @@ package com.easytier.android.ui.screens.networks
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.easytier.android.ExportDraftHolderViewModel
+import com.easytier.android.core.toml.TomlZipCodec
 import com.easytier.android.data.model.NetworkConfig
+import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.data.store.NetworksRepository
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
@@ -10,12 +12,17 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class NetworksDirectImportTest {
@@ -195,4 +202,86 @@ class NetworksDirectImportTest {
         holder.clearPendingImportText()
         assertNull(holder.consumePendingImportText())
     }
+
+    @Test
+    fun `ExportDraftHolderViewModel consumes pending batch import once and clears mutually exclusive text`() {
+        val holder = ExportDraftHolderViewModel()
+        val encoded =
+            TomlZipCodec.encode(
+                listOf(SavedNetwork(id = "id-1", config = NetworkConfig(networkName = "office-mesh"))),
+            )
+        val archive = TomlZipCodec.decode(ByteArrayInputStream(encoded.zipBytes)).getOrThrow()
+
+        assertNull(holder.consumePendingBatchImport())
+
+        holder.setPendingImportText("stale = true")
+        holder.setPendingBatchImport(archive, "backup.zip")
+        assertNull(holder.consumePendingImportText())
+
+        val consumed = holder.consumePendingBatchImport()
+        assertNotNull(consumed)
+        assertEquals("backup.zip", consumed?.archiveName)
+        assertEquals(1, consumed?.archive?.entries?.size)
+        assertNull(holder.consumePendingBatchImport())
+
+        holder.setPendingBatchImport(archive, "backup.zip")
+        holder.clearPendingBatchImport()
+        assertNull(holder.consumePendingBatchImport())
+    }
+
+    @Test
+    fun `classifyPickedImportFile hands off ZIP archive, rejects empty ZIP, and keeps plain TOML direct`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val encoded =
+                TomlZipCodec.encode(
+                    listOf(
+                        SavedNetwork(id = "id-1", config = NetworkConfig(networkName = "office-mesh")),
+                        SavedNetwork(id = "id-2", config = NetworkConfig(networkName = "home-nas")),
+                    ),
+                )
+
+            val zipAction =
+                classifyPickedImportFile(
+                    mimeType = "application/zip",
+                    displayName = "my-backup.zip",
+                    dispatcher = dispatcher,
+                ) {
+                    ByteArrayInputStream(encoded.zipBytes)
+                }.getOrThrow()
+            assertTrue(zipAction is PickedImportFileAction.BatchZip)
+            val batchZip = zipAction as PickedImportFileAction.BatchZip
+            assertEquals("my-backup.zip", batchZip.archiveName)
+            assertEquals(2, batchZip.archive.entries.size)
+
+            val emptyZipBytes =
+                ByteArrayOutputStream()
+                    .apply {
+                        ZipOutputStream(this).use { zos ->
+                            zos.putNextEntry(ZipEntry("readme.txt"))
+                            zos.write("not a toml".toByteArray(Charsets.UTF_8))
+                            zos.closeEntry()
+                        }
+                    }.toByteArray()
+            val emptyZipAction =
+                classifyPickedImportFile(
+                    mimeType = "application/zip",
+                    displayName = "empty.zip",
+                    dispatcher = dispatcher,
+                ) {
+                    ByteArrayInputStream(emptyZipBytes)
+                }.getOrThrow()
+            assertEquals(PickedImportFileAction.EmptyZipArchive, emptyZipAction)
+
+            val plainToml = "[network_identity]\nnetwork_name = \"single-net\"\n"
+            val tomlAction =
+                classifyPickedImportFile(
+                    mimeType = "text/plain",
+                    displayName = "single-net.toml",
+                    dispatcher = dispatcher,
+                ) {
+                    ByteArrayInputStream(plainToml.toByteArray(Charsets.UTF_8))
+                }.getOrThrow()
+            assertEquals(PickedImportFileAction.DirectToml(plainToml), tomlAction)
+        }
 }

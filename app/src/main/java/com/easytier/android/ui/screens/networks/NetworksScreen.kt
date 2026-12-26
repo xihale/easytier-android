@@ -90,6 +90,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.easytier.android.AppContainer
 import com.easytier.android.R
 import com.easytier.android.core.toml.TomlImporter
+import com.easytier.android.core.toml.TomlZipCodec
 import com.easytier.android.core.vpn.ServiceLifecycleState
 import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.data.store.NetworksRepository
@@ -102,8 +103,10 @@ import com.easytier.android.ui.components.rememberFirstStartNotificationRequeste
 import com.easytier.android.ui.components.rememberHaptics
 import com.easytier.android.ui.components.rememberWithVpnPermission
 import com.easytier.android.ui.icons.AppIcons
+import com.easytier.android.ui.screens.toml.OpenedImportFile
 import com.easytier.android.ui.screens.toml.TomlQrScannerDialog
-import com.easytier.android.ui.screens.toml.readTomlFromStream
+import com.easytier.android.ui.screens.toml.queryImportMetadata
+import com.easytier.android.ui.screens.toml.readImportFileFromStream
 import com.easytier.android.ui.theme.LocalStatusColors
 import com.easytier.android.util.Format
 import kotlinx.coroutines.CoroutineDispatcher
@@ -119,6 +122,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.InputStream
 
 internal enum class DirectImportReviewReason {
     ParseError,
@@ -245,6 +249,57 @@ class NetworksViewModel(
         )
 }
 
+internal sealed interface PickedImportFileAction {
+    data object EmptyFile : PickedImportFileAction
+
+    data object EmptyZipArchive : PickedImportFileAction
+
+    data class DirectToml(
+        val rawToml: String,
+    ) : PickedImportFileAction
+
+    data class BatchZip(
+        val archive: TomlZipCodec.ImportArchive,
+        val archiveName: String,
+    ) : PickedImportFileAction
+}
+
+internal suspend fun classifyPickedImportFile(
+    mimeType: String? = null,
+    displayName: String? = null,
+    dispatcher: CoroutineDispatcher = Dispatchers.IO,
+    openInputStream: () -> InputStream?,
+): Result<PickedImportFileAction> =
+    readImportFileFromStream(
+        mimeType = mimeType,
+        fileName = displayName,
+        dispatcher = dispatcher,
+        openInputStream = openInputStream,
+    ).map { opened ->
+        when (opened) {
+            is OpenedImportFile.ZipArchive -> {
+                if (opened.archive.entries.isEmpty()) {
+                    PickedImportFileAction.EmptyZipArchive
+                } else {
+                    val resolvedName =
+                        displayName?.takeIf { it.isNotBlank() } ?: TomlZipCodec.suggestedZipFileName()
+                    PickedImportFileAction.BatchZip(
+                        archive = opened.archive,
+                        archiveName = resolvedName,
+                    )
+                }
+            }
+
+            is OpenedImportFile.SingleToml -> {
+                if (opened.content.isNullOrBlank()) {
+                    PickedImportFileAction.EmptyFile
+                } else {
+                    PickedImportFileAction.DirectToml(opened.content)
+                }
+            }
+        }
+    }
+
 /**
  * 网络（首页）：Calm Instrument 分组清单。
  * 顶栏大标题「网络」+ 扁平服务面板 + 单一零分割线网络分组列表 + 统一添加网络底部弹窗。
@@ -256,6 +311,7 @@ fun NetworksScreen(
     onEditNetwork: (String) -> Unit,
     onOpenStatus: () -> Unit,
     onOpenTomlIo: ((String?) -> Unit)? = null,
+    onOpenBatchImport: ((TomlZipCodec.ImportArchive, String) -> Unit)? = null,
     onOpenClashHelp: (() -> Unit)? = null,
     onRequestNotificationPermission: (() -> Unit)? = null,
 ) {
@@ -313,15 +369,32 @@ fun NetworksScreen(
             importJobHolder.job?.cancel()
             importJobHolder.job =
                 scope.launch {
-                    readTomlFromStream {
+                    val (mimeType, displayName) = queryImportMetadata(context, uri)
+                    classifyPickedImportFile(
+                        mimeType = mimeType,
+                        displayName = displayName,
+                    ) {
                         context.contentResolver.openInputStream(uri)
                     }.fold(
-                        onSuccess = { content ->
-                            if (content.isNullOrBlank()) {
-                                haptics.reject()
-                                showSnack(resources.getString(R.string.toml_file_empty))
-                            } else {
-                                performDirectImport(content)
+                        onSuccess = { action ->
+                            when (action) {
+                                PickedImportFileAction.EmptyFile -> {
+                                    haptics.reject()
+                                    showSnack(resources.getString(R.string.toml_file_empty))
+                                }
+
+                                PickedImportFileAction.EmptyZipArchive -> {
+                                    haptics.reject()
+                                    showSnack(resources.getString(R.string.toml_zip_no_configs))
+                                }
+
+                                is PickedImportFileAction.DirectToml -> {
+                                    performDirectImport(action.rawToml)
+                                }
+
+                                is PickedImportFileAction.BatchZip -> {
+                                    onOpenBatchImport?.invoke(action.archive, action.archiveName)
+                                }
                             }
                         },
                         onFailure = { e ->
@@ -417,7 +490,16 @@ fun NetworksScreen(
             onDismiss = { showAddSheet = false },
             onScanQr = { showQrScanner = true },
             onImportFile = {
-                openFileLauncher.launch(arrayOf("text/*", "application/toml", "application/octet-stream", "*/*"))
+                openFileLauncher.launch(
+                    arrayOf(
+                        "application/zip",
+                        "application/x-zip-compressed",
+                        "text/*",
+                        "application/toml",
+                        "application/octet-stream",
+                        "*/*",
+                    ),
+                )
             },
             onCreateManual = onCreateNetwork,
             onPasteToml = openTomlIoOrFallback,
