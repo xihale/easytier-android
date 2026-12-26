@@ -19,7 +19,6 @@ import java.nio.ByteBuffer
 import java.util.Random
 import java.util.zip.GZIPOutputStream
 import kotlin.io.encoding.Base64
-import kotlin.io.encoding.ExperimentalEncodingApi
 
 class TomlQrCodecTest {
     @Test
@@ -138,7 +137,6 @@ class TomlQrCodecTest {
         assertTrue("Expected TooLarge, got $result", result is TomlQrCodec.EncodeResult.TooLarge)
     }
 
-    @OptIn(ExperimentalEncodingApi::class)
     @Test
     fun decodeRejectsZipBombExceedingMaxBytes() {
         // 2 MiB of 'A' compresses to ~2 KB gzipped, fitting in a QR code but exceeding MAX_IMPORT_TOML_BYTES (1 MiB)
@@ -164,7 +162,6 @@ class TomlQrCodecTest {
         assertTrue(smallLimitResult.exceptionOrNull() is TomlQrCodec.PayloadTooLargeException)
     }
 
-    @OptIn(ExperimentalEncodingApi::class)
     @Test
     fun decodeRejectsInvalidPayloads() {
         // Empty / blank

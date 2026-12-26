@@ -5,7 +5,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
@@ -248,7 +247,6 @@ fun StringListEditor(
  * 支持自动聚焦并将光标置于末尾、输入实时校验、去重（排除当前编辑下标）、
  * 快捷协议前缀切换、错误震动反馈以及可选容器/输入框样式覆盖。
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ListItemEditDialog(
     title: String,

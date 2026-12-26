@@ -13,14 +13,12 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -1905,7 +1903,6 @@ internal fun NodeInfoCard(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun NodeDetails(info: NetworkInstanceRunningInfo) {
     val natTypeLabel = stringResource(R.string.status_nat_type)
@@ -2047,7 +2044,6 @@ private fun TrafficStat(
  * 分组列表内的单个对等节点行：无边框、无分割线，依赖充足纵向留白与对齐呼吸。
  * 左：7dp 状态点 + 主机名 / 等宽 IP · 路由类型；右：紧凑语义延迟胶囊。
  */
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun PeerRow(
     peer: PeerRowUiModel,
