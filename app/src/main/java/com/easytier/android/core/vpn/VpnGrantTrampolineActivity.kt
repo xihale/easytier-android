@@ -19,8 +19,10 @@ import com.easytier.android.EasyTierApp
 import com.easytier.android.R
 import com.easytier.android.ui.components.VpnPermissionRecoveryDialog
 import com.easytier.android.ui.components.VpnRecoveryMode
+import com.easytier.android.ui.components.VpnResumeRecoveryAction
 import com.easytier.android.ui.components.isAnotherVpnActive
 import com.easytier.android.ui.components.openVpnSettings
+import com.easytier.android.ui.components.resolveVpnRecoveryOnResume
 import com.easytier.android.ui.theme.EasyTierTheme
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -35,12 +37,14 @@ import kotlinx.coroutines.launch
  */
 class VpnGrantTrampolineActivity : ComponentActivity() {
     private var recoveryMode by mutableStateOf<VpnRecoveryMode?>(null)
+    private var awaitingSettingsReturn = false
 
     /** 授权框结果：通过则自动启动服务，拒绝/取消则展示冲突或重试恢复弹窗。 */
     private val vpnGrantLauncher =
         registerForActivityResult(
             ActivityResultContracts.StartActivityForResult(),
         ) { result ->
+            awaitingSettingsReturn = false
             if (result.resultCode == Activity.RESULT_OK) {
                 recoveryMode = null
                 startServiceAfterVpnGrant()
@@ -60,6 +64,7 @@ class VpnGrantTrampolineActivity : ComponentActivity() {
             savedInstanceState
                 ?.getString(STATE_RECOVERY_MODE)
                 ?.let { name -> runCatching { VpnRecoveryMode.valueOf(name) }.getOrNull() }
+        awaitingSettingsReturn = savedInstanceState?.getBoolean(STATE_AWAITING_SETTINGS_RETURN, false) ?: false
 
         val themeMode =
             (application as? EasyTierApp)
@@ -81,17 +86,22 @@ class VpnGrantTrampolineActivity : ComponentActivity() {
                     VpnPermissionRecoveryDialog(
                         mode = mode,
                         onDismiss = {
+                            awaitingSettingsReturn = false
                             recoveryMode = null
                             finish()
                         },
                         onRetry = {
+                            awaitingSettingsReturn = false
                             recoveryMode = null
                             launchVpnPrepareOrStart()
                         },
                         onOpenVpnSettings = {
-                            openVpnSettings(this@VpnGrantTrampolineActivity)
+                            if (openVpnSettings(this@VpnGrantTrampolineActivity)) {
+                                awaitingSettingsReturn = true
+                            }
                         },
                         onUseProxyMode = {
+                            awaitingSettingsReturn = false
                             recoveryMode = null
                             switchToProxyModeAndStart()
                         },
@@ -106,9 +116,27 @@ class VpnGrantTrampolineActivity : ComponentActivity() {
         launchVpnPrepareOrStart()
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (awaitingSettingsReturn && recoveryMode == VpnRecoveryMode.Conflict) {
+            awaitingSettingsReturn = false
+            when (val action = resolveVpnRecoveryOnResume(this)) {
+                VpnResumeRecoveryAction.RunPendingAction -> {
+                    recoveryMode = null
+                    startServiceAfterVpnGrant()
+                }
+
+                is VpnResumeRecoveryAction.UpdateMode -> {
+                    recoveryMode = action.mode
+                }
+            }
+        }
+    }
+
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         recoveryMode?.let { outState.putString(STATE_RECOVERY_MODE, it.name) }
+        outState.putBoolean(STATE_AWAITING_SETTINGS_RETURN, awaitingSettingsReturn)
     }
 
     private fun launchVpnPrepareOrStart() {
@@ -186,6 +214,7 @@ class VpnGrantTrampolineActivity : ComponentActivity() {
     companion object {
         private const val TAG = "VpnGrantTrampoline"
         private const val STATE_RECOVERY_MODE = "recovery_mode"
+        private const val STATE_AWAITING_SETTINGS_RETURN = "awaiting_settings_return"
         private const val EXTRA_TARGET_NETWORK_NAME = "com.easytier.android.internal.TARGET_NETWORK_NAME"
 
         fun createIntent(
