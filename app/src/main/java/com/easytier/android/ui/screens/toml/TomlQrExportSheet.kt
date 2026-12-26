@@ -3,8 +3,6 @@ package com.easytier.android.ui.screens.toml
 import android.content.Intent
 import android.graphics.Bitmap
 import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -147,6 +145,7 @@ internal fun TomlQrExportSheet(
     suggestedPngFileName: String,
     palette: TomlPalette,
     onDismiss: () -> Unit,
+    onSavePng: () -> Unit = {},
     onSaveToml: () -> Unit = {},
     onShareToml: () -> Unit = {},
     hostLifecycleOwner: LifecycleOwner = LocalLifecycleOwner.current,
@@ -180,31 +179,6 @@ internal fun TomlQrExportSheet(
     }
 
     fun toast(message: String) = Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
-
-    val savePngLauncher =
-        rememberLauncherForActivityResult(
-            ActivityResultContracts.CreateDocument("image/png"),
-        ) { uri ->
-            if (uri == null) return@rememberLauncherForActivityResult
-            val bitmap = currentBitmap ?: return@rememberLauncherForActivityResult
-            val writeFailedMsg = context.getString(R.string.toml_write_failed)
-            coroutineScope.launch {
-                TomlQrImageHelper
-                    .writeQrPngToStream(
-                        bitmap = bitmap,
-                        nullStreamErrorMessage = writeFailedMsg,
-                    ) {
-                        context.contentResolver.openOutputStream(uri)
-                    }.fold(
-                        onSuccess = {
-                            toast(context.getString(R.string.toml_qr_saved, suggestedPngFileName))
-                        },
-                        onFailure = { e ->
-                            toast(context.getString(R.string.toml_qr_save_failed, e.message ?: ""))
-                        },
-                    )
-            }
-        }
 
     fun sharePng() {
         val bitmap = currentBitmap ?: return
@@ -253,7 +227,11 @@ internal fun TomlQrExportSheet(
             )
         },
     ) {
-        SecureWindowEffect(enabled = true, lifecycleOwner = hostLifecycleOwner)
+        SecureWindowEffect(
+            enabled = true,
+            lifecycleOwner = hostLifecycleOwner,
+            onStop = onDismiss,
+        )
         Column(
             modifier =
                 Modifier
@@ -510,7 +488,7 @@ internal fun TomlQrExportSheet(
                         }
 
                         Button(
-                            onClick = { savePngLauncher.launch(suggestedPngFileName) },
+                            onClick = onSavePng,
                             enabled = currentBitmap != null,
                             shape = RoundedCornerShape(12.dp),
                             contentPadding = PaddingValues(horizontal = 14.dp),

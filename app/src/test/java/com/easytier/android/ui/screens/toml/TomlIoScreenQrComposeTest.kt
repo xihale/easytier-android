@@ -3,9 +3,16 @@ package com.easytier.android.ui.screens.toml
 import android.Manifest
 import android.app.Application
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
+import android.net.Uri
 import android.os.Looper
 import android.provider.Settings
+import androidx.activity.compose.LocalActivityResultRegistryOwner
+import androidx.activity.result.ActivityResultRegistry
+import androidx.activity.result.ActivityResultRegistryOwner
+import androidx.activity.result.contract.ActivityResultContract
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.StateRestorationTester
@@ -14,9 +21,11 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.core.app.ActivityOptionsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.core.app.ApplicationProvider
 import com.easytier.android.R
 import com.easytier.android.core.toml.TomlImporter
@@ -40,6 +49,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import java.io.ByteArrayOutputStream
 import java.util.Random
 import java.util.concurrent.atomic.AtomicReference
 
@@ -415,7 +425,7 @@ class TomlIoScreenQrComposeTest {
     }
 
     @Test
-    fun qrExportSheetSurvivesConfigurationChangeStateRestoration() {
+    fun qrExportSheetDoesNotReopenAfterConfigurationChangeStateRestoration() {
         val restorationTester = StateRestorationTester(composeRule)
         val network =
             SavedNetwork(
@@ -452,9 +462,172 @@ class TomlIoScreenQrComposeTest {
         restorationTester.emulateSavedInstanceStateRestore()
 
         composeRule.waitUntil(timeoutMillis = 5_000) {
-            composeRule.onAllNodesWithText(qrExportTitle).fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithText("office-mesh.toml").fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithText(qrExportTitle).assertIsDisplayed()
+        composeRule.onNodeWithText(qrExportTitle).assertDoesNotExist()
+        composeRule.onNodeWithText(context.getString(R.string.toml_secret_locked_title)).assertIsDisplayed()
+    }
+
+    @Test
+    fun qrExportSheetShareImageLaunchesChooserWithPng() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val network =
+            SavedNetwork(
+                id = "net-share",
+                config =
+                    NetworkConfig(
+                        networkName = "office-mesh",
+                        networkSecret = "secret",
+                        networkingMethod = NetworkingMethod.Standalone,
+                    ),
+            )
+
+        composeRule.setContent {
+            EasyTierTheme {
+                TomlIoScreen(
+                    networks = listOf(network),
+                    onBack = {},
+                    onImported = {},
+                    initialMode = TomlIoMode.Export,
+                    initialNetworkId = network.id,
+                )
+            }
+        }
+
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("office-mesh.toml").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule
+            .onNodeWithText(context.getString(R.string.toml_qr_export_action))
+            .performClick()
+
+        val shareLabel = context.getString(R.string.toml_qr_share_image)
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText(shareLabel).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule
+            .onNodeWithText(shareLabel)
+            .performSemanticsAction(SemanticsActions.OnClick)
+
+        var startedIntent: Intent? = null
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            startedIntent = shadowOf(app).nextStartedActivity
+            startedIntent != null
+        }
+        assertEquals(Intent.ACTION_CHOOSER, startedIntent?.action)
+        @Suppress("DEPRECATION")
+        val targetIntent = startedIntent?.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
+        assertNotNull(targetIntent)
+        assertEquals("image/png", targetIntent?.type)
+    }
+
+    @Test
+    fun qrExportSheetSaveImageCompletesAfterOnStopDismissesSheet() {
+        val network =
+            SavedNetwork(
+                id = "net-save",
+                config =
+                    NetworkConfig(
+                        networkName = "office-mesh",
+                        networkSecret = "secret",
+                        networkingMethod = NetworkingMethod.Standalone,
+                    ),
+            )
+        lateinit var lifecycleRegistry: LifecycleRegistry
+        val lifecycleOwner =
+            object : LifecycleOwner {
+                override val lifecycle: Lifecycle
+                    get() = lifecycleRegistry
+            }
+        lifecycleRegistry =
+            LifecycleRegistry.createUnsafe(lifecycleOwner).apply {
+                currentState = Lifecycle.State.RESUMED
+            }
+
+        var pendingRequestCode: Int? = null
+        var launchedFileName: String? = null
+        val fakeRegistry =
+            object : ActivityResultRegistry() {
+                override fun <I, O> onLaunch(
+                    requestCode: Int,
+                    contract: ActivityResultContract<I, O>,
+                    input: I,
+                    options: ActivityOptionsCompat?,
+                ) {
+                    pendingRequestCode = requestCode
+                    launchedFileName = input as? String
+                }
+            }
+        val registryOwner =
+            object : ActivityResultRegistryOwner {
+                override val activityResultRegistry: ActivityResultRegistry = fakeRegistry
+            }
+
+        composeRule.setContent {
+            EasyTierTheme {
+                CompositionLocalProvider(
+                    LocalLifecycleOwner provides lifecycleOwner,
+                    LocalActivityResultRegistryOwner provides registryOwner,
+                ) {
+                    TomlIoScreen(
+                        networks = listOf(network),
+                        onBack = {},
+                        onImported = {},
+                        initialMode = TomlIoMode.Export,
+                        initialNetworkId = network.id,
+                    )
+                }
+            }
+        }
+
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("office-mesh.toml").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule
+            .onNodeWithText(context.getString(R.string.toml_qr_export_action))
+            .performClick()
+
+        val saveLabel = context.getString(R.string.toml_qr_save_image)
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText(saveLabel).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule
+            .onNodeWithText(saveLabel)
+            .performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+
+        val requestCode = pendingRequestCode
+        assertNotNull(requestCode)
+        assertEquals("office-mesh.png", launchedFileName)
+
+        // SAF picker puts the host activity into ON_STOP, dismissing the QR export sheet.
+        composeRule.runOnIdle {
+            lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(context.getString(R.string.toml_qr_export_title)).assertDoesNotExist()
+        composeRule.onNodeWithText(context.getString(R.string.toml_secret_locked_title)).assertIsDisplayed()
+
+        // Returning from SAF with a chosen URI still writes the PNG via the hoisted launcher.
+        val outputUri = Uri.parse("content://com.easytier.android.test/office-mesh.png")
+        val writtenBytes = ByteArrayOutputStream()
+        shadowOf(context.contentResolver).registerOutputStream(outputUri, writtenBytes)
+
+        composeRule.runOnIdle {
+            lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)
+            lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+            fakeRegistry.dispatchResult(requestCode!!, outputUri)
+        }
+
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            writtenBytes.size() > 8
+        }
+        val bytes = writtenBytes.toByteArray()
+        assertEquals(0x89.toByte(), bytes[0])
+        assertEquals('P'.code.toByte(), bytes[1])
+        assertEquals('N'.code.toByte(), bytes[2])
+        assertEquals('G'.code.toByte(), bytes[3])
+        composeRule.onNodeWithText(context.getString(R.string.toml_qr_export_title)).assertDoesNotExist()
     }
 
     @Test
