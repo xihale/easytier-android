@@ -683,6 +683,7 @@
     <string name="vpn_state_starting">启动中</string>
     <string name="vpn_state_stopping">正在停止</string>
     <string name="vpn_state_running">运行中 · %1$s</string>
+    <string name="vpn_state_running_exit_node">运行中 · %1$s · 出口节点：%2$s</string>
     <string name="vpn_action_stop">停止</string>
     <string name="vpn_alert_channel_name">连接异常</string>
     <string name="vpn_alert_channel_desc">VPN 建立失败等需要处理的异常</string>

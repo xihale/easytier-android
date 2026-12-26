@@ -5,9 +5,11 @@ import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.os.ParcelFileDescriptor
 import androidx.core.app.NotificationCompat
 import com.easytier.android.EasyTierApp
 import com.easytier.android.R
+import com.easytier.android.core.clash.ClashRouteGenerator
 import com.easytier.android.core.diagnostics.DiagnosticLogLevel
 import com.easytier.android.core.engine.EasyTierEngine
 import com.easytier.android.core.engine.NativeEngineBridge
@@ -22,6 +24,8 @@ import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -33,6 +37,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -264,6 +269,7 @@ class EasyTierVpnServiceNotificationTest {
                         context: Context,
                         spec: TunSpec,
                         activeNetworkNames: List<String>,
+                        activeExitNodeLabel: String?,
                     ) {
                         startedTunCalls.add(spec to activeNetworkNames)
                     }
@@ -358,6 +364,364 @@ class EasyTierVpnServiceNotificationTest {
                     }
                 }
                 assertEquals(listOf(remainingName), startedTunCalls.last().second)
+            } finally {
+                controller.shutdown()
+                engine.shutdown()
+            }
+        }
+
+    @Test
+    fun exitNodeNotificationTextFormatsInEnglishAndChineseAndIsSilent() {
+        val enContext = localizedContext(Locale.ENGLISH)
+        val enText = enContext.getString(R.string.vpn_state_running_exit_node, "home, office", "tokyo-gw")
+        assertEquals("Running · home, office · Exit node: tokyo-gw", enText)
+
+        val zhContext = localizedContext(Locale.SIMPLIFIED_CHINESE)
+        val zhText = zhContext.getString(R.string.vpn_state_running_exit_node, "home, office", "tokyo-gw")
+        assertEquals("运行中 · home, office · 出口节点：tokyo-gw", zhText)
+
+        val notification =
+            app.buildOngoingNotification(
+                channelId = "easytier_vpn",
+                text = enText,
+                stopActionIntent = Intent(app, EasyTierVpnService::class.java).setAction(EasyTierVpnService.ACTION_STOP),
+            )
+        assertEquals(Notification.GROUP_ALERT_SUMMARY, notification.groupAlertBehavior)
+    }
+
+    @Test
+    fun ongoingNotificationUpdatesExitNodeLabelInPlaceWithoutRecreatingTun() {
+        val service = Robolectric.buildService(EasyTierVpnService::class.java).create().get()
+        val pipe = ParcelFileDescriptor.createPipe()
+        val tunFd = pipe[0]
+        val route = ClashRouteGenerator.parseNormalizedCidr("10.144.144.0/24")!!
+        val spec =
+            TunSpec(
+                instanceName = "home",
+                ipv4Cidr = "10.144.144.1/24",
+                routes = listOf(route),
+                magicDns = false,
+                dnsZone = null,
+                mtu = TunRoutePlanner.DEFAULT_MTU,
+                displayName = "home",
+            )
+        try {
+            val vpnInterfaceField = EasyTierVpnService::class.java.getDeclaredField("vpnInterface").apply { isAccessible = true }
+            val appliedSpecField = EasyTierVpnService::class.java.getDeclaredField("appliedSpec").apply { isAccessible = true }
+            val appliedNamesField =
+                EasyTierVpnService::class.java.getDeclaredField("appliedActiveNetworkNames").apply { isAccessible = true }
+            val appliedExitNodeField =
+                EasyTierVpnService::class.java.getDeclaredField("appliedExitNodeLabel").apply { isAccessible = true }
+            val applyJobField = EasyTierVpnService::class.java.getDeclaredField("applyJob").apply { isAccessible = true }
+
+            vpnInterfaceField.set(service, tunFd)
+            appliedSpecField.set(service, spec)
+            appliedNamesField.set(service, listOf("home"))
+            appliedExitNodeField.set(service, null)
+
+            fun buildIntent(exitNodeLabel: String?): Intent =
+                Intent(app, EasyTierVpnService::class.java)
+                    .putExtra(EasyTierVpnService.EXTRA_INSTANCE_NAME, spec.instanceName)
+                    .putExtra(EasyTierVpnService.EXTRA_DISPLAY_NAME, spec.displayName)
+                    .putStringArrayListExtra(EasyTierVpnService.EXTRA_ACTIVE_NETWORK_NAMES, arrayListOf("home"))
+                    .putExtra(EasyTierVpnService.EXTRA_EXIT_NODE_LABEL, exitNodeLabel)
+                    .putExtra(EasyTierVpnService.EXTRA_IPV4, spec.ipv4Cidr)
+                    .putExtra(EasyTierVpnService.EXTRA_PACKED_ROUTES, EasyTierVpnService.packRoutes(spec.routes))
+                    .putExtra(EasyTierVpnService.EXTRA_MTU, spec.mtu)
+
+            service.onStartCommand(buildIntent("tokyo-gw"), 0, 1)
+            val withExitNode = shadowOf(service).lastForegroundNotification
+            assertNotNull(withExitNode)
+            assertEquals(
+                app.getString(R.string.vpn_state_running_exit_node, "home", "tokyo-gw"),
+                withExitNode!!.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
+            )
+            assertSame(tunFd, vpnInterfaceField.get(service))
+            assertNull(applyJobField.get(service))
+
+            service.onStartCommand(buildIntent(null), 0, 2)
+            val cleared = shadowOf(service).lastForegroundNotification
+            assertNotNull(cleared)
+            assertEquals(
+                app.getString(R.string.vpn_state_running, "home"),
+                cleared!!.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
+            )
+            assertSame(tunFd, vpnInterfaceField.get(service))
+            assertNull(applyJobField.get(service))
+        } finally {
+            service.onDestroy()
+            runCatching { pipe[0].close() }
+            runCatching { pipe[1].close() }
+        }
+    }
+
+    @Test
+    fun vpnControllerResolvesActiveExitNodeAndClearsWhenOfflineOrDeselected() =
+        runBlocking {
+            data class TunStartCall(
+                val spec: TunSpec,
+                val activeNames: List<String>,
+                val exitNodeLabel: String?,
+            )
+
+            val calls = CopyOnWriteArrayList<TunStartCall>()
+            val exitPeerIp = "10.144.144.5"
+            val exitPeerAddr = ClashRouteGenerator.parseIpv4(exitPeerIp)!!
+            val localAddr = ClashRouteGenerator.parseIpv4("10.144.144.2")!!
+            val secondExitIp = "10.144.145.6"
+            val secondExitAddr = ClashRouteGenerator.parseIpv4(secondExitIp)!!
+            val secondLocalAddr = ClashRouteGenerator.parseIpv4("10.144.145.2")!!
+
+            val netHome =
+                SavedNetwork(
+                    id = "n1",
+                    enabled = true,
+                    config = NetworkConfig(networkName = "home", exitNodes = listOf(exitPeerIp)),
+                )
+            val netOffice =
+                SavedNetwork(
+                    id = "n2",
+                    enabled = true,
+                    config = NetworkConfig(networkName = "office", exitNodes = listOf(secondExitIp)),
+                )
+            val netManual =
+                SavedNetwork(
+                    id = "n3",
+                    enabled = true,
+                    config =
+                        NetworkConfig(
+                            networkName = "manual",
+                            exitNodes = listOf(exitPeerIp),
+                            enableManualRoutes = true,
+                            routes = listOf("10.200.0.0/16"),
+                        ),
+                )
+
+            fun jsonInfos(
+                n1RoutesJson: String,
+                n2RoutesJson: String,
+                n3RoutesJson: String,
+            ): String =
+                """
+                {
+                  "map": {
+                    "n1": {
+                      "running": true,
+                      "my_node_info": {
+                        "virtual_ipv4": { "address": { "addr": $localAddr }, "network_length": 24 }
+                      },
+                      "routes": [$n1RoutesJson],
+                      "peers": []
+                    },
+                    "n2": {
+                      "running": true,
+                      "my_node_info": {
+                        "virtual_ipv4": { "address": { "addr": $secondLocalAddr }, "network_length": 24 }
+                      },
+                      "routes": [$n2RoutesJson],
+                      "peers": []
+                    },
+                    "n3": {
+                      "running": true,
+                      "my_node_info": {
+                        "virtual_ipv4": { "address": { "addr": $localAddr }, "network_length": 24 }
+                      },
+                      "routes": [$n3RoutesJson],
+                      "peers": []
+                    }
+                  }
+                }
+                """.trimIndent()
+
+            val activeN1Route =
+                """
+                {
+                  "peer_id": 10,
+                  "ipv4_addr": { "address": { "addr": $exitPeerAddr }, "network_length": 24 },
+                  "proxy_cidrs": ["0.0.0.0/0"],
+                  "hostname": "tokyo-gw"
+                }
+                """.trimIndent()
+            val blankHostnameN2Route =
+                """
+                {
+                  "peer_id": 20,
+                  "ipv4_addr": { "address": { "addr": $secondExitAddr }, "network_length": 24 },
+                  "proxy_cidrs": ["0.0.0.0/0"],
+                  "hostname": "   "
+                }
+                """.trimIndent()
+            val waitingN1Route =
+                """
+                {
+                  "peer_id": 10,
+                  "ipv4_addr": { "address": { "addr": $exitPeerAddr }, "network_length": 24 },
+                  "proxy_cidrs": ["192.168.10.0/24"],
+                  "hostname": "tokyo-gw"
+                }
+                """.trimIndent()
+
+            val infosJson =
+                AtomicReference(
+                    jsonInfos(
+                        n1RoutesJson = activeN1Route,
+                        n2RoutesJson = blankHostnameN2Route,
+                        n3RoutesJson = activeN1Route,
+                    ),
+                )
+
+            val settingsFlow = MutableStateFlow(AppSettings(enableVpn = true))
+            val networksFlow = MutableStateFlow(listOf(netHome, netOffice, netManual))
+            val fakeBridge =
+                object : NativeEngineBridge {
+                    override fun runNetworkInstance(config: String): Int = 0
+
+                    override fun retainNetworkInstance(instanceNames: Array<String>?): Int = 0
+
+                    override fun collectNetworkInfos(maxLength: Int): String = infosJson.get()
+
+                    override fun getLastError(): String? = null
+                }
+            val engine = EasyTierEngine(appContext = app, nativeBridge = fakeBridge, ioDispatcher = Dispatchers.IO)
+            val serviceActions =
+                object : VpnServiceActions {
+                    override fun startVpn(
+                        context: Context,
+                        spec: TunSpec,
+                    ) {
+                        calls.add(TunStartCall(spec, listOf(spec.displayName), null))
+                    }
+
+                    override fun startVpn(
+                        context: Context,
+                        spec: TunSpec,
+                        activeNetworkNames: List<String>,
+                        activeExitNodeLabel: String?,
+                    ) {
+                        calls.add(TunStartCall(spec, activeNetworkNames, activeExitNodeLabel))
+                    }
+
+                    override fun stopTun(context: Context) = Unit
+
+                    override fun startForeground(
+                        context: Context,
+                        text: String,
+                    ) = Unit
+
+                    override fun stopForeground(context: Context) = Unit
+                }
+            val connectivityBridge =
+                object : NetworkConnectivityMonitor.SystemBridge {
+                    private val lock =
+                        object : NetworkConnectivityMonitor.MulticastLockHandle {
+                            override val isHeld: Boolean = false
+
+                            override fun acquire() = Unit
+
+                            override fun release() = Unit
+                        }
+
+                    override fun querySystemConnectivity() =
+                        NetworkConnectivityMonitor.ConnectivitySnapshot(
+                            hasPhysicalNetwork = true,
+                            hasValidatedInternet = true,
+                        )
+
+                    override fun registerNetworkCallback(callback: android.net.ConnectivityManager.NetworkCallback) = Unit
+
+                    override fun unregisterNetworkCallback(callback: android.net.ConnectivityManager.NetworkCallback) = Unit
+
+                    override fun isScreenInteractive(): Boolean = true
+
+                    override fun createMulticastLock(): NetworkConnectivityMonitor.MulticastLockHandle = lock
+                }
+            val sleepMonitor =
+                object : ScreenSleepController {
+                    override var isStarted: Boolean = false
+                    override val screenInteractive: Boolean = true
+
+                    override fun start() {
+                        isStarted = true
+                    }
+
+                    override fun stop() {
+                        isStarted = false
+                    }
+
+                    override fun currentSnapshot() =
+                        ScreenSleepSnapshot(
+                            screenInteractive = true,
+                            isCharging = false,
+                            isWirelessDebugging = false,
+                        )
+
+                    override fun refresh() = currentSnapshot()
+                }
+            val controller =
+                VpnController(
+                    context = app,
+                    engine = engine,
+                    settingsFlow = settingsFlow,
+                    networksFlow = networksFlow,
+                    setServiceDesiredRunning = {},
+                    ioDispatcher = Dispatchers.IO,
+                    connectivityBridge = connectivityBridge,
+                    sleepMonitorFactory = { _, _ -> sleepMonitor },
+                    serviceActions = serviceActions,
+                )
+
+            try {
+                // n1 has hostname "tokyo-gw", n2 has blank hostname -> IP fallback "10.144.145.6", n3 is overridden by manual routes
+                controller.startService(listOf(netHome, netOffice, netManual))
+                withTimeout(5_000) {
+                    while (calls.none { it.exitNodeLabel == "10.144.145.6, tokyo-gw" }) {
+                        delay(10)
+                    }
+                }
+                assertEquals("10.144.145.6, tokyo-gw", calls.last().exitNodeLabel)
+
+                // n2 peer goes offline and n1 peer stops advertising 0.0.0.0/0 -> exit node label clears to null
+                infosJson.set(
+                    jsonInfos(
+                        n1RoutesJson = waitingN1Route,
+                        n2RoutesJson = "",
+                        n3RoutesJson = activeN1Route,
+                    ),
+                )
+                engine.refreshStatusNow()
+                withTimeout(5_000) {
+                    while (calls.last().exitNodeLabel != null) {
+                        delay(10)
+                    }
+                }
+                assertNull(calls.last().exitNodeLabel)
+
+                // n1 peer advertises 0.0.0.0/0 again -> label reappears as "tokyo-gw"
+                infosJson.set(
+                    jsonInfos(
+                        n1RoutesJson = activeN1Route,
+                        n2RoutesJson = "",
+                        n3RoutesJson = activeN1Route,
+                    ),
+                )
+                engine.refreshStatusNow()
+                withTimeout(5_000) {
+                    while (calls.last().exitNodeLabel != "tokyo-gw") {
+                        delay(10)
+                    }
+                }
+                assertEquals("tokyo-gw", calls.last().exitNodeLabel)
+
+                // Deselecting exit node on n1 clears the label to null
+                val netHomeNoExit = netHome.copy(config = netHome.config.copy(exitNodes = emptyList()))
+                networksFlow.value = listOf(netHomeNoExit, netOffice, netManual)
+                controller.startNetwork(netHomeNoExit)
+                withTimeout(5_000) {
+                    while (calls.last().exitNodeLabel != null) {
+                        delay(10)
+                    }
+                }
+                assertNull(calls.last().exitNodeLabel)
             } finally {
                 controller.shutdown()
                 engine.shutdown()

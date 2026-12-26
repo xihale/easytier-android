@@ -50,6 +50,7 @@ class EasyTierVpnService : VpnService() {
     private var vpnInterface: ParcelFileDescriptor? = null
     private var appliedSpec: TunSpec? = null
     private var appliedActiveNetworkNames: List<String> = emptyList()
+    private var appliedExitNodeLabel: String? = null
     private val fdLock = Any()
     private val networkCallbackLock = Any()
     private var defaultNetworkCallback: ConnectivityManager.NetworkCallback? = null
@@ -110,6 +111,7 @@ class EasyTierVpnService : VpnService() {
             intent?.getStringExtra(EXTRA_DISPLAY_NAME)?.takeIf { it.isNotBlank() }
                 ?: name
         val activeNetworkNamesRaw = intent?.getStringArrayListExtra(EXTRA_ACTIVE_NETWORK_NAMES).orEmpty()
+        val exitNodeLabel = normalizeExitNodeLabel(intent?.getStringExtra(EXTRA_EXIT_NODE_LABEL))
         val ipv4 = intent?.getStringExtra(EXTRA_IPV4)
         val routes =
             extractRoutesFromIntent(intent) { invalidCidr ->
@@ -141,9 +143,13 @@ class EasyTierVpnService : VpnService() {
                 stopSelf()
                 return START_NOT_STICKY
             }
-            val (activeSpec, activeNames) =
+            val (activeSpec, activeNames, activeExitNodeLabel) =
                 synchronized(fdLock) {
-                    if (vpnInterface != null) appliedSpec to appliedActiveNetworkNames else null to emptyList()
+                    if (vpnInterface != null) {
+                        Triple(appliedSpec, appliedActiveNetworkNames, appliedExitNodeLabel)
+                    } else {
+                        Triple(null, emptyList(), null)
+                    }
                 }
             val alreadyRunning =
                 runCatching {
@@ -156,6 +162,7 @@ class EasyTierVpnService : VpnService() {
                     formatRunningNotificationText(
                         activeNetworkNames = activeNames,
                         fallbackInstanceName = activeSpec.displayName,
+                        exitNodeLabel = activeExitNodeLabel,
                     ),
                 )
                 return START_STICKY
@@ -200,14 +207,18 @@ class EasyTierVpnService : VpnService() {
                 activeNetworkNames = activeNetworkNamesRaw,
                 fallbackInstanceName = targetSpec.displayName,
             )
-        // 服务已建立相同规格 TUN 且处于前台运行时，仅在活跃网络名称列表变更时刷新通知，避免重建 TUN
-        var namesChanged = false
+        // 服务已建立相同规格 TUN 且处于前台运行时，仅在活跃网络名称列表或出口节点标签变更时刷新通知，避免重建 TUN
+        var notificationChanged = false
         val alreadyApplied =
             synchronized(fdLock) {
                 if (!stopped && vpnInterface != null && appliedSpec == targetSpec) {
                     if (appliedActiveNetworkNames != targetActiveNetworkNames) {
                         appliedActiveNetworkNames = targetActiveNetworkNames
-                        namesChanged = true
+                        notificationChanged = true
+                    }
+                    if (appliedExitNodeLabel != exitNodeLabel) {
+                        appliedExitNodeLabel = exitNodeLabel
+                        notificationChanged = true
                     }
                     true
                 } else {
@@ -215,11 +226,12 @@ class EasyTierVpnService : VpnService() {
                 }
             }
         if (alreadyApplied) {
-            if (namesChanged) {
+            if (notificationChanged) {
                 enterForeground(
                     formatRunningNotificationText(
                         activeNetworkNames = targetActiveNetworkNames,
                         fallbackInstanceName = targetSpec.displayName,
+                        exitNodeLabel = exitNodeLabel,
                     ),
                 )
             }
@@ -231,6 +243,7 @@ class EasyTierVpnService : VpnService() {
             formatRunningNotificationText(
                 activeNetworkNames = targetActiveNetworkNames,
                 fallbackInstanceName = targetSpec.displayName,
+                exitNodeLabel = exitNodeLabel,
             ),
         )
 
@@ -243,6 +256,7 @@ class EasyTierVpnService : VpnService() {
                         synchronized(fdLock) {
                             if (vpnInterface != null && appliedSpec == targetSpec) {
                                 appliedActiveNetworkNames = targetActiveNetworkNames
+                                appliedExitNodeLabel = exitNodeLabel
                                 true
                             } else {
                                 false
@@ -251,7 +265,7 @@ class EasyTierVpnService : VpnService() {
                     if (alreadyApplied) {
                         return@withLock
                     }
-                    runCatching { establish(targetSpec, targetActiveNetworkNames) }
+                    runCatching { establish(targetSpec, targetActiveNetworkNames, exitNodeLabel) }
                         .onFailure { err ->
                             if (err is CancellationException || stopped || !isActive) return@onFailure
                             handleEstablishFailure(err)
@@ -280,14 +294,21 @@ class EasyTierVpnService : VpnService() {
     private fun formatRunningNotificationText(
         activeNetworkNames: Collection<String>,
         fallbackInstanceName: String,
+        exitNodeLabel: String? = null,
     ): String {
-        val names = normalizeActiveNetworkNames(activeNetworkNames, fallbackInstanceName)
-        return getString(R.string.vpn_state_running, names.joinToString(", "))
+        val names = normalizeActiveNetworkNames(activeNetworkNames, fallbackInstanceName).joinToString(", ")
+        val normalizedExitNode = normalizeExitNodeLabel(exitNodeLabel)
+        return if (normalizedExitNode != null) {
+            getString(R.string.vpn_state_running_exit_node, names, normalizedExitNode)
+        } else {
+            getString(R.string.vpn_state_running, names)
+        }
     }
 
     private suspend fun establish(
         spec: TunSpec,
         activeNetworkNames: List<String>,
+        exitNodeLabel: String?,
     ) {
         if (stopped || !currentCoroutineContext().isActive) return
         val (ip, prefix) = splitCidr(spec.ipv4Cidr, 24)
@@ -402,6 +423,7 @@ class EasyTierVpnService : VpnService() {
                     vpnInterface = newTun
                     appliedSpec = spec
                     appliedActiveNetworkNames = activeNetworkNames
+                    appliedExitNodeLabel = exitNodeLabel
                     prev
                 }
             }
@@ -425,6 +447,7 @@ class EasyTierVpnService : VpnService() {
                 stopped = true
                 appliedSpec = null
                 appliedActiveNetworkNames = emptyList()
+                appliedExitNodeLabel = null
                 vpnInterface.also { vpnInterface = null }
             }
         synchronized(networkCallbackLock) {
@@ -757,6 +780,7 @@ class EasyTierVpnService : VpnService() {
 
         const val EXTRA_INSTANCE_NAME = "instance_name"
         const val EXTRA_ACTIVE_NETWORK_NAMES = "active_network_names"
+        const val EXTRA_EXIT_NODE_LABEL = "exit_node_label"
         const val EXTRA_IPV4 = "ipv4_address"
         const val EXTRA_PROXY_CIDRS = "proxy_cidrs"
         const val EXTRA_PACKED_ROUTES = "packed_routes"
@@ -817,12 +841,16 @@ class EasyTierVpnService : VpnService() {
             return normalized.ifEmpty { listOf(fallbackInstanceName) }
         }
 
+        internal fun normalizeExitNodeLabel(exitNodeLabel: String?): String? = exitNodeLabel?.trim()?.takeIf { it.isNotEmpty() }
+
         /** 按 [TunSpec] 启动或平滑热更新系统 TUN（通过压缩原始数组透传 [ParsedCidr]）。 */
         internal fun start(
             context: Context,
             spec: TunSpec,
             activeNetworkNames: List<String> = listOf(spec.displayName),
+            exitNodeLabel: String? = null,
         ) {
+            val normalizedExitNodeLabel = normalizeExitNodeLabel(exitNodeLabel)
             val intent =
                 Intent(context, EasyTierVpnService::class.java)
                     .putExtra(EXTRA_INSTANCE_NAME, spec.instanceName)
@@ -830,7 +858,8 @@ class EasyTierVpnService : VpnService() {
                     .putStringArrayListExtra(
                         EXTRA_ACTIVE_NETWORK_NAMES,
                         ArrayList(normalizeActiveNetworkNames(activeNetworkNames, spec.displayName)),
-                    ).putExtra(EXTRA_IPV4, spec.ipv4Cidr)
+                    ).putExtra(EXTRA_EXIT_NODE_LABEL, normalizedExitNodeLabel)
+                    .putExtra(EXTRA_IPV4, spec.ipv4Cidr)
                     .putExtra(EXTRA_MAGIC_DNS, spec.magicDns)
                     .putExtra(EXTRA_DNS_ZONE, spec.dnsZone)
                     .putExtra(EXTRA_MTU, spec.mtu)
@@ -889,17 +918,20 @@ class EasyTierVpnService : VpnService() {
             splitTunnelApps: List<String> = emptyList(),
             displayName: String = instanceName,
             activeNetworkNames: List<String> = listOf(displayName),
+            exitNodeLabel: String? = null,
         ) {
             val normalizedActiveNames =
                 normalizeActiveNetworkNames(
                     activeNetworkNames = activeNetworkNames,
                     fallbackInstanceName = displayName,
                 )
+            val normalizedExitNodeLabel = normalizeExitNodeLabel(exitNodeLabel)
             val intent =
                 Intent(context, EasyTierVpnService::class.java)
                     .putExtra(EXTRA_INSTANCE_NAME, instanceName)
                     .putExtra(EXTRA_DISPLAY_NAME, displayName)
                     .putStringArrayListExtra(EXTRA_ACTIVE_NETWORK_NAMES, ArrayList(normalizedActiveNames))
+                    .putExtra(EXTRA_EXIT_NODE_LABEL, normalizedExitNodeLabel)
                     .putExtra(EXTRA_IPV4, ipv4Cidr)
                     .putExtra(EXTRA_MAGIC_DNS, magicDns)
                     .putExtra(EXTRA_DNS_ZONE, dnsZone)

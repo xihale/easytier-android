@@ -104,6 +104,7 @@ internal fun Context.buildOngoingNotification(
             .setContentIntent(contentIntent)
             .addAction(0, getString(R.string.vpn_action_stop), stopIntent)
             .setOngoing(true)
+            .setSilent(true)
     if (priority != null) {
         builder.setPriority(priority)
     }
