@@ -442,21 +442,24 @@ dependencies {
 // android-all jar（不经过 Gradle 依赖缓存），CI runner 上该下载偶发网络失败
 // 会同时挂掉所有 Robolectric 测试。改为由 Gradle 解析一次、测试运行期用
 // Robolectric offline 模式直接读本地目录，彻底去掉测试对网络的依赖。
-// 测试实际用到的 SDK：@Config(sdk=[24]/[29]/[32]/[33]/[34])，未显式指定的测试按
-// targetSdk 36 回退到 Robolectric 4.14.1 支持的最高 SDK 35。
+// 缓存的 SDK 覆盖单元测试中显式声明的所有 @Config(sdk=[24]/[29]/[32]/[33]/[34])，
+// 以及未显式指定 SDK 的测试按 targetSdk 36 回退到 Robolectric 4.14.1 支持的最高 SDK 35。
 // 同一 module 的不同版本放在一个 configuration 里会被版本冲突裁决成最高版，
 // 所以每个 SDK 各建一个 configuration。
+val robolectricOfflineSdks =
+    mapOf(
+        24 to "org.robolectric:android-all-instrumented:7.0.0_r1-robolectric-r1-i7",
+        29 to "org.robolectric:android-all-instrumented:10-robolectric-5803371-i7",
+        32 to "org.robolectric:android-all-instrumented:12.1-robolectric-8229987-i7",
+        33 to "org.robolectric:android-all-instrumented:13-robolectric-9030017-i7",
+        34 to "org.robolectric:android-all-instrumented:14-robolectric-10818077-i7",
+        35 to "org.robolectric:android-all-instrumented:15-robolectric-12650502-i7",
+    )
+
 val robolectricSdkConfigurations =
-    listOf(
-        "robolectricSdk24" to "org.robolectric:android-all-instrumented:7.0.0_r1-robolectric-r1-i7",
-        "robolectricSdk29" to "org.robolectric:android-all-instrumented:10-robolectric-5803371-i7",
-        "robolectricSdk32" to "org.robolectric:android-all-instrumented:12.1-robolectric-8229987-i7",
-        "robolectricSdk33" to "org.robolectric:android-all-instrumented:13-robolectric-9030017-i7",
-        "robolectricSdk34" to "org.robolectric:android-all-instrumented:14-robolectric-10818077-i7",
-        "robolectricSdk35" to "org.robolectric:android-all-instrumented:15-robolectric-12650502-i7",
-    ).map { (name, coordinate) ->
+    robolectricOfflineSdks.map { (sdk, coordinate) ->
         val configuration =
-            configurations.create(name) {
+            configurations.create("robolectricSdk$sdk") {
                 isTransitive = false
                 isCanBeConsumed = false
                 isCanBeResolved = true
@@ -464,6 +467,255 @@ val robolectricSdkConfigurations =
         dependencies.add(configuration.name, coordinate)
         configuration
     }
+
+abstract class VerifyRobolectricOfflineSdksTask : DefaultTask() {
+    @get:InputDirectory
+    abstract val testSourceDir: DirectoryProperty
+
+    @get:Input
+    abstract val configuredSdks: SetProperty<Int>
+
+    @TaskAction
+    fun verify() {
+        val allowedSdks = configuredSdks.get()
+        val testRoot = testSourceDir.get().asFile
+        val missingReferences = mutableListOf<String>()
+        val sdkParamRegex = Regex("""\bsdk\s*=\s*(?:\[([^\]]*)\]|\{([^}]*)\})""")
+        val intLiteralRegex = Regex("""\d+""")
+
+        testRoot
+            .walkTopDown()
+            .filter { it.isFile && (it.extension == "kt" || it.extension == "java") }
+            .sortedBy { it.path }
+            .forEach { file ->
+                val content = file.readText()
+                if (!content.contains("Config")) return@forEach
+                val relPath = "app/src/test/java/${file.relativeTo(testRoot).invariantSeparatorsPath}"
+                for ((lineNum, argsText) in findConfigAnnotationArgs(content)) {
+                    for (sdkMatch in sdkParamRegex.findAll(argsText)) {
+                        val arrayBody = sdkMatch.groupValues[1].ifEmpty { sdkMatch.groupValues[2] }
+                        for (intMatch in intLiteralRegex.findAll(arrayBody)) {
+                            val sdk = intMatch.value.toInt()
+                            if (sdk !in allowedSdks) {
+                                missingReferences += "SDK $sdk in $relPath:$lineNum"
+                            }
+                        }
+                    }
+                }
+            }
+
+        if (missingReferences.isNotEmpty()) {
+            val configuredList = allowedSdks.sorted().joinToString(", ")
+            throw GradleException(
+                "Robolectric offline SDK verification failed (${missingReferences.size} issue(s)).\n" +
+                    "Configured offline SDKs: [$configuredList].\n" +
+                    missingReferences.joinToString("\n") { "  - $it" } +
+                    "\nAdd missing SDKs to robolectricOfflineSdks in app/build.gradle.kts.",
+            )
+        }
+    }
+
+    private fun findConfigAnnotationArgs(source: String): List<Pair<Int, String>> {
+        val results = mutableListOf<Pair<Int, String>>()
+        var i = 0
+        var line = 1
+        val n = source.length
+        while (i < n) {
+            when {
+                source[i] == '\n' -> {
+                    line++
+                    i++
+                }
+
+                source[i] == '/' && i + 1 < n && source[i + 1] == '/' -> {
+                    i += 2
+                    while (i < n && source[i] != '\n') i++
+                }
+
+                source[i] == '/' && i + 1 < n && source[i + 1] == '*' -> {
+                    i += 2
+                    var depth = 1
+                    while (i < n && depth > 0) {
+                        when {
+                            source[i] == '/' && i + 1 < n && source[i + 1] == '*' -> {
+                                depth++
+                                i += 2
+                            }
+
+                            source[i] == '*' && i + 1 < n && source[i + 1] == '/' -> {
+                                depth--
+                                i += 2
+                            }
+
+                            else -> {
+                                if (source[i] == '\n') line++
+                                i++
+                            }
+                        }
+                    }
+                }
+
+                source[i] == '"' -> {
+                    val (nextIdx, nextLine) = skipStringLiteral(source, i, line)
+                    i = nextIdx
+                    line = nextLine
+                }
+
+                source[i] == '\'' -> {
+                    i++
+                    while (i < n && source[i] != '\n') {
+                        if (source[i] == '\\' && i + 1 < n) {
+                            i += 2
+                            continue
+                        }
+                        if (source[i] == '\'') {
+                            i++
+                            break
+                        }
+                        i++
+                    }
+                }
+
+                source[i] == '@' -> {
+                    val startLine = line
+                    var j = i + 1
+                    while (j < n && (source[j].isLetterOrDigit() || source[j] == '_' || source[j] == '.')) {
+                        j++
+                    }
+                    val annotationName = source.substring(i + 1, j)
+                    val isConfigAnnotation =
+                        annotationName == "Config" || annotationName.endsWith(".Config")
+                    var k = j
+                    var tempLine = line
+                    while (k < n && source[k].isWhitespace()) {
+                        if (source[k] == '\n') tempLine++
+                        k++
+                    }
+                    if (isConfigAnnotation && k < n && source[k] == '(') {
+                        val argsStart = k + 1
+                        var parenDepth = 1
+                        var p = argsStart
+                        var scanLine = tempLine
+                        while (p < n && parenDepth > 0) {
+                            when {
+                                source[p] == '\n' -> {
+                                    scanLine++
+                                    p++
+                                }
+
+                                source[p] == '/' && p + 1 < n && source[p + 1] == '/' -> {
+                                    p += 2
+                                    while (p < n && source[p] != '\n') p++
+                                }
+
+                                source[p] == '/' && p + 1 < n && source[p + 1] == '*' -> {
+                                    p += 2
+                                    var depth = 1
+                                    while (p < n && depth > 0) {
+                                        when {
+                                            source[p] == '/' && p + 1 < n && source[p + 1] == '*' -> {
+                                                depth++
+                                                p += 2
+                                            }
+
+                                            source[p] == '*' && p + 1 < n && source[p + 1] == '/' -> {
+                                                depth--
+                                                p += 2
+                                            }
+
+                                            else -> {
+                                                if (source[p] == '\n') scanLine++
+                                                p++
+                                            }
+                                        }
+                                    }
+                                }
+
+                                source[p] == '"' -> {
+                                    val (nextIdx, nextLine) = skipStringLiteral(source, p, scanLine)
+                                    p = nextIdx
+                                    scanLine = nextLine
+                                }
+
+                                source[p] == '(' -> {
+                                    parenDepth++
+                                    p++
+                                }
+
+                                source[p] == ')' -> {
+                                    parenDepth--
+                                    p++
+                                }
+
+                                else -> {
+                                    p++
+                                }
+                            }
+                        }
+                        val argsEnd = if (parenDepth == 0) p - 1 else p
+                        results += startLine to source.substring(argsStart, argsEnd)
+                        i = p
+                        line = scanLine
+                    } else {
+                        i = j
+                    }
+                }
+
+                else -> {
+                    i++
+                }
+            }
+        }
+        return results
+    }
+
+    private fun skipStringLiteral(
+        source: String,
+        start: Int,
+        startLine: Int,
+    ): Pair<Int, Int> {
+        val n = source.length
+        var i = start
+        var line = startLine
+        if (i + 2 < n && source[i + 1] == '"' && source[i + 2] == '"') {
+            i += 3
+            while (i < n) {
+                if (i + 2 < n && source[i] == '"' && source[i + 1] == '"' && source[i + 2] == '"') {
+                    i += 3
+                    break
+                }
+                if (source[i] == '\n') line++
+                i++
+            }
+        } else {
+            i++
+            while (i < n && source[i] != '\n') {
+                if (source[i] == '\\' && i + 1 < n) {
+                    i += 2
+                    continue
+                }
+                if (source[i] == '"') {
+                    i++
+                    break
+                }
+                i++
+            }
+        }
+        return i to line
+    }
+}
+
+val verifyRobolectricOfflineSdks by tasks.registering(VerifyRobolectricOfflineSdksTask::class) {
+    group = "verification"
+    description =
+        "Verifies that every @Config(sdk = [...]) level in unit tests is pre-cached in robolectricOfflineSdks."
+    testSourceDir.set(layout.projectDirectory.dir("src/test/java"))
+    configuredSdks.set(robolectricOfflineSdks.keys)
+}
+
+tasks.named("check") {
+    dependsOn(verifyRobolectricOfflineSdks)
+}
 
 val robolectricOfflineDir = layout.buildDirectory.dir("robolectric-offline")
 val prepareRobolectricOffline =
@@ -474,6 +726,7 @@ val prepareRobolectricOffline =
     }
 
 tasks.withType<Test>().configureEach {
+    dependsOn(verifyRobolectricOfflineSdks)
     dependsOn(prepareRobolectricOffline)
     systemProperty("robolectric.offline", "true")
     systemProperty("robolectric.dependency.dir", robolectricOfflineDir.get().asFile.absolutePath)
