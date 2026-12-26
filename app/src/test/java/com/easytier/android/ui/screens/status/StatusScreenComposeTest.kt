@@ -28,6 +28,7 @@ import androidx.compose.ui.platform.NativeClipboard
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -1665,12 +1666,14 @@ class StatusScreenComposeTest {
                 }
             }
             val pickLabel = ctx.getString(R.string.status_a11y_pick_exit_node)
+            val isExitNodeCard =
+                SemanticsMatcher("has onClick label '$pickLabel'") { node ->
+                    node.config.getOrElseNullable(SemanticsActions.OnClick) { null }?.label == pickLabel
+                }
             composeRule.waitForIdle()
             composeRule
-                .onNode(
-                    androidx.compose.ui.test
-                        .hasContentDescription(pickLabel) and hasText("gw-tokyo"),
-                ).assertIsDisplayed()
+                .onNode(isExitNodeCard and hasText("gw-tokyo"))
+                .assertIsDisplayed()
             composeRule.onNodeWithText(emptyNoneTitle).assertDoesNotExist()
             composeRule.onNodeWithText(startingTitle).assertDoesNotExist()
 
@@ -1687,10 +1690,8 @@ class StatusScreenComposeTest {
             composeRule.onNodeWithText(emptyNoneTitle).assertDoesNotExist()
             composeRule.onNodeWithText(startingTitle).assertDoesNotExist()
             composeRule
-                .onNode(
-                    androidx.compose.ui.test
-                        .hasContentDescription(pickLabel) and hasText("gw-singapore"),
-                ).assertIsDisplayed()
+                .onNode(isExitNodeCard and hasText("gw-singapore"))
+                .assertIsDisplayed()
         } finally {
             engine.shutdown()
         }

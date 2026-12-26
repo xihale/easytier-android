@@ -13,7 +13,6 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
@@ -37,6 +36,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -119,6 +119,7 @@ import com.easytier.android.ui.components.SectionHeader
 import com.easytier.android.ui.components.SharedPulseProvider
 import com.easytier.android.ui.components.StatusDot
 import com.easytier.android.ui.components.SwitchRow
+import com.easytier.android.ui.components.appSwitchColors
 import com.easytier.android.ui.components.rememberHaptics
 import com.easytier.android.ui.components.rememberWithVpnPermission
 import com.easytier.android.ui.icons.AppIcons
@@ -2826,7 +2827,7 @@ private fun ExitNodeSummaryCard(
                     }
                     Icon(
                         AppIcons.ExpandMore,
-                        contentDescription = pickLabel,
+                        contentDescription = null,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(18.dp),
                     )
@@ -3307,7 +3308,7 @@ private fun SubnetRoutesSummaryCard(
                 }
                 Icon(
                     AppIcons.ExpandMore,
-                    contentDescription = openLabel,
+                    contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(18.dp),
                 )
@@ -3450,13 +3451,14 @@ private fun SubnetRoutesSummaryCard(
 
 /** 子网路由管理底部弹窗（ModalBottomSheet）：按网络分组提供总开关与单条 CIDR 排除开关。 */
 @Composable
-private fun SubnetRoutesSheet(
+internal fun SubnetRoutesSheet(
     subnetRoutes: List<NetworkSubnetRoutesUiModel>,
     onToggleAcceptPeerSubnets: (networkName: String, accept: Boolean) -> Unit,
     onToggleRemoteSubnet: (networkName: String, cidr: String, included: Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val statusColors = LocalStatusColors.current
+    val haptics = rememberHaptics()
     val single = subnetRoutes.singleOrNull()
     val totalActive = subnetRoutes.sumOf { it.activeCount }
     val totalCount = subnetRoutes.sumOf { it.totalCount }
@@ -3484,7 +3486,7 @@ private fun SubnetRoutesSheet(
             Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 20.dp)
+                .padding(horizontal = 24.dp)
                 .verticalScroll(rememberScrollState()),
         ) {
             Row(
@@ -3567,35 +3569,15 @@ private fun SubnetRoutesSheet(
                             .fillMaxWidth()
                             .alpha(if (masterEnabled) 1f else 0.55f),
                 ) {
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                            Text(
-                                stringResource(R.string.status_subnet_routes_accept_title),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            Text(
-                                stringResource(R.string.status_subnet_routes_accept_subtitle),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(top = 2.dp),
-                            )
-                        }
-                        Switch(
-                            checked = group.acceptPeerSubnets,
-                            onCheckedChange = { checked ->
-                                onToggleAcceptPeerSubnets(group.network, checked)
-                            },
-                            enabled = masterEnabled,
-                        )
-                    }
+                    SwitchRow(
+                        title = stringResource(R.string.status_subnet_routes_accept_title),
+                        subtitle = stringResource(R.string.status_subnet_routes_accept_subtitle),
+                        checked = group.acceptPeerSubnets,
+                        enabled = masterEnabled,
+                        onCheckedChange = { checked ->
+                            onToggleAcceptPeerSubnets(group.network, checked)
+                        },
+                    )
                 }
 
                 Spacer(Modifier.height(20.dp))
@@ -3609,22 +3591,15 @@ private fun SubnetRoutesSheet(
 
                 val rowSwitchEnabled = !group.manualRoutesActive && group.acceptPeerSubnets
                 Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
                     shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.surfaceContainer),
                     modifier =
                         Modifier
                             .fillMaxWidth()
                             .alpha(if (rowSwitchEnabled) 1f else 0.55f),
                 ) {
                     Column(Modifier.fillMaxWidth()) {
-                        group.routes.forEachIndexed { routeIndex, item ->
-                            if (routeIndex > 0) {
-                                HorizontalDivider(
-                                    thickness = 0.5.dp,
-                                    color = MaterialTheme.colorScheme.surfaceContainer,
-                                )
-                            }
+                        group.routes.forEach { item ->
                             val included = !item.isExcluded
                             val peersText = item.advertisingPeers.joinToString(", ")
                             val subtitle =
@@ -3636,7 +3611,15 @@ private fun SubnetRoutesSheet(
                             Row(
                                 Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                    .toggleable(
+                                        value = included,
+                                        enabled = rowSwitchEnabled,
+                                        role = Role.Switch,
+                                        onValueChange = { next ->
+                                            haptics.toggle(next)
+                                            onToggleRemoteSubnet(group.network, item.cidr, next)
+                                        },
+                                    ).padding(horizontal = 16.dp, vertical = 14.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
@@ -3669,10 +3652,9 @@ private fun SubnetRoutesSheet(
                                 }
                                 Switch(
                                     checked = included,
-                                    onCheckedChange = { checked ->
-                                        onToggleRemoteSubnet(group.network, item.cidr, checked)
-                                    },
+                                    onCheckedChange = null,
                                     enabled = rowSwitchEnabled,
+                                    colors = appSwitchColors(),
                                 )
                             }
                         }

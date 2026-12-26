@@ -92,6 +92,7 @@ fun SwitchRow(
     subtitle: String? = null,
     icon: ImageVector? = null,
     iconTint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    enabled: Boolean = true,
     onCheckedChange: (Boolean) -> Unit,
 ) {
     val haptics = rememberHaptics()
@@ -104,6 +105,7 @@ fun SwitchRow(
         modifier =
             modifier.toggleable(
                 value = checked,
+                enabled = enabled,
                 role = Role.Switch,
                 onValueChange = { next ->
                     haptics.toggle(next)
@@ -114,6 +116,7 @@ fun SwitchRow(
             Switch(
                 checked = checked,
                 onCheckedChange = null,
+                enabled = enabled,
                 colors = appSwitchColors(),
             )
         },

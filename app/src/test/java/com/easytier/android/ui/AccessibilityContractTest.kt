@@ -1,5 +1,6 @@
 package com.easytier.android.ui
 
+import android.content.Context
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SwitchColors
@@ -16,7 +17,10 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
@@ -25,11 +29,13 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertIsToggleable
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
+import androidx.test.core.app.ApplicationProvider
 import com.easytier.android.R
 import com.easytier.android.core.vpn.ServiceLifecycleState
 import com.easytier.android.data.model.Ipv4Addr
@@ -57,11 +63,14 @@ import com.easytier.android.ui.screens.status.ExitNodePickerSheet
 import com.easytier.android.ui.screens.status.LocalNodeListUiModel
 import com.easytier.android.ui.screens.status.LocalNodeUiModel
 import com.easytier.android.ui.screens.status.NetworkExitNodeUiModel
+import com.easytier.android.ui.screens.status.NetworkSubnetRoutesUiModel
 import com.easytier.android.ui.screens.status.NodeInfoCard
 import com.easytier.android.ui.screens.status.PeerFilterType
 import com.easytier.android.ui.screens.status.PeerRowUiModel
+import com.easytier.android.ui.screens.status.RemoteSubnetRouteUiModel
 import com.easytier.android.ui.screens.status.StatusScreenContent
 import com.easytier.android.ui.screens.status.StatusUiState
+import com.easytier.android.ui.screens.status.SubnetRoutesSheet
 import com.easytier.android.ui.theme.Background
 import com.easytier.android.ui.theme.EasyTierTheme
 import com.easytier.android.ui.theme.OnPrimary
@@ -703,6 +712,278 @@ class AccessibilityContractTest {
         assertTrue(moveDownAction!!.action())
         assertEquals(1, movedUp)
         assertEquals(1, movedDown)
+    }
+
+    @Test
+    fun switchRow_whenDisabled_blocksToggleCallback() {
+        var calls = 0
+
+        composeRule.setContent {
+            EasyTierTheme(darkTheme = false) {
+                SwitchRow(
+                    title = "Accept peer subnets",
+                    subtitle = "Disabled by manual routes",
+                    checked = true,
+                    enabled = false,
+                    onCheckedChange = { calls++ },
+                )
+            }
+        }
+
+        val row = composeRule.onNodeWithText("Accept peer subnets")
+        row
+            .assertIsToggleable()
+            .assertIsOn()
+            .assertIsNotEnabled()
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch))
+
+        row.performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(0, calls)
+    }
+
+    @Test
+    fun subnetRoutesSheet_exposesSwitchRoleAndFullRowToggling() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val masterTitle = ctx.getString(R.string.status_subnet_routes_accept_title)
+        val masterToggles = mutableListOf<Pair<String, Boolean>>()
+        val routeToggles = mutableListOf<Triple<String, String, Boolean>>()
+
+        composeRule.setContent {
+            EasyTierTheme(darkTheme = false) {
+                SubnetRoutesSheet(
+                    subnetRoutes =
+                        listOf(
+                            NetworkSubnetRoutesUiModel(
+                                network = "office",
+                                savedNetworkId = "id-1",
+                                acceptPeerSubnets = true,
+                                manualRoutesActive = false,
+                                routes =
+                                    listOf(
+                                        RemoteSubnetRouteUiModel(
+                                            key = "office:192.168.10.0/24",
+                                            network = "office",
+                                            cidr = "192.168.10.0/24",
+                                            advertisingPeers = listOf("gw-office"),
+                                            isExcluded = false,
+                                        ),
+                                        RemoteSubnetRouteUiModel(
+                                            key = "office:10.20.0.0/16",
+                                            network = "office",
+                                            cidr = "10.20.0.0/16",
+                                            advertisingPeers = listOf("gw-lab"),
+                                            isExcluded = true,
+                                        ),
+                                    ),
+                            ),
+                        ),
+                    onToggleAcceptPeerSubnets = { network, accept ->
+                        masterToggles += network to accept
+                    },
+                    onToggleRemoteSubnet = { network, cidr, included ->
+                        routeToggles += Triple(network, cidr, included)
+                    },
+                    onDismiss = {},
+                )
+            }
+        }
+
+        val masterRow = composeRule.onNodeWithText(masterTitle)
+        masterRow
+            .assertIsToggleable()
+            .assertIsEnabled()
+            .assertIsOn()
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch))
+
+        val includedRow = composeRule.onNodeWithText("192.168.10.0/24")
+        includedRow
+            .assertIsToggleable()
+            .assertIsEnabled()
+            .assertIsOn()
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch))
+
+        val excludedRow = composeRule.onNodeWithText("10.20.0.0/16")
+        excludedRow
+            .assertIsToggleable()
+            .assertIsEnabled()
+            .assertIsOff()
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch))
+
+        masterRow.performClick()
+        includedRow.performClick()
+        excludedRow.performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(listOf("office" to false), masterToggles)
+        assertEquals(
+            listOf(
+                Triple("office", "192.168.10.0/24", false),
+                Triple("office", "10.20.0.0/16", true),
+            ),
+            routeToggles,
+        )
+    }
+
+    @Test
+    fun subnetRoutesSheet_disabledStates_blockPerCidrAndManualRouteToggles() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val masterTitle = ctx.getString(R.string.status_subnet_routes_accept_title)
+        var manualRoutesActive by mutableStateOf(false)
+        var acceptPeerSubnets by mutableStateOf(false)
+        var masterCalls = 0
+        var routeCalls = 0
+
+        composeRule.setContent {
+            EasyTierTheme(darkTheme = false) {
+                SubnetRoutesSheet(
+                    subnetRoutes =
+                        listOf(
+                            NetworkSubnetRoutesUiModel(
+                                network = "office",
+                                savedNetworkId = "id-1",
+                                acceptPeerSubnets = acceptPeerSubnets,
+                                manualRoutesActive = manualRoutesActive,
+                                routes =
+                                    listOf(
+                                        RemoteSubnetRouteUiModel(
+                                            key = "office:192.168.10.0/24",
+                                            network = "office",
+                                            cidr = "192.168.10.0/24",
+                                            advertisingPeers = listOf("gw-office"),
+                                            isExcluded = false,
+                                        ),
+                                    ),
+                            ),
+                        ),
+                    onToggleAcceptPeerSubnets = { _, _ -> masterCalls++ },
+                    onToggleRemoteSubnet = { _, _, _ -> routeCalls++ },
+                    onDismiss = {},
+                )
+            }
+        }
+
+        // When acceptPeerSubnets is false, master row stays enabled while per-CIDR rows are disabled.
+        val masterRow = composeRule.onNodeWithText(masterTitle)
+        val cidrRow = composeRule.onNodeWithText("192.168.10.0/24")
+        masterRow.assertIsEnabled().assertIsOff()
+        cidrRow.assertIsNotEnabled()
+
+        cidrRow.performClick()
+        masterRow.performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, masterCalls)
+        assertEquals(0, routeCalls)
+
+        // When manualRoutesActive is true, both master and per-CIDR rows are disabled and ignore clicks.
+        manualRoutesActive = true
+        acceptPeerSubnets = true
+        composeRule.waitForIdle()
+
+        masterRow.assertIsNotEnabled()
+        cidrRow.assertIsNotEnabled()
+        masterRow.performClick()
+        cidrRow.performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, masterCalls)
+        assertEquals(0, routeCalls)
+    }
+
+    @Test
+    fun statusSummaryCards_announceClickActionWithoutDuplicatedContentDescription() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val pickExitNodeLabel = ctx.getString(R.string.status_a11y_pick_exit_node)
+        val openSubnetRoutesLabel = ctx.getString(R.string.status_subnet_routes_a11y_open)
+        val nodeInfo =
+            NetworkInstanceRunningInfo(
+                myNodeInfo =
+                    MyNodeInfo(
+                        virtualIpv4 = Ipv4Inet(address = Ipv4Addr((10L shl 24) or 1L)),
+                        hostname = "pixel-phone",
+                        peerId = 42L,
+                    ),
+                running = true,
+            )
+
+        composeRule.setContent {
+            EasyTierTheme(darkTheme = false) {
+                StatusScreenContent(
+                    uiState =
+                        StatusUiState(
+                            running = listOf("mesh" to nodeInfo),
+                            exitNodes =
+                                listOf(
+                                    NetworkExitNodeUiModel(
+                                        network = "mesh",
+                                        savedNetworkId = "id-1",
+                                        activePeerHostname = "gw-tokyo",
+                                        activePeerIp = "10.0.0.5",
+                                        configuredExitNodes = listOf("10.0.0.5"),
+                                        manualRoutesActive = false,
+                                        candidates = emptyList(),
+                                    ),
+                                ),
+                            subnetRoutes =
+                                listOf(
+                                    NetworkSubnetRoutesUiModel(
+                                        network = "mesh",
+                                        savedNetworkId = "id-1",
+                                        acceptPeerSubnets = true,
+                                        manualRoutesActive = false,
+                                        routes =
+                                            listOf(
+                                                RemoteSubnetRouteUiModel(
+                                                    key = "mesh:192.168.1.0/24",
+                                                    network = "mesh",
+                                                    cidr = "192.168.1.0/24",
+                                                    advertisingPeers = listOf("gw-tokyo"),
+                                                    isExcluded = false,
+                                                ),
+                                            ),
+                                    ),
+                                ),
+                        ),
+                    serviceRunning = true,
+                    isNetworkAvailable = true,
+                    rxRateHistory = MutableStateFlow(listOf(0L, 1024L)),
+                    txRateHistory = MutableStateFlow(listOf(0L, 512L)),
+                    snackbarHostState = SnackbarHostState(),
+                    onSelectExitNode = { _, _ -> },
+                    allowLanAccess = false,
+                    onToggleAllowLanAccess = {},
+                    onToggleAcceptPeerSubnets = { _, _ -> },
+                    onToggleRemoteSubnet = { _, _, _ -> },
+                    lifecycleState = ServiceLifecycleState.Running,
+                    searchQuery = "",
+                    onSearchQueryChange = {},
+                    selectedFilter = PeerFilterType.ALL,
+                    onFilterChange = {},
+                    onResetFilters = {},
+                    onOpenLogs = {},
+                    onRetry = {},
+                    onOpenNetworks = {},
+                )
+            }
+        }
+
+        // Action labels are exposed via SemanticsActions.OnClick, not duplicated as icon contentDescription.
+        composeRule.onAllNodesWithContentDescription(pickExitNodeLabel).assertCountEquals(0)
+        composeRule.onAllNodesWithContentDescription(openSubnetRoutesLabel).assertCountEquals(0)
+
+        composeRule
+            .onNode(
+                SemanticsMatcher("has onClick label '$pickExitNodeLabel'") { node ->
+                    node.config.getOrElseNullable(SemanticsActions.OnClick) { null }?.label == pickExitNodeLabel
+                },
+            ).assertExists()
+
+        composeRule
+            .onNode(
+                SemanticsMatcher("has onClick label '$openSubnetRoutesLabel'") { node ->
+                    node.config.getOrElseNullable(SemanticsActions.OnClick) { null }?.label == openSubnetRoutesLabel
+                },
+            ).assertExists()
     }
 
     private fun contrastRatio(
