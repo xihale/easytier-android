@@ -1,0 +1,275 @@
+package com.easytier.android.ui.screens.toml
+
+import android.content.Context
+import android.net.Uri
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.StateRestorationTester
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.unit.dp
+import androidx.test.core.app.ApplicationProvider
+import com.easytier.android.R
+import com.easytier.android.core.toml.TomlZipCodec
+import com.easytier.android.data.model.NetworkConfig
+import com.easytier.android.data.model.SavedNetwork
+import com.easytier.android.ui.theme.EasyTierTheme
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLooper
+import org.robolectric.shadows.ShadowToast
+import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "w411dp-h891dp-xhdpi")
+class TomlIoScreenExternalImportTest {
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
+    private val context: Context
+        get() = ApplicationProvider.getApplicationContext()
+
+    @Test
+    fun `external toml URI loads preview, consumes once, and requires explicit user confirmation`() {
+        val tomlFile =
+            File(tempFolder.root, "shared-office.toml").apply {
+                writeText(
+                    """
+                    [network_identity]
+                    network_name = "shared-office"
+                    network_secret = "s3cr3t"
+                    dhcp = true
+                    """.trimIndent(),
+                )
+            }
+        var pendingUri by mutableStateOf<Uri?>(Uri.fromFile(tomlFile))
+        var pendingRequestId by mutableLongStateOf(1L)
+        val consumeCount = AtomicInteger(0)
+        val importedAction = AtomicReference<TomlImportAction?>(null)
+
+        composeRule.setContent {
+            EasyTierTheme {
+                Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    TomlIoScreen(
+                        networks = emptyList(),
+                        initialMode = TomlIoMode.Import,
+                        lockMode = true,
+                        externalImportUri = pendingUri,
+                        externalImportRequestId = pendingRequestId,
+                        onConsumeExternalImport = { id ->
+                            if (id == pendingRequestId) {
+                                consumeCount.incrementAndGet()
+                                pendingUri = null
+                                pendingRequestId = 0L
+                            }
+                        },
+                        onBack = {},
+                        onImported = { importedAction.set(it) },
+                    )
+                }
+            }
+        }
+
+        val importLabel = context.getString(R.string.common_import)
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("shared-office", substring = true).fetchSemanticsNodes().isNotEmpty() &&
+                consumeCount.get() == 1
+        }
+        composeRule.waitForIdle()
+
+        // Must not auto-save without explicit user confirmation
+        assertEquals(null, importedAction.get())
+        assertEquals(1, consumeCount.get())
+
+        val importButtonMatcher = hasText(importLabel) and hasClickAction()
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            runCatching {
+                composeRule.onNode(importButtonMatcher).assertIsEnabled()
+                true
+            }.getOrDefault(false)
+        }
+        composeRule.onNode(importButtonMatcher).performClick()
+        composeRule.waitForIdle()
+
+        val action = importedAction.get()
+        assertTrue(action is TomlImportAction.CreateNew)
+        assertEquals("shared-office", action?.config?.networkName)
+    }
+
+    @Test
+    fun `external zip URI decodes archive into batch selection list and saves on confirm`() {
+        val archiveBytes =
+            TomlZipCodec
+                .encode(
+                    listOf(
+                        SavedNetwork(id = "id-1", config = NetworkConfig(networkName = "zip-net-a")),
+                        SavedNetwork(id = "id-2", config = NetworkConfig(networkName = "zip-net-b")),
+                    ),
+                ).zipBytes
+        val zipFile =
+            File(tempFolder.root, "team-backup.zip").apply {
+                writeBytes(archiveBytes)
+            }
+        var pendingUri by mutableStateOf<Uri?>(Uri.fromFile(zipFile))
+        var pendingRequestId by mutableLongStateOf(2L)
+        val batchImported = AtomicReference<List<BatchImportNetwork>?>(null)
+
+        composeRule.setContent {
+            EasyTierTheme {
+                Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    TomlIoScreen(
+                        networks = emptyList(),
+                        initialMode = TomlIoMode.Import,
+                        lockMode = true,
+                        externalImportUri = pendingUri,
+                        externalImportRequestId = pendingRequestId,
+                        onConsumeExternalImport = {
+                            pendingUri = null
+                            pendingRequestId = 0L
+                        },
+                        onBack = {},
+                        onImported = {},
+                        onBatchImported = { batchImported.set(it) },
+                    )
+                }
+            }
+        }
+
+        val batchImportButtonText = context.getString(R.string.toml_zip_import_action, 2)
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText(batchImportButtonText).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("zip-net-a").assertIsDisplayed()
+        composeRule.onNodeWithText("zip-net-b").assertIsDisplayed()
+        assertEquals(null, batchImported.get())
+
+        composeRule.onNodeWithText(batchImportButtonText).performClick()
+        composeRule.waitForIdle()
+
+        val saved = batchImported.get()
+        assertNotNull(saved)
+        assertEquals(listOf("zip-net-a", "zip-net-b"), saved!!.map { it.config.networkName })
+    }
+
+    @Test
+    fun `oversized external file shows localized error toast and saves nothing`() {
+        ShadowToast.reset()
+        val oversizedFile =
+            File(tempFolder.root, "huge.toml").apply {
+                writeBytes(ByteArray(MAX_IMPORT_TOML_BYTES + 128) { 'a'.code.toByte() })
+            }
+        var pendingUri by mutableStateOf<Uri?>(Uri.fromFile(oversizedFile))
+        var pendingRequestId by mutableLongStateOf(3L)
+        val imported = AtomicInteger(0)
+
+        composeRule.setContent {
+            EasyTierTheme {
+                Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    TomlIoScreen(
+                        networks = emptyList(),
+                        initialMode = TomlIoMode.Import,
+                        lockMode = true,
+                        externalImportUri = pendingUri,
+                        externalImportRequestId = pendingRequestId,
+                        onConsumeExternalImport = {
+                            pendingUri = null
+                            pendingRequestId = 0L
+                        },
+                        onBack = {},
+                        onImported = { imported.incrementAndGet() },
+                    )
+                }
+            }
+        }
+
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            ShadowLooper.idleMainLooper()
+            ShadowToast.getTextOfLatestToast() != null
+        }
+        val latestToast = ShadowToast.getTextOfLatestToast()
+        assertNotNull(latestToast)
+        assertTrue(
+            "Expected localized read failure toast, got: $latestToast",
+            latestToast.startsWith(context.getString(R.string.toml_file_read_failed, "").trim()),
+        )
+        assertEquals(0, imported.get())
+    }
+
+    @Test
+    fun `recreation after consuming external URI preserves edited text without re-importing`() {
+        val tomlFile =
+            File(tempFolder.root, "initial.toml").apply {
+                writeText("[network_identity]\nnetwork_name = \"original-net\"\ndhcp = true\n")
+            }
+        val restorationTester = StateRestorationTester(composeRule)
+        var pendingUri by mutableStateOf<Uri?>(Uri.fromFile(tomlFile))
+        var pendingRequestId by mutableLongStateOf(4L)
+        val consumeCount = AtomicInteger(0)
+
+        restorationTester.setContent {
+            EasyTierTheme {
+                Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    TomlIoScreen(
+                        networks = emptyList(),
+                        initialMode = TomlIoMode.Import,
+                        lockMode = true,
+                        externalImportUri = pendingUri,
+                        externalImportRequestId = pendingRequestId,
+                        onConsumeExternalImport = { id ->
+                            if (id == pendingRequestId) {
+                                consumeCount.incrementAndGet()
+                                pendingUri = null
+                                pendingRequestId = 0L
+                            }
+                        },
+                        onBack = {},
+                        onImported = {},
+                    )
+                }
+            }
+        }
+
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("original-net", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+
+        // User edits the imported TOML text before rotating
+        composeRule.onNode(hasSetTextAction()).performTextReplacement("network_name = \"edited-net\"\ndhcp = true\n")
+        composeRule.waitForIdle()
+
+        // Simulate configuration change / activity recreation
+        restorationTester.emulateSavedInstanceStateRestore()
+        composeRule.waitForIdle()
+
+        assertEquals(1, consumeCount.get())
+        composeRule.onNodeWithText("edited-net", substring = true).assertIsDisplayed()
+    }
+}

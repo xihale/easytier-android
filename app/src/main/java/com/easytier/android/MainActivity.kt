@@ -1,6 +1,8 @@
 package com.easytier.android
 
+import android.content.Intent
 import android.graphics.Color
+import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.SystemBarStyle
@@ -41,6 +43,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -73,15 +76,25 @@ import com.easytier.android.ui.screens.toml.TomlImportAction
 import com.easytier.android.ui.screens.toml.TomlIoMode
 import com.easytier.android.ui.screens.toml.TomlIoScreen
 import com.easytier.android.ui.theme.EasyTierTheme
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 class MainActivity : FragmentActivity() {
+    private val exportDraftHolder: ExportDraftHolderViewModel by lazy {
+        ViewModelProvider(this)[ExportDraftHolderViewModel::class.java]
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (savedInstanceState == null) {
+            handleExternalImportIntent(intent)
+        }
         val container = (application as EasyTierApp).container
         // 初始设置快照（内存快照或轻量缓存）：避免主线程阻塞 DataStore I/O，首帧不闪主题
         val initialSettings = container.settingsRepository.initialSettings()
@@ -106,9 +119,24 @@ class MainActivity : FragmentActivity() {
                 )
             }
             EasyTierTheme(darkTheme = dark) {
-                EasyTierAppNavHost(container)
+                EasyTierAppNavHost(
+                    container = container,
+                    exportDraftHolder = exportDraftHolder,
+                )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleExternalImportIntent(intent)
+    }
+
+    private fun handleExternalImportIntent(incomingIntent: Intent?) {
+        val uri = extractExternalImportUri(incomingIntent) ?: return
+        exportDraftHolder.enqueueExternalImport(uri)
+        clearConsumedExternalImportIntent(incomingIntent)
     }
 }
 
@@ -120,11 +148,19 @@ internal data class PendingBatchImport(
     val archiveName: String,
 )
 
+internal data class PendingExternalImport(
+    val requestId: Long,
+    val uri: Uri,
+)
+
 internal class ExportDraftHolderViewModel : ViewModel() {
     private var pendingDraft: SavedNetwork? = null
     private var pendingImportText: String? = null
     private var pendingImportReviewReason: DirectImportReviewReason? = null
     private var pendingBatchImport: PendingBatchImport? = null
+    private val _pendingExternalImport = MutableStateFlow<PendingExternalImport?>(null)
+    val pendingExternalImport: StateFlow<PendingExternalImport?> = _pendingExternalImport.asStateFlow()
+    private var nextExternalImportRequestId: Long = 0L
 
     fun setPendingDraft(draft: SavedNetwork) {
         pendingDraft = draft
@@ -149,6 +185,7 @@ internal class ExportDraftHolderViewModel : ViewModel() {
         reviewReason: DirectImportReviewReason? = null,
     ) {
         pendingBatchImport = null
+        _pendingExternalImport.value = null
         pendingImportText = rawToml
         pendingImportReviewReason = reviewReason
     }
@@ -176,6 +213,7 @@ internal class ExportDraftHolderViewModel : ViewModel() {
     ) {
         pendingImportText = null
         pendingImportReviewReason = null
+        _pendingExternalImport.value = null
         pendingBatchImport = PendingBatchImport(archive = archive, archiveName = archiveName)
     }
 
@@ -188,6 +226,27 @@ internal class ExportDraftHolderViewModel : ViewModel() {
     fun clearPendingBatchImport() {
         pendingBatchImport = null
     }
+
+    fun enqueueExternalImport(uri: Uri): Long {
+        pendingDraft = null
+        pendingImportText = null
+        pendingImportReviewReason = null
+        pendingBatchImport = null
+        val requestId = ++nextExternalImportRequestId
+        _pendingExternalImport.value = PendingExternalImport(requestId = requestId, uri = uri)
+        return requestId
+    }
+
+    fun consumeExternalImport(requestId: Long): Uri? {
+        val current = _pendingExternalImport.value ?: return null
+        if (current.requestId != requestId) return null
+        _pendingExternalImport.value = null
+        return current.uri
+    }
+
+    fun clearPendingExternalImport() {
+        _pendingExternalImport.value = null
+    }
 }
 
 internal class TomlExportDraftViewModel(
@@ -199,17 +258,30 @@ internal class TomlExportDraftViewModel(
 ) : ViewModel()
 
 @Composable
-private fun EasyTierAppNavHost(container: AppContainer) {
+private fun EasyTierAppNavHost(
+    container: AppContainer,
+    exportDraftHolder: ExportDraftHolderViewModel = viewModel(),
+) {
     val navController: NavHostController = rememberNavController()
-    val exportDraftHolder: ExportDraftHolderViewModel = viewModel()
     val backStack by navController.currentBackStackEntryAsState()
     val currentRoute = backStack?.destination?.route
+    val pendingExternalImport by exportDraftHolder.pendingExternalImport.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val requestNotificationPermission = rememberFirstStartNotificationRequester(container.settingsRepository)
     var pendingDeferredSaveNetworkId by rememberSaveable { mutableStateOf<String?>(null) }
 
     LaunchedEffect(container, currentRoute) {
         container.engine.setLiveTelemetryActive(currentRoute in LIVE_TELEMETRY_ROUTES)
+    }
+
+    LaunchedEffect(pendingExternalImport?.requestId) {
+        if (pendingExternalImport == null) return@LaunchedEffect
+        val currentDestRoute = navController.currentDestination?.route
+        navController.navigate("toml_io?mode=import&locked=true") {
+            if (currentDestRoute != null && currentDestRoute.startsWith("toml_io")) {
+                popUpTo(currentDestRoute) { inclusive = true }
+            }
+        }
     }
 
     Scaffold(
@@ -434,6 +506,12 @@ private fun EasyTierAppNavHost(container: AppContainer) {
                             initialBatchArchiveName = pendingBatch?.archiveName.orEmpty(),
                         )
                     }
+                val externalImportForEntry =
+                    if (modeArg != "export") {
+                        pendingExternalImport
+                    } else {
+                        null
+                    }
                 TomlIoScreen(
                     networks = networks,
                     initialMode = if (modeArg == "export") TomlIoMode.Export else TomlIoMode.Import,
@@ -442,12 +520,18 @@ private fun EasyTierAppNavHost(container: AppContainer) {
                     initialReviewReason = entryDraftVm.initialImportReviewReason,
                     initialBatchArchive = entryDraftVm.initialBatchArchive,
                     initialBatchArchiveName = entryDraftVm.initialBatchArchiveName,
+                    externalImportUri = externalImportForEntry?.uri,
+                    externalImportRequestId = externalImportForEntry?.requestId ?: 0L,
+                    onConsumeExternalImport = { requestId ->
+                        exportDraftHolder.consumeExternalImport(requestId)
+                    },
                     lockMode = lockedArg,
                     draftNetwork = entryDraftVm.draft,
                     onBack = {
                         exportDraftHolder.clearPendingDraft()
                         exportDraftHolder.clearPendingImportText()
                         exportDraftHolder.clearPendingBatchImport()
+                        exportDraftHolder.clearPendingExternalImport()
                         navController.popBackStack()
                     },
                     onImported = { action ->
