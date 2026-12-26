@@ -30,7 +30,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -41,8 +40,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.BottomSheetDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -50,13 +47,11 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
@@ -109,6 +104,7 @@ import com.easytier.android.data.model.peerRoutePairs
 import com.easytier.android.data.model.publicIps
 import com.easytier.android.data.model.publicListeners
 import com.easytier.android.ui.components.AppCard
+import com.easytier.android.ui.components.AppModalBottomSheet
 import com.easytier.android.ui.components.AppSnackbarHost
 import com.easytier.android.ui.components.EmptyState
 import com.easytier.android.ui.components.GroupedListItemSurface
@@ -2276,7 +2272,6 @@ private fun HeroMetricColumn(
  * 纯净 surfaceContainerLowest 背景（浅色 #FFFFFF / 深色 #15171C），
  * 零水平分割线、零内嵌灰色底块，仅依靠字号字重对比、等宽 tnum 对齐与充足留白分层。
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PeerDetailDialog(
     network: String,
@@ -2373,20 +2368,8 @@ private fun PeerDetailDialog(
             MaterialTheme.colorScheme.onSurface
         }
 
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-
-    ModalBottomSheet(
+    AppModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        modifier = Modifier.statusBarsPadding(),
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-        tonalElevation = 0.dp,
-        dragHandle = {
-            BottomSheetDefaults.DragHandle(
-                color = MaterialTheme.colorScheme.outlineVariant,
-            )
-        },
     ) {
         Column(
             Modifier
@@ -2843,7 +2826,6 @@ private fun ExitNodeSummaryCard(
 }
 
 /** 出口节点选择底部弹窗（ModalBottomSheet）：按运行网络分组，优先展示通告默认路由的节点，支持一键切换或清空。 */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ExitNodePickerSheet(
     exitNodes: List<NetworkExitNodeUiModel>,
@@ -2853,7 +2835,6 @@ internal fun ExitNodePickerSheet(
     onDismiss: () -> Unit,
 ) {
     val statusColors = LocalStatusColors.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val multiNetwork = exitNodes.size > 1
     val noneLabel = stringResource(R.string.status_exit_node_none)
     val noneSubtitle = stringResource(R.string.status_exit_node_none_subtitle)
@@ -2863,18 +2844,8 @@ internal fun ExitNodePickerSheet(
     val notAdvertisedLabel = stringResource(R.string.status_exit_node_not_advertised)
     val latencyFmt = stringResource(R.string.status_peer_latency)
 
-    ModalBottomSheet(
+    AppModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        modifier = Modifier.statusBarsPadding(),
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-        tonalElevation = 0.dp,
-        dragHandle = {
-            BottomSheetDefaults.DragHandle(
-                color = MaterialTheme.colorScheme.outlineVariant,
-            )
-        },
     ) {
         LazyColumn(
             modifier =
@@ -3339,7 +3310,6 @@ private fun SubnetRoutesSummaryCard(
 }
 
 /** 子网路由管理底部弹窗（ModalBottomSheet）：按网络分组提供总开关与单条 CIDR 排除开关。 */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SubnetRoutesSheet(
     subnetRoutes: List<NetworkSubnetRoutesUiModel>,
@@ -3348,7 +3318,6 @@ private fun SubnetRoutesSheet(
     onDismiss: () -> Unit,
 ) {
     val statusColors = LocalStatusColors.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val single = subnetRoutes.singleOrNull()
     val totalActive = subnetRoutes.sumOf { it.activeCount }
     val totalCount = subnetRoutes.sumOf { it.totalCount }
@@ -3369,18 +3338,8 @@ private fun SubnetRoutesSheet(
         }
     val manualNotice = stringResource(R.string.status_subnet_routes_manual_routes_notice)
 
-    ModalBottomSheet(
+    AppModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        modifier = Modifier.statusBarsPadding(),
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-        tonalElevation = 0.dp,
-        dragHandle = {
-            BottomSheetDefaults.DragHandle(
-                color = MaterialTheme.colorScheme.outlineVariant,
-            )
-        },
     ) {
         Column(
             Modifier
