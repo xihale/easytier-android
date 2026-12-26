@@ -37,6 +37,7 @@ import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.data.store.NetworksRepository
 import com.easytier.android.ui.components.ServiceHeroCard
+import com.easytier.android.ui.screens.status.ExitNodeEffectiveStatus
 import com.easytier.android.ui.screens.toml.TomlIoMode
 import com.easytier.android.ui.screens.toml.TomlIoScreen
 import com.easytier.android.ui.theme.EasyTierTheme
@@ -728,5 +729,86 @@ class NetworksScreenComposeTest {
         composeRule
             .onNodeWithText(context.getString(R.string.networks_delete_message, "delete-me-mesh"))
             .assertIsDisplayed()
+    }
+
+    @Test
+    fun `active exit node banner renders below ServiceHeroCard with pills and one-tap Disable button`() {
+        val snackbar = SnackbarHostState()
+        val saved =
+            NetworksRepository.newNetwork(
+                NetworkConfig(
+                    networkName = "office-mesh",
+                    publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+                    exitNodes = listOf("10.144.144.1"),
+                ),
+            )
+        var activeExitNodes by mutableStateOf(
+            listOf(
+                ActiveExitNodeBanner(
+                    savedNetworkId = saved.id,
+                    networkName = "office-mesh",
+                    peerHostname = "tokyo-gw-01",
+                    peerIp = "10.144.144.1",
+                    status = ExitNodeEffectiveStatus.ACTIVE,
+                ),
+            ),
+        )
+        val disabledCalls = mutableListOf<Pair<String?, String>>()
+
+        composeRule.setContent {
+            EasyTierTheme {
+                NetworksScreenContent(
+                    networksState = NetworksListState.Loaded(listOf(saved)),
+                    rowStatuses = mapOf(saved.id to NetworkRowStatus.Running("10.144.144.12")),
+                    snackbar = snackbar,
+                    heroContent = {
+                        ServiceHeroCard(
+                            lifecycleState = ServiceLifecycleState.Running,
+                            statusText = context.getString(R.string.networks_hero_running, 1, 1),
+                            headline = "10.144.144.12",
+                            stats = listOf("4 nodes", "18.4 MB", "142.6 MB"),
+                            onToggle = {},
+                            onClick = {},
+                        )
+                    },
+                    onOpenAddSheet = {},
+                    onToggleEnabled = { _, _ -> },
+                    onEditNetwork = {},
+                    onRequestDelete = {},
+                    activeExitNodes = activeExitNodes,
+                    allowLanAccess = true,
+                    onDisableExitNode = { id, name ->
+                        disabledCalls.add(id to name)
+                        activeExitNodes = emptyList()
+                    },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        val heroBounds = composeRule.onNodeWithText("10.144.144.12").getBoundsInRoot()
+        val bannerNode = composeRule.onNodeWithTag("networks_active_exit_node_banner").assertIsDisplayed()
+        val bannerBounds = bannerNode.getBoundsInRoot()
+        val sectionHeaderBounds =
+            composeRule.onNodeWithText(context.getString(R.string.networks_mine)).getBoundsInRoot()
+
+        assertTrue("Banner should sit below ServiceHeroCard", heroBounds.bottom <= bannerBounds.top)
+        assertTrue("Banner should sit above My networks header", bannerBounds.bottom <= sectionHeaderBounds.top)
+
+        composeRule.onNodeWithText(context.getString(R.string.status_exit_node)).assertIsDisplayed()
+        composeRule.onNodeWithText("tokyo-gw-01").assertIsDisplayed()
+        composeRule.onNodeWithText("10.144.144.1").assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.status_exit_node_lan_allowed_badge)).assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.status_exit_node_status_active)).assertIsDisplayed()
+
+        // Tap Disable -> invokes callback and removes banner when list clears
+        composeRule
+            .onNodeWithText(context.getString(R.string.status_exit_node_action_disable))
+            .assertIsDisplayed()
+            .performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(listOf(saved.id to "office-mesh"), disabledCalls)
+        composeRule.onAllNodesWithTag("networks_active_exit_node_banner").assertCountEquals(0)
     }
 }

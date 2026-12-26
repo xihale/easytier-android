@@ -173,6 +173,9 @@
     <string name="status_exit_node_allow_lan">Allow LAN access</string>
     <string name="status_exit_node_allow_lan_subtitle">Keep local Wi-Fi routers, printers, and NAS reachable when using an exit node</string>
     <string name="status_exit_node_lan_allowed_badge">LAN allowed</string>
+    <string name="status_exit_node_action_disable">Disable</string>
+    <string name="status_exit_node_action_enable">Enable</string>
+    <string name="status_exit_node_last_used">Last used: %1$s</string>
     <string name="status_a11y_pick_exit_node">Select exit node</string>
     <string name="status_subnet_routes">Subnet routes</string>
     <string name="status_subnet_routes_off">Off</string>

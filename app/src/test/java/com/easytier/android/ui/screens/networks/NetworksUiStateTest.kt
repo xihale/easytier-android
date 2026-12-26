@@ -12,6 +12,7 @@ import com.easytier.android.data.model.PeerConnStats
 import com.easytier.android.data.model.PeerInfo
 import com.easytier.android.data.model.Route
 import com.easytier.android.data.model.SavedNetwork
+import com.easytier.android.ui.screens.status.ExitNodeEffectiveStatus
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -408,5 +409,157 @@ class NetworksUiStateTest {
         assertEquals(1, summary.runningCount)
         assertEquals(1, summary.totalCount)
         assertEquals("10.144.144.9", summary.singleRunningIp)
+    }
+
+    @Test
+    fun `projectActiveExitNodeBanners covers active, waiting, offline, manual routes, stopped, and poll invariance`() {
+        val activeNet =
+            SavedNetwork(
+                id = "id-active",
+                config = NetworkConfig(networkName = "office-mesh", exitNodes = listOf("10.144.144.1")),
+            )
+        val waitingNet =
+            SavedNetwork(
+                id = "id-waiting",
+                config = NetworkConfig(networkName = "lab-mesh", exitNodes = listOf("10.144.144.2")),
+            )
+        val offlineNet =
+            SavedNetwork(
+                id = "id-offline",
+                config = NetworkConfig(networkName = "home-mesh", exitNodes = listOf("10.144.144.9")),
+            )
+        val manualNet =
+            SavedNetwork(
+                id = "id-manual",
+                config =
+                    NetworkConfig(
+                        networkName = "manual-mesh",
+                        exitNodes = listOf("10.144.144.1"),
+                        enableManualRoutes = true,
+                        routes = listOf("192.168.1.0/24"),
+                    ),
+            )
+        val stoppedNet =
+            SavedNetwork(
+                id = "id-stopped",
+                config = NetworkConfig(networkName = "stopped-mesh", exitNodes = listOf("10.144.144.1")),
+            )
+
+        fun buildStates(
+            rxBytes: String,
+            latencyUs: String,
+        ): Map<String, InstanceState> =
+            mapOf(
+                "id-active" to
+                    InstanceState.Running(
+                        NetworkInstanceRunningInfo(
+                            running = true,
+                            routes =
+                                listOf(
+                                    Route(
+                                        peerId = 1L,
+                                        ipv4Addr = ipv4(10, 144, 144, 1),
+                                        hostname = "tokyo-gw-01",
+                                        proxyCidrs = listOf("0.0.0.0/0"),
+                                    ),
+                                ),
+                            peers =
+                                listOf(
+                                    PeerInfo(
+                                        peerId = 1L,
+                                        conns = listOf(PeerConnInfo(stats = PeerConnStats(rxBytes, "50", latencyUs))),
+                                    ),
+                                ),
+                        ),
+                    ),
+                "id-waiting" to
+                    InstanceState.Running(
+                        NetworkInstanceRunningInfo(
+                            running = true,
+                            routes =
+                                listOf(
+                                    Route(
+                                        peerId = 2L,
+                                        ipv4Addr = ipv4(10, 144, 144, 2),
+                                        hostname = "osaka-peer",
+                                        proxyCidrs = emptyList(),
+                                    ),
+                                ),
+                        ),
+                    ),
+                "id-offline" to
+                    InstanceState.Running(
+                        NetworkInstanceRunningInfo(
+                            running = true,
+                            routes = emptyList(),
+                        ),
+                    ),
+                "id-manual" to
+                    InstanceState.Running(
+                        NetworkInstanceRunningInfo(
+                            running = true,
+                            routes =
+                                listOf(
+                                    Route(
+                                        peerId = 1L,
+                                        ipv4Addr = ipv4(10, 144, 144, 1),
+                                        hostname = "tokyo-gw-01",
+                                        proxyCidrs = listOf("0.0.0.0/0"),
+                                    ),
+                                ),
+                        ),
+                    ),
+                "id-stopped" to InstanceState.Stopped,
+            )
+
+        val allNetworks = listOf(activeNet, waitingNet, offlineNet, manualNet, stoppedNet)
+        val tick1 = projectActiveExitNodeBanners(allNetworks, buildStates(rxBytes = "100", latencyUs = "12000"))
+        val tick2 = projectActiveExitNodeBanners(allNetworks, buildStates(rxBytes = "999999", latencyUs = "88000"))
+
+        assertEquals(tick1, tick2)
+        assertEquals(3, tick1.size)
+
+        assertEquals(
+            ActiveExitNodeBanner(
+                savedNetworkId = "id-active",
+                networkName = "office-mesh",
+                peerHostname = "tokyo-gw-01",
+                peerIp = "10.144.144.1",
+                status = ExitNodeEffectiveStatus.ACTIVE,
+                showNetworkName = true,
+            ),
+            tick1[0],
+        )
+        assertEquals(
+            ActiveExitNodeBanner(
+                savedNetworkId = "id-waiting",
+                networkName = "lab-mesh",
+                peerHostname = "osaka-peer",
+                peerIp = "10.144.144.2",
+                status = ExitNodeEffectiveStatus.WAITING_ADVERTISE,
+                showNetworkName = true,
+            ),
+            tick1[1],
+        )
+        assertEquals(
+            ActiveExitNodeBanner(
+                savedNetworkId = "id-offline",
+                networkName = "home-mesh",
+                peerHostname = null,
+                peerIp = "10.144.144.9",
+                status = ExitNodeEffectiveStatus.OFFLINE,
+                showNetworkName = true,
+            ),
+            tick1[2],
+        )
+
+        // Single running network omits showNetworkName
+        val singleRunning =
+            projectActiveExitNodeBanners(
+                listOf(activeNet),
+                mapOf("id-active" to buildStates("100", "12000").getValue("id-active")),
+            )
+        assertEquals(1, singleRunning.size)
+        assertFalse(singleRunning.single().showNetworkName)
     }
 }
