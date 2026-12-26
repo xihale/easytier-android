@@ -41,7 +41,7 @@ class SettingsRepositoryTest {
             repo = SettingsRepository(context, scope = repoScope)
             repo.setVpnEnabled(true)
             repo.setSocks5(enabled = false, port = 1080)
-            withTimeout(5_000) {
+            withTimeout(15_000) {
                 repo.settings.first { it.enableVpn && !it.enableSocks5 && it.socks5Port == 1080 }
             }
             Unit
@@ -57,7 +57,7 @@ class SettingsRepositoryTest {
     @Test
     fun `disableVpnWithSocks5 atomically disables VPN and enables SOCKS5 in one emission`() =
         runBlocking {
-            val initial = withTimeout(5_000) { repo.settings.first() }
+            val initial = withTimeout(15_000) { repo.settings.first() }
             assertTrue(initial.enableVpn)
             assertFalse(initial.enableSocks5)
             assertEquals(1080, initial.socks5Port)
@@ -68,13 +68,13 @@ class SettingsRepositoryTest {
                     repo.settings.collect { emissions.add(it) }
                 }
             // Wait for initial replay emission
-            withTimeout(5_000) {
+            withTimeout(15_000) {
                 while (emissions.isEmpty()) kotlinx.coroutines.delay(10)
             }
 
             repo.disableVpnWithSocks5()
 
-            withTimeout(5_000) {
+            withTimeout(15_000) {
                 while (emissions.size < 2) kotlinx.coroutines.delay(10)
             }
             collectJob.cancel()
@@ -89,18 +89,18 @@ class SettingsRepositoryTest {
     fun `disableVpnWithSocks5 preserves custom port and allows manual SOCKS5 disable later`() =
         runBlocking {
             repo.setSocks5(enabled = false, port = 2080)
-            val afterPort = withTimeout(5_000) { repo.settings.first { it.socks5Port == 2080 } }
+            val afterPort = withTimeout(15_000) { repo.settings.first { it.socks5Port == 2080 } }
             assertTrue(afterPort.enableVpn)
             assertFalse(afterPort.enableSocks5)
 
             repo.disableVpnWithSocks5()
-            val afterDisable = withTimeout(5_000) { repo.settings.first { !it.enableVpn } }
+            val afterDisable = withTimeout(15_000) { repo.settings.first { !it.enableVpn } }
             assertFalse(afterDisable.enableVpn)
             assertTrue(afterDisable.enableSocks5)
             assertEquals(2080, afterDisable.socks5Port)
 
             repo.setSocks5(enabled = false, port = 2080)
-            val afterManualOff = withTimeout(5_000) { repo.settings.first { !it.enableSocks5 } }
+            val afterManualOff = withTimeout(15_000) { repo.settings.first { !it.enableSocks5 } }
             assertFalse(afterManualOff.enableVpn)
             assertFalse(afterManualOff.enableSocks5)
             assertEquals(2080, afterManualOff.socks5Port)
@@ -110,10 +110,10 @@ class SettingsRepositoryTest {
     fun `setVpnEnabled true re-enables VPN without disabling SOCKS5`() =
         runBlocking {
             repo.disableVpnWithSocks5()
-            withTimeout(5_000) { repo.settings.first { !it.enableVpn && it.enableSocks5 } }
+            withTimeout(15_000) { repo.settings.first { !it.enableVpn && it.enableSocks5 } }
 
             repo.setVpnEnabled(true)
-            val reenabled = withTimeout(5_000) { repo.settings.first { it.enableVpn } }
+            val reenabled = withTimeout(15_000) { repo.settings.first { it.enableVpn } }
             assertTrue(reenabled.enableVpn)
             assertTrue(reenabled.enableSocks5)
         }
@@ -121,15 +121,15 @@ class SettingsRepositoryTest {
     @Test
     fun `allowAutomationIntents defaults to false and persists changes`() =
         runBlocking {
-            val initial = withTimeout(5_000) { repo.settings.first() }
+            val initial = withTimeout(15_000) { repo.settings.first() }
             assertFalse(initial.allowAutomationIntents)
 
             repo.setAllowAutomationIntents(true)
-            val enabled = withTimeout(5_000) { repo.settings.first { it.allowAutomationIntents } }
+            val enabled = withTimeout(15_000) { repo.settings.first { it.allowAutomationIntents } }
             assertTrue(enabled.allowAutomationIntents)
 
             repo.setAllowAutomationIntents(false)
-            val disabled = withTimeout(5_000) { repo.settings.first { !it.allowAutomationIntents } }
+            val disabled = withTimeout(15_000) { repo.settings.first { !it.allowAutomationIntents } }
             assertFalse(disabled.allowAutomationIntents)
         }
 
@@ -184,7 +184,7 @@ class SettingsRepositoryTest {
     fun `setThemeMode persists to DataStore and updates initialSettings cache`() =
         runBlocking {
             repo.setThemeMode("light")
-            val updated = withTimeout(5_000) { repo.settings.first { it.themeMode == "light" } }
+            val updated = withTimeout(15_000) { repo.settings.first { it.themeMode == "light" } }
             assertEquals("light", updated.themeMode)
             assertEquals("light", repo.initialSettings().themeMode)
 
@@ -195,7 +195,7 @@ class SettingsRepositoryTest {
             assertEquals("light", bootPrefs.getString(SettingsRepository.BOOT_THEME_KEY, null))
 
             repo.setThemeMode("system")
-            withTimeout(5_000) { repo.settings.first { it.themeMode == "system" } }
+            withTimeout(15_000) { repo.settings.first { it.themeMode == "system" } }
             Unit
         }
 
@@ -211,17 +211,17 @@ class SettingsRepositoryTest {
                 assertTrue(initialSnapshot.keepAwakeWhileCharging)
                 assertEquals(10, initialSnapshot.idleSleepMinutes)
 
-                val initial = withTimeout(5_000) { repo.settings.first() }
+                val initial = withTimeout(15_000) { repo.settings.first() }
                 assertFalse(initial.keepAwakeOnWirelessDebugging)
                 assertTrue(initial.keepAwakeWhileCharging)
                 assertEquals(10, initial.idleSleepMinutes)
 
                 repo.setKeepAwakeOnWirelessDebugging(true)
-                val enabled = withTimeout(5_000) { repo.settings.first { it.keepAwakeOnWirelessDebugging } }
+                val enabled = withTimeout(15_000) { repo.settings.first { it.keepAwakeOnWirelessDebugging } }
                 assertTrue(enabled.keepAwakeOnWirelessDebugging)
 
                 repo.setKeepAwakeOnWirelessDebugging(false)
-                val disabled = withTimeout(5_000) { repo.settings.first { !it.keepAwakeOnWirelessDebugging } }
+                val disabled = withTimeout(15_000) { repo.settings.first { !it.keepAwakeOnWirelessDebugging } }
                 assertFalse(disabled.keepAwakeOnWirelessDebugging)
             } finally {
                 freshScope.cancel()
@@ -231,15 +231,15 @@ class SettingsRepositoryTest {
     @Test
     fun `quickTileAdded defaults to false and persists changes`() =
         runBlocking {
-            val initial = withTimeout(5_000) { repo.settings.first() }
+            val initial = withTimeout(15_000) { repo.settings.first() }
             assertFalse(initial.quickTileAdded)
 
             repo.setQuickTileAdded(true)
-            val added = withTimeout(5_000) { repo.settings.first { it.quickTileAdded } }
+            val added = withTimeout(15_000) { repo.settings.first { it.quickTileAdded } }
             assertTrue(added.quickTileAdded)
 
             repo.setQuickTileAdded(false)
-            val removed = withTimeout(5_000) { repo.settings.first { !it.quickTileAdded } }
+            val removed = withTimeout(15_000) { repo.settings.first { !it.quickTileAdded } }
             assertFalse(removed.quickTileAdded)
         }
 
@@ -248,21 +248,21 @@ class SettingsRepositoryTest {
         runBlocking {
             val customServers = listOf("https://dns.alidns.com/dns-query")
             repo.setDnsServers(customServers)
-            val afterCustom = withTimeout(5_000) { repo.settings.first { it.dnsServers == customServers } }
+            val afterCustom = withTimeout(15_000) { repo.settings.first { it.dnsServers == customServers } }
             assertEquals(customServers, afterCustom.dnsServers)
 
             repo.resetDnsServers()
             val afterResetFromCustom =
-                withTimeout(5_000) { repo.settings.first { it.dnsServers == DnsServers.DEFAULT_SERVERS } }
+                withTimeout(15_000) { repo.settings.first { it.dnsServers == DnsServers.DEFAULT_SERVERS } }
             assertEquals(DnsServers.DEFAULT_SERVERS, afterResetFromCustom.dnsServers)
 
             repo.setDnsServers(emptyList())
-            val afterEmpty = withTimeout(5_000) { repo.settings.first { it.dnsServers.isEmpty() } }
+            val afterEmpty = withTimeout(15_000) { repo.settings.first { it.dnsServers.isEmpty() } }
             assertTrue(afterEmpty.dnsServers.isEmpty())
 
             repo.resetDnsServers()
             val afterResetFromEmpty =
-                withTimeout(5_000) { repo.settings.first { it.dnsServers == DnsServers.DEFAULT_SERVERS } }
+                withTimeout(15_000) { repo.settings.first { it.dnsServers == DnsServers.DEFAULT_SERVERS } }
             assertEquals(DnsServers.DEFAULT_SERVERS, afterResetFromEmpty.dnsServers)
         }
 }

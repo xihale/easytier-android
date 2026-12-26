@@ -779,10 +779,10 @@ class AccessibilityContractTest {
                                     ),
                             ),
                         ),
-                    onToggleAcceptPeerSubnets = { network, accept ->
+                    onToggleAcceptPeerSubnets = { _, network, accept ->
                         masterToggles += network to accept
                     },
-                    onToggleRemoteSubnet = { network, cidr, included ->
+                    onToggleRemoteSubnet = { _, network, cidr, included ->
                         routeToggles += Triple(network, cidr, included)
                     },
                     onDismiss = {},
@@ -857,8 +857,8 @@ class AccessibilityContractTest {
                                     ),
                             ),
                         ),
-                    onToggleAcceptPeerSubnets = { _, _ -> masterCalls++ },
-                    onToggleRemoteSubnet = { _, _, _ -> routeCalls++ },
+                    onToggleAcceptPeerSubnets = { _, _, _ -> masterCalls++ },
+                    onToggleRemoteSubnet = { _, _, _, _ -> routeCalls++ },
                     onDismiss = {},
                 )
             }
@@ -952,8 +952,8 @@ class AccessibilityContractTest {
                     onSelectExitNode = { _, _ -> },
                     allowLanAccess = false,
                     onToggleAllowLanAccess = {},
-                    onToggleAcceptPeerSubnets = { _, _ -> },
-                    onToggleRemoteSubnet = { _, _, _ -> },
+                    onToggleAcceptPeerSubnets = { _, _, _ -> },
+                    onToggleRemoteSubnet = { _, _, _, _ -> },
                     lifecycleState = ServiceLifecycleState.Running,
                     searchQuery = "",
                     onSearchQueryChange = {},
