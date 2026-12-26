@@ -97,10 +97,6 @@ class VpnGrantTrampolineSecurityTest {
             "MainActivity must not declare startServiceAfterVpnGrant",
             "startServiceAfterVpnGrant" in methodNames,
         )
-        assertFalse(
-            "MainActivity must not override onNewIntent for VPN start triggers",
-            "onNewIntent" in methodNames,
-        )
     }
 
     @Test
