@@ -49,8 +49,6 @@
     <string name="networks_mine">我的网络</string>
     <string name="networks_empty_title">还没有网络</string>
     <string name="networks_empty_hint">创建你的第一个组网\n或从 TOML 配置文件导入</string>
-    <string name="networks_import_toml">导入 TOML 配置</string>
-    <string name="networks_new">新建网络</string>
     <string name="networks_add_sheet_title">添加网络</string>
     <string name="networks_add_scan_qr">扫描二维码</string>
     <string name="networks_add_scan_qr_subtitle">扫描相机二维码或选择二维码图片直接导入</string>
@@ -80,8 +78,8 @@
     <string name="state_connecting">正在连接…</string>
     <string name="networks_a11y_edit">编辑网络</string>
     <string name="networks_a11y_delete">删除网络</string>
-    <string name="networks_a11y_swipe_edit">右滑编辑</string>
     <string name="networks_a11y_swipe_delete">左滑删除</string>
+    <string name="networks_row_more_actions">更多操作：%1$s</string>
 
     <!-- 联网方式（数据层展示映射，UI 用 stringResource 解析） -->
     <string name="method_public_server">公共服务器</string>
@@ -590,6 +588,9 @@
     <string name="toml_duplicate_name_exists">已存在同名网络「%1$s」</string>
     <string name="toml_parse_failed">解析失败</string>
     <string name="toml_import_warnings">已跳过 %1$d 条无效配置：%2$s</string>
+    <string name="toml_review_banner_parse_error">无法自动导入：TOML 配置存在语法错误，请在下方修正后再导入。</string>
+    <string name="toml_review_banner_warnings">导入前请复核：部分配置字段已被跳过或需要确认。</string>
+    <string name="toml_review_banner_duplicate_name">已存在同名网络，请在下方核对后点击「导入」选择替换或重命名。</string>
     <string name="toml_file_empty">所选文件为空或无法读取</string>
     <string name="toml_file_read_failed">读取文件失败：%1$s</string>
     <string name="toml_write_failed">无法写入所选位置</string>

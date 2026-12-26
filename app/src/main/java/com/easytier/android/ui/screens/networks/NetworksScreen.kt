@@ -29,26 +29,31 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
@@ -65,10 +70,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
@@ -100,6 +107,7 @@ import com.easytier.android.ui.components.EmptyState
 import com.easytier.android.ui.components.GroupedListItemSurface
 import com.easytier.android.ui.components.SectionHeader
 import com.easytier.android.ui.components.ServiceHeroCard
+import com.easytier.android.ui.components.appSecondaryIconTint
 import com.easytier.android.ui.components.rememberFirstStartNotificationRequester
 import com.easytier.android.ui.components.rememberHaptics
 import com.easytier.android.ui.components.rememberWithVpnPermission
@@ -126,7 +134,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.InputStream
 
-internal enum class DirectImportReviewReason {
+enum class DirectImportReviewReason {
     ParseError,
     Warnings,
     DuplicateName,
@@ -176,14 +184,15 @@ internal suspend fun directImportToml(
 class NetworksViewModel(
     val container: AppContainer,
 ) : ViewModel() {
-    val networks =
+    val networksState: StateFlow<NetworksListState> =
         container.networksRepository.networks
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+            .map<List<SavedNetwork>, NetworksListState> { NetworksListState.Loaded(it) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), NetworksListState.Loading)
 
     /** Hero 卡片聚合指标（后台线程计算，仅汇总结果变化时发射）。 */
     val heroSummary: StateFlow<NetworksHeroSummary> =
         combine(
-            networks,
+            container.networksRepository.networks,
             container.engine.states,
             ::computeNetworksHeroSummary,
         ).flowOn(Dispatchers.Default)
@@ -193,7 +202,7 @@ class NetworksViewModel(
     /** 按 network.id 投影的行级状态（稳态流量跳动时不发射，避免列表行无效重组）。 */
     val rowStatuses: StateFlow<Map<String, NetworkRowStatus>> =
         combine(
-            networks,
+            container.networksRepository.networks,
             container.engine.states,
             ::projectNetworkRowStatuses,
         ).flowOn(Dispatchers.Default)
@@ -335,13 +344,14 @@ fun NetworksScreen(
     onCreateNetwork: () -> Unit,
     onEditNetwork: (String) -> Unit,
     onOpenStatus: () -> Unit,
-    onOpenTomlIo: ((String?) -> Unit)? = null,
+    onOpenTomlIo: ((String?, DirectImportReviewReason?) -> Unit)? = null,
     onOpenBatchImport: ((TomlZipCodec.ImportArchive, String) -> Unit)? = null,
     onOpenClashHelp: (() -> Unit)? = null,
     onRequestNotificationPermission: (() -> Unit)? = null,
 ) {
     val vm: NetworksViewModel = viewModel { NetworksViewModel(container) }
-    val networks by vm.networks.collectAsStateWithLifecycle()
+    val networksState by vm.networksState.collectAsStateWithLifecycle()
+    val loadedNetworks = (networksState as? NetworksListState.Loaded)?.networks.orEmpty()
     val rowStatuses by vm.rowStatuses.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -381,7 +391,7 @@ fun NetworksScreen(
             }
 
             is DirectImportOutcome.NeedsReview -> {
-                onOpenTomlIo?.invoke(outcome.rawToml)
+                onOpenTomlIo?.invoke(outcome.rawToml, outcome.reason)
             }
         }
     }
@@ -431,7 +441,7 @@ fun NetworksScreen(
         }
 
     val openTomlIoOrFallback = {
-        onOpenTomlIo?.invoke(null)
+        onOpenTomlIo?.invoke(null, null)
         Unit
     }
 
@@ -481,7 +491,7 @@ fun NetworksScreen(
                 )
             },
         ) {
-            val error = vm.startService(networks.filter { it.enabled })
+            val error = vm.startService(loadedNetworks.filter { it.enabled })
             if (error != null) {
                 haptics.reject()
                 showSnack(error)
@@ -492,7 +502,7 @@ fun NetworksScreen(
 
     // 先校验已勾选网络与物理网络前置条件，避免零勾选或离线时弹出系统 VPN 授权框
     val onStartService: () -> Unit = {
-        val enabledNetworks = networks.filter { it.enabled }
+        val enabledNetworks = loadedNetworks.filter { it.enabled }
         val preconditionError = vm.checkStartPreconditions(enabledNetworks)
         if (preconditionError != null) {
             haptics.reject()
@@ -503,7 +513,7 @@ fun NetworksScreen(
     }
 
     NetworksScreenContent(
-        networks = networks,
+        networksState = networksState,
         rowStatuses = rowStatuses,
         snackbar = snackbar,
         heroContent = {
@@ -514,9 +524,6 @@ fun NetworksScreen(
             )
         },
         onOpenAddSheet = { showAddSheet = true },
-        onScanQr = { showQrScanner = true },
-        onCreateNetwork = onCreateNetwork,
-        onImportToml = openTomlIoOrFallback,
         onToggleEnabled = { network, enabled -> vm.setEnabled(network, enabled) },
         onEditNetwork = onEditNetwork,
         onRequestDelete = { pendingDelete = it },
@@ -606,35 +613,35 @@ fun NetworksScreen(
 
 @Composable
 internal fun NetworksScreenContent(
-    networks: List<SavedNetwork>,
+    networksState: NetworksListState,
     rowStatuses: Map<String, NetworkRowStatus>,
     snackbar: SnackbarHostState,
     heroContent: @Composable () -> Unit,
     onOpenAddSheet: () -> Unit,
-    onScanQr: () -> Unit,
-    onCreateNetwork: () -> Unit,
-    onImportToml: () -> Unit,
     onToggleEnabled: (SavedNetwork, Boolean) -> Unit,
     onEditNetwork: (String) -> Unit,
     onRequestDelete: (SavedNetwork) -> Unit,
 ) {
+    val showFab = networksState is NetworksListState.Loaded && networksState.networks.isNotEmpty()
     Scaffold(
         containerColor = Color.Transparent,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = { AppSnackbarHost(snackbar) },
         floatingActionButton = {
-            // 唯一悬浮元素：56dp 圆形 primary FAB（空列表与非空列表均显示，拉起统一添加弹窗）
-            FloatingActionButton(
-                onClick = onOpenAddSheet,
-                shape = CircleShape,
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
-                modifier = Modifier.size(56.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Add,
-                    contentDescription = stringResource(R.string.networks_add_sheet_title),
-                )
+            if (showFab) {
+                // 唯一悬浮元素：56dp 圆形 primary FAB（仅非空列表显示，拉起统一添加弹窗）
+                FloatingActionButton(
+                    onClick = onOpenAddSheet,
+                    shape = CircleShape,
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.size(56.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Add,
+                        contentDescription = stringResource(R.string.networks_add_sheet_title),
+                    )
+                }
             }
         },
     ) { innerPadding ->
@@ -645,97 +652,219 @@ internal fun NetworksScreenContent(
                     .padding(innerPadding),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
         ) {
-            if (networks.isNotEmpty()) {
-                item(key = "hero") {
-                    heroContent()
-                    Spacer(Modifier.height(20.dp))
-                }
-            }
-
-            item(key = "header") {
-                SectionHeader(
-                    title = stringResource(R.string.networks_mine),
-                )
-                Spacer(Modifier.height(4.dp))
-            }
-
-            if (networks.isEmpty()) {
-                item(key = "empty") {
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 40.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        EmptyState(
-                            icon = AppIcons.CloudOff,
-                            title = stringResource(R.string.networks_empty_title),
-                            hint = stringResource(R.string.networks_empty_hint),
-                        )
+            when (networksState) {
+                NetworksListState.Loading -> {
+                    item(key = "loading_hero") {
+                        NetworksHeroSkeleton()
                         Spacer(Modifier.height(20.dp))
-                        Button(onClick = onCreateNetwork) {
-                            Icon(Icons.Filled.Add, null, Modifier.size(18.dp))
-                            Text(
-                                text = stringResource(R.string.networks_new),
-                                modifier = Modifier.padding(start = 6.dp),
-                            )
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        OutlinedButton(onClick = onScanQr) {
-                            Icon(AppIcons.QrCodeScanner, null, Modifier.size(18.dp))
-                            Text(
-                                text = stringResource(R.string.networks_add_scan_qr),
-                                modifier = Modifier.padding(start = 6.dp),
-                            )
-                        }
+                    }
+                    item(key = "header") {
+                        SectionHeader(
+                            title = stringResource(R.string.networks_mine),
+                        )
                         Spacer(Modifier.height(4.dp))
-                        TextButton(onClick = onImportToml) {
-                            Icon(AppIcons.Upload, null, Modifier.size(18.dp))
-                            Text(
-                                text = stringResource(R.string.networks_import_toml),
-                                modifier = Modifier.padding(start = 6.dp),
-                            )
+                    }
+                    items(count = 2, key = { idx -> "loading_row_$idx" }) { idx ->
+                        GroupedListItemSurface(
+                            isFirst = idx == 0,
+                            isLast = idx == 1,
+                        ) {
+                            NetworkRowSkeleton()
                         }
                     }
                 }
-            } else {
-                itemsIndexed(
-                    items = networks,
-                    key = { _, network -> network.id },
-                    contentType = { _, _ -> "network_row" },
-                ) { index, network ->
-                    val isFirst = index == 0
-                    val isLast = index == networks.lastIndex
-                    val currentNetwork by rememberUpdatedState(network)
-                    val currentOnToggleEnabled by rememberUpdatedState(onToggleEnabled)
-                    val currentOnRequestDelete by rememberUpdatedState(onRequestDelete)
-                    val onToggle: (Boolean) -> Unit =
-                        remember(network.id) {
-                            { on -> currentOnToggleEnabled(currentNetwork, on) }
+
+                is NetworksListState.Loaded -> {
+                    val networks = networksState.networks
+                    if (networks.isNotEmpty()) {
+                        item(key = "hero") {
+                            heroContent()
+                            Spacer(Modifier.height(20.dp))
                         }
-                    val onEdit =
-                        remember(network.id, onEditNetwork) {
-                            { onEditNetwork(network.id) }
-                        }
-                    val onDelete =
-                        remember(network.id) {
-                            { currentOnRequestDelete(currentNetwork) }
-                        }
-                    GroupedListItemSurface(
-                        isFirst = isFirst,
-                        isLast = isLast,
-                    ) {
-                        NetworkRow(
-                            network = network,
-                            status = rowStatuses[network.id] ?: NetworkRowStatus.Stopped,
-                            onToggleEnabled = onToggle,
-                            onEdit = onEdit,
-                            onDelete = onDelete,
+                    }
+
+                    item(key = "header") {
+                        SectionHeader(
+                            title = stringResource(R.string.networks_mine),
                         )
+                        Spacer(Modifier.height(4.dp))
+                    }
+
+                    if (networks.isEmpty()) {
+                        item(key = "empty") {
+                            Column(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 40.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                EmptyState(
+                                    icon = AppIcons.CloudOff,
+                                    title = stringResource(R.string.networks_empty_title),
+                                    hint = stringResource(R.string.networks_empty_hint),
+                                )
+                                Spacer(Modifier.height(20.dp))
+                                Button(onClick = onOpenAddSheet) {
+                                    Icon(Icons.Filled.Add, null, Modifier.size(18.dp))
+                                    Text(
+                                        text = stringResource(R.string.networks_add_sheet_title),
+                                        modifier = Modifier.padding(start = 6.dp),
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        itemsIndexed(
+                            items = networks,
+                            key = { _, network -> network.id },
+                            contentType = { _, _ -> "network_row" },
+                        ) { index, network ->
+                            val isFirst = index == 0
+                            val isLast = index == networks.lastIndex
+                            val currentNetwork by rememberUpdatedState(network)
+                            val currentOnToggleEnabled by rememberUpdatedState(onToggleEnabled)
+                            val currentOnRequestDelete by rememberUpdatedState(onRequestDelete)
+                            val onToggle: (Boolean) -> Unit =
+                                remember(network.id) {
+                                    { on -> currentOnToggleEnabled(currentNetwork, on) }
+                                }
+                            val onEdit =
+                                remember(network.id, onEditNetwork) {
+                                    { onEditNetwork(network.id) }
+                                }
+                            val onDelete =
+                                remember(network.id) {
+                                    { currentOnRequestDelete(currentNetwork) }
+                                }
+                            GroupedListItemSurface(
+                                isFirst = isFirst,
+                                isLast = isLast,
+                            ) {
+                                NetworkRow(
+                                    network = network,
+                                    status = rowStatuses[network.id] ?: NetworkRowStatus.Stopped,
+                                    onToggleEnabled = onToggle,
+                                    onEdit = onEdit,
+                                    onDelete = onDelete,
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun NetworksHeroSkeleton() {
+    val placeholderColor = MaterialTheme.colorScheme.surfaceContainerHigh
+    Surface(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .testTag("networks_loading_hero"),
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+    ) {
+        Row(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 72.dp)
+                    .padding(horizontal = 20.dp, vertical = 16.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    modifier =
+                        Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(placeholderColor),
+                )
+                Box(
+                    modifier =
+                        Modifier
+                            .width(136.dp)
+                            .height(14.dp)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(placeholderColor),
+                )
+            }
+            Box(
+                modifier =
+                    Modifier
+                        .width(48.dp)
+                        .height(28.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(placeholderColor),
+            )
+        }
+    }
+}
+
+@Composable
+private fun NetworkRowSkeleton() {
+    val placeholderColor = MaterialTheme.colorScheme.surfaceContainerHigh
+    Row(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 68.dp)
+                .padding(start = 6.dp, end = 16.dp, top = 12.dp, bottom = 12.dp)
+                .testTag("networks_loading_row"),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier.size(48.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                modifier =
+                    Modifier
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(placeholderColor),
+            )
+        }
+        Column(
+            modifier =
+                Modifier
+                    .weight(1f)
+                    .padding(start = 6.dp, end = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                modifier =
+                    Modifier
+                        .width(140.dp)
+                        .height(15.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(placeholderColor),
+            )
+            Box(
+                modifier =
+                    Modifier
+                        .width(92.dp)
+                        .height(11.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(placeholderColor),
+            )
+        }
+        Box(
+            modifier =
+                Modifier
+                    .size(20.dp)
+                    .clip(CircleShape)
+                    .background(placeholderColor),
+        )
     }
 }
 
@@ -836,8 +965,8 @@ private fun NetworksHeroItem(
 }
 
 /**
- * 分组网络行：Things 3 圆形勾选框 + 名称与等宽状态/IP 副标题 + 轻巧右箭头。
- * 右滑编辑，左滑删除；无背景方块图标，无行间分割线。
+ * 分组网络行：Things 3 圆形勾选框 + 名称与等宽状态/IP 副标题 + 48dp 更多操作菜单按钮。
+ * 点按行编辑，菜单支持编辑与删除，左滑快捷删除；无背景方块图标，无行间分割线。
  */
 @Composable
 private fun NetworkRow(
@@ -851,8 +980,9 @@ private fun NetworkRow(
     val haptics = rememberHaptics()
     val editAction = stringResource(R.string.networks_a11y_edit)
     val deleteAction = stringResource(R.string.networks_a11y_delete)
-    val swipeEditLabel = stringResource(R.string.networks_a11y_swipe_edit)
     val swipeDeleteLabel = stringResource(R.string.networks_a11y_swipe_delete)
+    val moreActionsLabel = stringResource(R.string.networks_row_more_actions, network.config.networkName)
+    var menuExpanded by remember(network.id) { mutableStateOf(false) }
 
     val runningIp = (status as? NetworkRowStatus.Running)?.virtualIp
     val runningIpText = runningIp?.let { stringResource(R.string.networks_state_running_ip, it) }
@@ -902,14 +1032,13 @@ private fun NetworkRow(
             }
         }
 
-    val currentOnEdit by rememberUpdatedState(onEdit)
     val currentOnDelete by rememberUpdatedState(onDelete)
     val scope = rememberCoroutineScope()
-    // 滑动越过阈值触发动作后立即 reset，松手自动回弹到 Settled
+    // 左滑越过阈值触发删除确认后立即 reset，松手自动回弹到 Settled
     val dismissState = rememberSwipeToDismissBoxState()
     LaunchedEffect(dismissState) {
         snapshotFlow { dismissState.targetValue }
-            .filter { it != SwipeToDismissBoxValue.Settled }
+            .filter { it == SwipeToDismissBoxValue.EndToStart }
             .collect { haptics.heavy() }
     }
 
@@ -933,20 +1062,19 @@ private fun NetworkRow(
     ) {
         SwipeToDismissBox(
             state = dismissState,
+            enableDismissFromStartToEnd = false,
+            enableDismissFromEndToStart = true,
             onDismiss = { direction ->
-                when (direction) {
-                    SwipeToDismissBoxValue.StartToEnd -> currentOnEdit()
-                    SwipeToDismissBoxValue.EndToStart -> currentOnDelete()
-                    SwipeToDismissBoxValue.Settled -> return@SwipeToDismissBox
-                }
+                if (direction != SwipeToDismissBoxValue.EndToStart) return@SwipeToDismissBox
+                currentOnDelete()
                 scope.launch { dismissState.reset() }
             },
             backgroundContent = {
                 val direction = dismissState.dismissDirection
                 val isSwiping =
-                    direction != SwipeToDismissBoxValue.Settled ||
-                        dismissState.targetValue != SwipeToDismissBoxValue.Settled
-                val armed = dismissState.targetValue != SwipeToDismissBoxValue.Settled
+                    direction == SwipeToDismissBoxValue.EndToStart ||
+                        dismissState.targetValue == SwipeToDismissBoxValue.EndToStart
+                val armed = dismissState.targetValue == SwipeToDismissBoxValue.EndToStart
                 val iconScale =
                     if (isSwiping) {
                         animateFloatAsState(
@@ -962,10 +1090,10 @@ private fun NetworkRow(
                         0.88f
                     }
                 val bgColor =
-                    when (direction) {
-                        SwipeToDismissBoxValue.StartToEnd -> MaterialTheme.colorScheme.primaryContainer
-                        SwipeToDismissBoxValue.EndToStart -> MaterialTheme.colorScheme.errorContainer
-                        SwipeToDismissBoxValue.Settled -> Color.Transparent
+                    if (direction == SwipeToDismissBoxValue.EndToStart) {
+                        MaterialTheme.colorScheme.errorContainer
+                    } else {
+                        Color.Transparent
                     }
                 Box(
                     modifier =
@@ -973,33 +1101,15 @@ private fun NetworkRow(
                             .fillMaxSize()
                             .background(bgColor)
                             .padding(horizontal = 22.dp),
-                    contentAlignment =
-                        when (direction) {
-                            SwipeToDismissBoxValue.StartToEnd -> Alignment.CenterStart
-                            SwipeToDismissBoxValue.EndToStart -> Alignment.CenterEnd
-                            SwipeToDismissBoxValue.Settled -> Alignment.Center
-                        },
+                    contentAlignment = Alignment.CenterEnd,
                 ) {
-                    when (direction) {
-                        SwipeToDismissBoxValue.StartToEnd -> {
-                            Icon(
-                                imageVector = Icons.Filled.Edit,
-                                contentDescription = swipeEditLabel,
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.scale(iconScale),
-                            )
-                        }
-
-                        SwipeToDismissBoxValue.EndToStart -> {
-                            Icon(
-                                imageVector = Icons.Filled.Delete,
-                                contentDescription = swipeDeleteLabel,
-                                tint = MaterialTheme.colorScheme.onErrorContainer,
-                                modifier = Modifier.scale(iconScale),
-                            )
-                        }
-
-                        SwipeToDismissBoxValue.Settled -> {}
+                    if (direction == SwipeToDismissBoxValue.EndToStart) {
+                        Icon(
+                            imageVector = Icons.Filled.Delete,
+                            contentDescription = swipeDeleteLabel,
+                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.scale(iconScale),
+                        )
                     }
                 }
             },
@@ -1011,7 +1121,7 @@ private fun NetworkRow(
                         .background(MaterialTheme.colorScheme.surfaceContainerLowest)
                         .clickable(onClick = onEdit)
                         .heightIn(min = 68.dp)
-                        .padding(start = 6.dp, end = 14.dp, top = 12.dp, bottom = 12.dp),
+                        .padding(start = 6.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 RoundCheckbox(
@@ -1022,7 +1132,7 @@ private fun NetworkRow(
                     modifier =
                         Modifier
                             .weight(1f)
-                            .padding(start = 6.dp, end = 8.dp),
+                            .padding(start = 6.dp, end = 4.dp),
                 ) {
                     Text(
                         text = network.config.networkName,
@@ -1040,12 +1150,58 @@ private fun NetworkRow(
                         modifier = Modifier.padding(top = 2.dp),
                     )
                 }
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                    modifier = Modifier.size(20.dp),
-                )
+                Box {
+                    IconButton(
+                        onClick = { menuExpanded = true },
+                        modifier = Modifier.size(48.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.MoreVert,
+                            contentDescription = moreActionsLabel,
+                            tint = appSecondaryIconTint(),
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false },
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.common_edit)) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Filled.Edit,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onEdit()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = stringResource(R.string.common_delete),
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Filled.Delete,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onDelete()
+                            },
+                        )
+                    }
+                }
             }
         }
     }

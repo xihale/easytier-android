@@ -55,6 +55,7 @@ import com.easytier.android.ui.components.rememberFirstStartNotificationRequeste
 import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.ui.nav.TopDestination
 import com.easytier.android.ui.screens.editor.NetworkEditorScreen
+import com.easytier.android.ui.screens.networks.DirectImportReviewReason
 import com.easytier.android.ui.screens.networks.NetworksScreen
 import com.easytier.android.ui.screens.settings.AutomationSettingsScreen
 import com.easytier.android.ui.screens.settings.ClashHelpScreen
@@ -119,6 +120,7 @@ internal data class PendingBatchImport(
 internal class ExportDraftHolderViewModel : ViewModel() {
     private var pendingDraft: SavedNetwork? = null
     private var pendingImportText: String? = null
+    private var pendingImportReviewReason: DirectImportReviewReason? = null
     private var pendingBatchImport: PendingBatchImport? = null
 
     fun setPendingDraft(draft: SavedNetwork) {
@@ -139,9 +141,13 @@ internal class ExportDraftHolderViewModel : ViewModel() {
         pendingDraft = null
     }
 
-    fun setPendingImportText(rawToml: String) {
+    fun setPendingImportText(
+        rawToml: String,
+        reviewReason: DirectImportReviewReason? = null,
+    ) {
         pendingBatchImport = null
         pendingImportText = rawToml
+        pendingImportReviewReason = reviewReason
     }
 
     fun consumePendingImportText(): String? {
@@ -150,8 +156,15 @@ internal class ExportDraftHolderViewModel : ViewModel() {
         return text
     }
 
+    fun consumePendingImportReviewReason(): DirectImportReviewReason? {
+        val reason = pendingImportReviewReason
+        pendingImportReviewReason = null
+        return reason
+    }
+
     fun clearPendingImportText() {
         pendingImportText = null
+        pendingImportReviewReason = null
     }
 
     fun setPendingBatchImport(
@@ -159,6 +172,7 @@ internal class ExportDraftHolderViewModel : ViewModel() {
         archiveName: String,
     ) {
         pendingImportText = null
+        pendingImportReviewReason = null
         pendingBatchImport = PendingBatchImport(archive = archive, archiveName = archiveName)
     }
 
@@ -176,6 +190,7 @@ internal class ExportDraftHolderViewModel : ViewModel() {
 internal class TomlExportDraftViewModel(
     val draft: SavedNetwork?,
     val initialImportText: String = "",
+    val initialImportReviewReason: DirectImportReviewReason? = null,
     val initialBatchArchive: TomlZipCodec.ImportArchive? = null,
     val initialBatchArchiveName: String = "",
 ) : ViewModel()
@@ -292,10 +307,10 @@ private fun EasyTierAppNavHost(container: AppContainer) {
                     onCreateNetwork = { navController.navigate("editor/new") },
                     onEditNetwork = { id -> navController.navigate("editor/$id") },
                     onOpenStatus = { navController.navigateTopLevel("status") },
-                    onOpenTomlIo = { prefillToml ->
+                    onOpenTomlIo = { prefillToml, reviewReason ->
                         exportDraftHolder.clearPendingBatchImport()
                         if (prefillToml != null) {
-                            exportDraftHolder.setPendingImportText(prefillToml)
+                            exportDraftHolder.setPendingImportText(prefillToml, reviewReason)
                         } else {
                             exportDraftHolder.clearPendingImportText()
                         }
@@ -393,6 +408,12 @@ private fun EasyTierAppNavHost(container: AppContainer) {
                             } else {
                                 ""
                             }
+                        val importReviewReason =
+                            if (modeArg != "export") {
+                                exportDraftHolder.consumePendingImportReviewReason()
+                            } else {
+                                null
+                            }
                         val pendingBatch =
                             if (modeArg != "export") {
                                 exportDraftHolder.consumePendingBatchImport()
@@ -402,6 +423,7 @@ private fun EasyTierAppNavHost(container: AppContainer) {
                         TomlExportDraftViewModel(
                             draft = draft,
                             initialImportText = importText,
+                            initialImportReviewReason = importReviewReason,
                             initialBatchArchive = pendingBatch?.archive,
                             initialBatchArchiveName = pendingBatch?.archiveName.orEmpty(),
                         )
@@ -411,6 +433,7 @@ private fun EasyTierAppNavHost(container: AppContainer) {
                     initialMode = if (modeArg == "export") TomlIoMode.Export else TomlIoMode.Import,
                     initialNetworkId = networkIdArg,
                     initialImportText = entryDraftVm.initialImportText,
+                    initialReviewReason = entryDraftVm.initialImportReviewReason,
                     initialBatchArchive = entryDraftVm.initialBatchArchive,
                     initialBatchArchiveName = entryDraftVm.initialBatchArchiveName,
                     lockMode = lockedArg,

@@ -13,12 +13,15 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
@@ -27,6 +30,7 @@ import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
+import com.easytier.android.EasyTierApp
 import com.easytier.android.R
 import com.easytier.android.core.vpn.ServiceLifecycleState
 import com.easytier.android.data.model.NetworkConfig
@@ -56,17 +60,70 @@ class NetworksScreenComposeTest {
         get() = ApplicationProvider.getApplicationContext()
 
     @Test
-    fun `empty state hides hero switch and header import icon while exposing FAB, scan QR, create, and import actions`() {
-        var addSheetClicks = 0
-        var scanQrClicks = 0
-        var createClicks = 0
-        var importClicks = 0
+    fun `loading state shows placeholder without empty state or FAB and transitions to saved list`() {
+        var networksState by mutableStateOf<NetworksListState>(NetworksListState.Loading)
+        val snackbar = SnackbarHostState()
+        val saved =
+            NetworksRepository.newNetwork(
+                NetworkConfig(
+                    networkName = "office-mesh",
+                    publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+                ),
+            )
+
+        composeRule.setContent {
+            EasyTierTheme {
+                NetworksScreenContent(
+                    networksState = networksState,
+                    rowStatuses = mapOf(saved.id to NetworkRowStatus.Stopped),
+                    snackbar = snackbar,
+                    heroContent = {
+                        ServiceHeroCard(
+                            lifecycleState = ServiceLifecycleState.Stopped,
+                            statusText = context.getString(R.string.networks_hero_not_running, 1),
+                            headline = null,
+                            stats = emptyList(),
+                            onToggle = {},
+                            onClick = {},
+                        )
+                    },
+                    onOpenAddSheet = {},
+                    onToggleEnabled = { _, _ -> },
+                    onEditNetwork = {},
+                    onRequestDelete = {},
+                )
+            }
+        }
+
+        // Loading state renders calm placeholders and never shows EmptyState, Hero switch, or FAB
+        composeRule.onNodeWithTag("networks_loading_hero").assertIsDisplayed()
+        composeRule.onAllNodesWithTag("networks_loading_row").assertCountEquals(2)
+        composeRule.onAllNodesWithText(context.getString(R.string.networks_empty_title)).assertCountEquals(0)
+        composeRule.onAllNodes(isToggleable()).assertCountEquals(0)
+        composeRule
+            .onAllNodesWithContentDescription(context.getString(R.string.networks_add_sheet_title))
+            .assertCountEquals(0)
+
+        // Transition directly from Loading to Loaded(saved) without ever showing EmptyState
+        networksState = NetworksListState.Loaded(listOf(saved))
+        composeRule.waitForIdle()
+
+        composeRule.onAllNodesWithTag("networks_loading_hero").assertCountEquals(0)
+        composeRule.onAllNodesWithText(context.getString(R.string.networks_empty_title)).assertCountEquals(0)
+        composeRule.onNodeWithText("office-mesh").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription(context.getString(R.string.networks_add_sheet_title)).assertIsDisplayed()
+    }
+
+    @Test
+    fun `empty state hides hero switch and duplicate FAB while opening AddNetworkSheet with four canonical actions`() {
+        var networksState by mutableStateOf<NetworksListState>(NetworksListState.Loading)
+        var showSheet by mutableStateOf(false)
         val snackbar = SnackbarHostState()
 
         composeRule.setContent {
             EasyTierTheme {
                 NetworksScreenContent(
-                    networks = emptyList(),
+                    networksState = networksState,
                     rowStatuses = emptyMap(),
                     snackbar = snackbar,
                     heroContent = {
@@ -79,16 +136,26 @@ class NetworksScreenComposeTest {
                             onClick = {},
                         )
                     },
-                    onOpenAddSheet = { addSheetClicks++ },
-                    onScanQr = { scanQrClicks++ },
-                    onCreateNetwork = { createClicks++ },
-                    onImportToml = { importClicks++ },
+                    onOpenAddSheet = { showSheet = true },
                     onToggleEnabled = { _, _ -> },
                     onEditNetwork = {},
                     onRequestDelete = {},
                 )
+                if (showSheet) {
+                    AddNetworkSheet(
+                        onDismiss = { showSheet = false },
+                        onScanQr = {},
+                        onImportFile = {},
+                        onCreateManual = {},
+                        onPasteToml = {},
+                    )
+                }
             }
         }
+
+        // Transitions from Loading to Empty
+        networksState = NetworksListState.Loaded(emptyList())
+        composeRule.waitForIdle()
 
         // Zero service switches when empty
         composeRule.onAllNodes(isToggleable()).assertCountEquals(0)
@@ -96,33 +163,48 @@ class NetworksScreenComposeTest {
         composeRule
             .onAllNodesWithContentDescription(context.getString(R.string.common_import))
             .assertCountEquals(0)
-        // FAB is visible on empty list and opens AddNetworkSheet
-        val fab = composeRule.onNodeWithContentDescription(context.getString(R.string.networks_add_sheet_title))
-        fab.assertIsDisplayed()
-
-        // Empty state offers New network, Scan QR code, and Import TOML config
+        // Duplicate FAB is hidden on empty list
         composeRule
-            .onAllNodesWithText(context.getString(R.string.networks_new))
-            .assertCountEquals(1)
-        composeRule
-            .onAllNodesWithText(context.getString(R.string.networks_add_scan_qr))
-            .assertCountEquals(1)
-        composeRule
-            .onAllNodesWithText(context.getString(R.string.networks_import_toml))
-            .assertCountEquals(1)
+            .onAllNodesWithContentDescription(context.getString(R.string.networks_add_sheet_title))
+            .assertCountEquals(0)
 
         val emptyHint = context.getString(R.string.networks_empty_hint)
         assertFalse(emptyHint.contains("bottom right", ignoreCase = true))
         composeRule.onNodeWithText(emptyHint).assertIsDisplayed()
 
-        fab.performClick()
-        composeRule.onNodeWithText(context.getString(R.string.networks_new)).performClick()
-        composeRule.onNodeWithText(context.getString(R.string.networks_add_scan_qr)).performClick()
-        composeRule.onNodeWithText(context.getString(R.string.networks_import_toml)).performClick()
-        assertEquals(1, addSheetClicks)
-        assertEquals(1, createClicks)
-        assertEquals(1, scanQrClicks)
-        assertEquals(1, importClicks)
+        // Single primary Add network button opens AddNetworkSheet
+        val addButton = composeRule.onNodeWithText(context.getString(R.string.networks_add_sheet_title))
+        addButton.assertIsDisplayed()
+        addButton.performClick()
+        composeRule.waitForIdle()
+
+        val scanQrBounds =
+            composeRule
+                .onNodeWithText(
+                    context.getString(R.string.networks_add_scan_qr),
+                ).assertIsDisplayed()
+                .getBoundsInRoot()
+        val importFileBounds =
+            composeRule
+                .onNodeWithText(
+                    context.getString(R.string.networks_add_import_file),
+                ).assertIsDisplayed()
+                .getBoundsInRoot()
+        val createManualBounds =
+            composeRule
+                .onNodeWithText(
+                    context.getString(R.string.networks_add_create_manual),
+                ).assertIsDisplayed()
+                .getBoundsInRoot()
+        val pasteTomlBounds =
+            composeRule
+                .onNodeWithText(
+                    context.getString(R.string.networks_add_paste_toml),
+                ).assertIsDisplayed()
+                .getBoundsInRoot()
+        assertTrue(scanQrBounds.top < importFileBounds.top)
+        assertTrue(importFileBounds.top < createManualBounds.top)
+        assertTrue(createManualBounds.top < pasteTomlBounds.top)
     }
 
     @Test
@@ -139,7 +221,7 @@ class NetworksScreenComposeTest {
         composeRule.setContent {
             EasyTierTheme {
                 NetworksScreenContent(
-                    networks = listOf(saved),
+                    networksState = NetworksListState.Loaded(listOf(saved)),
                     rowStatuses = mapOf(saved.id to NetworkRowStatus.Stopped),
                     snackbar = snackbar,
                     heroContent = {
@@ -153,9 +235,6 @@ class NetworksScreenComposeTest {
                         )
                     },
                     onOpenAddSheet = {},
-                    onScanQr = {},
-                    onCreateNetwork = {},
-                    onImportToml = {},
                     onToggleEnabled = { _, _ -> },
                     onEditNetwork = {},
                     onRequestDelete = {},
@@ -215,14 +294,11 @@ class NetworksScreenComposeTest {
         composeRule.setContent {
             EasyTierTheme {
                 NetworksScreenContent(
-                    networks = listOf(saved),
+                    networksState = NetworksListState.Loaded(listOf(saved)),
                     rowStatuses = mapOf(saved.id to NetworkRowStatus.Stopped),
                     snackbar = snackbar,
                     heroContent = {},
                     onOpenAddSheet = { showSheet = true },
-                    onScanQr = {},
-                    onCreateNetwork = {},
-                    onImportToml = {},
                     onToggleEnabled = { _, _ -> },
                     onEditNetwork = {},
                     onRequestDelete = {},
@@ -393,7 +469,118 @@ class NetworksScreenComposeTest {
     }
 
     @Test
-    fun `swiping network row right invokes onEditNetwork, fires haptic once, and resets to settled`() {
+    fun `prefilled TomlIoScreen shows dismissible review banner for ParseError, Warnings, and DuplicateName`() {
+        val cases =
+            listOf(
+                DirectImportReviewReason.ParseError to R.string.toml_review_banner_parse_error,
+                DirectImportReviewReason.Warnings to R.string.toml_review_banner_warnings,
+                DirectImportReviewReason.DuplicateName to R.string.toml_review_banner_duplicate_name,
+            )
+        var activeReason by mutableStateOf<DirectImportReviewReason?>(DirectImportReviewReason.ParseError)
+
+        composeRule.setContent {
+            EasyTierTheme {
+                TomlIoScreen(
+                    networks = emptyList(),
+                    initialMode = TomlIoMode.Import,
+                    initialImportText = "[network_identity]\nnetwork_name = \"office-mesh\"",
+                    initialReviewReason = activeReason,
+                    lockMode = true,
+                    onBack = {},
+                    onImported = {},
+                )
+            }
+        }
+
+        for ((reason, expectedRes) in cases) {
+            activeReason = reason
+            composeRule.waitForIdle()
+            val expectedMessage = context.getString(expectedRes)
+            composeRule.onNodeWithText(expectedMessage).assertIsDisplayed()
+
+            // Dismissing hides the review banner
+            composeRule
+                .onNodeWithContentDescription(context.getString(R.string.common_close))
+                .assertWidthIsAtLeast(48.dp)
+                .assertHeightIsAtLeast(48.dp)
+                .performClick()
+            composeRule.waitForIdle()
+            composeRule.onAllNodesWithText(expectedMessage).assertCountEquals(0)
+        }
+    }
+
+    @Test
+    fun `network row overflow button has 48dp touch target, exposes Edit and Delete menu items, and preserves accessibility actions`() {
+        val snackbar = SnackbarHostState()
+        val saved =
+            NetworksRepository.newNetwork(
+                NetworkConfig(
+                    networkName = "office-mesh",
+                    publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+                ),
+            )
+        val editedIds = mutableListOf<String>()
+        val deletedNetworks = mutableListOf<SavedNetwork>()
+
+        composeRule.setContent {
+            EasyTierTheme {
+                NetworksScreenContent(
+                    networksState = NetworksListState.Loaded(listOf(saved)),
+                    rowStatuses = mapOf(saved.id to NetworkRowStatus.Stopped),
+                    snackbar = snackbar,
+                    heroContent = {},
+                    onOpenAddSheet = {},
+                    onToggleEnabled = { _, _ -> },
+                    onEditNetwork = { editedIds += it },
+                    onRequestDelete = { deletedNetworks += it },
+                )
+            }
+        }
+
+        val overflowButton =
+            composeRule.onNodeWithContentDescription(
+                context.getString(R.string.networks_row_more_actions, "office-mesh"),
+            )
+        overflowButton
+            .assertIsDisplayed()
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
+
+        // Open menu and trigger Edit
+        overflowButton.performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(context.getString(R.string.common_edit)).assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf(saved.id), editedIds)
+
+        // Open menu and trigger Delete
+        overflowButton.performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(context.getString(R.string.common_delete)).assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf(saved), deletedNetworks)
+
+        // Row tap still invokes Edit
+        composeRule.onNodeWithText("office-mesh").performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf(saved.id, saved.id), editedIds)
+
+        // Accessibility custom actions ("Edit network" and "Delete network") are preserved
+        val customActions =
+            composeRule
+                .onAllNodes(
+                    androidx.compose.ui.test.SemanticsMatcher("has custom actions") { node ->
+                        SemanticsActions.CustomActions in node.config
+                    },
+                ).fetchSemanticsNodes()
+                .flatMap { it.config[SemanticsActions.CustomActions] }
+                .map { it.label }
+        assertTrue(context.getString(R.string.networks_a11y_edit) in customActions)
+        assertTrue(context.getString(R.string.networks_a11y_delete) in customActions)
+    }
+
+    @Test
+    fun `swiping network row right does not trigger edit or haptic`() {
         val snackbar = SnackbarHostState()
         val saved =
             NetworksRepository.newNetwork(
@@ -417,14 +604,11 @@ class NetworksScreenComposeTest {
             EasyTierTheme {
                 CompositionLocalProvider(LocalView provides recordingView) {
                     NetworksScreenContent(
-                        networks = listOf(saved),
+                        networksState = NetworksListState.Loaded(listOf(saved)),
                         rowStatuses = mapOf(saved.id to NetworkRowStatus.Stopped),
                         snackbar = snackbar,
                         heroContent = {},
                         onOpenAddSheet = {},
-                        onScanQr = {},
-                        onCreateNetwork = {},
-                        onImportToml = {},
                         onToggleEnabled = { _, _ -> },
                         onEditNetwork = { editedIds += it },
                         onRequestDelete = { deletedNetworks += it },
@@ -439,18 +623,11 @@ class NetworksScreenComposeTest {
         rowNode.performTouchInput { swipeRight() }
         composeRule.waitForIdle()
 
-        assertEquals(listOf(saved.id), editedIds)
+        assertTrue(editedIds.isEmpty())
         assertTrue(deletedNetworks.isEmpty())
-        assertEquals(
-            listOf(HapticFeedbackConstants.GESTURE_THRESHOLD_ACTIVATE),
-            hapticsRecorded,
-        )
-
+        assertTrue(hapticsRecorded.isEmpty())
         rowNode.assertIsDisplayed()
         assertEquals(initialBounds, rowNode.getBoundsInRoot())
-        composeRule
-            .onAllNodesWithContentDescription(context.getString(R.string.networks_a11y_swipe_edit))
-            .assertCountEquals(0)
     }
 
     @Test
@@ -478,14 +655,11 @@ class NetworksScreenComposeTest {
             EasyTierTheme {
                 CompositionLocalProvider(LocalView provides recordingView) {
                     NetworksScreenContent(
-                        networks = listOf(saved),
+                        networksState = NetworksListState.Loaded(listOf(saved)),
                         rowStatuses = mapOf(saved.id to NetworkRowStatus.Stopped),
                         snackbar = snackbar,
                         heroContent = {},
                         onOpenAddSheet = {},
-                        onScanQr = {},
-                        onCreateNetwork = {},
-                        onImportToml = {},
                         onToggleEnabled = { _, _ -> },
                         onEditNetwork = { editedIds += it },
                         onRequestDelete = { deletedNetworks += it },
@@ -512,5 +686,47 @@ class NetworksScreenComposeTest {
         composeRule
             .onAllNodesWithContentDescription(context.getString(R.string.networks_a11y_swipe_delete))
             .assertCountEquals(0)
+    }
+
+    @Test
+    fun `NetworksViewModel starts in Loading and NetworksScreen overflow menu Delete opens confirmation dialog`() {
+        val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
+        val vm = NetworksViewModel(app.container)
+        assertEquals(NetworksListState.Loading, vm.networksState.value)
+
+        val saved =
+            NetworksRepository.newNetwork(
+                NetworkConfig(
+                    networkName = "delete-me-mesh",
+                    publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+                ),
+            )
+        runBlocking { app.container.networksRepository.save(saved) }
+
+        composeRule.setContent {
+            EasyTierTheme {
+                NetworksScreen(
+                    container = app.container,
+                    onCreateNetwork = {},
+                    onEditNetwork = {},
+                    onOpenStatus = {},
+                )
+            }
+        }
+
+        val overflowDesc = context.getString(R.string.networks_row_more_actions, "delete-me-mesh")
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithContentDescription(overflowDesc).fetchSemanticsNodes().isNotEmpty()
+        }
+
+        composeRule.onNodeWithContentDescription(overflowDesc).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(context.getString(R.string.common_delete)).performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText(context.getString(R.string.networks_delete_title)).assertIsDisplayed()
+        composeRule
+            .onNodeWithText(context.getString(R.string.networks_delete_message, "delete-me-mesh"))
+            .assertIsDisplayed()
     }
 }
