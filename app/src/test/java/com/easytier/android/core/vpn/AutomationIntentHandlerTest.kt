@@ -40,6 +40,9 @@ class AutomationIntentHandlerTest {
         var stopCount = 0
         val launchedGrantTargets = mutableListOf<String?>()
         val notifiedGrantTargets = mutableListOf<String?>()
+        val savedNetworks = mutableListOf<SavedNetwork>()
+        val reloadedNetworks = mutableListOf<SavedNetwork>()
+        val allowLanAccessUpdates = mutableListOf<Boolean>()
         val warnings = mutableListOf<String>()
 
         val handler =
@@ -62,6 +65,15 @@ class AutomationIntentHandlerTest {
                 },
                 launchVpnGrantActivity = { target -> launchedGrantTargets.add(target) },
                 postVpnGrantNotification = { target -> notifiedGrantTargets.add(target) },
+                saveNetwork = { updated ->
+                    savedNetworks.add(updated)
+                    networks = networks.map { if (it.id == updated.id) updated else it }
+                },
+                reloadNetwork = { updated -> reloadedNetworks.add(updated) },
+                setAllowLanAccess = { enabled ->
+                    allowLanAccessUpdates.add(enabled)
+                    settings = settings.copy(allowLanAccess = enabled)
+                },
                 warnLog = { msg -> warnings.add(msg) },
             )
     }
@@ -258,5 +270,325 @@ class AutomationIntentHandlerTest {
             assertEquals(AutomationOutcome.Connected, outcome)
             assertEquals(listOf(listOf(officeNetwork)), harness.startedBatches)
             assertTrue(harness.notifiedGrantTargets.isEmpty())
+        }
+
+    @Test
+    fun `use exit node sets ipv4 persists and reloads when target network is running`() =
+        runTest {
+            val harness =
+                Harness(
+                    networks = listOf(officeNetwork, homeNetwork),
+                    serviceRunning = true,
+                    runningNetworkNames = setOf("office-mesh"),
+                )
+
+            val outcome =
+                harness.handler.handleIntent(
+                    intent =
+                        Intent(AutomationContract.ACTION_USE_EXIT_NODE)
+                            .putExtra(AutomationContract.EXTRA_NETWORK, "office-mesh")
+                            .putExtra(AutomationContract.EXTRA_EXIT_NODE, " 10.126.126.1 "),
+                    fromActivity = false,
+                )
+
+            assertEquals(AutomationOutcome.UpdatedExitNode, outcome)
+            assertEquals(1, harness.savedNetworks.size)
+            assertEquals(
+                listOf("10.126.126.1"),
+                harness.savedNetworks
+                    .single()
+                    .config.exitNodes,
+            )
+            assertEquals(1, harness.reloadedNetworks.size)
+            assertEquals(
+                "office-mesh",
+                harness.reloadedNetworks
+                    .single()
+                    .config.networkName,
+            )
+            assertTrue(harness.allowLanAccessUpdates.isEmpty())
+            assertTrue(harness.startedBatches.isEmpty())
+        }
+
+    @Test
+    fun `use exit node persists without starting vpn when target network is stopped`() =
+        runTest {
+            val harness =
+                Harness(
+                    networks = listOf(officeNetwork, homeNetwork),
+                    serviceRunning = false,
+                )
+
+            val outcome =
+                harness.handler.handleIntent(
+                    intent =
+                        Intent(AutomationContract.ACTION_USE_EXIT_NODE)
+                            .putExtra(AutomationContract.EXTRA_NETWORK, "home-lab")
+                            .putExtra(AutomationContract.EXTRA_EXIT_NODE, "10.126.126.2"),
+                    fromActivity = true,
+                )
+
+            assertEquals(AutomationOutcome.UpdatedExitNode, outcome)
+            assertEquals(1, harness.savedNetworks.size)
+            assertEquals(
+                "home-lab",
+                harness.savedNetworks
+                    .single()
+                    .config.networkName,
+            )
+            assertEquals(
+                listOf("10.126.126.2"),
+                harness.savedNetworks
+                    .single()
+                    .config.exitNodes,
+            )
+            assertTrue(harness.reloadedNetworks.isEmpty())
+            assertTrue(harness.startedBatches.isEmpty())
+        }
+
+    @Test
+    fun `use exit node clears exit nodes when extra is absent or empty`() =
+        runTest {
+            val officeWithExit =
+                officeNetwork.copy(
+                    config = officeNetwork.config.copy(exitNodes = listOf("10.126.126.1")),
+                )
+            val harness =
+                Harness(
+                    networks = listOf(officeWithExit),
+                    serviceRunning = true,
+                    runningNetworkNames = setOf("office-mesh"),
+                )
+
+            val clearAbsent =
+                harness.handler.handleIntent(
+                    intent = Intent(AutomationContract.ACTION_USE_EXIT_NODE),
+                    fromActivity = false,
+                )
+
+            assertEquals(AutomationOutcome.ClearedExitNode, clearAbsent)
+            assertEquals(1, harness.savedNetworks.size)
+            assertNull(
+                harness.savedNetworks
+                    .single()
+                    .config.exitNodes,
+            )
+            assertEquals(1, harness.reloadedNetworks.size)
+
+            harness.networks = listOf(officeWithExit)
+            val clearEmpty =
+                harness.handler.handleIntent(
+                    intent =
+                        Intent(AutomationContract.ACTION_USE_EXIT_NODE)
+                            .putExtra(AutomationContract.EXTRA_EXIT_NODE, "   "),
+                    fromActivity = false,
+                )
+
+            assertEquals(AutomationOutcome.ClearedExitNode, clearEmpty)
+            assertEquals(2, harness.savedNetworks.size)
+            assertNull(
+                harness.savedNetworks
+                    .last()
+                    .config.exitNodes,
+            )
+            assertEquals(2, harness.reloadedNetworks.size)
+        }
+
+    @Test
+    fun `use exit node updates allowLanAccess when extra is provided`() =
+        runTest {
+            val harness =
+                Harness(
+                    settings = AppSettings(allowAutomationIntents = true, allowLanAccess = false),
+                    networks = listOf(officeNetwork),
+                    serviceRunning = true,
+                    runningNetworkNames = setOf("office-mesh"),
+                )
+
+            val enableOutcome =
+                harness.handler.handleIntent(
+                    intent =
+                        Intent(AutomationContract.ACTION_USE_EXIT_NODE)
+                            .putExtra(AutomationContract.EXTRA_EXIT_NODE, "10.126.126.1")
+                            .putExtra(AutomationContract.EXTRA_ALLOW_LAN_ACCESS, true),
+                    fromActivity = false,
+                )
+
+            assertEquals(AutomationOutcome.UpdatedExitNode, enableOutcome)
+            assertEquals(listOf(true), harness.allowLanAccessUpdates)
+            assertTrue(harness.settings.allowLanAccess)
+
+            val disableOutcome =
+                harness.handler.handleIntent(
+                    intent =
+                        Intent(AutomationContract.ACTION_USE_EXIT_NODE)
+                            .putExtra(AutomationContract.EXTRA_ALLOW_LAN_ACCESS, false),
+                    fromActivity = false,
+                )
+
+            assertEquals(AutomationOutcome.ClearedExitNode, disableOutcome)
+            assertEquals(listOf(true, false), harness.allowLanAccessUpdates)
+            assertEquals(false, harness.settings.allowLanAccess)
+        }
+
+    @Test
+    fun `use exit node rejects invalid ipv4 or non-string exit node extra without altering state`() =
+        runTest {
+            val harness =
+                Harness(
+                    networks = listOf(officeNetwork),
+                    serviceRunning = true,
+                    runningNetworkNames = setOf("office-mesh"),
+                )
+
+            val badIntents =
+                listOf(
+                    Intent(AutomationContract.ACTION_USE_EXIT_NODE)
+                        .putExtra(AutomationContract.EXTRA_EXIT_NODE, "0.0.0.0")
+                        .putExtra(AutomationContract.EXTRA_ALLOW_LAN_ACCESS, true),
+                    Intent(AutomationContract.ACTION_USE_EXIT_NODE)
+                        .putExtra(AutomationContract.EXTRA_EXIT_NODE, "not-an-ip"),
+                    Intent(AutomationContract.ACTION_USE_EXIT_NODE)
+                        .putExtra(AutomationContract.EXTRA_EXIT_NODE, "10.0.0.1/24"),
+                    Intent(AutomationContract.ACTION_USE_EXIT_NODE)
+                        .putExtra(AutomationContract.EXTRA_EXIT_NODE, "10.0.0.1\n"),
+                    Intent(AutomationContract.ACTION_USE_EXIT_NODE)
+                        .putExtra(AutomationContract.EXTRA_EXIT_NODE, 12345),
+                )
+
+            for (intent in badIntents) {
+                val outcome = harness.handler.handleIntent(intent, fromActivity = false)
+                assertEquals(AutomationOutcome.RejectedInvalidExitNode, outcome)
+            }
+
+            assertTrue(harness.savedNetworks.isEmpty())
+            assertTrue(harness.reloadedNetworks.isEmpty())
+            assertTrue(harness.allowLanAccessUpdates.isEmpty())
+            assertEquals(badIntents.size, harness.warnings.size)
+        }
+
+    @Test
+    fun `use exit node rejects non-boolean allowLanAccess extra without altering state`() =
+        runTest {
+            val harness =
+                Harness(
+                    networks = listOf(officeNetwork),
+                    serviceRunning = true,
+                    runningNetworkNames = setOf("office-mesh"),
+                )
+
+            val outcome =
+                harness.handler.handleIntent(
+                    intent =
+                        Intent(AutomationContract.ACTION_USE_EXIT_NODE)
+                            .putExtra(AutomationContract.EXTRA_EXIT_NODE, "10.126.126.1")
+                            .putExtra(AutomationContract.EXTRA_ALLOW_LAN_ACCESS, "true"),
+                    fromActivity = false,
+                )
+
+            assertEquals(AutomationOutcome.RejectedInvalidAllowLanAccess, outcome)
+            assertTrue(harness.savedNetworks.isEmpty())
+            assertTrue(harness.reloadedNetworks.isEmpty())
+            assertTrue(harness.allowLanAccessUpdates.isEmpty())
+            assertTrue(harness.warnings.isNotEmpty())
+        }
+
+    @Test
+    fun `use exit node rejects manual route networks without altering state`() =
+        runTest {
+            val manualRouteNetwork =
+                officeNetwork.copy(
+                    config =
+                        officeNetwork.config.copy(
+                            enableManualRoutes = true,
+                            routes = listOf("10.0.0.0/8"),
+                        ),
+                )
+            val harness =
+                Harness(
+                    networks = listOf(manualRouteNetwork),
+                    serviceRunning = true,
+                    runningNetworkNames = setOf("office-mesh"),
+                )
+
+            val outcome =
+                harness.handler.handleIntent(
+                    intent =
+                        Intent(AutomationContract.ACTION_USE_EXIT_NODE)
+                            .putExtra(AutomationContract.EXTRA_EXIT_NODE, "10.126.126.1")
+                            .putExtra(AutomationContract.EXTRA_ALLOW_LAN_ACCESS, true),
+                    fromActivity = false,
+                )
+
+            assertEquals(AutomationOutcome.RejectedManualRoutes, outcome)
+            assertTrue(harness.savedNetworks.isEmpty())
+            assertTrue(harness.reloadedNetworks.isEmpty())
+            assertTrue(harness.allowLanAccessUpdates.isEmpty())
+            assertTrue(harness.warnings.isNotEmpty())
+        }
+
+    @Test
+    fun `use exit node rejects ambiguous target when network extra is omitted`() =
+        runTest {
+            val secondEnabled = homeNetwork.copy(enabled = true)
+            val runningHarness =
+                Harness(
+                    networks = listOf(officeNetwork, secondEnabled),
+                    serviceRunning = true,
+                    runningNetworkNames = setOf("office-mesh", "home-lab"),
+                )
+
+            val runningOutcome =
+                runningHarness.handler.handleIntent(
+                    intent =
+                        Intent(AutomationContract.ACTION_USE_EXIT_NODE)
+                            .putExtra(AutomationContract.EXTRA_EXIT_NODE, "10.126.126.1"),
+                    fromActivity = false,
+                )
+            assertEquals(AutomationOutcome.RejectedAmbiguousNetwork, runningOutcome)
+            assertTrue(runningHarness.savedNetworks.isEmpty())
+            assertTrue(runningHarness.reloadedNetworks.isEmpty())
+
+            val stoppedHarness =
+                Harness(
+                    networks = listOf(officeNetwork, secondEnabled),
+                    serviceRunning = false,
+                )
+            val stoppedOutcome =
+                stoppedHarness.handler.handleIntent(
+                    intent =
+                        Intent(AutomationContract.ACTION_USE_EXIT_NODE)
+                            .putExtra(AutomationContract.EXTRA_EXIT_NODE, "10.126.126.1"),
+                    fromActivity = false,
+                )
+            assertEquals(AutomationOutcome.RejectedAmbiguousNetwork, stoppedOutcome)
+            assertTrue(stoppedHarness.savedNetworks.isEmpty())
+            assertTrue(stoppedHarness.reloadedNetworks.isEmpty())
+        }
+
+    @Test
+    fun `use exit node respects allowAutomationIntents setting`() =
+        runTest {
+            val harness =
+                Harness(
+                    settings = AppSettings(allowAutomationIntents = false),
+                    networks = listOf(officeNetwork),
+                    serviceRunning = true,
+                    runningNetworkNames = setOf("office-mesh"),
+                )
+
+            val outcome =
+                harness.handler.handleIntent(
+                    intent =
+                        Intent(AutomationContract.ACTION_USE_EXIT_NODE)
+                            .putExtra(AutomationContract.EXTRA_EXIT_NODE, "10.126.126.1")
+                            .putExtra(AutomationContract.EXTRA_ALLOW_LAN_ACCESS, true),
+                    fromActivity = false,
+                )
+
+            assertEquals(AutomationOutcome.RejectedDisabled, outcome)
+            assertTrue(harness.savedNetworks.isEmpty())
+            assertTrue(harness.reloadedNetworks.isEmpty())
+            assertTrue(harness.allowLanAccessUpdates.isEmpty())
         }
 }

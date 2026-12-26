@@ -86,6 +86,7 @@
                 <action android:name="com.easytier.android.action.CONNECT" />
                 <action android:name="com.easytier.android.action.DISCONNECT" />
                 <action android:name="com.easytier.android.action.TOGGLE" />
+                <action android:name="com.easytier.android.action.USE_EXIT_NODE" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
@@ -142,6 +143,7 @@
                 <action android:name="com.easytier.android.action.CONNECT" />
                 <action android:name="com.easytier.android.action.DISCONNECT" />
                 <action android:name="com.easytier.android.action.TOGGLE" />
+                <action android:name="com.easytier.android.action.USE_EXIT_NODE" />
             </intent-filter>
         </receiver>
 
