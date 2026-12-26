@@ -12,6 +12,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -24,8 +25,11 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.FileOutputStream
+import java.io.FilterOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
@@ -35,6 +39,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 class ApkUpdaterTest {
@@ -1039,6 +1044,279 @@ class ApkUpdaterTest {
             assertTrue(ready.file.isFile)
             assertEquals(payload.decodeToString(), ready.file.readBytes().decodeToString())
         }
+
+    @Test
+    fun `downloadWithRedirects with 1-4 KiB chunks writes byte-identical output and gates clock checks`() =
+        runBlocking {
+            val payload = ByteArray(200 * 1024 + 777) { (it * 31 + 7).toByte() }
+            val expectedSha = sha256Hex(payload)
+            val chunkSizes = intArrayOf(1024, 2048, 3072, 4096)
+            val readCalls = AtomicInteger(0)
+            val writeCalls = AtomicInteger(0)
+            val clockCalls = AtomicInteger(0)
+            // Start from a negative monotonic timestamp to verify System.nanoTime() sign safety.
+            val fakeClockMs = AtomicLong(-5_000L)
+            val progressEvents = mutableListOf<Pair<Long, Long>>()
+
+            val updater =
+                ApkUpdater(
+                    cacheDirProvider = { tempDir.root },
+                    scope = testScope,
+                    connectionFactory = { targetUrl ->
+                        BlockingHttpURLConnection(
+                            url = targetUrl,
+                            statusCode = 200,
+                            contentLengthValue = payload.size.toLong(),
+                            inputStreamProvider = {
+                                ChunkedInputStream(payload, chunkSizes, readCalls)
+                            },
+                        )
+                    },
+                    apkVerifier = { _, _ -> },
+                    outputStreamFactory = { file ->
+                        CountingOutputStream(FileOutputStream(file), writeCalls)
+                    },
+                    monotonicMillisProvider = {
+                        clockCalls.incrementAndGet()
+                        fakeClockMs.addAndGet(50L)
+                    },
+                )
+
+            val dest = File(tempDir.root, "chunked.apk.part")
+            val actualSha =
+                updater.downloadWithRedirects(
+                    urlString = "https://github.com/xihale/easytier-android/releases/download/v0.5.0/app.apk",
+                    dest = dest,
+                    fallbackTotal = payload.size.toLong(),
+                ) { downloaded, total ->
+                    progressEvents += downloaded to total
+                }
+
+            assertEquals(expectedSha, actualSha)
+            assertArrayEquals(payload, dest.readBytes())
+            assertTrue("Expected many small reads, got ${readCalls.get()}", readCalls.get() >= 80)
+            assertTrue(
+                "Expected buffered writes to coalesce into ~64 KiB chunks, writes=${writeCalls.get()} reads=${readCalls.get()}",
+                writeCalls.get() <= 5,
+            )
+            assertTrue(
+                "Expected 16 KiB gating to skip redundant clock lookups, clockCalls=${clockCalls.get()} reads=${readCalls.get()}",
+                clockCalls.get() <= (payload.size / (16 * 1024)) + 2,
+            )
+            assertTrue("Expected intermediate + final progress callbacks, got $progressEvents", progressEvents.size >= 2)
+            assertEquals(payload.size.toLong() to payload.size.toLong(), progressEvents.last())
+            for (i in 1 until progressEvents.size) {
+                assertTrue(
+                    "Progress must be monotonic: $progressEvents",
+                    progressEvents[i].first >= progressEvents[i - 1].first,
+                )
+            }
+        }
+
+    @Test
+    fun `cancel during 1-4 KiB chunked download closes buffered stream and cleans part file`() =
+        runBlocking {
+            val readBlocked = CountDownLatch(1)
+            val readExited = CountDownLatch(1)
+            val disconnected = CountDownLatch(1)
+            val streamClosed = AtomicBoolean(false)
+            val writeCalls = AtomicInteger(0)
+            val observedStates = Collections.synchronizedList(mutableListOf<ApkDownloadState>())
+
+            val updater =
+                ApkUpdater(
+                    cacheDirProvider = { tempDir.root },
+                    scope = testScope,
+                    connectionFactory = { url ->
+                        BlockingHttpURLConnection(
+                            url = url,
+                            statusCode = 200,
+                            contentLengthValue = 128 * 1024L,
+                            inputStreamProvider = {
+                                object : InputStream() {
+                                    private var chunksSent = 0
+                                    private val chunkSizes = intArrayOf(1024, 2048, 3072, 4096)
+
+                                    override fun read(): Int = throw UnsupportedOperationException()
+
+                                    override fun read(
+                                        b: ByteArray,
+                                        off: Int,
+                                        len: Int,
+                                    ): Int {
+                                        if (chunksSent < 6) {
+                                            val size = minOf(chunkSizes[chunksSent % chunkSizes.size], len)
+                                            for (i in 0 until size) {
+                                                b[off + i] = (chunksSent + i).toByte()
+                                            }
+                                            chunksSent++
+                                            return size
+                                        }
+                                        readBlocked.countDown()
+                                        try {
+                                            if (!disconnected.await(5, TimeUnit.SECONDS)) {
+                                                throw AssertionError("disconnect() was not called on cancellation")
+                                            }
+                                            throw IOException("Stream closed on disconnect")
+                                        } finally {
+                                            readExited.countDown()
+                                        }
+                                    }
+                                }
+                            },
+                            onDisconnect = { disconnected.countDown() },
+                        )
+                    },
+                    apkVerifier = { _, _ -> },
+                    outputStreamFactory = { file ->
+                        CountingOutputStream(FileOutputStream(file), writeCalls, streamClosed)
+                    },
+                )
+
+            val collectorJob =
+                launch(Dispatchers.Default) {
+                    updater.state.collect { observedStates += it }
+                }
+            try {
+                updater.startDownload(testReleaseInfo(version = "0.5.1", apkSize = 128 * 1024L))
+                assertTrue(readBlocked.await(3, TimeUnit.SECONDS))
+
+                val partFile = File(File(tempDir.root, "updates"), "easytier-v0.5.1.apk.part")
+                assertTrue("Expected .part file to exist while downloading", partFile.isFile)
+                // Less than 64 KiB written so far; bytes should still be buffered in memory.
+                assertEquals(0, writeCalls.get())
+
+                updater.cancel()
+
+                assertTrue(disconnected.await(2, TimeUnit.SECONDS))
+                assertTrue(readExited.await(2, TimeUnit.SECONDS))
+                waitForCondition { streamClosed.get() && !partFile.exists() }
+                assertEquals(ApkDownloadState.Idle, updater.state.value)
+                assertTrue(
+                    "Expected no Failed state on cancellation, observed=$observedStates",
+                    observedStates.none { it is ApkDownloadState.Failed },
+                )
+            } finally {
+                collectorJob.cancel()
+            }
+        }
+
+    @Test
+    fun `benchmark multi-megabyte chunked download coalesces writes and reduces clock checks`() =
+        runBlocking {
+            val payloadSize = 8 * 1024 * 1024 // 8 MiB
+            val chunkSize = 2 * 1024 // 2 KiB
+            val payload = ByteArray(payloadSize) { (it * 31).toByte() }
+            val expectedSha = sha256Hex(payload)
+            val url = "https://github.com/xihale/easytier-android/releases/download/v0.5.2/app.apk"
+            val readCount = AtomicInteger(0)
+            val writeCount = AtomicInteger(0)
+            val clockCount = AtomicInteger(0)
+            val updater =
+                ApkUpdater(
+                    cacheDirProvider = { tempDir.root },
+                    scope = testScope,
+                    connectionFactory = { targetUrl ->
+                        BlockingHttpURLConnection(
+                            url = targetUrl,
+                            statusCode = 200,
+                            contentLengthValue = payloadSize.toLong(),
+                            inputStreamProvider = {
+                                ChunkedInputStream(payload, intArrayOf(chunkSize), readCount)
+                            },
+                        )
+                    },
+                    apkVerifier = { _, _ -> },
+                    outputStreamFactory = { file ->
+                        CountingOutputStream(FileOutputStream(file), writeCount)
+                    },
+                    monotonicMillisProvider = {
+                        clockCount.incrementAndGet()
+                        System.nanoTime() / 1_000_000L
+                    },
+                )
+
+            val dest = File(tempDir.root, "bench.apk.part")
+            val warmSha = updater.downloadWithRedirects(url, dest, payloadSize.toLong()) { _, _ -> }
+            assertEquals(expectedSha, warmSha)
+
+            readCount.set(0)
+            writeCount.set(0)
+            clockCount.set(0)
+            val runs = 5
+            val startNs = System.nanoTime()
+            repeat(runs) {
+                val sha = updater.downloadWithRedirects(url, dest, payloadSize.toLong()) { _, _ -> }
+                assertEquals(expectedSha, sha)
+            }
+            val elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0
+            val readsPerRun = readCount.get() / runs
+            val writesPerRun = writeCount.get() / runs
+            val clocksPerRun = clockCount.get() / runs
+
+            assertEquals(payloadSize.toLong(), dest.length())
+            assertEquals(4096, readsPerRun)
+            assertEquals(128, writesPerRun)
+            assertEquals(513, clocksPerRun)
+            println(
+                "BENCHMARK_RESULT: payload=${payloadSize / (1024 * 1024)}MiB chunk=${chunkSize / 1024}KiB " +
+                    "runs=$runs readsPerRun=$readsPerRun writesPerRun=$writesPerRun clocksPerRun=$clocksPerRun " +
+                    "totalMs=%.2f avgMs=%.2f".format(elapsedMs, elapsedMs / runs),
+            )
+        }
+
+    private class ChunkedInputStream(
+        private val data: ByteArray,
+        private val chunkSizes: IntArray,
+        private val readCalls: AtomicInteger,
+    ) : InputStream() {
+        private var offset = 0
+        private var chunkIndex = 0
+
+        override fun read(): Int = throw UnsupportedOperationException()
+
+        override fun read(
+            b: ByteArray,
+            off: Int,
+            len: Int,
+        ): Int {
+            if (offset >= data.size) return -1
+            val targetChunk = chunkSizes[chunkIndex++ % chunkSizes.size]
+            val n = minOf(targetChunk, data.size - offset, len)
+            System.arraycopy(data, offset, b, off, n)
+            offset += n
+            readCalls.incrementAndGet()
+            return n
+        }
+    }
+
+    private class CountingOutputStream(
+        delegate: OutputStream,
+        private val writeCalls: AtomicInteger,
+        private val closed: AtomicBoolean? = null,
+    ) : FilterOutputStream(delegate) {
+        override fun write(b: Int) {
+            writeCalls.incrementAndGet()
+            out.write(b)
+        }
+
+        override fun write(
+            b: ByteArray,
+            off: Int,
+            len: Int,
+        ) {
+            writeCalls.incrementAndGet()
+            out.write(b, off, len)
+        }
+
+        override fun close() {
+            try {
+                super.close()
+            } finally {
+                closed?.set(true)
+            }
+        }
+    }
 
     private class BlockingHttpURLConnection(
         url: URL,

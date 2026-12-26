@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Looper
-import android.os.SystemClock
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import androidx.core.net.toUri
@@ -26,10 +25,12 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
@@ -123,6 +124,8 @@ class ApkUpdater internal constructor(
     private val apkVerifier: (Context?, File) -> Unit = { ctx, file ->
         ApkVerifier.verifyApk(requireNotNull(ctx) { "Context is required for APK verification" }, file)
     },
+    private val outputStreamFactory: (File) -> OutputStream = { FileOutputStream(it) },
+    private val monotonicMillisProvider: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
     constructor(appContext: Context, scope: CoroutineScope) : this(
         cacheDirProvider = { appContext.cacheDir },
@@ -217,7 +220,7 @@ class ApkUpdater internal constructor(
         newJob.start()
     }
 
-    private fun monotonicMillis(): Long = runCatching { SystemClock.elapsedRealtime() }.getOrElse { System.currentTimeMillis() }
+    private fun monotonicMillis(): Long = monotonicMillisProvider()
 
     private fun updatesDir(create: Boolean = true): File =
         File(cacheDirProvider(), UPDATES_DIR_NAME).apply {
@@ -621,11 +624,12 @@ class ApkUpdater internal constructor(
                 val total = if (contentLength > 0L) contentLength else fallbackTotal
 
                 var downloaded = 0L
-                var lastEmitAt = 0L
+                var bytesSinceClockCheck = 0L
+                var lastEmitAt = monotonicMillis() - PROGRESS_THROTTLE_MS
                 val buf = ByteArray(DOWNLOAD_BUFFER_SIZE)
                 val digest = MessageDigest.getInstance("SHA-256")
                 activeConn.inputStream.use { input ->
-                    FileOutputStream(dest).use { output ->
+                    BufferedOutputStream(outputStreamFactory(dest), DOWNLOAD_BUFFER_SIZE).use { output ->
                         while (true) {
                             currentCoroutineContext().ensureActive()
                             val read = input.read(buf)
@@ -633,10 +637,14 @@ class ApkUpdater internal constructor(
                             output.write(buf, 0, read)
                             digest.update(buf, 0, read)
                             downloaded += read
-                            val now = monotonicMillis()
-                            if (now - lastEmitAt >= PROGRESS_THROTTLE_MS) {
-                                lastEmitAt = now
-                                onProgress(downloaded, total)
+                            bytesSinceClockCheck += read
+                            if (bytesSinceClockCheck >= PROGRESS_CLOCK_CHECK_BYTES) {
+                                bytesSinceClockCheck = 0L
+                                val now = monotonicMillis()
+                                if (now - lastEmitAt >= PROGRESS_THROTTLE_MS) {
+                                    lastEmitAt = now
+                                    onProgress(downloaded, total)
+                                }
                             }
                         }
                         output.flush()
@@ -659,6 +667,7 @@ class ApkUpdater internal constructor(
         private const val MAX_REDIRECTS = 5
         private const val MAX_CHECKSUM_BYTES = 16 * 1024
         private const val PROGRESS_THROTTLE_MS = 100L
+        private const val PROGRESS_CLOCK_CHECK_BYTES = 16 * 1024L
         private const val DOWNLOAD_BUFFER_SIZE = 64 * 1024
         private val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
         private val SAFE_VERSION_REGEX = Regex("[^A-Za-z0-9._-]")
