@@ -220,26 +220,30 @@ internal fun TomlQrExportSheet(
     fun sharePng() {
         val bitmap = currentBitmap ?: return
         coroutineScope.launch {
-            prepareQrPngShareIntent(
-                context = context,
-                bitmap = bitmap,
-                fileName = suggestedPngFileName,
-            ).fold(
-                onSuccess = { send ->
-                    try {
-                        context.startActivity(
-                            Intent.createChooser(send, context.getString(R.string.toml_qr_share_chooser)),
-                        )
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
+            val result =
+                prepareQrPngShareIntent(
+                    context = context,
+                    bitmap = bitmap,
+                    fileName = suggestedPngFileName,
+                )
+            withContext(Dispatchers.Main.immediate) {
+                result.fold(
+                    onSuccess = { send ->
+                        try {
+                            context.startActivity(
+                                Intent.createChooser(send, context.getString(R.string.toml_qr_share_chooser)),
+                            )
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            toast(context.getString(R.string.toml_qr_share_failed, e.message ?: ""))
+                        }
+                    },
+                    onFailure = { e ->
                         toast(context.getString(R.string.toml_qr_share_failed, e.message ?: ""))
-                    }
-                },
-                onFailure = { e ->
-                    toast(context.getString(R.string.toml_qr_share_failed, e.message ?: ""))
-                },
-            )
+                    },
+                )
+            }
         }
     }
 

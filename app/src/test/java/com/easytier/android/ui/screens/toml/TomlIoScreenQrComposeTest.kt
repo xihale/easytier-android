@@ -511,6 +511,7 @@ class TomlIoScreenQrComposeTest {
 
         var startedIntent: Intent? = null
         composeRule.waitUntil(timeoutMillis = 5_000) {
+            shadowOf(android.os.Looper.getMainLooper()).idle()
             startedIntent = shadowOf(app).nextStartedActivity
             startedIntent != null
         }
