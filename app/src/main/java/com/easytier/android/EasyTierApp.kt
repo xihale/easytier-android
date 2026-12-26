@@ -16,8 +16,12 @@ import com.easytier.android.data.update.UpdateChecker
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -48,6 +52,9 @@ class AppContainer(
     private val engineLazy = lazy { EasyTierEngine(appContext, diagnosticLogStore) }
     val engine: EasyTierEngine by engineLazy
 
+    private val vpnControllerInitializedState = MutableStateFlow(false)
+    internal val vpnControllerInitialized: StateFlow<Boolean> = vpnControllerInitializedState.asStateFlow()
+
     private val vpnControllerLazy: Lazy<VpnController> =
         lazy {
             VpnController(
@@ -59,7 +66,12 @@ class AppContainer(
             )
         }
     val vpnController: VpnController
-        get() = vpnControllerLazy.value
+        get() =
+            vpnControllerLazy.value.also {
+                if (!vpnControllerInitializedState.value) {
+                    vpnControllerInitializedState.value = true
+                }
+            }
 
     private val automationIntentHandlerLazy =
         lazy {
@@ -130,6 +142,13 @@ class EasyTierApp : Application() {
         get() = containerLazy.isInitialized()
 
     private val startedActivityCount = AtomicInteger(0)
+    private val bootThemePreloadStarted = AtomicBoolean(false)
+    private val launcherIconSyncStarted = AtomicBoolean(false)
+    private val autoUpdateLock = Any()
+    private var autoUpdateCheckCompletedOrRunning = false
+    private var pendingAutoUpdateCheckJob: Job? = null
+
+    internal var autoUpdateCheckDelayMs: Long = AUTO_UPDATE_CHECK_DELAY_MS
 
     @Volatile
     private var lastObservedNightMask: Int = -1
@@ -158,20 +177,6 @@ class EasyTierApp : Application() {
         lastObservedNightMask = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
 
         registerForegroundVisibilityCallbacks()
-
-        // 在 IO 线程预热首帧主题缓存，避免 MainActivity.onCreate 主线程触发 SharedPreferences 磁盘读
-        applicationScope.launch(Dispatchers.IO) {
-            runCatching { SettingsRepository.preloadBootTheme(this@EasyTierApp) }
-        }
-        // 延迟执行静默自动更新检查，等首帧与启动路径平稳后再按需初始化 UpdateChecker
-        applicationScope.launch(Dispatchers.IO) {
-            delay(AUTO_UPDATE_CHECK_DELAY_MS)
-            runCatching { container.updateChecker.maybeAutoCheck() }
-        }
-        // 后台线程执行桌面图标深浅色兜底同步，避免主线程同步 PackageManager IPC
-        applicationScope.launch(Dispatchers.IO) {
-            runCatching { LauncherIconRefresher.syncIfNeeded(this@EasyTierApp) }
-        }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -185,34 +190,108 @@ class EasyTierApp : Application() {
         }
     }
 
+    private fun triggerBootThemePreloadOnce() {
+        if (!bootThemePreloadStarted.compareAndSet(false, true)) return
+        // 在 IO 线程预热首帧主题缓存，避免 MainActivity.onCreate 主线程触发 SharedPreferences 磁盘读
+        applicationScope.launch(Dispatchers.IO) {
+            runCatching { SettingsRepository.preloadBootTheme(this@EasyTierApp) }
+        }
+    }
+
+    private fun triggerLauncherIconSyncOnce() {
+        if (!launcherIconSyncStarted.compareAndSet(false, true)) return
+        // 后台线程执行桌面图标深浅色兜底同步，避免主线程同步 PackageManager IPC
+        applicationScope.launch(Dispatchers.IO) {
+            runCatching { LauncherIconRefresher.syncIfNeeded(this@EasyTierApp) }
+        }
+    }
+
+    private fun scheduleAutoUpdateCheckIfNeeded() {
+        synchronized(autoUpdateLock) {
+            if (autoUpdateCheckCompletedOrRunning || pendingAutoUpdateCheckJob != null) return
+            var scheduledJob: Job? = null
+            scheduledJob =
+                applicationScope.launch(Dispatchers.IO) {
+                    // 延迟执行静默自动更新检查，等首帧与启动路径平稳后再按需初始化 UpdateChecker
+                    delay(autoUpdateCheckDelayMs)
+                    val shouldRun =
+                        synchronized(autoUpdateLock) {
+                            if (pendingAutoUpdateCheckJob !== scheduledJob || startedActivityCount.get() == 0) {
+                                if (pendingAutoUpdateCheckJob === scheduledJob) {
+                                    pendingAutoUpdateCheckJob = null
+                                }
+                                false
+                            } else {
+                                pendingAutoUpdateCheckJob = null
+                                autoUpdateCheckCompletedOrRunning = true
+                                true
+                            }
+                        }
+                    if (shouldRun) {
+                        runCatching { container.updateChecker.maybeAutoCheck() }
+                    }
+                }
+            pendingAutoUpdateCheckJob = scheduledJob
+        }
+    }
+
+    private fun cancelPendingAutoUpdateCheck() {
+        val jobToCancel =
+            synchronized(autoUpdateLock) {
+                val job = pendingAutoUpdateCheckJob
+                pendingAutoUpdateCheckJob = null
+                job
+            }
+        jobToCancel?.cancel()
+    }
+
     /**
      * 精准追踪 Activity 可见生命周期（按 Home 键回桌面或息屏锁屏均会触发 onActivityStopped）：
      * - 进入可见态：切换引擎至 2s 前台轮询并立即刷新一次状态，触发 Wi-Fi 发现脉冲；
-     * - 退入后台/息屏：切换引擎至 30s~60s 拓扑级低功耗待机巡检。
+     * - 退入后台/息屏：切换引擎至 30s~60s 拓扑级低功耗待机巡检；
+     * - 仅在 MainActivity 打开时执行主题预热、桌面图标兜底同步与延迟自动更新检查，避免无界面后台唤醒产生额外 I/O 与网络请求。
      */
     private fun registerForegroundVisibilityCallbacks() {
         registerActivityLifecycleCallbacks(
             object : ActivityLifecycleCallbacks {
-                override fun onActivityStarted(activity: Activity) {
-                    if (startedActivityCount.getAndIncrement() == 0) {
-                        container.engine.setForeground(true)
-                        container.vpnController.onAppForeground()
-                    }
-                }
-
-                override fun onActivityStopped(activity: Activity) {
-                    if (startedActivityCount.decrementAndGet().coerceAtLeast(0) == 0) {
-                        startedActivityCount.set(0)
-                        if (containerLazy.isInitialized() && container.isEngineInitialized) {
-                            container.engine.setForeground(false)
-                        }
+                override fun onActivityPreCreated(
+                    activity: Activity,
+                    savedInstanceState: Bundle?,
+                ) {
+                    if (activity is MainActivity) {
+                        triggerBootThemePreloadOnce()
                     }
                 }
 
                 override fun onActivityCreated(
                     activity: Activity,
                     savedInstanceState: Bundle?,
-                ) = Unit
+                ) {
+                    if (activity is MainActivity) {
+                        triggerBootThemePreloadOnce()
+                    }
+                }
+
+                override fun onActivityStarted(activity: Activity) {
+                    if (startedActivityCount.getAndIncrement() == 0) {
+                        container.engine.setForeground(true)
+                        container.vpnController.onAppForeground()
+                    }
+                    if (activity is MainActivity) {
+                        triggerLauncherIconSyncOnce()
+                        scheduleAutoUpdateCheckIfNeeded()
+                    }
+                }
+
+                override fun onActivityStopped(activity: Activity) {
+                    if (startedActivityCount.decrementAndGet().coerceAtLeast(0) == 0) {
+                        startedActivityCount.set(0)
+                        cancelPendingAutoUpdateCheck()
+                        if (containerLazy.isInitialized() && container.isEngineInitialized) {
+                            container.engine.setForeground(false)
+                        }
+                    }
+                }
 
                 override fun onActivityResumed(activity: Activity) = Unit
 

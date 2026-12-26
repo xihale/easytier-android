@@ -12,10 +12,13 @@ import android.util.Log
 import android.widget.Toast
 import com.easytier.android.EasyTierApp
 import com.easytier.android.R
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 
 /**
@@ -44,15 +47,23 @@ class QuickSettingsTileService : TileService() {
         super.onTileRemoved()
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     override fun onStartListening() {
         super.onStartListening()
         val app = applicationContext as? EasyTierApp ?: return
         observeJob?.cancel()
-        // 面板展开期间实时跟随状态变化；不在主线程同步触发容器与服务构造
+        // 面板展开期间实时跟随状态变化；不在主线程同步触发容器与服务构造，
+        // 且服务未初始化时不为了渲染磁贴而提前构造 VpnController / EasyTierEngine
         observeJob =
             app.applicationScope.launch {
+                val initiallyRunning =
+                    if (app.isContainerInitialized && app.container.isVpnControllerInitialized) {
+                        app.container.vpnController.serviceRunning.value
+                    } else {
+                        false
+                    }
+                update(initiallyRunning)
                 val container = app.container
-                update(container.vpnController.serviceRunning.value)
                 // 已手动添加磁贴的老用户在升级后首次展开快捷设置时自动同步标记
                 if (!container.settingsRepository.settings
                         .first()
@@ -60,8 +71,20 @@ class QuickSettingsTileService : TileService() {
                 ) {
                     container.settingsRepository.setQuickTileAdded(true)
                 }
+                val runningFlow =
+                    if (container.isVpnControllerInitialized) {
+                        container.vpnController.serviceRunning
+                    } else {
+                        container.vpnControllerInitialized.flatMapLatest { initialized ->
+                            if (initialized || container.isVpnControllerInitialized) {
+                                container.vpnController.serviceRunning
+                            } else {
+                                flowOf(false)
+                            }
+                        }
+                    }
                 combine(
-                    container.vpnController.serviceRunning,
+                    runningFlow,
                     container.networksRepository.networks,
                 ) { running, networks -> running to networks.any { it.enabled } }
                     .distinctUntilChanged()
@@ -84,10 +107,16 @@ class QuickSettingsTileService : TileService() {
         val app = applicationContext as? EasyTierApp ?: return
         app.applicationScope.launch {
             val container = app.container
-            val controller = container.vpnController
-            Log.d(TAG, "onClick: running=${controller.serviceRunning.value}")
-            if (controller.serviceRunning.value) {
-                controller.stopService()
+            val existingController =
+                if (container.isVpnControllerInitialized) {
+                    container.vpnController
+                } else {
+                    null
+                }
+            val isRunning = existingController?.serviceRunning?.value == true
+            Log.d(TAG, "onClick: running=$isRunning")
+            if (isRunning) {
+                existingController.stopService()
                 return@launch
             }
             val enabled =
@@ -102,6 +131,7 @@ class QuickSettingsTileService : TileService() {
                 update(false, hasEnabledNetworks = false)
                 return@launch
             }
+            val controller = existingController ?: container.vpnController
             val preconditionError = controller.checkStartPreconditions(enabled)
             if (preconditionError != null) {
                 Log.d(TAG, "启动取消：$preconditionError")
