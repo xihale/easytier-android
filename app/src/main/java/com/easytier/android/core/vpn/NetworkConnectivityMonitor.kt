@@ -572,11 +572,15 @@ internal class NetworkConnectivityMonitor internal constructor(
     /** 停止物理网络监听并立即释放全部锁与定时协程。 */
     override fun stop() {
         var shouldUnregisterPhysicalFallback = false
+        var hasObservedLiveState = false
         val wasMonitoring =
             synchronized(lockGuard) {
                 if (!monitoring) {
                     false
                 } else {
+                    hasObservedLiveState =
+                        hasObservedDefaultNetworkState ||
+                        (vpnFallbackActive && (hasObservedPhysicalFallbackCallback || vpnFallbackSnapshot != null))
                     monitoring = false
                     multicastBurstActive = false
                     multicastBurstGeneration++
@@ -595,9 +599,11 @@ internal class NetworkConnectivityMonitor internal constructor(
         if (shouldUnregisterPhysicalFallback) {
             bridge.unregisterPhysicalFallbackCallback(physicalFallbackCallback)
         }
-        val hasPhysical = querySystemConnectivity().hasPhysicalNetwork
-        if (!monitoring) {
-            _hasPhysicalNetwork.value = hasPhysical
+        if (!hasObservedLiveState) {
+            val hasPhysical = querySystemConnectivity().hasPhysicalNetwork
+            if (!monitoring) {
+                _hasPhysicalNetwork.value = hasPhysical
+            }
         }
         syncMulticastLockState()
     }
@@ -607,8 +613,13 @@ internal class NetworkConnectivityMonitor internal constructor(
      * 窗口到期后自动释放，避免常驻破坏 Wi-Fi 省电休眠。
      */
     override fun triggerDiscoveryBurst() {
-        if (!monitoring) return
-        if (!isScreenInteractive()) {
+        val canBurst =
+            synchronized(lockGuard) {
+                monitoring && hasActiveWifiLocked()
+            }
+        if (!canBurst) return
+        val interactive = isScreenInteractive()
+        if (!interactive) {
             Log.d(TAG, "屏幕已关闭，跳过 Wi-Fi 组播发现脉冲窗口")
             return
         }
@@ -629,7 +640,7 @@ internal class NetworkConnectivityMonitor internal constructor(
                 }
             }
         if (shouldSync) {
-            syncMulticastLockState()
+            syncMulticastLockState(screenInteractive = interactive)
         }
     }
 
@@ -773,17 +784,18 @@ internal class NetworkConnectivityMonitor internal constructor(
 
     private fun isScreenInteractive(): Boolean = bridge.isScreenInteractive()
 
-    private fun shouldHoldMulticastLock(): Boolean {
-        val burstEligible =
-            synchronized(lockGuard) {
-                monitoring && multicastBurstActive && hasActiveWifiLocked()
-            }
-        return burstEligible && isScreenInteractive()
-    }
+    private fun isBurstEligible(): Boolean =
+        synchronized(lockGuard) {
+            monitoring && multicastBurstActive && hasActiveWifiLocked()
+        }
 
-    private fun syncMulticastLockState() {
+    private fun syncMulticastLockState(screenInteractive: Boolean? = null) {
+        val resolvedInteractive =
+            screenInteractive ?: if (isBurstEligible()) isScreenInteractive() else null
         synchronized(multicastIpcGuard) {
-            if (shouldHoldMulticastLock()) {
+            val burstEligible = isBurstEligible()
+            if (burstEligible && resolvedInteractive != false) {
+                if (resolvedInteractive == null) return
                 val lock =
                     multicastLock
                         ?: bridge.createMulticastLock()?.also { multicastLock = it }
@@ -794,7 +806,7 @@ internal class NetworkConnectivityMonitor internal constructor(
                         Log.d(TAG, "已开启 Wi-Fi 组播发现脉冲窗口 (${DISCOVERY_BURST_MS / 1000}s)")
                     }
                 }.onFailure { Log.w(TAG, "获取 multicast lock 失败: ${it.message}") }
-                if (!shouldHoldMulticastLock()) {
+                if (!isBurstEligible()) {
                     releaseMulticastLockLocked(lock)
                 }
             } else {

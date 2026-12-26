@@ -123,6 +123,7 @@ class NetworkConnectivityMonitorTest {
         val unregisterCalls = AtomicInteger(0)
         val registerPhysicalFallbackCalls = AtomicInteger(0)
         val unregisterPhysicalFallbackCalls = AtomicInteger(0)
+        val screenInteractiveCalls = AtomicInteger(0)
 
         override fun querySystemConnectivity(): NetworkConnectivityMonitor.ConnectivitySnapshot {
             queryCalls.incrementAndGet()
@@ -155,7 +156,10 @@ class NetworkConnectivityMonitorTest {
             }
         }
 
-        override fun isScreenInteractive(): Boolean = screenInteractive
+        override fun isScreenInteractive(): Boolean {
+            screenInteractiveCalls.incrementAndGet()
+            return screenInteractive
+        }
 
         override fun createMulticastLock(): NetworkConnectivityMonitor.MulticastLockHandle = lock
     }
@@ -418,6 +422,7 @@ class NetworkConnectivityMonitorTest {
             executor.submit {}.get(5, TimeUnit.SECONDS)
 
             monitor.start()
+            monitor.querySnapshot()
             monitor.putActiveNetworkForTest("wifi-1", isWifi = true, isValidated = true)
             // Idempotent start() also triggers discovery burst and must not hold lockGuard.
             monitor.start()
@@ -2072,4 +2077,125 @@ class NetworkConnectivityMonitorTest {
             executor.shutdownNow()
         }
     }
+
+    @Test
+    fun `triggerDiscoveryBurst skips isScreenInteractive on start and cellular and queries once per Wi-Fi burst`() =
+        runTest {
+            val bridge = RecordingBridge(screenInteractive = true)
+            val monitor =
+                NetworkConnectivityMonitor(
+                    scope = backgroundScope,
+                    onPhysicalNetworkChanged = {},
+                    bridge = bridge,
+                )
+            runCurrent()
+
+            // start() resets activeDefaultNetwork to null -> zero isScreenInteractive() calls.
+            monitor.start()
+            assertEquals(0, bridge.screenInteractiveCalls.get())
+            assertEquals(0, bridge.lock.acquireCalls.get())
+
+            val callback = requireNotNull(bridge.registeredCallback)
+
+            // Cellular default network and explicit triggerDiscoveryBurst() -> zero isScreenInteractive() calls.
+            val cellNet = ShadowNetwork.newInstance(950)
+            callback.onAvailable(cellNet)
+            callback.onCapabilitiesChanged(cellNet, physicalCellCaps(validated = true))
+            monitor.triggerDiscoveryBurst()
+            runCurrent()
+            assertEquals(0, bridge.screenInteractiveCalls.get())
+            assertEquals(0, bridge.lock.acquireCalls.get())
+
+            // Wi-Fi default network triggers one discovery burst -> exactly one isScreenInteractive() call.
+            val wifiNet = ShadowNetwork.newInstance(951)
+            callback.onAvailable(wifiNet)
+            callback.onCapabilitiesChanged(wifiNet, physicalWifiCaps(validated = true))
+            runCurrent()
+            assertEquals(1, bridge.screenInteractiveCalls.get())
+            assertEquals(1, bridge.lock.acquireCalls.get())
+            assertTrue(bridge.lock.isHeld)
+
+            // Explicit Wi-Fi burst while screen interactive -> exactly one additional isScreenInteractive() call.
+            monitor.triggerDiscoveryBurst()
+            assertEquals(2, bridge.screenInteractiveCalls.get())
+            assertTrue(bridge.lock.isHeld)
+
+            // Cancelling burst and expiring/stopping -> zero additional isScreenInteractive() calls.
+            monitor.cancelDiscoveryBurst()
+            runCurrent()
+            assertEquals(2, bridge.screenInteractiveCalls.get())
+            assertFalse(bridge.lock.isHeld)
+
+            // Wi-Fi burst while screen is off -> one isScreenInteractive() call, zero lock acquisitions.
+            bridge.screenInteractive = false
+            monitor.triggerDiscoveryBurst()
+            assertEquals(3, bridge.screenInteractiveCalls.get())
+            assertEquals(1, bridge.lock.acquireCalls.get())
+            assertFalse(bridge.lock.isHeld)
+
+            monitor.stop()
+            assertEquals(3, bridge.screenInteractiveCalls.get())
+        }
+
+    @Test
+    fun `stop skips querySystemConnectivity when live default or VPN fallback state was observed`() =
+        runTest {
+            val bridge =
+                RecordingBridge(
+                    systemSnapshot =
+                        NetworkConnectivityMonitor.ConnectivitySnapshot(
+                            hasPhysicalNetwork = true,
+                            hasValidatedInternet = true,
+                        ),
+                )
+            val monitor =
+                NetworkConnectivityMonitor(
+                    scope = backgroundScope,
+                    onPhysicalNetworkChanged = {},
+                    bridge = bridge,
+                )
+            runCurrent()
+
+            // Case 1: Physical default network observed -> stop() must skip querySystemConnectivity().
+            monitor.start()
+            val callback1 = requireNotNull(bridge.registeredCallback)
+            val wifiNet = ShadowNetwork.newInstance(960)
+            callback1.onAvailable(wifiNet)
+            callback1.onCapabilitiesChanged(wifiNet, physicalWifiCaps(validated = true))
+            callback1.onLost(wifiNet)
+            assertFalse(monitor.hasPhysicalNetwork.value)
+
+            val queriesBeforeDefaultStop = bridge.queryCalls.get()
+            monitor.stop()
+            assertEquals(queriesBeforeDefaultStop, bridge.queryCalls.get())
+            assertFalse(monitor.hasPhysicalNetwork.value)
+
+            // Case 2: VPN fallback callback/seed observed -> stop() must skip querySystemConnectivity().
+            monitor.start()
+            val callback2 = requireNotNull(bridge.registeredCallback)
+            val vpnNet = ShadowNetwork.newInstance(961)
+            callback2.onCapabilitiesChanged(vpnNet, vpnCaps(includeNotVpn = false, includeTransportVpn = true))
+            runCurrent()
+            val fallbackCallback = requireNotNull(bridge.physicalFallbackCallback)
+            val physNet = ShadowNetwork.newInstance(962)
+            fallbackCallback.onCapabilitiesChanged(physNet, physicalWifiCaps(validated = true))
+            assertTrue(monitor.hasPhysicalNetwork.value)
+
+            val queriesBeforeFallbackStop = bridge.queryCalls.get()
+            monitor.stop()
+            assertEquals(queriesBeforeFallbackStop, bridge.queryCalls.get())
+            assertTrue(monitor.hasPhysicalNetwork.value)
+
+            // Case 3: stop() before any live callback fires -> must querySystemConnectivity() to refresh state.
+            bridge.systemSnapshot =
+                NetworkConnectivityMonitor.ConnectivitySnapshot(
+                    hasPhysicalNetwork = false,
+                    hasValidatedInternet = false,
+                )
+            monitor.start()
+            val queriesBeforeUnobservedStop = bridge.queryCalls.get()
+            monitor.stop()
+            assertEquals(queriesBeforeUnobservedStop + 1, bridge.queryCalls.get())
+            assertFalse(monitor.hasPhysicalNetwork.value)
+        }
 }
