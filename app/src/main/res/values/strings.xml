@@ -9,6 +9,12 @@
     <string name="tile_no_network">没有勾选的网络，请先在应用中勾选</string>
     <string name="tile_need_vpn_permission">VPN 未授权，请在弹出的页面授权后自动连接</string>
 
+    <!-- 桌面静态快捷方式 -->
+    <string name="shortcut_connect_short">连接</string>
+    <string name="shortcut_connect_long">连接 EasyTier</string>
+    <string name="shortcut_disconnect_short">断开</string>
+    <string name="shortcut_disconnect_long">断开 EasyTier</string>
+
     <!-- 通用 -->
     <string name="common_ok">确定</string>
     <string name="common_cancel">取消</string>
