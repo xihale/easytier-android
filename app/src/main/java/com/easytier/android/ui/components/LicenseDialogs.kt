@@ -1,5 +1,9 @@
 package com.easytier.android.ui.components
 
+import android.content.Context
+import android.content.res.Resources
+import androidx.annotation.RawRes
+import androidx.annotation.StringRes
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -18,6 +22,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -26,13 +31,17 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.easytier.android.R
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /** 开源许可条目：组件名（资源，i18n）+ 协议 + 主页 + res/raw 内的许可证全文。 */
-private data class OssLicense(
-    @androidx.annotation.StringRes val nameRes: Int,
+internal data class OssLicense(
+    @StringRes val nameRes: Int,
     val license: String,
     val url: String,
-    val textRes: Int,
+    @RawRes val textRes: Int,
 )
 
 private val OSS_LICENSES =
@@ -97,19 +106,42 @@ fun OssLicensesDialog(onDismiss: () -> Unit) {
     }
 }
 
-/** 许可证全文查看：限高滚动；文本 ≤ 42KB，一次性读入无压力。 */
-@Composable
-private fun LicenseTextDialog(
-    entry: OssLicense,
-    onBack: () -> Unit,
-) {
-    val context = LocalContext.current
-    val text =
-        remember(entry.textRes) {
+internal suspend fun loadRawTextResource(
+    context: Context,
+    @RawRes resId: Int,
+    dispatcher: CoroutineDispatcher = Dispatchers.IO,
+): String =
+    withContext(dispatcher) {
+        try {
             context.resources
-                .openRawResource(entry.textRes)
+                .openRawResource(resId)
                 .bufferedReader()
                 .use { it.readText() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Resources.NotFoundException) {
+            ""
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+/** 许可证全文查看：限高滚动；在 Dispatchers.IO 异步读取原始文本资源，避免阻塞主线程组合。 */
+@Composable
+internal fun LicenseTextDialog(
+    entry: OssLicense,
+    onBack: () -> Unit,
+    ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+) {
+    val context = LocalContext.current
+    val text by
+        produceState(initialValue = "", key1 = entry.textRes, key2 = ioDispatcher) {
+            value =
+                loadRawTextResource(
+                    context = context,
+                    resId = entry.textRes,
+                    dispatcher = ioDispatcher,
+                )
         }
     AlertDialog(
         onDismissRequest = onBack,

@@ -1,7 +1,9 @@
 package com.easytier.android.ui.screens.toml
 
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -63,11 +65,13 @@ import com.easytier.android.R
 import com.easytier.android.core.toml.TomlQrCodec
 import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.util.SecureWindowEffect
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.concurrent.atomic.AtomicReference
 
 internal sealed interface QrExportUiState {
@@ -130,6 +134,39 @@ internal suspend fun buildQrExportUiState(
     }
 }
 
+internal suspend fun prepareQrPngShareIntent(
+    context: Context,
+    bitmap: Bitmap,
+    fileName: String,
+    dispatcher: CoroutineDispatcher = Dispatchers.IO,
+    uriProvider: (Context, String, File) -> Uri = FileProvider::getUriForFile,
+): Result<Intent> =
+    withContext(dispatcher) {
+        try {
+            val file =
+                TomlQrImageHelper
+                    .writeQrPngToCacheFile(
+                        context = context,
+                        bitmap = bitmap,
+                        fileName = fileName,
+                        dispatcher = dispatcher,
+                    ).getOrThrow()
+            val uri = uriProvider(context, "${context.packageName}.fileprovider", file)
+            val send =
+                Intent(Intent.ACTION_SEND).apply {
+                    type = "image/png"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    putExtra(Intent.EXTRA_SUBJECT, fileName)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            Result.success(send)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
 /**
  * 单网络配置二维码导出底部弹窗。
  *
@@ -183,34 +220,26 @@ internal fun TomlQrExportSheet(
     fun sharePng() {
         val bitmap = currentBitmap ?: return
         coroutineScope.launch {
-            TomlQrImageHelper
-                .writeQrPngToCacheFile(
-                    context = context,
-                    bitmap = bitmap,
-                    fileName = suggestedPngFileName,
-                ).fold(
-                    onSuccess = { file ->
-                        val uri =
-                            FileProvider.getUriForFile(
-                                context,
-                                "${context.packageName}.fileprovider",
-                                file,
-                            )
-                        val send =
-                            Intent(Intent.ACTION_SEND).apply {
-                                type = "image/png"
-                                putExtra(Intent.EXTRA_STREAM, uri)
-                                putExtra(Intent.EXTRA_SUBJECT, suggestedPngFileName)
-                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            }
+            prepareQrPngShareIntent(
+                context = context,
+                bitmap = bitmap,
+                fileName = suggestedPngFileName,
+            ).fold(
+                onSuccess = { send ->
+                    try {
                         context.startActivity(
                             Intent.createChooser(send, context.getString(R.string.toml_qr_share_chooser)),
                         )
-                    },
-                    onFailure = { e ->
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
                         toast(context.getString(R.string.toml_qr_share_failed, e.message ?: ""))
-                    },
-                )
+                    }
+                },
+                onFailure = { e ->
+                    toast(context.getString(R.string.toml_qr_share_failed, e.message ?: ""))
+                },
+            )
         }
     }
 

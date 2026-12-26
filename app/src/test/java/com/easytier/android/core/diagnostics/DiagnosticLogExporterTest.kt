@@ -1,13 +1,33 @@
 package com.easytier.android.core.diagnostics
 
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Looper
+import android.os.StrictMode
+import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import java.io.File
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicReference
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
 class DiagnosticLogExporterTest {
     @get:Rule
     val tempFolder = TemporaryFolder()
@@ -87,4 +107,111 @@ class DiagnosticLogExporterTest {
         assertTrue("Recent files must be kept", freshFile.exists())
         assertTrue("New export file must exist", exported.exists())
     }
+
+    @Test
+    fun `exportAndCreateShareIntent runs FileProvider lookup on injected dispatcher without StrictMode violations`() =
+        runBlocking {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val callerThread = Thread.currentThread().name
+            val uriLookupThread = AtomicReference<String>()
+            val dispatcher =
+                Executors
+                    .newSingleThreadExecutor { runnable ->
+                        Thread(runnable, "diag-share-worker").apply { isDaemon = true }
+                    }.asCoroutineDispatcher()
+            val previousPolicy = StrictMode.getThreadPolicy()
+            try {
+                StrictMode.setThreadPolicy(
+                    StrictMode.ThreadPolicy
+                        .Builder()
+                        .detectAll()
+                        .penaltyDeath()
+                        .build(),
+                )
+                val entries =
+                    listOf(
+                        DiagnosticLogEntry(
+                            id = 1L,
+                            timestampMs = 1_700_000_000_000L,
+                            level = DiagnosticLogLevel.INFO,
+                            tag = "EasyTierEngine",
+                            message = "diagnostic share test",
+                        ),
+                    )
+                val result =
+                    DiagnosticLogExporter.exportAndCreateShareIntent(
+                        context = context,
+                        entries = entries,
+                        subject = "EasyTier Diagnostic Logs",
+                        dispatcher = dispatcher,
+                        uriProvider = { ctx, authority, file ->
+                            uriLookupThread.set(Thread.currentThread().name)
+                            assertNotEquals(Looper.getMainLooper().thread, Thread.currentThread())
+                            assertEquals("${ctx.packageName}.fileprovider", authority)
+                            assertTrue(file.exists())
+                            assertEquals(DiagnosticLogExporter.DIAGNOSTICS_DIR_NAME, file.parentFile?.name)
+                            assertTrue(file.canonicalPath.startsWith(ctx.cacheDir.canonicalPath))
+                            Uri.parse("content://$authority/${DiagnosticLogExporter.DIAGNOSTICS_DIR_NAME}/${file.name}")
+                        },
+                    )
+
+                assertTrue(result.isSuccess)
+                val intent = result.getOrThrow()
+                assertTrue(
+                    "Expected worker thread prefix 'diag-share-worker', got '${uriLookupThread.get()}'",
+                    uriLookupThread.get()?.startsWith("diag-share-worker") == true,
+                )
+                assertNotEquals(callerThread, uriLookupThread.get())
+                assertEquals(Intent.ACTION_SEND, intent.action)
+                assertEquals("text/plain", intent.type)
+                assertEquals("EasyTier Diagnostic Logs", intent.getStringExtra(Intent.EXTRA_SUBJECT))
+                @Suppress("DEPRECATION")
+                val streamUri = intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+                assertNotNull(streamUri)
+                assertEquals("content", streamUri?.scheme)
+                assertNotNull(intent.clipData)
+                assertTrue((intent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0)
+            } finally {
+                StrictMode.setThreadPolicy(previousPolicy)
+                dispatcher.close()
+            }
+        }
+
+    @Test
+    fun `exportAndCreateShareIntent propagates CancellationException and wraps IllegalArgumentException`() =
+        runBlocking {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val dispatcher =
+                Executors
+                    .newSingleThreadExecutor { runnable ->
+                        Thread(runnable, "diag-share-err-worker").apply { isDaemon = true }
+                    }.asCoroutineDispatcher()
+            try {
+                val failureResult =
+                    DiagnosticLogExporter.exportAndCreateShareIntent(
+                        context = context,
+                        entries = emptyList(),
+                        subject = "Logs",
+                        dispatcher = dispatcher,
+                        uriProvider = { _, _, _ -> throw IllegalArgumentException("Unconfigured path") },
+                    )
+                assertTrue(failureResult.isFailure)
+                assertTrue(failureResult.exceptionOrNull() is IllegalArgumentException)
+
+                try {
+                    DiagnosticLogExporter.exportAndCreateShareIntent(
+                        context = context,
+                        entries = emptyList(),
+                        subject = "Logs",
+                        dispatcher = dispatcher,
+                        uriProvider = { _, _, _ -> throw CancellationException("share cancelled") },
+                    )
+                    fail("Expected CancellationException to be propagated")
+                } catch (e: CancellationException) {
+                    assertEquals("share cancelled", e.message)
+                }
+            } finally {
+                dispatcher.close()
+            }
+        }
 }
