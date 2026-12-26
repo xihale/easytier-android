@@ -77,6 +77,61 @@ class RuntimeDisplayTest {
     }
 
     @Test
+    fun `natTypeSerializer decodes all 10 variants case-insensitively and maps unknown to unknown`() {
+        assertEquals(10, NatType.entries.size)
+        for (variant in NatType.entries) {
+            assertEquals(variant, RuntimeJson.json.decodeFromString<NatType>("\"${variant.name}\""))
+            assertEquals(variant, RuntimeJson.json.decodeFromString<NatType>("\"${variant.name.lowercase()}\""))
+            assertEquals(variant, RuntimeJson.json.decodeFromString<NatType>("\"${variant.name.uppercase()}\""))
+        }
+        assertEquals(NatType.Unknown, RuntimeJson.json.decodeFromString<NatType>("\"\""))
+        assertEquals(NatType.Unknown, RuntimeJson.json.decodeFromString<NatType>("\"FutureNatType\""))
+    }
+
+    @Test
+    fun `peerConnStats decodes strings numbers empty and malformed inputs leniently`() {
+        val strictJson = Json { ignoreUnknownKeys = true }
+        for (json in listOf(RuntimeJson.json, strictJson)) {
+            val fromStrings =
+                json.decodeFromString<PeerConnStats>(
+                    """{"rx_bytes":"1048576","tx_bytes":"2097152","latency_us":"18500"}""",
+                )
+            assertEquals(1_048_576L, fromStrings.rxBytesLong)
+            assertEquals(2_097_152L, fromStrings.txBytesLong)
+            assertEquals(18L, fromStrings.latencyMs)
+
+            val fromNumbers =
+                json.decodeFromString<PeerConnStats>(
+                    """{"rx_bytes":4096,"tx_bytes":8192,"latency_us":42999}""",
+                )
+            assertEquals(4096L, fromNumbers.rxBytesLong)
+            assertEquals(8192L, fromNumbers.txBytesLong)
+            assertEquals(42L, fromNumbers.latencyMs)
+
+            val fromEmpty =
+                json.decodeFromString<PeerConnStats>(
+                    """{"rx_bytes":"","tx_bytes":"   ","latency_us":""}""",
+                )
+            assertEquals(0L, fromEmpty.rxBytesLong)
+            assertEquals(0L, fromEmpty.txBytesLong)
+            assertEquals(0L, fromEmpty.latencyMs)
+
+            val fromInvalid =
+                json.decodeFromString<PeerConnStats>(
+                    """{"rx_bytes":"abc","tx_bytes":"12.34","latency_us":"NaN"}""",
+                )
+            assertEquals(0L, fromInvalid.rxBytesLong)
+            assertEquals(0L, fromInvalid.txBytesLong)
+            assertEquals(0L, fromInvalid.latencyMs)
+
+            val fromMissing = json.decodeFromString<PeerConnStats>("""{}""")
+            assertEquals(0L, fromMissing.rxBytesLong)
+            assertEquals(0L, fromMissing.txBytesLong)
+            assertEquals(0L, fromMissing.latencyMs)
+        }
+    }
+
+    @Test
     fun `ipv4Addr toDottedString formats zero max and high-bit octets`() {
         assertEquals("0.0.0.0", Ipv4Addr(0L).toDottedString())
         assertEquals("255.255.255.255", Ipv4Addr(0xFFFFFFFFL).toDottedString())

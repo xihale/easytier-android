@@ -784,4 +784,204 @@ class EasyTierEnginePollingTest {
                 engine.shutdown()
             }
         }
+
+    @Test
+    fun `identical poll JSON skips decode while advancing background backoff and refreshes on live telemetry`() {
+        val settledPayload =
+            """
+            {
+              "map": {
+                "mesh": {
+                  "dev_name": "tun0",
+                  "my_node_info": {
+                    "virtual_ipv4": {"address": {"addr": 177246210}, "network_length": 24},
+                    "hostname": "pixel"
+                  },
+                  "peers": [
+                    {
+                      "peer_id": 10,
+                      "conns": [
+                        {"stats": {"rx_bytes": "1024", "tx_bytes": "2048", "latency_us": "15000"}}
+                      ]
+                    }
+                  ],
+                  "running": true
+                }
+              }
+            }
+            """.trimIndent()
+        val updatedTrafficPayload = settledPayload.replace("\"1024\"", "\"51200\"")
+
+        var currentPayload = settledPayload
+        var decodeCalls = 0
+        var nowMs = 1_000L
+        val bridge =
+            object : NativeEngineBridge {
+                override fun runNetworkInstance(config: String): Int = 0
+
+                override fun retainNetworkInstance(instanceNames: Array<String>?): Int = 0
+
+                override fun collectNetworkInfos(maxLength: Int): String? = currentPayload
+
+                override fun getLastError(): String? = null
+            }
+        val engine =
+            EasyTierEngine(
+                nativeBridge = bridge,
+                ioDispatcher = Dispatchers.Unconfined,
+                clockMs = { nowMs },
+                decodeRuntimeInfos = { raw ->
+                    decodeCalls++
+                    RuntimeJson.json.decodeFromString(raw)
+                },
+            )
+        try {
+            engine.setForeground(false)
+            engine.setLiveTelemetryActive(false)
+            engine.registerRunningInstance("mesh", NetworkInstanceRunningInfo(running = true))
+
+            // First background poll decodes and settles virtual IP (topology changed -> backoff 0 -> 30s).
+            engine.pollOnce()
+            assertEquals(1, decodeCalls)
+            assertEquals(EasyTierEngine.BG_IDLE_POLL_INTERVAL_MS, engine.currentPollIntervalMs())
+
+            // Traffic-only change in background decodes once, suppresses _states emission, and advances backoff to 1 (still 30s).
+            currentPayload = updatedTrafficPayload
+            nowMs = 5_000L
+            engine.pollOnce()
+            assertEquals(2, decodeCalls)
+            assertEquals(EasyTierEngine.BG_IDLE_POLL_INTERVAL_MS, engine.currentPollIntervalMs())
+            val staleBgStats =
+                (engine.states.value["mesh"] as InstanceState.Running)
+                    .info
+                    .peers
+                    .first()
+                    .conns
+                    .first()
+                    .stats
+            assertEquals(1024L, staleBgStats?.rxBytesLong)
+
+            // Consecutive identical raw JSON skips decode, yet still increments idleBackoffSteps -> 60s deep idle.
+            nowMs = 35_000L
+            engine.pollOnce()
+            assertEquals(2, decodeCalls)
+            assertEquals(EasyTierEngine.BG_DEEP_IDLE_POLL_INTERVAL_MS, engine.currentPollIntervalMs())
+
+            // Another identical payload remains at 60s deep idle with zero extra decodes.
+            nowMs = 95_000L
+            engine.pollOnce()
+            assertEquals(2, decodeCalls)
+            assertEquals(EasyTierEngine.BG_DEEP_IDLE_POLL_INTERVAL_MS, engine.currentPollIntervalMs())
+
+            // Transitioning from background to live telemetry invalidates cache so identical raw JSON re-decodes and emits fresh bytes.
+            engine.setForeground(true)
+            engine.setLiveTelemetryActive(true)
+            assertEquals(EasyTierEngine.FOREGROUND_POLL_INTERVAL_MS, engine.currentPollIntervalMs())
+
+            nowMs = 96_000L
+            engine.pollOnce()
+            assertEquals(3, decodeCalls)
+            val freshLiveStats =
+                (engine.states.value["mesh"] as InstanceState.Running)
+                    .info
+                    .peers
+                    .first()
+                    .conns
+                    .first()
+                    .stats
+            assertEquals(51_200L, freshLiveStats?.rxBytesLong)
+
+            // In live telemetry mode, consecutive identical payload skips decode again.
+            nowMs = 98_000L
+            engine.pollOnce()
+            assertEquals(3, decodeCalls)
+        } finally {
+            engine.shutdown()
+        }
+    }
+
+    @Test
+    fun `malformed poll JSON does not cache and start stop restart invalidate cached raw JSON`() =
+        runBlocking {
+            val payload =
+                """
+                {
+                  "map": {
+                    "net-a": {
+                      "my_node_info": {"virtual_ipv4": {"address": {"addr": 177246210}, "network_length": 24}},
+                      "running": true
+                    },
+                    "net-b": {
+                      "my_node_info": {"virtual_ipv4": {"address": {"addr": 177246211}, "network_length": 24}},
+                      "running": true
+                    }
+                  }
+                }
+                """.trimIndent()
+            var currentPayload = "{not valid json"
+            var decodeCalls = 0
+            val bridge =
+                object : NativeEngineBridge {
+                    override fun runNetworkInstance(config: String): Int = 0
+
+                    override fun retainNetworkInstance(instanceNames: Array<String>?): Int = 0
+
+                    override fun collectNetworkInfos(maxLength: Int): String? = currentPayload
+
+                    override fun getLastError(): String? = null
+                }
+            val engine =
+                EasyTierEngine(
+                    nativeBridge = bridge,
+                    ioDispatcher = Dispatchers.Unconfined,
+                    decodeRuntimeInfos = { raw ->
+                        decodeCalls++
+                        RuntimeJson.json.decodeFromString(raw)
+                    },
+                )
+            val netA = SavedNetwork(id = "net-a", config = NetworkConfig(networkName = "net-a"), enabled = true)
+            val netB = SavedNetwork(id = "net-b", config = NetworkConfig(networkName = "net-b"), enabled = true)
+            try {
+                engine.setForeground(true)
+                engine.setLiveTelemetryActive(true)
+                engine.registerRunningInstance("net-a")
+
+                // Failed decode must not populate cache.
+                engine.pollOnce()
+                engine.pollOnce()
+                assertEquals(2, decodeCalls)
+
+                // Valid payload caches on first decode and skips on second.
+                currentPayload = payload
+                engine.pollOnce()
+                engine.pollOnce()
+                assertEquals(3, decodeCalls)
+
+                // Starting another instance invalidates cache (triggers fresh decode, then re-caches).
+                val beforeStart = decodeCalls
+                engine.start(netB, "instance_name = \"net-b\"")
+                engine.pollOnce()
+                assertEquals(beforeStart + 1, decodeCalls)
+                engine.pollOnce()
+                assertEquals(beforeStart + 1, decodeCalls)
+
+                // Stopping an instance invalidates cache.
+                val beforeStop = decodeCalls
+                engine.stop("net-b")
+                engine.pollOnce()
+                assertEquals(beforeStop + 1, decodeCalls)
+                engine.pollOnce()
+                assertEquals(beforeStop + 1, decodeCalls)
+
+                // Restarting an instance invalidates cache (triggers fresh decode, then re-caches).
+                val beforeRestart = decodeCalls
+                engine.restart(netA, "instance_name = \"net-a\"")
+                engine.pollOnce()
+                assertEquals(beforeRestart + 1, decodeCalls)
+                engine.pollOnce()
+                assertEquals(beforeRestart + 1, decodeCalls)
+            } finally {
+                engine.shutdown()
+            }
+        }
 }

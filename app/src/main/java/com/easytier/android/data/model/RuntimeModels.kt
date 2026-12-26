@@ -12,6 +12,9 @@ import kotlinx.serialization.descriptors.SerialDescriptor
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonPrimitive
+import java.util.Locale
 
 /**
  * 运行时网络信息模型，与 NetworkInstanceRunningInfoMap 的 pbjson 输出对齐。
@@ -143,6 +146,9 @@ data class StunInfo(
  * NetworkInstanceRunningInfo JSON 解码不应整体失败——未知值回退为 [NatType.Unknown]。
  */
 object NatTypeSerializer : KSerializer<NatType> {
+    private val byLowercaseName: Map<String, NatType> =
+        NatType.entries.associateBy { it.name.lowercase(Locale.ROOT) }
+
     override val descriptor: SerialDescriptor =
         PrimitiveSerialDescriptor("NatType", PrimitiveKind.STRING)
 
@@ -153,8 +159,7 @@ object NatTypeSerializer : KSerializer<NatType> {
 
     override fun deserialize(decoder: Decoder): NatType {
         val raw = decoder.decodeString()
-        return NatType.entries.firstOrNull { it.name.equals(raw, ignoreCase = true) }
-            ?: NatType.Unknown
+        return byLowercaseName[raw.lowercase(Locale.ROOT)] ?: NatType.Unknown
     }
 }
 
@@ -270,15 +275,56 @@ data class TunnelInfo(
         get() = tunnelType.substringBefore("://").ifBlank { tunnelType }.ifBlank { "--" }
 }
 
+/**
+ * 宽松长整型反序列化器：兼容 pbjson 字符串化 uint64 与数值 JSON 字面量，
+ * 空字符串或畸形输入回退为 `0L`，避免单条统计字段异常导致整帧轮询解码失败。
+ */
+object LenientLongSerializer : KSerializer<Long> {
+    override val descriptor: SerialDescriptor =
+        PrimitiveSerialDescriptor("LenientLong", PrimitiveKind.LONG)
+
+    override fun serialize(
+        encoder: Encoder,
+        value: Long,
+    ) = encoder.encodeLong(value)
+
+    override fun deserialize(decoder: Decoder): Long {
+        if (decoder is JsonDecoder) {
+            if (decoder.json.configuration.isLenient) {
+                return decoder.decodeString().trim().toLongOrNull() ?: 0L
+            }
+            val element = decoder.decodeJsonElement()
+            return (element as? JsonPrimitive)?.content?.trim()?.toLongOrNull() ?: 0L
+        }
+        return runCatching { decoder.decodeString().trim().toLongOrNull() ?: 0L }.getOrDefault(0L)
+    }
+}
+
 @Serializable
 data class PeerConnStats(
-    @SerialName("rx_bytes") val rxBytes: String = "0",
-    @SerialName("tx_bytes") val txBytes: String = "0",
-    @SerialName("latency_us") val latencyUs: String = "0",
+    @Serializable(with = LenientLongSerializer::class)
+    @SerialName("rx_bytes")
+    val rxBytes: Long = 0L,
+    @Serializable(with = LenientLongSerializer::class)
+    @SerialName("tx_bytes")
+    val txBytes: Long = 0L,
+    @Serializable(with = LenientLongSerializer::class)
+    @SerialName("latency_us")
+    val latencyUs: Long = 0L,
 ) {
-    val rxBytesLong: Long get() = rxBytes.toLongOrNull() ?: 0
-    val txBytesLong: Long get() = txBytes.toLongOrNull() ?: 0
-    val latencyMs: Long get() = (latencyUs.toLongOrNull() ?: 0) / 1000
+    constructor(
+        rxBytes: String = "0",
+        txBytes: String = "0",
+        latencyUs: String = "0",
+    ) : this(
+        rxBytes = rxBytes.trim().toLongOrNull() ?: 0L,
+        txBytes = txBytes.trim().toLongOrNull() ?: 0L,
+        latencyUs = latencyUs.trim().toLongOrNull() ?: 0L,
+    )
+
+    val rxBytesLong: Long get() = rxBytes
+    val txBytesLong: Long get() = txBytes
+    val latencyMs: Long get() = latencyUs / 1000L
 }
 
 @Serializable
