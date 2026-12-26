@@ -54,14 +54,31 @@ class VpnMeterednessPolicyTest {
     class ControllableConnectivityManagerShadow : ShadowConnectivityManager() {
         var activeNetworkOverride: Network? = null
         var useActiveNetworkOverride: Boolean = false
+        var activeNetworkQueryCount: Int = 0
+            private set
+        var networkCapabilitiesQueryCount: Int = 0
+            private set
+
+        fun resetQueryCounts() {
+            activeNetworkQueryCount = 0
+            networkCapabilitiesQueryCount = 0
+        }
 
         @Implementation
-        override fun getActiveNetwork(): Network? =
-            if (useActiveNetworkOverride) {
+        override fun getActiveNetwork(): Network? {
+            activeNetworkQueryCount++
+            return if (useActiveNetworkOverride) {
                 activeNetworkOverride
             } else {
                 super.getActiveNetwork()
             }
+        }
+
+        @Implementation
+        override fun getNetworkCapabilities(network: Network?): NetworkCapabilities? {
+            networkCapabilitiesQueryCount++
+            return super.getNetworkCapabilities(network)
+        }
     }
 
     private fun createServiceHarness(): ServiceHarness {
@@ -307,14 +324,17 @@ class VpnMeterednessPolicyTest {
             val callback = harness.activateTun()
             val (wifi, wifiCaps) = createPhysicalNetwork(201, unmetered = true, harness.cmShadow)
             val (cellular, cellularCaps) = createPhysicalNetwork(202, unmetered = false, harness.cmShadow)
+            harness.cmShadow.resetQueryCounts()
 
             callback.onAvailable(wifi)
             callback.onCapabilitiesChanged(wifi, wifiCaps)
             callback.onAvailable(cellular)
-            callback.onLost(wifi)
             callback.onCapabilitiesChanged(cellular, cellularCaps)
+            callback.onLost(wifi)
 
             assertEquals(listOf(listOf(wifi), listOf(cellular)), harness.vpnShadow.calls)
+            assertEquals(0, harness.cmShadow.activeNetworkQueryCount)
+            assertEquals(0, harness.cmShadow.networkCapabilitiesQueryCount)
         } finally {
             harness.close()
         }
@@ -353,15 +373,22 @@ class VpnMeterednessPolicyTest {
             val (wifi, wifiCaps) = createPhysicalNetwork(401, unmetered = true, harness.cmShadow)
             harness.cmShadow.activeNetworkOverride = wifi
 
-            // Callback applies first, then sync sees same active physical network -> skipped.
+            // Callback applies first, then sync sees same active physical network -> skipped without CM queries.
             callback.onAvailable(wifi)
+            callback.onCapabilitiesChanged(wifi, wifiCaps)
+            harness.cmShadow.resetQueryCounts()
             harness.service.syncUnderlyingNetworks()
             assertEquals(listOf(listOf(wifi)), harness.vpnShadow.calls)
+            assertEquals(0, harness.cmShadow.activeNetworkQueryCount)
+            assertEquals(0, harness.cmShadow.networkCapabilitiesQueryCount)
 
-            // Reset session: sync applies first, then callback sees same network -> skipped.
+            // Reset session: sync applies first on cold start, then callback sees same network -> skipped.
             harness.service.stopVpn()
             val newCallback = harness.activateTun()
+            harness.cmShadow.resetQueryCounts()
             harness.service.syncUnderlyingNetworks()
+            assertEquals(1, harness.cmShadow.activeNetworkQueryCount)
+            assertEquals(1, harness.cmShadow.networkCapabilitiesQueryCount)
             newCallback.onCapabilitiesChanged(wifi, wifiCaps)
             assertEquals(listOf(listOf(wifi), listOf(wifi)), harness.vpnShadow.calls)
         } finally {
@@ -410,12 +437,12 @@ class VpnMeterednessPolicyTest {
                 if (!injectedHandoff && networks?.singleOrNull() == wifi) {
                     injectedHandoff = true
                     // Simulate cellular arriving while Wi-Fi Binder IPC is still in flight.
-                    callback.onAvailable(cellular)
+                    callback.onCapabilitiesChanged(cellular, cellularCaps)
                 }
                 true
             }
 
-            callback.onAvailable(wifi)
+            callback.onCapabilitiesChanged(wifi, wifiCaps)
 
             // Cellular was applied during Wi-Fi IPC and committed; stale Wi-Fi return must not overwrite it.
             assertEquals(listOf(listOf(wifi), listOf(cellular)), harness.vpnShadow.calls)
@@ -449,6 +476,75 @@ class VpnMeterednessPolicyTest {
             secondCallback.onCapabilitiesChanged(wifi, wifiCaps)
 
             assertEquals(listOf(listOf(wifi), listOf(wifi)), harness.vpnShadow.calls)
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun `onAvailable does not query ConnectivityManager synchronously`() {
+        val harness = createServiceHarness()
+        try {
+            val callback = harness.activateTun()
+            val (wifi, _) = createPhysicalNetwork(801, unmetered = true, harness.cmShadow)
+            harness.cmShadow.resetQueryCounts()
+
+            callback.onAvailable(wifi)
+
+            assertEquals(0, harness.cmShadow.activeNetworkQueryCount)
+            assertEquals(0, harness.cmShadow.networkCapabilitiesQueryCount)
+            assertTrue(harness.vpnShadow.calls.isEmpty())
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun `resolveMeteredForBuilder skips ConnectivityManager IPC when callback is active`() {
+        val harness = createServiceHarness()
+        try {
+            val (wifi, _) = createPhysicalNetwork(901, unmetered = true, harness.cmShadow)
+            val (cellular, _) = createPhysicalNetwork(902, unmetered = false, harness.cmShadow)
+            harness.cmShadow.activeNetworkOverride = cellular
+            harness.cmShadow.resetQueryCounts()
+
+            assertFalse(harness.service.resolveMeteredForBuilder(defaultNetworkCallbackActive = true))
+            assertEquals(0, harness.cmShadow.activeNetworkQueryCount)
+            assertEquals(0, harness.cmShadow.networkCapabilitiesQueryCount)
+
+            assertTrue(harness.service.resolveMeteredForBuilder(defaultNetworkCallbackActive = false))
+            assertEquals(1, harness.cmShadow.activeNetworkQueryCount)
+            assertEquals(1, harness.cmShadow.networkCapabilitiesQueryCount)
+
+            harness.cmShadow.activeNetworkOverride = wifi
+            harness.cmShadow.resetQueryCounts()
+            assertFalse(harness.service.resolveMeteredForBuilder(defaultNetworkCallbackActive = false))
+            assertEquals(1, harness.cmShadow.activeNetworkQueryCount)
+            assertEquals(1, harness.cmShadow.networkCapabilitiesQueryCount)
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun `syncUnderlyingNetworks queries ConnectivityManager when callback is inactive`() {
+        val harness = createServiceHarness()
+        try {
+            val callback = harness.activateTun()
+            val (wifi, wifiCaps) = createPhysicalNetwork(1001, unmetered = true, harness.cmShadow)
+            val (cellular, _) = createPhysicalNetwork(1002, unmetered = false, harness.cmShadow)
+            harness.cmShadow.activeNetworkOverride = cellular
+
+            callback.onCapabilitiesChanged(wifi, wifiCaps)
+            // Simulate callback becoming inactive while appliedUnderlyingState is Single(wifi).
+            ReflectionHelpers.setField(harness.service, "defaultNetworkCallback", null)
+            harness.cmShadow.resetQueryCounts()
+
+            harness.service.syncUnderlyingNetworks()
+
+            assertEquals(1, harness.cmShadow.activeNetworkQueryCount)
+            assertEquals(1, harness.cmShadow.networkCapabilitiesQueryCount)
+            assertEquals(listOf(listOf(wifi), listOf(cellular)), harness.vpnShadow.calls)
         } finally {
             harness.close()
         }

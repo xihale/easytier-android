@@ -325,20 +325,7 @@ class EasyTierVpnService : VpnService() {
 
         val defaultNetworkCallbackActive = registerDefaultNetworkCallbackIfNeeded()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val (cm, _, activeCaps) = queryActiveNetworkCapabilities()
-            val fallbackMetered =
-                if (!defaultNetworkCallbackActive && activeCaps == null) {
-                    runCatching { cm?.isActiveNetworkMetered }.getOrNull()
-                } else {
-                    null
-                }
-            val builderMetered =
-                resolveBuilderMetered(
-                    defaultNetworkCallbackActive = defaultNetworkCallbackActive,
-                    activeCapabilities = activeCaps,
-                    fallbackActiveNetworkMetered = fallbackMetered,
-                )
-            builder.setMetered(builderMetered)
+            builder.setMetered(resolveMeteredForBuilder(defaultNetworkCallbackActive))
         }
 
         // 分应用代理规则：Android VpnService.Builder 禁止混用 addAllowedApplication 与
@@ -465,6 +452,24 @@ class EasyTierVpnService : VpnService() {
         return Triple(cm, activeNetwork, activeCaps)
     }
 
+    internal fun resolveMeteredForBuilder(defaultNetworkCallbackActive: Boolean): Boolean {
+        if (defaultNetworkCallbackActive) {
+            return false
+        }
+        val (cm, _, activeCaps) = queryActiveNetworkCapabilities()
+        val fallbackMetered =
+            if (activeCaps == null) {
+                runCatching { cm?.isActiveNetworkMetered }.getOrNull()
+            } else {
+                null
+            }
+        return resolveBuilderMetered(
+            defaultNetworkCallbackActive = false,
+            activeCapabilities = activeCaps,
+            fallbackActiveNetworkMetered = fallbackMetered,
+        )
+    }
+
     private fun hasActiveTun(): Boolean =
         synchronized(fdLock) {
             !stopped && vpnInterface != null
@@ -526,17 +531,8 @@ class EasyTierVpnService : VpnService() {
     private fun createDefaultNetworkCallback(): ConnectivityManager.NetworkCallback =
         object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                val caps =
-                    runCatching {
-                        inspectNetworkCapabilities(
-                            connectivityManager()?.getNetworkCapabilities(network),
-                        )
-                    }.getOrNull()
-                handlePhysicalNetworkUpdate(
-                    network = network,
-                    capabilities = caps,
-                    callback = this,
-                )
+                // 等待 onCapabilitiesChanged 携带 NetworkCapabilities 回调再更新底层网络，
+                // 避免在 ConnectivityThread 上发起冗余的 getNetworkCapabilities 同步 Binder IPC。
             }
 
             override fun onCapabilitiesChanged(
@@ -594,6 +590,15 @@ class EasyTierVpnService : VpnService() {
 
     internal fun syncUnderlyingNetworks() {
         if (!hasActiveTun()) return
+        val alreadySynced =
+            synchronized(networkCallbackLock) {
+                if (stopped) return
+                val trackedNetwork = activePhysicalNetwork
+                defaultNetworkCallback != null &&
+                    trackedNetwork != null &&
+                    !shouldApplyUnderlyingNetwork(appliedUnderlyingState, trackedNetwork)
+            }
+        if (alreadySynced) return
         val (_, activeNetwork, activeCaps) = queryActiveNetworkCapabilities()
         val physicalNetwork =
             if (activeNetwork != null && isPhysicalNetwork(activeCaps)) {
