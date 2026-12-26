@@ -204,6 +204,18 @@ class LocalizationVerificationTest {
                 .any { it.id == AppSettingId.Sleep },
         )
         assertTrue(
+            filterAppSettings("notification", enableSocks5 = true, staticHaystacks = enHaystacks)
+                .any { it.id == AppSettingId.Permissions },
+        )
+        assertTrue(
+            filterAppSettings("通知", enableSocks5 = true, staticHaystacks = zhHaystacks)
+                .any { it.id == AppSettingId.Permissions },
+        )
+        assertTrue(
+            filterAppSettings("电池", enableSocks5 = true, staticHaystacks = zhHaystacks)
+                .any { it.id == AppSettingId.Permissions },
+        )
+        assertTrue(
             filterAppSettings(
                 "tile",
                 enableSocks5 = true,
