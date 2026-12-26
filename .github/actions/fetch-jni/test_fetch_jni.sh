@@ -82,12 +82,16 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
 
         entry = routes[self.path]
         status = entry.get("status", 200)
-        body = entry.get("body", "")
         content_type = entry.get("content_type", "application/json")
-        if isinstance(body, (dict, list)):
-            payload = json.dumps(body).encode("utf-8")
+        if "body_file" in entry:
+            with open(entry["body_file"], "rb") as bf:
+                payload = bf.read()
         else:
-            payload = body.encode("utf-8")
+            body = entry.get("body", "")
+            if isinstance(body, (dict, list)):
+                payload = json.dumps(body).encode("utf-8")
+            else:
+                payload = body.encode("utf-8")
 
         self.send_response(status)
         self.send_header("Content-Type", content_type)
@@ -116,10 +120,35 @@ done
 PORT="$(cat "$PORT_FILE")"
 BASE_URL="http://127.0.0.1:$PORT"
 
-VALID_BYTES="VERIFIED_EASYTIER_JNI_BINARY_PAYLOAD"
-VALID_SHA256="$(printf '%s' "$VALID_BYTES" | sha256sum | awk '{print $1}')"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
+COMPUTE_PATCHES_SCRIPT="$REPO_ROOT/.github/scripts/compute-patches-sha256.sh"
+
+# Build minimal real ELF shared libraries for testing symbol export verification.
+VALID_SO_FILE="$TMP_ROOT/valid.so"
+MISSING_SYM_SO_FILE="$TMP_ROOT/missing_sym.so"
+cc -shared -fPIC -x c - -o "$VALID_SO_FILE" <<'C'
+int Java_com_easytier_jni_EasyTierJNI_refreshStunInfo(void) { return 0; }
+C
+cc -shared -fPIC -x c - -o "$MISSING_SYM_SO_FILE" <<'C'
+int Java_com_easytier_jni_EasyTierJNI_getLastError(void) { return 0; }
+C
+
+VALID_SHA256="$(sha256sum "$VALID_SO_FILE" | awk '{print $1}')"
+MISSING_SYM_SHA256="$(sha256sum "$MISSING_SYM_SO_FILE" | awk '{print $1}')"
 UNVERIFIED_BYTES="INERT_UNVERIFIED_JNI_MARKER_BYTES"
 EMPTY_SHA256="$(printf '' | sha256sum | awk '{print $1}')"
+
+# Create a deterministic temporary patches directory fixture.
+FIXTURE_PATCHES="$TMP_ROOT/patches_fixture"
+mkdir -p "$FIXTURE_PATCHES"
+printf '164e2db6aecd13117d840821d5b889b51cb7c463\n' > "$FIXTURE_PATCHES/UPSTREAM_REF"
+printf 'diff --git a/a b/a\n' > "$FIXTURE_PATCHES/0001-first.patch"
+printf 'diff --git a/b b/b\n' > "$FIXTURE_PATCHES/0002-second.patch"
+FIXTURE_PATCHES_SHA256="$(bash "$COMPUTE_PATCHES_SCRIPT" "$FIXTURE_PATCHES")"
+
+DRIFTED_PATCHES="$TMP_ROOT/patches_drifted"
+cp -R "$FIXTURE_PATCHES" "$DRIFTED_PATCHES"
+printf 'diff --git a/c b/c\n' > "$DRIFTED_PATCHES/0003-drifted.patch"
 
 run_case() {
   local name="$1"
@@ -132,6 +161,7 @@ run_case() {
       PATH="$PATH" \
       HOME="$HOME" \
       GITHUB_API_URL="$BASE_URL" \
+      JNI_PATCHES_DIR="$FIXTURE_PATCHES" \
       "$@" \
       bash "$EXTRACTED_SCRIPT"
   )
@@ -183,6 +213,7 @@ cat > "$LOCK1" <<JSON
 {
   "repo": "xihale/easytier-android",
   "tag": "jni-pinned-test",
+  "patches_sha256": "$FIXTURE_PATCHES_SHA256",
   "assets": {
     "arm64-v8a": {
       "name": "libeasytier_android_jni-arm64-v8a.so",
@@ -273,6 +304,7 @@ cat > "$LOCK_EMPTY" <<JSON
 {
   "repo": "xihale/easytier-android",
   "tag": "jni-pinned-test",
+  "patches_sha256": "$FIXTURE_PATCHES_SHA256",
   "assets": {
     "arm64-v8a": {
       "name": "libeasytier_android_jni-arm64-v8a.so",
@@ -330,7 +362,7 @@ if [ "$ACTION_EXIT" -eq 0 ]; then
 fi
 echo "PASS [missing_lockfile]: rejected missing lockfile (exit=$ACTION_EXIT)"
 
-# Case 6: Valid pinned tag + matching sha256 + extra unlisted .so asset (extra must be ignored)
+# Case 6: Valid pinned tag + matching patches_sha256 + matching sha256 + required JNI symbol + extra unlisted .so asset (extra must be ignored)
 cat > "$CONFIG_FILE" <<JSON
 {
   "routes": {
@@ -353,7 +385,7 @@ cat > "$CONFIG_FILE" <<JSON
     "/download/valid.so": {
       "status": 200,
       "content_type": "application/octet-stream",
-      "body": "$VALID_BYTES"
+      "body_file": "$VALID_SO_FILE"
     },
     "/download/unverified.so": {
       "status": 200,
@@ -367,7 +399,7 @@ JSON
 run_case "valid_pinned" REPO="xihale/easytier-android" UPSTREAM_REPO="xihale/easytier-android" JNI_LOCKFILE="$LOCK1" >"$TMP_ROOT/c6.log" 2>&1
 OUT_SO="$TMP_ROOT/case_valid_pinned/app/src/main/jniLibs/arm64-v8a/libeasytier_android_jni.so"
 EXTRA_SO="$TMP_ROOT/case_valid_pinned/app/src/main/jniLibs/x86_64/libeasytier_android_jni.so"
-if [ ! -f "$OUT_SO" ] || [ "$(cat "$OUT_SO")" != "$VALID_BYTES" ] || [ -e "$EXTRA_SO" ]; then
+if [ ! -f "$OUT_SO" ] || ! cmp -s "$OUT_SO" "$VALID_SO_FILE" || [ -e "$EXTRA_SO" ]; then
   echo "FAIL [valid_pinned]: expected only verified arm64-v8a .so to be staged"
   cat "$TMP_ROOT/c6.log"
   exit 1
@@ -377,11 +409,137 @@ echo "PASS [valid_pinned]: staged verified pinned .so and ignored extra unlisted
 # Case 7: Fork fallback (primary REPO returns 404, UPSTREAM_REPO serves pinned tag)
 run_case "fork_fallback" REPO="someone-fork/easytier-android" UPSTREAM_REPO="xihale/easytier-android" JNI_LOCKFILE="$LOCK1" >"$TMP_ROOT/c7.log" 2>&1
 OUT_SO="$TMP_ROOT/case_fork_fallback/app/src/main/jniLibs/arm64-v8a/libeasytier_android_jni.so"
-if [ ! -f "$OUT_SO" ] || [ "$(cat "$OUT_SO")" != "$VALID_BYTES" ]; then
+if [ ! -f "$OUT_SO" ] || ! cmp -s "$OUT_SO" "$VALID_SO_FILE"; then
   echo "FAIL [fork_fallback]: expected verified .so from upstream fallback"
   cat "$TMP_ROOT/c7.log"
   exit 1
 fi
 echo "PASS [fork_fallback]: fell back to upstream repo with same pinned tag and sha256"
+
+# Case 8: Lockfile missing patches_sha256 must fail closed
+LOCK_NO_PATCHES_HASH="$TMP_ROOT/lock_no_patches_hash.json"
+cat > "$LOCK_NO_PATCHES_HASH" <<JSON
+{
+  "repo": "xihale/easytier-android",
+  "tag": "jni-pinned-test",
+  "assets": {
+    "arm64-v8a": {
+      "name": "libeasytier_android_jni-arm64-v8a.so",
+      "sha256": "$VALID_SHA256"
+    }
+  }
+}
+JSON
+
+set +e
+run_case "patches_sha256_missing" REPO="xihale/easytier-android" UPSTREAM_REPO="xihale/easytier-android" JNI_LOCKFILE="$LOCK_NO_PATCHES_HASH" >"$TMP_ROOT/c8.log" 2>&1
+ACTION_EXIT=$?
+set -e
+OUT_SO="$TMP_ROOT/case_patches_sha256_missing/app/src/main/jniLibs/arm64-v8a/libeasytier_android_jni.so"
+if [ "$ACTION_EXIT" -eq 0 ] || [ -e "$OUT_SO" ]; then
+  echo "FAIL [patches_sha256_missing]: expected non-zero exit and no staged .so"
+  cat "$TMP_ROOT/c8.log"
+  exit 1
+fi
+echo "PASS [patches_sha256_missing]: rejected lockfile missing patches_sha256 (exit=$ACTION_EXIT)"
+
+# Case 9: patches_sha256 mismatch (patches/ drifted without updating jni-lock.json) must fail closed
+set +e
+run_case "patches_sha256_mismatch" REPO="xihale/easytier-android" UPSTREAM_REPO="xihale/easytier-android" JNI_LOCKFILE="$LOCK1" JNI_PATCHES_DIR="$DRIFTED_PATCHES" >"$TMP_ROOT/c9.log" 2>&1
+ACTION_EXIT=$?
+set -e
+OUT_SO="$TMP_ROOT/case_patches_sha256_mismatch/app/src/main/jniLibs/arm64-v8a/libeasytier_android_jni.so"
+if [ "$ACTION_EXIT" -eq 0 ] || [ -e "$OUT_SO" ]; then
+  echo "FAIL [patches_sha256_mismatch]: expected non-zero exit and no staged .so"
+  cat "$TMP_ROOT/c9.log"
+  exit 1
+fi
+echo "PASS [patches_sha256_mismatch]: rejected drifted patches directory (exit=$ACTION_EXIT)"
+
+# Case 10: Valid ELF .so with matching sha256 and patches_sha256 but missing Java_com_easytier_jni_EasyTierJNI_refreshStunInfo must fail closed
+LOCK_MISSING_SYM="$TMP_ROOT/lock_missing_sym.json"
+cat > "$LOCK_MISSING_SYM" <<JSON
+{
+  "repo": "xihale/easytier-android",
+  "tag": "jni-pinned-test",
+  "patches_sha256": "$FIXTURE_PATCHES_SHA256",
+  "assets": {
+    "arm64-v8a": {
+      "name": "libeasytier_android_jni-arm64-v8a.so",
+      "sha256": "$MISSING_SYM_SHA256"
+    }
+  }
+}
+JSON
+
+cat > "$CONFIG_FILE" <<JSON
+{
+  "routes": {
+    "/repos/xihale/easytier-android/releases/tags/jni-pinned-test": {
+      "status": 200,
+      "body": {
+        "tag_name": "jni-pinned-test",
+        "assets": [
+          {
+            "name": "libeasytier_android_jni-arm64-v8a.so",
+            "browser_download_url": "$BASE_URL/download/missing_sym.so"
+          }
+        ]
+      }
+    },
+    "/download/missing_sym.so": {
+      "status": 200,
+      "content_type": "application/octet-stream",
+      "body_file": "$MISSING_SYM_SO_FILE"
+    }
+  }
+}
+JSON
+
+set +e
+run_case "missing_jni_symbol" REPO="xihale/easytier-android" UPSTREAM_REPO="xihale/easytier-android" JNI_LOCKFILE="$LOCK_MISSING_SYM" >"$TMP_ROOT/c10.log" 2>&1
+ACTION_EXIT=$?
+set -e
+OUT_SO="$TMP_ROOT/case_missing_jni_symbol/app/src/main/jniLibs/arm64-v8a/libeasytier_android_jni.so"
+if [ "$ACTION_EXIT" -eq 0 ] || [ -e "$OUT_SO" ]; then
+  echo "FAIL [missing_jni_symbol]: expected non-zero exit and no staged .so"
+  cat "$TMP_ROOT/c10.log"
+  exit 1
+fi
+echo "PASS [missing_jni_symbol]: rejected .so lacking Java_com_easytier_jni_EasyTierJNI_refreshStunInfo (exit=$ACTION_EXIT)"
+
+# Case 11: Explicit ALLOW_PATCH_DRIFT=true escape hatch bypasses patches_sha256 mismatch while still verifying sha256 and JNI symbols
+cat > "$CONFIG_FILE" <<JSON
+{
+  "routes": {
+    "/repos/xihale/easytier-android/releases/tags/jni-pinned-test": {
+      "status": 200,
+      "body": {
+        "tag_name": "jni-pinned-test",
+        "assets": [
+          {
+            "name": "libeasytier_android_jni-arm64-v8a.so",
+            "browser_download_url": "$BASE_URL/download/valid.so"
+          }
+        ]
+      }
+    },
+    "/download/valid.so": {
+      "status": 200,
+      "content_type": "application/octet-stream",
+      "body_file": "$VALID_SO_FILE"
+    }
+  }
+}
+JSON
+
+run_case "allow_patch_drift" REPO="xihale/easytier-android" UPSTREAM_REPO="xihale/easytier-android" JNI_LOCKFILE="$LOCK1" JNI_PATCHES_DIR="$DRIFTED_PATCHES" ALLOW_PATCH_DRIFT="true" >"$TMP_ROOT/c11.log" 2>&1
+OUT_SO="$TMP_ROOT/case_allow_patch_drift/app/src/main/jniLibs/arm64-v8a/libeasytier_android_jni.so"
+if [ ! -f "$OUT_SO" ] || ! cmp -s "$OUT_SO" "$VALID_SO_FILE"; then
+  echo "FAIL [allow_patch_drift]: expected escape hatch to stage verified .so"
+  cat "$TMP_ROOT/c11.log"
+  exit 1
+fi
+echo "PASS [allow_patch_drift]: explicit ALLOW_PATCH_DRIFT=true bypassed patch drift while keeping sha256 and symbol checks"
 
 echo "ALL fetch-jni VERIFICATION CHECKS PASSED"

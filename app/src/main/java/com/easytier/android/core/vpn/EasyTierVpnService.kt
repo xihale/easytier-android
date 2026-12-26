@@ -106,6 +106,9 @@ class EasyTierVpnService : VpnService() {
         }
 
         val name = intent?.getStringExtra(EXTRA_INSTANCE_NAME)
+        val displayName =
+            intent?.getStringExtra(EXTRA_DISPLAY_NAME)?.takeIf { it.isNotBlank() }
+                ?: name
         val activeNetworkNamesRaw = intent?.getStringArrayListExtra(EXTRA_ACTIVE_NETWORK_NAMES).orEmpty()
         val ipv4 = intent?.getStringExtra(EXTRA_IPV4)
         val routes =
@@ -152,7 +155,7 @@ class EasyTierVpnService : VpnService() {
                 enterForeground(
                     formatRunningNotificationText(
                         activeNetworkNames = activeNames,
-                        fallbackInstanceName = activeSpec.instanceName,
+                        fallbackInstanceName = activeSpec.displayName,
                     ),
                 )
                 return START_STICKY
@@ -190,11 +193,12 @@ class EasyTierVpnService : VpnService() {
                 mtu = mtu.coerceIn(TunRoutePlanner.MIN_MTU, TunRoutePlanner.MAX_MTU),
                 splitTunnelMode = splitMode,
                 splitTunnelApps = splitApps,
+                displayName = displayName ?: name,
             )
         val targetActiveNetworkNames =
             normalizeActiveNetworkNames(
                 activeNetworkNames = activeNetworkNamesRaw,
-                fallbackInstanceName = name,
+                fallbackInstanceName = targetSpec.displayName,
             )
         // 服务已建立相同规格 TUN 且处于前台运行时，仅在活跃网络名称列表变更时刷新通知，避免重建 TUN
         var namesChanged = false
@@ -215,7 +219,7 @@ class EasyTierVpnService : VpnService() {
                 enterForeground(
                     formatRunningNotificationText(
                         activeNetworkNames = targetActiveNetworkNames,
-                        fallbackInstanceName = name,
+                        fallbackInstanceName = targetSpec.displayName,
                     ),
                 )
             }
@@ -226,7 +230,7 @@ class EasyTierVpnService : VpnService() {
         enterForeground(
             formatRunningNotificationText(
                 activeNetworkNames = targetActiveNetworkNames,
-                fallbackInstanceName = name,
+                fallbackInstanceName = targetSpec.displayName,
             ),
         )
 
@@ -756,6 +760,7 @@ class EasyTierVpnService : VpnService() {
         const val EXTRA_MTU = "mtu"
         const val EXTRA_SPLIT_TUNNEL_MODE = "split_tunnel_mode"
         const val EXTRA_SPLIT_TUNNEL_APPS = "split_tunnel_apps"
+        const val EXTRA_DISPLAY_NAME = "display_name"
 
         /** 核心 Magic DNS 的固定 fake IP（MAGIC_DNS_FAKE_IP），查询由 TUN 数据面拦截应答 */
         private const val MAGIC_DNS_FAKE_IP = "100.100.100.101"
@@ -811,14 +816,15 @@ class EasyTierVpnService : VpnService() {
         internal fun start(
             context: Context,
             spec: TunSpec,
-            activeNetworkNames: List<String> = listOf(spec.instanceName),
+            activeNetworkNames: List<String> = listOf(spec.displayName),
         ) {
             val intent =
                 Intent(context, EasyTierVpnService::class.java)
                     .putExtra(EXTRA_INSTANCE_NAME, spec.instanceName)
+                    .putExtra(EXTRA_DISPLAY_NAME, spec.displayName)
                     .putStringArrayListExtra(
                         EXTRA_ACTIVE_NETWORK_NAMES,
-                        ArrayList(normalizeActiveNetworkNames(activeNetworkNames, spec.instanceName)),
+                        ArrayList(normalizeActiveNetworkNames(activeNetworkNames, spec.displayName)),
                     ).putExtra(EXTRA_IPV4, spec.ipv4Cidr)
                     .putExtra(EXTRA_MAGIC_DNS, spec.magicDns)
                     .putExtra(EXTRA_DNS_ZONE, spec.dnsZone)
@@ -876,16 +882,18 @@ class EasyTierVpnService : VpnService() {
             mtu: Int = TunRoutePlanner.DEFAULT_MTU,
             splitTunnelMode: SplitTunnelMode = SplitTunnelMode.Off,
             splitTunnelApps: List<String> = emptyList(),
-            activeNetworkNames: List<String> = listOf(instanceName),
+            displayName: String = instanceName,
+            activeNetworkNames: List<String> = listOf(displayName),
         ) {
             val normalizedActiveNames =
                 normalizeActiveNetworkNames(
                     activeNetworkNames = activeNetworkNames,
-                    fallbackInstanceName = instanceName,
+                    fallbackInstanceName = displayName,
                 )
             val intent =
                 Intent(context, EasyTierVpnService::class.java)
                     .putExtra(EXTRA_INSTANCE_NAME, instanceName)
+                    .putExtra(EXTRA_DISPLAY_NAME, displayName)
                     .putStringArrayListExtra(EXTRA_ACTIVE_NETWORK_NAMES, ArrayList(normalizedActiveNames))
                     .putExtra(EXTRA_IPV4, ipv4Cidr)
                     .putExtra(EXTRA_MAGIC_DNS, magicDns)

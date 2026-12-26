@@ -1,5 +1,14 @@
 name: Fetch prebuilt EasyTier JNI
-description: 从锁文件固定版本的 jni-* Release 下载预编译的 libeasytier_android_jni-<abi>.so 到 app/src/main/jniLibs 并强制校验 SHA-256
+description: 从锁文件固定版本的 jni-* Release 下载预编译的 libeasytier_android_jni-<abi>.so 到 app/src/main/jniLibs，强制校验 patches_sha256、SHA-256 与必需 JNI 导出符号
+inputs:
+  allow-patch-drift:
+    description: 'Explicit escape hatch ("true") to bypass patches_sha256 drift verification during bootstrap or maintenance'
+    required: false
+    default: 'false'
+  required-symbols:
+    description: 'Space-separated JNI symbols that must be exported by each downloaded .so'
+    required: false
+    default: 'Java_com_easytier_jni_EasyTierJNI_refreshStunInfo'
 runs:
   using: composite
   steps:
@@ -9,11 +18,39 @@ runs:
         GH_TOKEN: ${{ github.token }}
         REPO: ${{ github.repository }}
         UPSTREAM_REPO: "xihale/easytier-android"
+        ALLOW_PATCH_DRIFT: ${{ inputs.allow-patch-drift }}
+        REQUIRED_JNI_SYMBOLS: ${{ inputs.required-symbols }}
       run: |
         set -euo pipefail
         LOCKFILE="${JNI_LOCKFILE:-.github/actions/fetch-jni/jni-lock.json}"
+        PATCHES_DIR="${JNI_PATCHES_DIR:-patches}"
+        ALLOW_PATCH_DRIFT="${ALLOW_PATCH_DRIFT:-false}"
+        REQUIRED_JNI_SYMBOLS="${REQUIRED_JNI_SYMBOLS-Java_com_easytier_jni_EasyTierJNI_refreshStunInfo}"
         API_BASE="${GITHUB_API_URL:-https://api.github.com}"
         API_BASE="${API_BASE%/}"
+
+        compute_patches_sha256() {
+          local dir="$1"
+          if [ ! -d "$dir" ]; then
+            echo "::error::缺少补丁目录: $dir" >&2
+            return 1
+          fi
+          if [ ! -f "$dir/UPSTREAM_REF" ]; then
+            echo "::error::缺少 $dir/UPSTREAM_REF，无法计算 patches_sha256" >&2
+            return 1
+          fi
+          (
+            export LC_ALL=C
+            shopt -s nullglob
+            cd "$dir"
+            local files=("UPSTREAM_REF")
+            local patch_files=(*.patch)
+            if [ "${#patch_files[@]}" -gt 0 ]; then
+              files+=("${patch_files[@]}")
+            fi
+            sha256sum "${files[@]}" | sha256sum | awk '{print $1}'
+          )
+        }
 
         if [ ! -f "$LOCKFILE" ]; then
           echo "::error::缺少 JNI 锁文件: $LOCKFILE"
@@ -26,6 +63,7 @@ runs:
 
         TAG="$(jq -r '.tag // empty' "$LOCKFILE")"
         LOCK_REPO="$(jq -r '.repo // empty' "$LOCKFILE")"
+        EXPECTED_PATCHES_SHA256="$(jq -r '.patches_sha256 // empty' "$LOCKFILE")"
         if [ -z "$TAG" ] || [[ ! "$TAG" =~ ^jni-[A-Za-z0-9._-]+$ ]]; then
           echo "::error::JNI 锁文件缺少合法的 jni-* tag: $LOCKFILE"
           exit 1
@@ -33,6 +71,21 @@ runs:
         if [ -z "$LOCK_REPO" ] || [[ ! "$LOCK_REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
           echo "::error::JNI 锁文件缺少合法的 repo 字段: $LOCKFILE"
           exit 1
+        fi
+
+        if [ "$ALLOW_PATCH_DRIFT" = "true" ]; then
+          echo "::warning::已显式启用 allow-patch-drift=true，跳过 patches_sha256 漂移校验（仅限维护窗口使用）"
+        else
+          if [[ ! "$EXPECTED_PATCHES_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::JNI 锁文件缺少合法的 64 位小写 patches_sha256 字段: $LOCKFILE（请先运行 .github/workflows/jni-build.yml 并更新锁文件）"
+            exit 1
+          fi
+          ACTUAL_PATCHES_SHA256="$(compute_patches_sha256 "$PATCHES_DIR")"
+          if [ "$ACTUAL_PATCHES_SHA256" != "$EXPECTED_PATCHES_SHA256" ]; then
+            echo "::error::补丁目录 ($PATCHES_DIR) 与 JNI 锁文件发生漂移：锁文件 patches_sha256=$EXPECTED_PATCHES_SHA256，当前计算值=$ACTUAL_PATCHES_SHA256（请重新运行 .github/workflows/jni-build.yml 并更新 $LOCKFILE）"
+            exit 1
+          fi
+          echo "patches_sha256 校验通过: $ACTUAL_PATCHES_SHA256"
         fi
 
         ASSET_COUNT="$(jq -r 'if (.assets | type) == "object" then (.assets | length) else 0 end' "$LOCKFILE")"
@@ -122,6 +175,31 @@ runs:
           if [ "$actual_sha256" != "$expected_sha256" ]; then
             echo "::error::$name sha256 校验失败：期望 $expected_sha256，实际 $actual_sha256"
             exit 1
+          fi
+
+          if [ -n "$REQUIRED_JNI_SYMBOLS" ]; then
+            if ! command -v readelf >/dev/null 2>&1; then
+              echo "::error::缺少 readelf 工具，无法校验 $name 的导出 JNI 符号"
+              exit 1
+            fi
+            if ! dyn_syms="$(readelf --dyn-syms --wide "$tmp_so" 2>/dev/null)"; then
+              echo "::error::$name 不是合法的 ELF 共享库，无法校验导出 JNI 符号"
+              exit 1
+            fi
+            for sym in $REQUIRED_JNI_SYMBOLS; do
+              if ! printf '%s\n' "$dyn_syms" | awk -v sym="$sym" '
+                $1 ~ /^[0-9]+:$/ && ($5 == "GLOBAL" || $5 == "WEAK") && $7 != "UND" {
+                  name = $8
+                  sub(/@.*/, "", name)
+                  if (name == sym) { found = 1; exit 0 }
+                }
+                END { exit (found ? 0 : 1) }
+              '; then
+                echo "::error::$name 缺少必需的导出 JNI 符号: $sym（JNI 二进制版本可能过旧，请重新运行 jni-build.yml）"
+                exit 1
+              fi
+              echo "JNI 导出符号校验通过: $name -> $sym"
+            done
           fi
 
           mkdir -p "app/src/main/jniLibs/$abi"

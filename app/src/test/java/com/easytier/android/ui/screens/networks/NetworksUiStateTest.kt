@@ -206,7 +206,11 @@ class NetworksUiStateTest {
         val statuses =
             projectNetworkRowStatuses(
                 networks = listOf(publicNet, standaloneNet),
-                states = mapOf("shared" to emptyRunning),
+                states =
+                    mapOf(
+                        "id-1" to emptyRunning,
+                        "id-2" to emptyRunning,
+                    ),
             )
 
         assertEquals(NetworkRowStatus.Connecting, statuses["id-1"])
@@ -219,7 +223,7 @@ class NetworksUiStateTest {
                 networks = listOf(netA),
                 states =
                     mapOf(
-                        "net-a" to
+                        "id-a" to
                             InstanceState.Running(
                                 NetworkInstanceRunningInfo(
                                     running = true,
@@ -240,7 +244,7 @@ class NetworksUiStateTest {
                 networks = listOf(netA),
                 states =
                     mapOf(
-                        "net-a" to
+                        "id-a" to
                             InstanceState.Running(
                                 NetworkInstanceRunningInfo(
                                     running = true,
@@ -294,7 +298,7 @@ class NetworksUiStateTest {
         val summary =
             computeNetworksHeroSummary(
                 networks = listOf(net1),
-                states = mapOf("home" to runningNoPeers),
+                states = mapOf("id-1" to runningNoPeers),
             )
 
         assertEquals(1, summary.activeCount)
@@ -316,7 +320,7 @@ class NetworksUiStateTest {
 
         val states =
             mapOf(
-                "net-1" to
+                "id-1" to
                     InstanceState.Running(
                         NetworkInstanceRunningInfo(
                             running = true,
@@ -341,7 +345,7 @@ class NetworksUiStateTest {
                                 ),
                         ),
                     ),
-                "net-2" to
+                "id-2" to
                     InstanceState.Running(
                         NetworkInstanceRunningInfo(
                             running = true,
@@ -367,7 +371,7 @@ class NetworksUiStateTest {
                                 ),
                         ),
                     ),
-                "net-3" to InstanceState.Starting,
+                "id-3" to InstanceState.Starting,
             )
 
         val summary = computeNetworksHeroSummary(listOf(net1, net2, net3), states)
@@ -382,5 +386,27 @@ class NetworksUiStateTest {
         assertEquals(1450L, summary.rxTotal)
         assertEquals(2675L, summary.txTotal)
         assertTrue(summary.requiresNetwork)
+    }
+
+    @Test
+    fun `renaming a running network keeps row status running and hero activeCount accurate`() {
+        val renamed = network("uuid-net-1", "Office Renamed", enabled = true)
+        val runningState =
+            InstanceState.Running(
+                NetworkInstanceRunningInfo(
+                    running = true,
+                    myNodeInfo = MyNodeInfo(virtualIpv4 = ipv4(10, 144, 144, 9)),
+                ),
+            )
+        val states = mapOf("uuid-net-1" to runningState)
+
+        val rowStatuses = projectNetworkRowStatuses(listOf(renamed), states)
+        val summary = computeNetworksHeroSummary(listOf(renamed), states)
+
+        assertEquals(NetworkRowStatus.Running("10.144.144.9"), rowStatuses["uuid-net-1"])
+        assertEquals(1, summary.activeCount)
+        assertEquals(1, summary.runningCount)
+        assertEquals(1, summary.totalCount)
+        assertEquals("10.144.144.9", summary.singleRunningIp)
     }
 }

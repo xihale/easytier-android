@@ -1,5 +1,6 @@
 package com.easytier.android.core.engine
 
+import com.easytier.android.core.diagnostics.DiagnosticLogStore
 import com.easytier.android.data.model.Ipv4Addr
 import com.easytier.android.data.model.Ipv4Inet
 import com.easytier.android.data.model.MyNodeInfo
@@ -13,6 +14,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.CopyOnWriteArrayList
@@ -167,6 +169,47 @@ class EasyTierEngineBatchTest {
 
                 assertEquals(0, bridge.retainCalls.get())
                 assertTrue(engine.states.value["net-1"] is InstanceState.Running)
+            } finally {
+                engine.shutdown()
+            }
+        }
+
+    @Test
+    fun `keys states and native retain set by SavedNetwork id and logs human-readable networkName`() =
+        runBlocking {
+            val netId = "550e8400-e29b-41d4-a716-446655440010"
+            val bridge = FakeNativeBridge()
+            val logStore = DiagnosticLogStore()
+            val engine =
+                EasyTierEngine(
+                    appContext = null,
+                    nativeBridge = bridge,
+                    ioDispatcher = Dispatchers.Default,
+                    clockMs = { 1_000L },
+                    diagnosticLogStore = logStore,
+                )
+            try {
+                val net =
+                    SavedNetwork(
+                        id = netId,
+                        config = NetworkConfig(networkName = "Alpha Mesh"),
+                        enabled = true,
+                    )
+                val result = engine.start(net, "instance_name = \"$netId\"")
+                assertTrue(result.isSuccess)
+                assertTrue(engine.states.value[netId] is InstanceState.Running)
+                assertNull(engine.states.value["Alpha Mesh"])
+
+                engine.updateDisplayName(netId, "Alpha Renamed")
+                engine.stop(netId)
+
+                assertTrue(engine.states.value[netId] is InstanceState.Stopped)
+                assertNull(bridge.retainedSnapshots.last())
+
+                val messages = logStore.entries.value.map { it.message }
+                assertTrue("Expected initial display name in logs: $messages", messages.any { it.contains("Alpha Mesh") })
+                assertTrue("Expected updated display name in logs: $messages", messages.any { it.contains("Alpha Renamed") })
+                assertFalse("Logs must not leak raw UUID $netId: $messages", messages.any { it.contains(netId) })
             } finally {
                 engine.shutdown()
             }

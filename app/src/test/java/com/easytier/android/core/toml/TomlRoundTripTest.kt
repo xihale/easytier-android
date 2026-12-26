@@ -947,4 +947,32 @@ class TomlRoundTripTest {
         assertEquals(true, p2pRoundTrip.config.disableP2p)
         assertEquals(p2pToml, TomlGenerator.generate(p2pRoundTrip.config, includeInstanceId = false))
     }
+
+    @Test
+    fun `explicit runtime instanceName overrides instance_name while preserving network_identity and export default`() {
+        val config =
+            NetworkConfig(
+                networkName = "office-mesh",
+                networkSecret = "s3cret",
+                instanceId = "node-uuid-1",
+            )
+
+        val runtimeToml = TomlGenerator.generate(config, instanceName = "saved-net-uuid-42")
+        val runtimeAst = Toml.parse(runtimeToml)
+        assertFalse("Runtime TOML must parse cleanly: ${runtimeAst.errors()}", runtimeAst.hasErrors())
+        assertEquals("saved-net-uuid-42", runtimeAst.getString("instance_name"))
+        assertEquals("office-mesh", runtimeAst.getString("network_identity.network_name"))
+        assertEquals("s3cret", runtimeAst.getString("network_identity.network_secret"))
+
+        // Export path (no explicit instanceName) keeps human-readable config.networkName.
+        val exportedToml = TomlGenerator.generate(config, includeInstanceId = false)
+        val exportedAst = Toml.parse(exportedToml)
+        assertFalse("Exported TOML must parse cleanly: ${exportedAst.errors()}", exportedAst.hasErrors())
+        assertEquals("office-mesh", exportedAst.getString("instance_name"))
+        assertEquals("office-mesh", exportedAst.getString("network_identity.network_name"))
+
+        // Blank instanceName falls back to config.networkName.
+        val blankFallbackAst = Toml.parse(TomlGenerator.generate(config, instanceName = "   "))
+        assertEquals("office-mesh", blankFallbackAst.getString("instance_name"))
+    }
 }
