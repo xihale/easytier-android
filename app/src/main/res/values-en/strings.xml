@@ -52,7 +52,7 @@
     <string name="networks_add_scan_qr">Scan QR code</string>
     <string name="networks_add_scan_qr_subtitle">Scan a camera QR or pick a QR image to import instantly</string>
     <string name="networks_add_import_file">Import from file</string>
-    <string name="networks_add_import_file_subtitle">Choose a .toml config file from device storage</string>
+    <string name="networks_add_import_file_subtitle">Choose a .toml config, .zip backup, or QR image from storage</string>
     <string name="networks_add_create_manual">Create manually</string>
     <string name="networks_add_create_manual_subtitle">Configure network name, secret, and peers</string>
     <string name="networks_add_paste_toml">Paste TOML config</string>
