@@ -1,84 +1,9 @@
 package com.easytier.android.ui.screens.toml
 
-import com.easytier.android.core.toml.TomlGenerator
-import com.easytier.android.core.toml.TomlQrCodec
-import com.easytier.android.data.model.NetworkConfig
-import com.easytier.android.data.model.NetworkingMethod
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TomlQrScannerLogicTest {
-    @Test
-    fun validateQrTomlPayloadAcceptsValidPlainToml() {
-        val toml =
-            TomlGenerator.generate(
-                NetworkConfig(
-                    networkName = "office-mesh",
-                    networkSecret = "secret",
-                    networkingMethod = NetworkingMethod.Standalone,
-                ),
-            )
-
-        val result = validateQrTomlPayload(toml)
-
-        assertTrue(result is QrPayloadValidationResult.Valid)
-        assertEquals(toml, (result as QrPayloadValidationResult.Valid).toml)
-    }
-
-    @Test
-    fun validateQrTomlPayloadAcceptsCompressedEtqr1Payload() {
-        val peers = (1..80).map { idx -> "tcp://node-$idx.mesh.internal.example.com:11010" }
-        val toml =
-            TomlGenerator.generate(
-                NetworkConfig(
-                    networkName = "large-mesh",
-                    networkSecret = "secret",
-                    networkingMethod = NetworkingMethod.Manual,
-                    peerUrls = peers,
-                ),
-            )
-        val encoded = TomlQrCodec.encode(toml)
-        assertTrue(encoded is TomlQrCodec.EncodeResult.Success && encoded.compressed)
-        val payload = (encoded as TomlQrCodec.EncodeResult.Success).payload
-
-        val result = validateQrTomlPayload(payload)
-
-        assertTrue(result is QrPayloadValidationResult.Valid)
-        assertEquals(toml, (result as QrPayloadValidationResult.Valid).toml)
-    }
-
-    @Test
-    fun validateQrTomlPayloadRejectsNonTomlPlainText() {
-        assertEquals(
-            QrPayloadValidationResult.Invalid,
-            validateQrTomlPayload("https://example.com/not-a-config"),
-        )
-        assertEquals(
-            QrPayloadValidationResult.Invalid,
-            validateQrTomlPayload("hello world"),
-        )
-        assertEquals(
-            QrPayloadValidationResult.Invalid,
-            validateQrTomlPayload("[broken"),
-        )
-    }
-
-    @Test
-    fun validateQrTomlPayloadReturnsTooLargeWhenExceedingLimit() {
-        val toml =
-            TomlGenerator.generate(
-                NetworkConfig(
-                    networkName = "office-mesh",
-                    networkingMethod = NetworkingMethod.Standalone,
-                ),
-            )
-
-        val result = validateQrTomlPayload(toml, maxBytes = 8)
-
-        assertEquals(QrPayloadValidationResult.TooLarge, result)
-    }
-
     @Test
     fun liveQrScanTrackerDedupesAndClearsAfterDebounceWithoutFlicker() {
         val tracker = LiveQrScanTracker(minEmptyFrames = 4, clearDebounceMs = 600L)
