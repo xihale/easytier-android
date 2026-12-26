@@ -91,36 +91,6 @@ private const val THOROUGH_DECODE_EVERY_N_FRAMES = 4
 internal const val INVALID_ERROR_CLEAR_MIN_EMPTY_FRAMES = 4
 internal const val INVALID_ERROR_CLEAR_DEBOUNCE_MS = 600L
 
-internal sealed interface QrPayloadValidationResult {
-    data class Valid(
-        val toml: String,
-    ) : QrPayloadValidationResult
-
-    data object TooLarge : QrPayloadValidationResult
-
-    data object Invalid : QrPayloadValidationResult
-}
-
-internal fun validateQrTomlPayload(
-    rawPayload: String,
-    maxBytes: Int = MAX_IMPORT_TOML_BYTES,
-): QrPayloadValidationResult =
-    TomlQrCodec.decode(rawPayload, maxBytes = maxBytes).fold(
-        onSuccess = { decodedToml ->
-            if (TomlImporter.parse(decodedToml).isSuccess) {
-                QrPayloadValidationResult.Valid(decodedToml)
-            } else {
-                QrPayloadValidationResult.Invalid
-            }
-        },
-        onFailure = { err ->
-            when (err) {
-                is TomlQrCodec.PayloadTooLargeException -> QrPayloadValidationResult.TooLarge
-                else -> QrPayloadValidationResult.Invalid
-            }
-        },
-    )
-
 internal sealed interface LiveQrFrameAction {
     data object None : LiveQrFrameAction
 
@@ -292,25 +262,6 @@ internal fun TomlQrScannerDialog(
     val imageNotFoundMsg = stringResource(R.string.toml_qr_image_not_found)
     val imageReadFailedMsg = stringResource(R.string.toml_qr_image_read_failed)
     val cameraUnavailableMsg = stringResource(R.string.toml_qr_camera_unavailable)
-
-    fun handleQrPayload(raw: String) {
-        when (val result = validateQrTomlPayload(raw)) {
-            is QrPayloadValidationResult.Valid -> {
-                inlineError = null
-                if (hasCompleted.compareAndSet(false, true)) {
-                    onDecodedToml(result.toml)
-                }
-            }
-
-            QrPayloadValidationResult.TooLarge -> {
-                inlineError = payloadTooLargeMsg
-            }
-
-            QrPayloadValidationResult.Invalid -> {
-                inlineError = invalidPayloadMsg
-            }
-        }
-    }
 
     DisposableEffect(hostLifecycleOwner, context) {
         val observer =
