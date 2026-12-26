@@ -69,6 +69,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -102,12 +103,139 @@ internal data class InstalledAppItem(
     val packageNameLower: String = packageName.lowercase(),
 )
 
+private data class SplitTunnelModeOptionMeta(
+    val mode: SplitTunnelMode,
+    val titleRes: Int,
+    val descRes: Int,
+    val shortDescRes: Int,
+    val tagKey: String,
+)
+
 private val SPLIT_TUNNEL_MODES =
     listOf(
-        Triple(SplitTunnelMode.Off, R.string.split_tunnel_mode_off, R.string.split_tunnel_mode_off_desc),
-        Triple(SplitTunnelMode.Exclude, R.string.split_tunnel_mode_exclude, R.string.split_tunnel_mode_exclude_desc),
-        Triple(SplitTunnelMode.Include, R.string.split_tunnel_mode_include, R.string.split_tunnel_mode_include_desc),
+        SplitTunnelModeOptionMeta(
+            mode = SplitTunnelMode.Off,
+            titleRes = R.string.split_tunnel_mode_off,
+            descRes = R.string.split_tunnel_mode_off_desc,
+            shortDescRes = R.string.split_tunnel_mode_off_desc,
+            tagKey = "off",
+        ),
+        SplitTunnelModeOptionMeta(
+            mode = SplitTunnelMode.Exclude,
+            titleRes = R.string.split_tunnel_mode_exclude,
+            descRes = R.string.split_tunnel_mode_exclude_desc,
+            shortDescRes = R.string.split_tunnel_mode_exclude_short_desc,
+            tagKey = "exclude",
+        ),
+        SplitTunnelModeOptionMeta(
+            mode = SplitTunnelMode.Include,
+            titleRes = R.string.split_tunnel_mode_include,
+            descRes = R.string.split_tunnel_mode_include_desc,
+            shortDescRes = R.string.split_tunnel_mode_include_short_desc,
+            tagKey = "include",
+        ),
     )
+
+@Composable
+internal fun SplitTunnelVpnOffBanner(
+    visible: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = expandVertically(tween(180, easing = FastOutSlowInEasing)) + fadeIn(tween(150)),
+        exit = shrinkVertically(tween(150, easing = FastOutSlowInEasing)) + fadeOut(tween(120)),
+    ) {
+        Surface(
+            modifier =
+                modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp, bottom = 8.dp),
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.secondaryContainer,
+        ) {
+            Text(
+                text = stringResource(R.string.split_tunnel_vpn_off_banner),
+                style = MaterialTheme.typography.bodySmall.copy(lineHeight = 19.sp),
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            )
+        }
+    }
+}
+
+@Composable
+internal fun SplitTunnelModeSelector(
+    mode: SplitTunnelMode?,
+    allowUseGlobalDefault: Boolean,
+    globalDefaultSummary: String? = null,
+    useShortDescriptions: Boolean = false,
+    onSelectMode: (SplitTunnelMode?) -> Unit,
+) {
+    if (allowUseGlobalDefault) {
+        SplitTunnelModeOptionRow(
+            title = stringResource(R.string.split_tunnel_mode_global),
+            subtitle = globalDefaultSummary?.takeIf { it.isNotBlank() },
+            selected = mode == null,
+            radioTag = "split_tunnel_mode_radio_global",
+            onClick = { onSelectMode(null) },
+        )
+    }
+    SPLIT_TUNNEL_MODES.forEach { option ->
+        SplitTunnelModeOptionRow(
+            title = stringResource(option.titleRes),
+            subtitle = stringResource(if (useShortDescriptions) option.shortDescRes else option.descRes),
+            selected = mode == option.mode,
+            radioTag = "split_tunnel_mode_radio_${option.tagKey}",
+            onClick = { onSelectMode(option.mode) },
+        )
+    }
+}
+
+@Composable
+private fun SplitTunnelModeOptionRow(
+    title: String,
+    subtitle: String?,
+    selected: Boolean,
+    radioTag: String,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .selectable(
+                    selected = selected,
+                    onClick = onClick,
+                    role = Role.RadioButton,
+                ).padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        RadioButton(
+            selected = selected,
+            onClick = null,
+            modifier = Modifier.testTag(radioTag),
+        )
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
 
 @Composable
 internal fun formatSplitTunnelSummary(
@@ -287,27 +415,7 @@ internal fun SplitTunnelPicker(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 32.dp),
         ) {
             item(key = "vpn_off_banner") {
-                AnimatedVisibility(
-                    visible = !vpnEnabled,
-                    enter = expandVertically(tween(180, easing = FastOutSlowInEasing)) + fadeIn(tween(150)),
-                    exit = shrinkVertically(tween(150, easing = FastOutSlowInEasing)) + fadeOut(tween(120)),
-                ) {
-                    Surface(
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(top = 4.dp, bottom = 8.dp),
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.secondaryContainer,
-                    ) {
-                        Text(
-                            text = stringResource(R.string.split_tunnel_vpn_off_banner),
-                            style = MaterialTheme.typography.bodySmall.copy(lineHeight = 19.sp),
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                        )
-                    }
-                }
+                SplitTunnelVpnOffBanner(visible = !vpnEnabled)
             }
 
             item(key = "mode_header") {
@@ -319,72 +427,12 @@ internal fun SplitTunnelPicker(
 
             item(key = "mode_selector") {
                 GroupedSection {
-                    if (allowUseGlobalDefault) {
-                        val selected = mode == null
-                        Row(
-                            modifier =
-                                Modifier
-                                    .fillMaxWidth()
-                                    .selectable(
-                                        selected = selected,
-                                        onClick = { handleSelectMode(null) },
-                                        role = Role.RadioButton,
-                                    ).padding(horizontal = 16.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            RadioButton(selected = selected, onClick = null)
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.split_tunnel_mode_global),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
-                                if (!globalDefaultSummary.isNullOrBlank()) {
-                                    Text(
-                                        text = globalDefaultSummary,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    SPLIT_TUNNEL_MODES.forEach { (optionMode, titleRes, descRes) ->
-                        val selected = mode == optionMode
-                        Row(
-                            modifier =
-                                Modifier
-                                    .fillMaxWidth()
-                                    .selectable(
-                                        selected = selected,
-                                        onClick = { handleSelectMode(optionMode) },
-                                        role = Role.RadioButton,
-                                    ).padding(horizontal = 16.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            RadioButton(selected = selected, onClick = null)
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
-                            ) {
-                                Text(
-                                    text = stringResource(titleRes),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
-                                Text(
-                                    text = stringResource(descRes),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                    }
+                    SplitTunnelModeSelector(
+                        mode = mode,
+                        allowUseGlobalDefault = allowUseGlobalDefault,
+                        globalDefaultSummary = globalDefaultSummary,
+                        onSelectMode = ::handleSelectMode,
+                    )
                 }
             }
 
@@ -781,6 +829,47 @@ internal suspend fun loadAppLabels(
                         pkg
                     }
                 put(pkg, label)
+            }
+        }
+    }
+}
+
+internal suspend fun loadInstalledAppsForPackages(
+    context: Context,
+    packageNames: Collection<String>,
+): List<InstalledAppItem> {
+    if (packageNames.isEmpty()) return emptyList()
+    return withContext(Dispatchers.IO) {
+        val pm = context.packageManager
+        val selfPkg = context.packageName
+        val seen = HashSet<String>(packageNames.size)
+        buildList(packageNames.size) {
+            for (pkg in packageNames) {
+                if (pkg == selfPkg || !seen.add(pkg)) continue
+                val info =
+                    try {
+                        pm.getApplicationInfo(pkg, 0)
+                    } catch (_: PackageManager.NameNotFoundException) {
+                        continue
+                    } catch (e: RuntimeException) {
+                        if (e is CancellationException) throw e
+                        continue
+                    }
+                val label =
+                    runCatching { pm.getApplicationLabel(info).toString() }
+                        .getOrNull()
+                        ?.takeIf(String::isNotBlank)
+                        ?: pkg
+                val isSystem =
+                    (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0 &&
+                        (info.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0
+                add(
+                    InstalledAppItem(
+                        packageName = pkg,
+                        label = label,
+                        isSystemApp = isSystem,
+                    ),
+                )
             }
         }
     }

@@ -585,4 +585,170 @@ class EditorViewModelTest {
             assertEquals(0, onSavedCalls)
             assertEquals("no physical network", vm.saveError.value)
         }
+
+    @Test
+    fun selectSplitTunnelModePreservesDraftAppsAcrossOffAndGlobalDefault() =
+        runTest(mainDispatcher) {
+            val initialApps =
+                setOf(
+                    "com.app.one",
+                    "com.app.two",
+                    "com.app.three",
+                    "com.app.four",
+                    "com.app.five",
+                )
+            val persisted =
+                SavedNetwork(
+                    id = "split-net-1",
+                    config = NetworkConfig(instanceId = "split-net-1", networkName = "Split Net"),
+                    splitTunnelOverride = SplitTunnelOverride(mode = SplitTunnelMode.Exclude, apps = initialApps),
+                )
+            val vm =
+                EditorViewModel(
+                    container = null,
+                    loadNetwork = { id -> if (id == persisted.id) persisted else null },
+                )
+
+            vm.load(persisted.id)
+            advanceUntilIdle()
+
+            // Exclude -> Off -> Exclude restores exact 5 apps
+            vm.selectSplitTunnelMode(SplitTunnelMode.Off)
+            assertEquals(
+                SplitTunnelOverride(mode = SplitTunnelMode.Off, apps = emptySet()),
+                vm.network.value?.splitTunnelOverride,
+            )
+            assertEquals(true, vm.hasUnsavedChanges)
+
+            vm.selectSplitTunnelMode(SplitTunnelMode.Exclude)
+            assertEquals(
+                SplitTunnelOverride(mode = SplitTunnelMode.Exclude, apps = initialApps),
+                vm.network.value?.splitTunnelOverride,
+            )
+            assertEquals(false, vm.hasUnsavedChanges)
+
+            // Exclude -> Global default -> Include restores exact 5 apps
+            vm.selectSplitTunnelMode(null)
+            assertEquals(null, vm.network.value?.splitTunnelOverride)
+
+            vm.selectSplitTunnelMode(SplitTunnelMode.Include)
+            assertEquals(
+                SplitTunnelOverride(mode = SplitTunnelMode.Include, apps = initialApps),
+                vm.network.value?.splitTunnelOverride,
+            )
+
+            // Include -> Off -> Global default -> Exclude still restores exact 5 apps
+            vm.selectSplitTunnelMode(SplitTunnelMode.Off)
+            vm.selectSplitTunnelMode(null)
+            vm.selectSplitTunnelMode(SplitTunnelMode.Exclude)
+            assertEquals(
+                SplitTunnelOverride(mode = SplitTunnelMode.Exclude, apps = initialApps),
+                vm.network.value?.splitTunnelOverride,
+            )
+        }
+
+    @Test
+    fun toggleClearAndRestoreSplitTunnelAppsSynchronizeSessionCache() =
+        runTest(mainDispatcher) {
+            val persisted =
+                SavedNetwork(
+                    id = "split-net-2",
+                    config = NetworkConfig(instanceId = "split-net-2", networkName = "Split Net 2"),
+                )
+            val vm =
+                EditorViewModel(
+                    container = null,
+                    loadNetwork = { id -> if (id == persisted.id) persisted else null },
+                )
+
+            vm.load(persisted.id)
+            advanceUntilIdle()
+
+            vm.selectSplitTunnelMode(SplitTunnelMode.Exclude)
+            vm.toggleSplitTunnelApp("com.alpha.app")
+            vm.toggleSplitTunnelApp("com.beta.app")
+            assertEquals(
+                SplitTunnelOverride(mode = SplitTunnelMode.Exclude, apps = setOf("com.alpha.app", "com.beta.app")),
+                vm.network.value?.splitTunnelOverride,
+            )
+
+            // Toggling off an app updates the cache
+            vm.toggleSplitTunnelApp("com.beta.app")
+            vm.selectSplitTunnelMode(SplitTunnelMode.Off)
+            vm.selectSplitTunnelMode(SplitTunnelMode.Include)
+            assertEquals(
+                SplitTunnelOverride(mode = SplitTunnelMode.Include, apps = setOf("com.alpha.app")),
+                vm.network.value?.splitTunnelOverride,
+            )
+
+            // Clear empties both override and cache
+            vm.clearSplitTunnelApps()
+            assertEquals(
+                SplitTunnelOverride(mode = SplitTunnelMode.Include, apps = emptySet()),
+                vm.network.value?.splitTunnelOverride,
+            )
+            vm.selectSplitTunnelMode(SplitTunnelMode.Off)
+            vm.selectSplitTunnelMode(SplitTunnelMode.Include)
+            assertEquals(
+                SplitTunnelOverride(mode = SplitTunnelMode.Include, apps = emptySet()),
+                vm.network.value?.splitTunnelOverride,
+            )
+
+            // Undo restores both override and cache
+            vm.restoreSplitTunnelApps(setOf("com.alpha.app"))
+            assertEquals(
+                SplitTunnelOverride(mode = SplitTunnelMode.Include, apps = setOf("com.alpha.app")),
+                vm.network.value?.splitTunnelOverride,
+            )
+            vm.selectSplitTunnelMode(null)
+            vm.selectSplitTunnelMode(SplitTunnelMode.Exclude)
+            assertEquals(
+                SplitTunnelOverride(mode = SplitTunnelMode.Exclude, apps = setOf("com.alpha.app")),
+                vm.network.value?.splitTunnelOverride,
+            )
+
+            // Manually untoggling the last app clears the cache as well
+            vm.toggleSplitTunnelApp("com.alpha.app")
+            vm.selectSplitTunnelMode(SplitTunnelMode.Off)
+            vm.selectSplitTunnelMode(SplitTunnelMode.Exclude)
+            assertEquals(
+                SplitTunnelOverride(mode = SplitTunnelMode.Exclude, apps = emptySet()),
+                vm.network.value?.splitTunnelOverride,
+            )
+        }
+
+    @Test
+    fun loadDifferentNetworkResetsSplitTunnelDraftCache() =
+        runTest(mainDispatcher) {
+            val first =
+                SavedNetwork(
+                    id = "split-a",
+                    config = NetworkConfig(instanceId = "split-a", networkName = "alpha"),
+                    splitTunnelOverride = SplitTunnelOverride(mode = SplitTunnelMode.Exclude, apps = setOf("com.only.first")),
+                )
+            val second =
+                SavedNetwork(
+                    id = "split-b",
+                    config = NetworkConfig(instanceId = "split-b", networkName = "beta"),
+                )
+            val storage = mapOf(first.id to first, second.id to second)
+            val vm =
+                EditorViewModel(
+                    container = null,
+                    loadNetwork = { id -> storage[id] },
+                )
+
+            vm.load(first.id)
+            advanceUntilIdle()
+            vm.selectSplitTunnelMode(SplitTunnelMode.Off)
+
+            vm.load(second.id)
+            advanceUntilIdle()
+            vm.selectSplitTunnelMode(SplitTunnelMode.Exclude)
+
+            assertEquals(
+                SplitTunnelOverride(mode = SplitTunnelMode.Exclude, apps = emptySet()),
+                vm.network.value?.splitTunnelOverride,
+            )
+        }
 }

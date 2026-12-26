@@ -405,6 +405,9 @@ class EditorViewModel internal constructor(
     private var loadedKey: String? = null
     private var loadJob: Job? = null
 
+    /** 缓存当前草稿会话最近一次非空分应用列表，切换至「关闭」或「跟随全局默认」后再切回时自动恢复。 */
+    private var cachedSplitTunnelApps: Set<String> = emptySet()
+
     fun consumeSaveError() {
         _saveError.value = null
     }
@@ -439,12 +442,23 @@ class EditorViewModel internal constructor(
                             )
                         }
                     _portForwardIds.value = List(created.config.portForwards.size) { nextPortForwardId++ }
+                    cachedSplitTunnelApps =
+                        created.splitTunnelOverride
+                            ?.takeIf { it.mode != SplitTunnelMode.Off }
+                            ?.apps
+                            .orEmpty()
                     _network.value = created
                     _original.value = created
                     _notFound.value = false
                 } else {
                     val loaded = gateway.getNetwork(id)
                     _portForwardIds.value = List(loaded?.config?.portForwards?.size ?: 0) { nextPortForwardId++ }
+                    cachedSplitTunnelApps =
+                        loaded
+                            ?.splitTunnelOverride
+                            ?.takeIf { it.mode != SplitTunnelMode.Off }
+                            ?.apps
+                            .orEmpty()
                     _notFound.value = loaded == null
                     _network.value = loaded
                     _original.value = loaded
@@ -510,7 +524,60 @@ class EditorViewModel internal constructor(
     /** 更新单网络分应用代理覆写（null 表示继承全局默认），不修改全局 AppSettings。 */
     fun updateSplitTunnelOverride(override: SplitTunnelOverride?) {
         val prev = _network.value ?: return
+        if (override != null && override.mode != SplitTunnelMode.Off && override.apps.isNotEmpty()) {
+            cachedSplitTunnelApps = override.apps
+        }
         _network.value = prev.copy(splitTunnelOverride = override)
+    }
+
+    /** 切换单网络分应用代理模式；切至关闭/全局默认时保留会话缓存，切回排除/仅代理时自动恢复。 */
+    fun selectSplitTunnelMode(nextMode: SplitTunnelMode?) {
+        val prev = _network.value ?: return
+        val currentApps = prev.splitTunnelOverride?.apps.orEmpty()
+        if (currentApps.isNotEmpty()) {
+            cachedSplitTunnelApps = currentApps
+        }
+        val nextOverride =
+            when (nextMode) {
+                null -> null
+                SplitTunnelMode.Off -> SplitTunnelOverride(mode = SplitTunnelMode.Off, apps = emptySet())
+                else -> SplitTunnelOverride(mode = nextMode, apps = currentApps.ifEmpty { cachedSplitTunnelApps })
+            }
+        _network.value = prev.copy(splitTunnelOverride = nextOverride)
+    }
+
+    /** 在排除/仅代理模式下勾选或取消单个应用，并同步更新会话缓存。 */
+    fun toggleSplitTunnelApp(packageName: String) {
+        val prev = _network.value ?: return
+        val current = prev.splitTunnelOverride ?: return
+        if (current.mode == SplitTunnelMode.Off) return
+        val nextApps =
+            if (packageName in current.apps) {
+                current.apps - packageName
+            } else {
+                current.apps + packageName
+            }
+        cachedSplitTunnelApps = nextApps
+        _network.value = prev.copy(splitTunnelOverride = current.copy(apps = nextApps))
+    }
+
+    /** 清空当前已选应用并同步清空会话缓存。 */
+    fun clearSplitTunnelApps() {
+        val prev = _network.value ?: return
+        val current = prev.splitTunnelOverride ?: return
+        if (current.mode == SplitTunnelMode.Off) return
+        cachedSplitTunnelApps = emptySet()
+        _network.value = prev.copy(splitTunnelOverride = current.copy(apps = emptySet()))
+    }
+
+    /** 撤销清空操作：同时恢复当前覆写与应用会话缓存。 */
+    fun restoreSplitTunnelApps(apps: Set<String>) {
+        val prev = _network.value ?: return
+        cachedSplitTunnelApps = apps
+        val current = prev.splitTunnelOverride
+        if (current != null && current.mode != SplitTunnelMode.Off) {
+            _network.value = prev.copy(splitTunnelOverride = current.copy(apps = apps))
+        }
     }
 
     fun update(transform: (NetworkConfig) -> NetworkConfig) {
@@ -854,43 +921,12 @@ fun NetworkEditorScreen(
                 }.map { it.config.networkName }
         }
 
-    fun selectSplitTunnelMode(nextMode: SplitTunnelMode?) {
-        val currentApps = network?.splitTunnelOverride?.apps.orEmpty()
-        val nextOverride =
-            when (nextMode) {
-                null -> null
-                SplitTunnelMode.Off -> SplitTunnelOverride(mode = SplitTunnelMode.Off, apps = emptySet())
-                else -> SplitTunnelOverride(mode = nextMode, apps = currentApps)
-            }
-        vm.updateSplitTunnelOverride(nextOverride)
-    }
-
-    fun toggleSplitTunnelApp(packageName: String) {
-        val current = network?.splitTunnelOverride ?: return
-        val nextApps =
-            if (packageName in current.apps) {
-                current.apps - packageName
-            } else {
-                current.apps + packageName
-            }
-        vm.updateSplitTunnelOverride(current.copy(apps = nextApps))
-    }
-
-    fun clearSplitTunnelApps() {
-        val current = network?.splitTunnelOverride ?: return
-        vm.updateSplitTunnelOverride(current.copy(apps = emptySet()))
-    }
-
-    fun restoreSplitTunnelApps(apps: Set<String>) {
-        val current = network?.splitTunnelOverride ?: return
-        vm.updateSplitTunnelOverride(current.copy(apps = apps))
-    }
-
     val splitTunnelState =
         remember(
             network?.splitTunnelOverride,
             globalSettings.splitTunnelMode,
             globalSettings.splitTunnelApps,
+            enableVpn,
             conflictingEnabledNetworkNames,
             vm,
         ) {
@@ -898,8 +934,9 @@ fun NetworkEditorScreen(
                 override = network?.splitTunnelOverride,
                 globalMode = globalSettings.splitTunnelMode,
                 globalApps = globalSettings.splitTunnelApps,
+                vpnEnabled = enableVpn,
                 conflictingEnabledNetworkNames = conflictingEnabledNetworkNames,
-                onSelectMode = ::selectSplitTunnelMode,
+                onSelectMode = vm::selectSplitTunnelMode,
                 onOpenPicker = { showSplitTunnelPicker = true },
             )
         }
@@ -913,10 +950,10 @@ fun NetworkEditorScreen(
             allowUseGlobalDefault = true,
             globalDefaultSummary = globalSummary,
             vpnEnabled = enableVpn,
-            onSelectMode = ::selectSplitTunnelMode,
-            onToggleApp = ::toggleSplitTunnelApp,
-            onClearApps = ::clearSplitTunnelApps,
-            onRestoreApps = ::restoreSplitTunnelApps,
+            onSelectMode = vm::selectSplitTunnelMode,
+            onToggleApp = vm::toggleSplitTunnelApp,
+            onClearApps = vm::clearSplitTunnelApps,
+            onRestoreApps = vm::restoreSplitTunnelApps,
             onBack = { showSplitTunnelPicker = false },
         )
         return

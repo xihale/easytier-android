@@ -1,5 +1,6 @@
 package com.easytier.android.ui.screens.editor
 
+import android.content.Context
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
@@ -23,7 +24,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -37,7 +37,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -58,7 +57,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -83,8 +81,12 @@ import com.easytier.android.ui.components.SectionHeader
 import com.easytier.android.ui.components.StringListEditor
 import com.easytier.android.ui.components.SwitchRow
 import com.easytier.android.ui.icons.AppIcons
+import com.easytier.android.ui.screens.settings.InstalledAppItem
+import com.easytier.android.ui.screens.settings.SplitTunnelModeSelector
+import com.easytier.android.ui.screens.settings.SplitTunnelVpnOffBanner
+import com.easytier.android.ui.screens.settings.countInstalledSelectedApps
 import com.easytier.android.ui.screens.settings.formatSplitTunnelSummary
-import com.easytier.android.ui.screens.settings.loadAppLabels
+import com.easytier.android.ui.screens.settings.loadInstalledAppsForPackages
 import com.easytier.android.util.LocalSecretAuthenticator
 import com.easytier.android.util.SecureWindowEffect
 
@@ -111,6 +113,7 @@ internal data class EditorSplitTunnelState(
     val override: SplitTunnelOverride? = null,
     val globalMode: SplitTunnelMode = SplitTunnelMode.Off,
     val globalApps: Set<String> = emptySet(),
+    val vpnEnabled: Boolean = true,
     val conflictingEnabledNetworkNames: List<String> = emptyList(),
     val onSelectMode: (SplitTunnelMode?) -> Unit = {},
     val onOpenPicker: () -> Unit = {},
@@ -597,56 +600,49 @@ private fun RenderSearchSettingItem(
 private const val MAX_PREVIEW_APPS = 3
 
 @Composable
-internal fun SplitTunnelEditorSection(state: EditorSplitTunnelState) {
+internal fun SplitTunnelEditorSection(
+    state: EditorSplitTunnelState,
+    installedAppsLoader: suspend (Context, Collection<String>) -> List<InstalledAppItem> =
+        ::loadInstalledAppsForPackages,
+) {
     val context = LocalContext.current
     val currentMode = state.override?.mode
-    val selectedApps =
-        remember(state.override?.apps) {
-            state.override
-                ?.apps
-                .orEmpty()
-                .sorted()
-        }
+    val selectedAppSet = state.override?.apps.orEmpty()
+    val selectedApps = remember(selectedAppSet) { selectedAppSet.sorted() }
     val previewPackages = remember(selectedApps) { selectedApps.take(MAX_PREVIEW_APPS) }
     val globalSummary = formatSplitTunnelSummary(state.globalMode, state.globalApps.size)
-    var installedLabels by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var installedSelectedApps by remember { mutableStateOf<List<InstalledAppItem>?>(null) }
 
-    LaunchedEffect(context, previewPackages) {
-        installedLabels =
-            if (previewPackages.isEmpty()) {
-                emptyMap()
+    LaunchedEffect(context, selectedApps, installedAppsLoader) {
+        installedSelectedApps =
+            if (selectedApps.isEmpty()) {
+                emptyList()
             } else {
-                loadAppLabels(context, previewPackages)
+                installedAppsLoader(context, selectedApps)
             }
     }
 
+    val displayedSelectedCount =
+        remember(selectedAppSet, installedSelectedApps) {
+            countInstalledSelectedApps(
+                selectedPackages = selectedAppSet,
+                installedApps = installedSelectedApps,
+            )
+        }
+    val installedLabels =
+        remember(installedSelectedApps) {
+            installedSelectedApps.orEmpty().associate { it.packageName to it.label }
+        }
+
+    SplitTunnelVpnOffBanner(visible = !state.vpnEnabled)
+
     GroupedSection {
-        SplitTunnelModeOptionRow(
-            title = stringResource(R.string.split_tunnel_mode_global),
-            subtitle = globalSummary,
-            selected = currentMode == null,
-            onClick = { state.onSelectMode(null) },
-        )
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-        SplitTunnelModeOptionRow(
-            title = stringResource(R.string.split_tunnel_mode_off),
-            subtitle = stringResource(R.string.split_tunnel_mode_off_desc),
-            selected = currentMode == SplitTunnelMode.Off,
-            onClick = { state.onSelectMode(SplitTunnelMode.Off) },
-        )
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-        SplitTunnelModeOptionRow(
-            title = stringResource(R.string.split_tunnel_mode_exclude),
-            subtitle = stringResource(R.string.split_tunnel_mode_exclude_short_desc),
-            selected = currentMode == SplitTunnelMode.Exclude,
-            onClick = { state.onSelectMode(SplitTunnelMode.Exclude) },
-        )
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-        SplitTunnelModeOptionRow(
-            title = stringResource(R.string.split_tunnel_mode_include),
-            subtitle = stringResource(R.string.split_tunnel_mode_include_short_desc),
-            selected = currentMode == SplitTunnelMode.Include,
-            onClick = { state.onSelectMode(SplitTunnelMode.Include) },
+        SplitTunnelModeSelector(
+            mode = currentMode,
+            allowUseGlobalDefault = true,
+            globalDefaultSummary = globalSummary,
+            useShortDescriptions = true,
+            onSelectMode = state.onSelectMode,
         )
 
         AnimatedVisibility(
@@ -676,7 +672,7 @@ internal fun SplitTunnelEditorSection(state: EditorSplitTunnelState) {
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         Text(
-                            text = stringResource(R.string.split_tunnel_apps_count, selectedApps.size),
+                            text = stringResource(R.string.split_tunnel_apps_count, displayedSelectedCount),
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(end = 4.dp),
@@ -814,45 +810,6 @@ internal fun SplitTunnelEditorSection(state: EditorSplitTunnelState) {
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
     )
-}
-
-@Composable
-private fun SplitTunnelModeOptionRow(
-    title: String,
-    subtitle: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    Row(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .selectable(
-                    selected = selected,
-                    onClick = onClick,
-                    role = Role.RadioButton,
-                ).padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        RadioButton(selected = selected, onClick = null)
-    }
 }
 
 @Composable
