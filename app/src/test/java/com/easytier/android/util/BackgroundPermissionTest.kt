@@ -1,11 +1,15 @@
 package com.easytier.android.util
 
+import android.Manifest
+import android.app.Application
+import android.app.NotificationManager
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.ResolveInfo
+import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
 import androidx.core.net.toUri
@@ -36,6 +40,9 @@ class BackgroundPermissionTest {
         context = ApplicationProvider.getApplicationContext()
         val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
         Shadows.shadowOf(pm).setIgnoringBatteryOptimizations(context.packageName, false)
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        Shadows.shadowOf(nm).setNotificationsEnabled(true)
+        Shadows.shadowOf(context as Application).denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
     }
 
     private fun registerResolvableIntent(action: String) {
@@ -46,6 +53,21 @@ class BackgroundPermissionTest {
                     ActivityInfo().apply {
                         packageName = "com.android.settings"
                         name = "com.android.settings.StubActivity"
+                    }
+            }
+        Shadows.shadowOf(context.packageManager).addResolveInfoForIntent(intent, resolveInfo)
+    }
+
+    private fun registerResolvableNotificationSettingsIntent() {
+        val intent =
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+        val resolveInfo =
+            ResolveInfo().apply {
+                activityInfo =
+                    ActivityInfo().apply {
+                        packageName = "com.android.settings"
+                        name = "com.android.settings.NotificationSettingsActivity"
                     }
             }
         Shadows.shadowOf(context.packageManager).addResolveInfoForIntent(intent, resolveInfo)
@@ -239,6 +261,173 @@ class BackgroundPermissionTest {
             BackgroundPermission.launchAppDetailsSettings(context) {
                 throw ActivityNotFoundException("blocked")
             },
+        )
+    }
+
+    @Test
+    fun `areNotificationsEnabled checks POST_NOTIFICATIONS and NotificationManagerCompat on Android 13+`() {
+        val app = context as Application
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+        // Denied runtime permission -> false even if NotificationManager is enabled
+        Shadows.shadowOf(app).denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        Shadows.shadowOf(nm).setNotificationsEnabled(true)
+        assertFalse(BackgroundPermission.areNotificationsEnabled(context, sdkInt = Build.VERSION_CODES.TIRAMISU))
+
+        // Granted runtime permission + enabled NotificationManager -> true
+        Shadows.shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        assertTrue(BackgroundPermission.areNotificationsEnabled(context, sdkInt = Build.VERSION_CODES.TIRAMISU))
+
+        // Granted runtime permission + disabled NotificationManager -> false
+        Shadows.shadowOf(nm).setNotificationsEnabled(false)
+        assertFalse(BackgroundPermission.areNotificationsEnabled(context, sdkInt = Build.VERSION_CODES.TIRAMISU))
+    }
+
+    @Test
+    fun `areNotificationsEnabled relies on NotificationManagerCompat below Android 13`() {
+        val app = context as Application
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+        Shadows.shadowOf(app).denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        Shadows.shadowOf(nm).setNotificationsEnabled(true)
+        assertTrue(BackgroundPermission.areNotificationsEnabled(context, sdkInt = Build.VERSION_CODES.S_V2))
+
+        Shadows.shadowOf(nm).setNotificationsEnabled(false)
+        assertFalse(BackgroundPermission.areNotificationsEnabled(context, sdkInt = Build.VERSION_CODES.S_V2))
+    }
+
+    @Test
+    fun `areNotificationsEnabledAsync runs on injected dispatcher with applicationContext`() =
+        runTest {
+            val queryThreadName = AtomicReference<String?>(null)
+            val app = context as Application
+            Shadows.shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+            val appContextWrapper =
+                object : ContextWrapper(context) {
+                    override fun getSystemService(name: String): Any? {
+                        if (name == Context.NOTIFICATION_SERVICE) {
+                            queryThreadName.set(Thread.currentThread().name)
+                        }
+                        return super.getSystemService(name)
+                    }
+                }
+            val fakeActivityContext =
+                object : ContextWrapper(context) {
+                    override fun getApplicationContext(): Context = appContextWrapper
+
+                    override fun getSystemService(name: String): Any? =
+                        error("Activity context must not be queried on background dispatcher")
+                }
+
+            val ioExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "notif-status-io") }
+            val ioDispatcher = ioExecutor.asCoroutineDispatcher()
+            val enabled =
+                try {
+                    BackgroundPermission.areNotificationsEnabledAsync(
+                        context = fakeActivityContext,
+                        dispatcher = ioDispatcher,
+                        sdkInt = Build.VERSION_CODES.TIRAMISU,
+                    )
+                } finally {
+                    ioDispatcher.close()
+                    ioExecutor.shutdownNow()
+                }
+
+            assertTrue(enabled)
+            assertTrue(queryThreadName.get().orEmpty().startsWith("notif-status-io"))
+        }
+
+    @Test
+    fun `notificationSettingsIntent returns null when unresolvable or below API 26 and non-null when resolvable`() {
+        assertNull(BackgroundPermission.notificationSettingsIntent(context, sdkInt = Build.VERSION_CODES.O))
+
+        registerResolvableNotificationSettingsIntent()
+        assertNull(BackgroundPermission.notificationSettingsIntent(context, sdkInt = Build.VERSION_CODES.N_MR1))
+
+        val intent = BackgroundPermission.notificationSettingsIntent(context, sdkInt = Build.VERSION_CODES.O)
+        assertNotNull(intent)
+        assertEquals(Settings.ACTION_APP_NOTIFICATION_SETTINGS, intent?.action)
+        assertEquals(context.packageName, intent?.getStringExtra(Settings.EXTRA_APP_PACKAGE))
+    }
+
+    @Test
+    fun `launchNotificationSettings launches primary when resolvable`() {
+        registerResolvableNotificationSettingsIntent()
+        registerResolvableIntent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+        val launched = mutableListOf<Intent>()
+
+        val result =
+            BackgroundPermission.launchNotificationSettings(context, launch = { launched += it })
+
+        assertEquals(SettingsLaunchResult.LaunchedPrimary, result)
+        assertEquals(listOf(Settings.ACTION_APP_NOTIFICATION_SETTINGS), launched.map { it.action })
+        assertEquals(context.packageName, launched.single().getStringExtra(Settings.EXTRA_APP_PACKAGE))
+    }
+
+    @Test
+    fun `launchNotificationSettings falls back to App Info when primary is unresolvable or below API 26`() {
+        registerResolvableIntent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+        val launched = mutableListOf<Intent>()
+
+        val resultUnresolvable =
+            BackgroundPermission.launchNotificationSettings(context, launch = { launched += it })
+        assertEquals(SettingsLaunchResult.LaunchedFallback, resultUnresolvable)
+        assertEquals(listOf(Settings.ACTION_APPLICATION_DETAILS_SETTINGS), launched.map { it.action })
+
+        launched.clear()
+        registerResolvableNotificationSettingsIntent()
+        val resultPreOreo =
+            BackgroundPermission.launchNotificationSettings(
+                context = context,
+                launch = { launched += it },
+                sdkInt = Build.VERSION_CODES.N_MR1,
+            )
+        assertEquals(SettingsLaunchResult.LaunchedFallback, resultPreOreo)
+        assertEquals(listOf(Settings.ACTION_APPLICATION_DETAILS_SETTINGS), launched.map { it.action })
+    }
+
+    @Test
+    fun `launchNotificationSettings falls back to App Info when primary throws ActivityNotFoundException`() {
+        registerResolvableNotificationSettingsIntent()
+        registerResolvableIntent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+        val launched = mutableListOf<String?>()
+
+        val result =
+            BackgroundPermission.launchNotificationSettings(
+                context = context,
+                launch = { intent ->
+                    launched += intent.action
+                    if (intent.action == Settings.ACTION_APP_NOTIFICATION_SETTINGS) {
+                        throw ActivityNotFoundException("blocked by ROM")
+                    }
+                },
+            )
+
+        assertEquals(SettingsLaunchResult.LaunchedFallback, result)
+        assertEquals(
+            listOf(
+                Settings.ACTION_APP_NOTIFICATION_SETTINGS,
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            ),
+            launched,
+        )
+    }
+
+    @Test
+    fun `launchNotificationSettings returns Failed when neither intent resolves or both throw`() {
+        assertEquals(
+            SettingsLaunchResult.Failed,
+            BackgroundPermission.launchNotificationSettings(context, launch = {}),
+        )
+
+        registerResolvableNotificationSettingsIntent()
+        registerResolvableIntent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+        assertEquals(
+            SettingsLaunchResult.Failed,
+            BackgroundPermission.launchNotificationSettings(
+                context = context,
+                launch = { throw ActivityNotFoundException("blocked") },
+            ),
         )
     }
 }
