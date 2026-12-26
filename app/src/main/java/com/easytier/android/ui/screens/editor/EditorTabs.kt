@@ -100,7 +100,7 @@ private val CardInnerModifier =
 internal data class EditorValidationCallbacks(
     val fieldErrors: Map<String, String> = emptyMap(),
     val rawFieldTexts: Map<String, String> = emptyMap(),
-    val pfRevision: Int = 0,
+    val portForwardIds: List<Long> = emptyList(),
     val onFieldErrorChange: (fieldKey: String, error: String?) -> Unit = { _, _ -> },
     val onRawFieldTextChange: (fieldKey: String, rawText: String?) -> Unit = { _, _ -> },
     val onDeletePortForward: ((Int) -> Unit)? = null,
@@ -1758,7 +1758,8 @@ private fun PortForwardsControl(
         }
 
         portForwards.forEachIndexed { index, pf ->
-            key(validation.pfRevision, index) {
+            val rowId = validation.portForwardIds.getOrNull(index) ?: index.toLong()
+            key(rowId) {
                 PortForwardEditor(
                     index = index,
                     pf = pf,
