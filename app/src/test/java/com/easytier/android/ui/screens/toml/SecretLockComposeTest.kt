@@ -291,11 +291,23 @@ class SecretLockComposeTest {
         composeRule.onNodeWithText(context.getString(R.string.toml_qr_export_title)).assertIsDisplayed()
         assertTrue(isActivityWindowSecure())
 
-        // ON_STOP resets exportUnlocked and clears FLAG_SECURE
+        // ON_STOP -> ON_START -> ON_RESUME resets exportUnlocked, dismisses QR sheet, and clears FLAG_SECURE
+        fakeAuth.allow = false
         composeRule.runOnUiThread {
             fakeLifecycle.registry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
+            fakeLifecycle.registry.handleLifecycleEvent(Lifecycle.Event.ON_START)
+            fakeLifecycle.registry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
         }
         composeRule.waitForIdle()
         assertFalse(isActivityWindowSecure())
+        composeRule.onNodeWithText(context.getString(R.string.toml_qr_export_title)).assertDoesNotExist()
+        composeRule.onNodeWithText(context.getString(R.string.toml_secret_locked_title)).assertIsDisplayed()
+        composeRule.onNodeWithText("et_9f4a2c8b1d7e", substring = true).assertDoesNotExist()
+
+        // Tapping QR export again requires re-authentication and stays closed when denied
+        composeRule.onNodeWithText(context.getString(R.string.toml_qr_export_action)).performClick()
+        composeRule.waitForIdle()
+        assertEquals(4, fakeAuth.promptCount)
+        composeRule.onNodeWithText(context.getString(R.string.toml_qr_export_title)).assertDoesNotExist()
     }
 }

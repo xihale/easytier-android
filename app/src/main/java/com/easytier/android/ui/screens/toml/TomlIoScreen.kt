@@ -392,13 +392,16 @@ fun TomlIoScreen(
 
     var mode by rememberSaveable { mutableStateOf(initialMode) }
     var showQrScanner by rememberSaveable { mutableStateOf(false) }
-    var showQrExport by rememberSaveable { mutableStateOf(false) }
+    var showQrExport by remember { mutableStateOf(false) }
     // 单次页面会话内解锁状态；退到后台（ON_STOP）自动重新锁定
     var exportUnlocked by remember { mutableStateOf(false) }
 
     SecureWindowEffect(
-        enabled = (mode == TomlIoMode.Export && exportUnlocked) || showQrExport,
-        onStop = { exportUnlocked = false },
+        enabled = exportUnlocked && (mode == TomlIoMode.Export || showQrExport),
+        onStop = {
+            exportUnlocked = false
+            showQrExport = false
+        },
     )
     var pendingDuplicate by remember { mutableStateOf<ImportValidation.Duplicate?>(null) }
 
@@ -636,6 +639,44 @@ fun TomlIoScreen(
             }
         }
 
+    val saveQrPngLauncher =
+        rememberLauncherForActivityResult(
+            ActivityResultContracts.CreateDocument("image/png"),
+        ) { uri ->
+            if (uri == null) return@rememberLauncherForActivityResult
+            val payload = exportPayload ?: return@rememberLauncherForActivityResult
+            if (!payload.isSingleNetwork || payload.toml.isBlank()) return@rememberLauncherForActivityResult
+            val suggestedPngFileName = payload.fileName.removeSuffix(".toml") + ".png"
+            val writeFailedMessage = context.getString(R.string.toml_write_failed)
+            val renderFailedMessage = context.getString(R.string.toml_qr_export_render_failed)
+            coroutineScope.launch {
+                val qrState = buildQrExportUiState(payload.toml)
+                val bitmap = (qrState as? QrExportUiState.Success)?.bitmapResult?.getOrNull()
+                if (bitmap == null) {
+                    toast(context.getString(R.string.toml_qr_save_failed, renderFailedMessage))
+                    return@launch
+                }
+                try {
+                    TomlQrImageHelper
+                        .writeQrPngToStream(
+                            bitmap = bitmap,
+                            nullStreamErrorMessage = writeFailedMessage,
+                        ) {
+                            context.contentResolver.openOutputStream(uri)
+                        }.fold(
+                            onSuccess = {
+                                toast(context.getString(R.string.toml_qr_saved, suggestedPngFileName))
+                            },
+                            onFailure = { e ->
+                                toast(context.getString(R.string.toml_qr_save_failed, e.message ?: ""))
+                            },
+                        )
+                } finally {
+                    if (!bitmap.isRecycled) bitmap.recycle()
+                }
+            }
+        }
+
     val openFileLauncher =
         rememberLauncherForActivityResult(
             ActivityResultContracts.OpenDocument(),
@@ -754,6 +795,7 @@ fun TomlIoScreen(
                             onToggleUnlock = {
                                 if (exportUnlocked) {
                                     exportUnlocked = false
+                                    showQrExport = false
                                 } else {
                                     runWithExportUnlock {}
                                 }
@@ -941,13 +983,21 @@ fun TomlIoScreen(
     }
 
     val qrPayload = exportPayload
-    if (showQrExport && !isZipExport && qrPayload != null && qrPayload.isSingleNetwork && qrPayload.toml.isNotBlank()) {
+    if (showQrExport && exportUnlocked && !isZipExport && qrPayload != null && qrPayload.isSingleNetwork && qrPayload.toml.isNotBlank()) {
         TomlQrExportSheet(
             networkName = qrPayload.networkName,
             toml = qrPayload.toml,
             suggestedPngFileName = qrPayload.fileName.removeSuffix(".toml") + ".png",
             palette = palette,
             onDismiss = { showQrExport = false },
+            onSavePng = {
+                val currentPayload = exportPayload
+                if (currentPayload != null && currentPayload.isSingleNetwork && currentPayload.toml.isNotBlank()) {
+                    runWithExportUnlock {
+                        saveQrPngLauncher.launch(currentPayload.fileName.removeSuffix(".toml") + ".png")
+                    }
+                }
+            },
             onSaveToml = {
                 val currentPayload = exportPayload
                 if (currentPayload != null && currentPayload.toml.isNotBlank()) {
