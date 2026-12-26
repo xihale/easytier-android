@@ -548,28 +548,21 @@ fun TomlIoScreen(
             val archive = zipArchive ?: return
             if (archive.networkCount == 0) return
             coroutineScope.launch {
-                writeZipBytesToCacheFile(
+                prepareZipShareIntent(
                     context = context,
                     bytes = archive.zipBytes,
                     fileName = zipFileName,
                 ).fold(
-                    onSuccess = { file ->
-                        val uri =
-                            FileProvider.getUriForFile(
-                                context,
-                                "${context.packageName}.fileprovider",
-                                file,
+                    onSuccess = { send ->
+                        try {
+                            context.startActivity(
+                                Intent.createChooser(send, context.getString(R.string.toml_zip_share_chooser)),
                             )
-                        val send =
-                            Intent(Intent.ACTION_SEND).apply {
-                                type = "application/zip"
-                                putExtra(Intent.EXTRA_STREAM, uri)
-                                putExtra(Intent.EXTRA_SUBJECT, zipFileName)
-                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            }
-                        context.startActivity(
-                            Intent.createChooser(send, context.getString(R.string.toml_zip_share_chooser)),
-                        )
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            toast(context.getString(R.string.toml_zip_share_failed, e.message ?: ""))
+                        }
                     },
                     onFailure = { e ->
                         toast(context.getString(R.string.toml_zip_share_failed, e.message ?: ""))
@@ -644,8 +637,7 @@ fun TomlIoScreen(
             importJobHolder.job?.cancel()
             importJobHolder.job =
                 coroutineScope.launch {
-                    val mimeType = context.contentResolver.getType(uri)
-                    val displayName = queryDisplayName(context, uri)
+                    val (mimeType, displayName) = queryImportMetadata(context, uri)
                     readImportFileFromStream(
                         mimeType = mimeType,
                         fileName = displayName,
@@ -2665,22 +2657,79 @@ internal fun buildBatchImportItems(
     }
 }
 
-private fun queryDisplayName(
+internal suspend fun prepareZipShareIntent(
+    context: Context,
+    bytes: ByteArray,
+    fileName: String,
+    dispatcher: CoroutineDispatcher = Dispatchers.IO,
+    uriProvider: (Context, String, File) -> Uri = FileProvider::getUriForFile,
+): Result<Intent> =
+    withContext(dispatcher) {
+        try {
+            val file =
+                writeZipBytesToCacheFile(
+                    context = context,
+                    bytes = bytes,
+                    fileName = fileName,
+                    dispatcher = dispatcher,
+                ).getOrThrow()
+            val uri = uriProvider(context, "${context.packageName}.fileprovider", file)
+            val send =
+                Intent(Intent.ACTION_SEND).apply {
+                    type = "application/zip"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    putExtra(Intent.EXTRA_SUBJECT, fileName)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            Result.success(send)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+internal suspend fun queryImportMetadata(
     context: Context,
     uri: Uri,
-): String? =
-    runCatching {
-        context.contentResolver
-            .query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-            ?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    if (idx >= 0) cursor.getString(idx) else null
-                } else {
-                    null
-                }
+    dispatcher: CoroutineDispatcher = Dispatchers.IO,
+): Pair<String?, String?> =
+    withContext(dispatcher) {
+        val mimeType =
+            try {
+                context.contentResolver.getType(uri)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
             }
-    }.getOrNull() ?: uri.lastPathSegment
+        val displayName = queryDisplayName(context, uri, dispatcher)
+        mimeType to displayName
+    }
+
+internal suspend fun queryDisplayName(
+    context: Context,
+    uri: Uri,
+    dispatcher: CoroutineDispatcher = Dispatchers.IO,
+): String? =
+    withContext(dispatcher) {
+        try {
+            context.contentResolver
+                .query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0) cursor.getString(idx) else null
+                    } else {
+                        null
+                    }
+                } ?: uri.lastPathSegment
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            uri.lastPathSegment
+        }
+    }
 
 internal suspend fun writeTomlToStream(
     content: String,

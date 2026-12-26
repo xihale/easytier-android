@@ -3,9 +3,15 @@ package com.easytier.android.core.diagnostics
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
+import androidx.annotation.WorkerThread
 import androidx.core.content.FileProvider
 import com.easytier.android.BuildConfig
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.charset.StandardCharsets
 import java.text.SimpleDateFormat
@@ -89,14 +95,32 @@ object DiagnosticLogExporter {
         }
     }
 
-    /** 为导出的日志文件构造 `Intent.ACTION_SEND`（带 `FileProvider` URI 与临时读权限）。 */
+    /**
+     * 为导出的日志文件构造 `Intent.ACTION_SEND`（带 `FileProvider` URI 与临时读权限）。
+     * 涉及 `FileProvider.getUriForFile` 路径规范化，应在后台线程调用。
+     */
+    @WorkerThread
     fun createShareIntent(
         context: Context,
         file: File,
         subject: String,
+    ): Intent =
+        createShareIntent(
+            context = context,
+            file = file,
+            subject = subject,
+            uriProvider = FileProvider::getUriForFile,
+        )
+
+    @WorkerThread
+    internal fun createShareIntent(
+        context: Context,
+        file: File,
+        subject: String,
+        uriProvider: (Context, String, File) -> Uri,
     ): Intent {
         val uri =
-            FileProvider.getUriForFile(
+            uriProvider(
                 context,
                 "${context.packageName}.fileprovider",
                 file,
@@ -109,4 +133,36 @@ object DiagnosticLogExporter {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
     }
+
+    /** 在后台调度器上导出日志文件并构造 `Intent.ACTION_SEND`，避免阻塞主线程。 */
+    suspend fun exportAndCreateShareIntent(
+        context: Context,
+        entries: List<DiagnosticLogEntry>,
+        subject: String,
+        knownSecrets: Collection<String> = emptyList(),
+        dispatcher: CoroutineDispatcher = Dispatchers.IO,
+        uriProvider: (Context, String, File) -> Uri = FileProvider::getUriForFile,
+    ): Result<Intent> =
+        withContext(dispatcher) {
+            try {
+                val file =
+                    exportToCacheFile(
+                        cacheDir = context.cacheDir,
+                        entries = entries,
+                        knownSecrets = knownSecrets,
+                    )
+                Result.success(
+                    createShareIntent(
+                        context = context,
+                        file = file,
+                        subject = subject,
+                        uriProvider = uriProvider,
+                    ),
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
 }

@@ -1,5 +1,17 @@
 package com.easytier.android.ui.screens.toml
 
+import android.content.ContentProvider
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.database.Cursor
+import android.database.MatrixCursor
+import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Looper
+import android.os.StrictMode
+import android.provider.OpenableColumns
+import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -9,10 +21,15 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowContentResolver
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
@@ -23,6 +40,8 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
 class TomlIoStreamTest {
     private fun newBackgroundDispatcher(name: String) =
         Executors
@@ -346,4 +365,260 @@ class TomlIoStreamTest {
             ioDispatcher.close()
         }
     }
+
+    @Test
+    fun queryImportMetadataAndDisplayNameRunOnInjectedDispatcherWithoutStrictModeViolations() =
+        runBlocking {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val callerThread = Thread.currentThread().name
+            val getTypeThread = AtomicReference<String>()
+            val queryThread = AtomicReference<String>()
+            val authority = "com.easytier.android.test.metadata"
+            val provider =
+                object : ContentProvider() {
+                    override fun onCreate(): Boolean = true
+
+                    override fun query(
+                        uri: Uri,
+                        projection: Array<out String>?,
+                        selection: String?,
+                        selectionArgs: Array<out String>?,
+                        sortOrder: String?,
+                    ): Cursor? {
+                        queryThread.set(Thread.currentThread().name)
+                        assertNotEquals(Looper.getMainLooper().thread, Thread.currentThread())
+                        return if (uri.lastPathSegment == "null-cursor.toml") {
+                            null
+                        } else {
+                            MatrixCursor(arrayOf(OpenableColumns.DISPLAY_NAME)).apply {
+                                addRow(arrayOf("office-mesh.toml"))
+                            }
+                        }
+                    }
+
+                    override fun getType(uri: Uri): String {
+                        getTypeThread.set(Thread.currentThread().name)
+                        assertNotEquals(Looper.getMainLooper().thread, Thread.currentThread())
+                        return "application/toml"
+                    }
+
+                    override fun insert(
+                        uri: Uri,
+                        values: ContentValues?,
+                    ): Uri? = null
+
+                    override fun delete(
+                        uri: Uri,
+                        selection: String?,
+                        selectionArgs: Array<out String>?,
+                    ): Int = 0
+
+                    override fun update(
+                        uri: Uri,
+                        values: ContentValues?,
+                        selection: String?,
+                        selectionArgs: Array<out String>?,
+                    ): Int = 0
+                }
+            ShadowContentResolver.registerProviderInternal(authority, provider)
+
+            val dispatcher = newBackgroundDispatcher("toml-metadata-worker")
+            val previousPolicy = StrictMode.getThreadPolicy()
+            try {
+                StrictMode.setThreadPolicy(
+                    StrictMode.ThreadPolicy
+                        .Builder()
+                        .detectAll()
+                        .penaltyDeath()
+                        .build(),
+                )
+                val uri = Uri.parse("content://$authority/documents/123")
+                val (mimeType, displayName) = queryImportMetadata(context, uri, dispatcher = dispatcher)
+
+                assertEquals("application/toml", mimeType)
+                assertEquals("office-mesh.toml", displayName)
+                assertTrue(
+                    "Expected getType worker prefix 'toml-metadata-worker', got '${getTypeThread.get()}'",
+                    getTypeThread.get()?.startsWith("toml-metadata-worker") == true,
+                )
+                assertTrue(
+                    "Expected query worker prefix 'toml-metadata-worker', got '${queryThread.get()}'",
+                    queryThread.get()?.startsWith("toml-metadata-worker") == true,
+                )
+                assertNotEquals(callerThread, getTypeThread.get())
+                assertNotEquals(callerThread, queryThread.get())
+
+                // Null cursor falls back safely to uri.lastPathSegment
+                val nullCursorUri = Uri.parse("content://$authority/documents/null-cursor.toml")
+                val fallbackName = queryDisplayName(context, nullCursorUri, dispatcher = dispatcher)
+                assertEquals("null-cursor.toml", fallbackName)
+            } finally {
+                StrictMode.setThreadPolicy(previousPolicy)
+                dispatcher.close()
+            }
+        }
+
+    @Test
+    fun prepareZipShareIntentRunsFileProviderOnInjectedDispatcherWithoutStrictModeViolations() =
+        runBlocking {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val callerThread = Thread.currentThread().name
+            val uriLookupThread = AtomicReference<String>()
+            val dispatcher = newBackgroundDispatcher("toml-zip-share-worker")
+            val previousPolicy = StrictMode.getThreadPolicy()
+            try {
+                StrictMode.setThreadPolicy(
+                    StrictMode.ThreadPolicy
+                        .Builder()
+                        .detectAll()
+                        .penaltyDeath()
+                        .build(),
+                )
+                val result =
+                    prepareZipShareIntent(
+                        context = context,
+                        bytes = byteArrayOf(0x50, 0x4B, 0x05, 0x06),
+                        fileName = "networks.zip",
+                        dispatcher = dispatcher,
+                        uriProvider = { ctx, authority, file ->
+                            uriLookupThread.set(Thread.currentThread().name)
+                            assertNotEquals(Looper.getMainLooper().thread, Thread.currentThread())
+                            assertEquals("${ctx.packageName}.fileprovider", authority)
+                            assertTrue(file.exists())
+                            assertEquals(ZIP_EXPORT_CACHE_DIR, file.parentFile?.name)
+                            assertTrue(file.canonicalPath.startsWith(ctx.cacheDir.canonicalPath))
+                            Uri.parse("content://$authority/$ZIP_EXPORT_CACHE_DIR/${file.name}")
+                        },
+                    )
+
+                assertTrue(
+                    "Expected success, got: ${result.exceptionOrNull()?.stackTraceToString()}",
+                    result.isSuccess,
+                )
+                val intent = result.getOrThrow()
+                assertTrue(
+                    "Expected worker thread prefix 'toml-zip-share-worker', got '${uriLookupThread.get()}'",
+                    uriLookupThread.get()?.startsWith("toml-zip-share-worker") == true,
+                )
+                assertNotEquals(callerThread, uriLookupThread.get())
+                assertEquals(Intent.ACTION_SEND, intent.action)
+                assertEquals("application/zip", intent.type)
+                assertEquals("networks.zip", intent.getStringExtra(Intent.EXTRA_SUBJECT))
+                @Suppress("DEPRECATION")
+                val streamUri = intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+                assertNotNull(streamUri)
+                assertEquals("content", streamUri?.scheme)
+                assertTrue((intent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0)
+
+                val errResult =
+                    prepareZipShareIntent(
+                        context = context,
+                        bytes = byteArrayOf(1, 2, 3),
+                        fileName = "networks.zip",
+                        dispatcher = dispatcher,
+                        uriProvider = { _, _, _ -> throw IllegalArgumentException("invalid path") },
+                    )
+                assertTrue(errResult.isFailure)
+                assertTrue(errResult.exceptionOrNull() is IllegalArgumentException)
+
+                try {
+                    prepareZipShareIntent(
+                        context = context,
+                        bytes = byteArrayOf(1, 2, 3),
+                        fileName = "networks.zip",
+                        dispatcher = dispatcher,
+                        uriProvider = { _, _, _ -> throw CancellationException("zip share cancelled") },
+                    )
+                    fail("Expected CancellationException to be propagated")
+                } catch (e: CancellationException) {
+                    assertEquals("zip share cancelled", e.message)
+                }
+            } finally {
+                StrictMode.setThreadPolicy(previousPolicy)
+                dispatcher.close()
+            }
+        }
+
+    @Test
+    fun prepareQrPngShareIntentRunsFileProviderOnInjectedDispatcherWithoutStrictModeViolations() =
+        runBlocking {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val callerThread = Thread.currentThread().name
+            val uriLookupThread = AtomicReference<String>()
+            val dispatcher = newBackgroundDispatcher("toml-qr-share-worker")
+            val bitmap = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
+            val previousPolicy = StrictMode.getThreadPolicy()
+            try {
+                StrictMode.setThreadPolicy(
+                    StrictMode.ThreadPolicy
+                        .Builder()
+                        .detectAll()
+                        .penaltyDeath()
+                        .build(),
+                )
+                val result =
+                    prepareQrPngShareIntent(
+                        context = context,
+                        bitmap = bitmap,
+                        fileName = "office-mesh.png",
+                        dispatcher = dispatcher,
+                        uriProvider = { ctx, authority, file ->
+                            uriLookupThread.set(Thread.currentThread().name)
+                            assertNotEquals(Looper.getMainLooper().thread, Thread.currentThread())
+                            assertEquals("${ctx.packageName}.fileprovider", authority)
+                            assertTrue(file.exists())
+                            assertEquals("qr_exports", file.parentFile?.name)
+                            assertTrue(file.canonicalPath.startsWith(ctx.cacheDir.canonicalPath))
+                            Uri.parse("content://$authority/qr_exports/${file.name}")
+                        },
+                    )
+
+                assertTrue(
+                    "Expected success, got: ${result.exceptionOrNull()?.stackTraceToString()}",
+                    result.isSuccess,
+                )
+                val intent = result.getOrThrow()
+                assertTrue(
+                    "Expected worker thread prefix 'toml-qr-share-worker', got '${uriLookupThread.get()}'",
+                    uriLookupThread.get()?.startsWith("toml-qr-share-worker") == true,
+                )
+                assertNotEquals(callerThread, uriLookupThread.get())
+                assertEquals(Intent.ACTION_SEND, intent.action)
+                assertEquals("image/png", intent.type)
+                assertEquals("office-mesh.png", intent.getStringExtra(Intent.EXTRA_SUBJECT))
+                @Suppress("DEPRECATION")
+                val streamUri = intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+                assertNotNull(streamUri)
+                assertEquals("content", streamUri?.scheme)
+                assertTrue((intent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0)
+
+                val errResult =
+                    prepareQrPngShareIntent(
+                        context = context,
+                        bitmap = bitmap,
+                        fileName = "office-mesh.png",
+                        dispatcher = dispatcher,
+                        uriProvider = { _, _, _ -> throw IllegalArgumentException("invalid path") },
+                    )
+                assertTrue(errResult.isFailure)
+                assertTrue(errResult.exceptionOrNull() is IllegalArgumentException)
+
+                try {
+                    prepareQrPngShareIntent(
+                        context = context,
+                        bitmap = bitmap,
+                        fileName = "office-mesh.png",
+                        dispatcher = dispatcher,
+                        uriProvider = { _, _, _ -> throw CancellationException("qr share cancelled") },
+                    )
+                    fail("Expected CancellationException to be propagated")
+                } catch (e: CancellationException) {
+                    assertEquals("qr share cancelled", e.message)
+                }
+            } finally {
+                StrictMode.setThreadPolicy(previousPolicy)
+                bitmap.recycle()
+                dispatcher.close()
+            }
+        }
 }

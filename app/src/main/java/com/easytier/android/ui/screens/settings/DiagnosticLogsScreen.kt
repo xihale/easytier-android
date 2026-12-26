@@ -73,6 +73,7 @@ import com.easytier.android.ui.components.SearchableTopBar
 import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.ui.theme.LocalStatusColors
 import com.easytier.android.util.SensitiveClipboard
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -239,27 +240,35 @@ internal fun DiagnosticLogsScreen(
                 }
             } else {
                 scope.launch {
-                    val exportResult =
+                    val shareIntentResult =
                         withContext(Dispatchers.IO) {
-                            runCatching {
-                                DiagnosticLogExporter.exportToCacheFile(
-                                    cacheDir = context.cacheDir,
-                                    entries = entries,
-                                    knownSecrets = vm.knownSecretsSnapshot(),
-                                )
-                            }
-                        }
-                    exportResult
-                        .onSuccess { file ->
-                            runCatching {
-                                val sendIntent =
+                            try {
+                                val file =
+                                    DiagnosticLogExporter.exportToCacheFile(
+                                        cacheDir = context.cacheDir,
+                                        entries = entries,
+                                        knownSecrets = vm.knownSecretsSnapshot(),
+                                    )
+                                Result.success(
                                     DiagnosticLogExporter.createShareIntent(
                                         context = context,
                                         file = file,
                                         subject = shareSubject,
-                                    )
+                                    ),
+                                )
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                Result.failure(e)
+                            }
+                        }
+                    shareIntentResult
+                        .onSuccess { sendIntent ->
+                            try {
                                 context.startActivity(Intent.createChooser(sendIntent, shareChooserTitle))
-                            }.onFailure { err ->
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (err: Exception) {
                                 snackbar.showSnackbar(
                                     context.getString(
                                         R.string.logs_export_failed,
