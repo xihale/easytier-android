@@ -13,6 +13,7 @@ import com.easytier.android.core.vpn.QuickSettingsTileService
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.data.store.SettingsRepository
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -226,8 +227,133 @@ class AppContainerStartupTest {
         shadowOf(Looper.getMainLooper()).idle()
         tileService.onStopListening()
 
+        freshApp.applicationScope.cancel()
+        clickApp.applicationScope.cancel()
+        guardedApp.applicationScope.cancel()
+        shadowOf(Looper.getMainLooper()).idle()
+
         assertEquals(0, mainThreadContainerAccesses.get())
     }
+
+    @Test
+    fun headlessOnCreateLeavesContainerAndUpdateCheckerUninitializedAfterAutoUpdateDelay() =
+        runBlocking {
+            val freshApp = EasyTierApp()
+            val baseApp = RuntimeEnvironment.getApplication()
+            val attachMethod = ContextWrapper::class.java.getDeclaredMethod("attachBaseContext", Context::class.java)
+            attachMethod.isAccessible = true
+            attachMethod.invoke(freshApp, baseApp)
+
+            freshApp.onCreate()
+            delay(EasyTierApp.AUTO_UPDATE_CHECK_DELAY_MS + 150L)
+
+            assertFalse(freshApp.isContainerInitialized)
+
+            // Non-MainActivity (e.g. transparent trampoline) must not trigger MainActivity-gated auto update check
+            freshApp.autoUpdateCheckDelayMs = 50L
+            val callbacksField = Application::class.java.getDeclaredField("mActivityLifecycleCallbacks")
+            callbacksField.isAccessible = true
+            @Suppress("UNCHECKED_CAST")
+            val callbacks = callbacksField.get(freshApp) as List<Application.ActivityLifecycleCallbacks>
+            val trampolineLikeActivity = Activity()
+            callbacks.forEach {
+                it.onActivityPreCreated(trampolineLikeActivity, null)
+                it.onActivityCreated(trampolineLikeActivity, null)
+                it.onActivityStarted(trampolineLikeActivity)
+            }
+            delay(200L)
+            assertFalse(freshApp.container.isUpdateCheckerInitialized)
+            callbacks.forEach { it.onActivityStopped(trampolineLikeActivity) }
+            freshApp.applicationScope.cancel()
+            freshApp.onTerminate()
+        }
+
+    @Test
+    fun mainActivityStartupPreloadsBootThemeWithoutStrictModeReadsAndRunsAutoUpdateCheck(): Unit =
+        runBlocking {
+            val app = RuntimeEnvironment.getApplication() as EasyTierApp
+            SettingsRepository.clearBootThemeCacheForTest()
+            app
+                .getSharedPreferences(SettingsRepository.BOOT_PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(SettingsRepository.BOOT_THEME_KEY, "dark")
+                .commit()
+
+            // Verify EasyTierApp's MainActivity lifecycle callback preloads boot theme off the main thread
+            val preloadApp = EasyTierApp()
+            val attachMethod = ContextWrapper::class.java.getDeclaredMethod("attachBaseContext", Context::class.java)
+            attachMethod.isAccessible = true
+            attachMethod.invoke(preloadApp, app)
+            preloadApp.onCreate()
+            val callbacksField = Application::class.java.getDeclaredField("mActivityLifecycleCallbacks")
+            callbacksField.isAccessible = true
+            @Suppress("UNCHECKED_CAST")
+            val preloadCallbacks = callbacksField.get(preloadApp) as List<Application.ActivityLifecycleCallbacks>
+            val fakeMainActivity = MainActivity()
+            preloadCallbacks.forEach { it.onActivityPreCreated(fakeMainActivity, null) }
+            val cachedThemeField = SettingsRepository::class.java.getDeclaredField("cachedBootThemeMode")
+            cachedThemeField.isAccessible = true
+            withTimeout(5_000) {
+                while (cachedThemeField.get(null) != "dark") {
+                    delay(10)
+                }
+            }
+            assertEquals("dark", cachedThemeField.get(null))
+            assertFalse(preloadApp.isContainerInitialized)
+            preloadApp.applicationScope.cancel()
+
+            app.autoUpdateCheckDelayMs = 100L
+            val previousPolicy = StrictMode.getThreadPolicy()
+            StrictMode.setThreadPolicy(
+                StrictMode.ThreadPolicy
+                    .Builder()
+                    .detectDiskReads()
+                    .penaltyDeath()
+                    .build(),
+            )
+            val controller =
+                try {
+                    Robolectric.buildActivity(MainActivity::class.java).create()
+                } finally {
+                    StrictMode.setThreadPolicy(previousPolicy)
+                }
+
+            assertFalse(app.container.isUpdateCheckerInitialized)
+            controller.start()
+            withTimeout(5_000) {
+                while (!app.container.isUpdateCheckerInitialized) {
+                    delay(10)
+                }
+            }
+            assertTrue(app.container.isUpdateCheckerInitialized)
+            controller.stop().destroy()
+        }
+
+    @Test
+    fun mainActivityStopBeforeAutoUpdateDelayCancelsAndResetsForNextForegroundOpen(): Unit =
+        runBlocking {
+            val app = RuntimeEnvironment.getApplication() as EasyTierApp
+            app.autoUpdateCheckDelayMs = 250L
+
+            val controller = Robolectric.buildActivity(MainActivity::class.java).create().start()
+            assertFalse(app.container.isUpdateCheckerInitialized)
+
+            // Stop before delay expires -> pending check should be canceled and guard reset
+            controller.stop()
+            delay(350L)
+            assertFalse(app.container.isUpdateCheckerInitialized)
+
+            // Re-open in foreground -> check should run once delay elapses
+            app.autoUpdateCheckDelayMs = 80L
+            controller.start()
+            withTimeout(5_000) {
+                while (!app.container.isUpdateCheckerInitialized) {
+                    delay(10)
+                }
+            }
+            assertTrue(app.container.isUpdateCheckerInitialized)
+            controller.stop().destroy()
+        }
 
     private class TrackingSharedPrefsContext(
         base: Context,

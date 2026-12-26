@@ -2,6 +2,7 @@ package com.easytier.android.core.vpn
 
 import android.app.PendingIntent
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.net.ConnectivityManager
 import android.service.quicksettings.Tile
@@ -15,6 +16,7 @@ import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.data.store.AppSettings
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -248,11 +250,18 @@ class QuickSettingsTileServiceTest {
         }
 
     @After
-    fun tearDown() {
-        testController.shutdown()
-        replaceVpnController(app.container, originalController)
-        ioExecutor.shutdownNow()
-    }
+    fun tearDown() =
+        runBlocking {
+            app.container.settingsRepository.setQuickTileAdded(false)
+            withTimeout(5_000) {
+                app.container.settingsRepository.settings
+                    .first { !it.quickTileAdded }
+            }
+            testController.shutdown()
+            replaceVpnController(app.container, originalController)
+            ioExecutor.shutdownNow()
+            Unit
+        }
 
     @Test
     fun canceledUnlockLeavesRunningVpnUntouched() =
@@ -562,6 +571,132 @@ class QuickSettingsTileServiceTest {
 
             service.onStopListening()
         }
+
+    @Test
+    fun coldStartListeningLeavesVpnControllerAndEngineUninitializedAndTransitionsOnClick() =
+        runBlocking {
+            ShadowToast.reset()
+            val coldApp = createColdAppWithLazyController()
+            val coldService = createTileServiceBoundTo(coldApp)
+            try {
+                app.container.networksRepository.save(enabledNetwork.copy(enabled = false))
+                app.container.settingsRepository.setQuickTileAdded(false)
+                withTimeout(5_000) {
+                    app.container.networksRepository.networks
+                        .first { list -> list.none { it.enabled } }
+                    app.container.settingsRepository.settings
+                        .first { !it.quickTileAdded }
+                }
+
+                coldService.onStartListening()
+                awaitCondition {
+                    ShadowLooper.idleMainLooper()
+                    coldService.qsTile.subtitle == app.getString(R.string.tile_subtitle_no_network)
+                }
+                val synced =
+                    withTimeout(5_000) {
+                        coldApp.container.settingsRepository.settings
+                            .first { it.quickTileAdded }
+                    }
+                assertTrue(synced.quickTileAdded)
+                assertEquals(Tile.STATE_INACTIVE, coldService.qsTile.state)
+                assertFalse(coldApp.container.isVpnControllerInitialized)
+                assertFalse(coldApp.container.isEngineInitialized)
+
+                // Tapping when no networks are enabled must show toast without initializing VpnController
+                coldService.onClick()
+                awaitCondition {
+                    ShadowLooper.idleMainLooper()
+                    ShadowToast.getTextOfLatestToast() == app.getString(R.string.tile_no_network)
+                }
+                assertFalse(coldApp.container.isVpnControllerInitialized)
+                assertFalse(coldApp.container.isEngineInitialized)
+
+                // Enabling a network updates subtitle while keeping VpnController and EasyTierEngine uninitialized
+                app.container.networksRepository.save(enabledNetwork.copy(enabled = true))
+                awaitCondition {
+                    ShadowLooper.idleMainLooper()
+                    coldService.qsTile.subtitle == app.getString(R.string.tile_subtitle_inactive)
+                }
+                assertEquals(Tile.STATE_INACTIVE, coldService.qsTile.state)
+                assertFalse(coldApp.container.isVpnControllerInitialized)
+                assertFalse(coldApp.container.isEngineInitialized)
+
+                // Tapping while shade stays open initializes VpnController and transitions tile to ACTIVE
+                coldService.onClick()
+                awaitCondition {
+                    ShadowLooper.idleMainLooper()
+                    coldApp.container.isVpnControllerInitialized &&
+                        testController.serviceRunning.value &&
+                        coldService.qsTile.state == Tile.STATE_ACTIVE &&
+                        coldService.qsTile.subtitle == app.getString(R.string.tile_subtitle_active)
+                }
+                assertTrue(coldApp.container.isVpnControllerInitialized)
+                assertEquals(Tile.STATE_ACTIVE, coldService.qsTile.state)
+                assertEquals(app.getString(R.string.tile_subtitle_active), coldService.qsTile.subtitle)
+            } finally {
+                coldService.onStopListening()
+                coldApp.applicationScope.cancel()
+                ShadowLooper.idleMainLooper()
+            }
+        }
+
+    @Test
+    fun externalVpnControllerStartTransitionsLazyListeningTileToActive() =
+        runBlocking {
+            val coldApp = createColdAppWithLazyController()
+            val coldService = createTileServiceBoundTo(coldApp)
+            try {
+                coldService.onStartListening()
+                awaitCondition {
+                    ShadowLooper.idleMainLooper()
+                    coldService.qsTile.subtitle == app.getString(R.string.tile_subtitle_inactive)
+                }
+                assertEquals(Tile.STATE_INACTIVE, coldService.qsTile.state)
+                assertFalse(coldApp.container.isVpnControllerInitialized)
+                assertFalse(coldApp.container.isEngineInitialized)
+
+                // External component initializes VpnController and starts VPN while Quick Settings shade is open
+                coldApp.container.vpnController.startService(listOf(enabledNetwork))
+                awaitCondition {
+                    ShadowLooper.idleMainLooper()
+                    coldService.qsTile.state == Tile.STATE_ACTIVE &&
+                        coldService.qsTile.subtitle == app.getString(R.string.tile_subtitle_active)
+                }
+                assertTrue(coldApp.container.isVpnControllerInitialized)
+                assertEquals(Tile.STATE_ACTIVE, coldService.qsTile.state)
+                assertEquals(app.getString(R.string.tile_subtitle_active), coldService.qsTile.subtitle)
+            } finally {
+                coldService.onStopListening()
+                coldApp.applicationScope.cancel()
+                ShadowLooper.idleMainLooper()
+            }
+        }
+
+    private fun createColdAppWithLazyController(): EasyTierApp {
+        val coldApp = EasyTierApp()
+        val attachMethod = ContextWrapper::class.java.getDeclaredMethod("attachBaseContext", Context::class.java)
+        attachMethod.isAccessible = true
+        attachMethod.invoke(coldApp, app)
+        coldApp.onCreate()
+        val lazyField = AppContainer::class.java.getDeclaredField("vpnControllerLazy")
+        lazyField.isAccessible = true
+        lazyField.set(coldApp.container, lazy { testController })
+        return coldApp
+    }
+
+    private fun createTileServiceBoundTo(targetApp: EasyTierApp): QuickSettingsTileService {
+        val coldService = Robolectric.buildService(QuickSettingsTileService::class.java).create().get()
+        val baseField = ContextWrapper::class.java.getDeclaredField("mBase")
+        baseField.isAccessible = true
+        val appContextWrapper =
+            object : ContextWrapper(targetApp) {
+                override fun getApplicationContext(): Context = targetApp
+            }
+        baseField.set(coldService, appContextWrapper)
+        Shadow.extract<ControllableShadowTileService>(coldService).setLocked(false)
+        return coldService
+    }
 
     private suspend fun awaitCondition(
         timeoutMs: Long = 5_000,
