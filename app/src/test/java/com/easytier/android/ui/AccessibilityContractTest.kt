@@ -54,6 +54,8 @@ import com.easytier.android.ui.screens.settings.ServerRow
 import com.easytier.android.ui.screens.settings.YamlCodePanel
 import com.easytier.android.ui.screens.status.ExitNodeOptionRow
 import com.easytier.android.ui.screens.status.ExitNodePickerSheet
+import com.easytier.android.ui.screens.status.LocalNodeListUiModel
+import com.easytier.android.ui.screens.status.LocalNodeUiModel
 import com.easytier.android.ui.screens.status.NetworkExitNodeUiModel
 import com.easytier.android.ui.screens.status.NodeInfoCard
 import com.easytier.android.ui.screens.status.PeerFilterType
@@ -478,31 +480,29 @@ class AccessibilityContractTest {
 
     @Test
     fun nodeInfoCardMultiNetworkIpCopyRows_meet48dpTouchTargets() {
-        val nodeA =
-            NetworkInstanceRunningInfo(
-                myNodeInfo =
-                    MyNodeInfo(
-                        virtualIpv4 = Ipv4Inet(address = Ipv4Addr((10L shl 24) or 1L)),
-                        hostname = "phone-a",
-                        peerId = 1L,
+        val localNodes =
+            LocalNodeListUiModel(
+                items =
+                    listOf(
+                        LocalNodeUiModel(
+                            network = "office",
+                            virtualIpv4 = "10.0.0.1",
+                            hostname = "phone-a",
+                            peerId = 1L,
+                        ),
+                        LocalNodeUiModel(
+                            network = "home",
+                            virtualIpv4 = "10.0.0.2",
+                            hostname = "phone-b",
+                            peerId = 2L,
+                        ),
                     ),
-                running = true,
-            )
-        val nodeB =
-            NetworkInstanceRunningInfo(
-                myNodeInfo =
-                    MyNodeInfo(
-                        virtualIpv4 = Ipv4Inet(address = Ipv4Addr((10L shl 24) or 2L)),
-                        hostname = "phone-b",
-                        peerId = 2L,
-                    ),
-                running = true,
             )
 
         composeRule.setContent {
             EasyTierTheme(darkTheme = false) {
                 NodeInfoCard(
-                    running = listOf("office" to nodeA, "home" to nodeB),
+                    localNodes = localNodes,
                     onCopyIp = {},
                 )
             }

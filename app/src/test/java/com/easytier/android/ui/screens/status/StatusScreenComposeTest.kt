@@ -59,6 +59,7 @@ import com.easytier.android.core.vpn.ServiceLifecycleState
 import com.easytier.android.data.model.Ipv4Addr
 import com.easytier.android.data.model.Ipv4Inet
 import com.easytier.android.data.model.MyNodeInfo
+import com.easytier.android.data.model.NatType
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.NetworkInstanceRunningInfo
 import com.easytier.android.data.model.PeerConnInfo
@@ -67,7 +68,9 @@ import com.easytier.android.data.model.PeerInfo
 import com.easytier.android.data.model.PeerRoutePair
 import com.easytier.android.data.model.Route
 import com.easytier.android.data.model.SavedNetwork
+import com.easytier.android.data.model.StunInfo
 import com.easytier.android.data.model.TunnelInfo
+import com.easytier.android.data.model.UrlValue
 import com.easytier.android.data.model.peerLatencyBadge
 import com.easytier.android.data.model.peerRoutePairs
 import com.easytier.android.ui.components.GroupedSection
@@ -1898,6 +1901,172 @@ class StatusScreenComposeTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("rate_chart").assertIsDisplayed()
         assertEquals(104.dp, composeRule.onNodeWithTag("rate_chart").getUnclippedBoundsInRoot().height)
+    }
+
+    @Test
+    fun `NodeInfoCard and ExitNodeSummaryCard skip recomposition on peer-only poll ticks and recompose on card changes`() {
+        val rxHistory = MutableStateFlow(listOf(0L, 100L))
+        val txHistory = MutableStateFlow(listOf(0L, 50L))
+        val nodeInfoCardCompositions = AtomicInteger(0)
+        val exitNodeSummaryCardCompositions = AtomicInteger(0)
+
+        val savedNetwork =
+            SavedNetwork(
+                id = "net-1",
+                config =
+                    NetworkConfig(
+                        networkName = "mesh",
+                        exitNodes = listOf("10.144.0.1"),
+                    ),
+            )
+
+        fun buildState(
+            peerLatencyMs: Long,
+            rxBytes: Long,
+            localHostname: String = "local-android",
+            exitHostname: String = "exit-gw",
+            exitCapable: Boolean = true,
+        ): StatusUiState {
+            val info =
+                NetworkInstanceRunningInfo(
+                    myNodeInfo =
+                        MyNodeInfo(
+                            virtualIpv4 = Ipv4Inet(address = Ipv4Addr(0x0A9000FFL), networkLength = 24),
+                            hostname = localHostname,
+                            version = "2.2.0",
+                            stunInfo =
+                                StunInfo(
+                                    udpNatType = NatType.FullCone,
+                                    publicIp = listOf("203.0.113.10"),
+                                ),
+                            listeners =
+                                listOf(
+                                    UrlValue("tcp://0.0.0.0:11010"),
+                                    UrlValue("udp://0.0.0.0:11010"),
+                                ),
+                            peerId = 9999L,
+                        ),
+                    routes =
+                        listOf(
+                            Route(
+                                peerId = 1L,
+                                ipv4Addr = Ipv4Inet(address = Ipv4Addr(0x0A900001L), networkLength = 24),
+                                nextHopPeerId = 1L,
+                                cost = 1L,
+                                pathLatency = peerLatencyMs,
+                                hostname = exitHostname,
+                                proxyCidrs = if (exitCapable) listOf("0.0.0.0/0") else emptyList(),
+                            ),
+                        ),
+                    peers =
+                        listOf(
+                            PeerInfo(
+                                peerId = 1L,
+                                conns =
+                                    listOf(
+                                        PeerConnInfo(
+                                            connId = "c-1",
+                                            tunnel = TunnelInfo(tunnelType = "udp"),
+                                            stats =
+                                                PeerConnStats(
+                                                    rxBytes = rxBytes.toString(),
+                                                    txBytes = (rxBytes / 2).toString(),
+                                                    latencyUs = (peerLatencyMs * 1000L).toString(),
+                                                ),
+                                        ),
+                                    ),
+                            ),
+                        ),
+                    running = true,
+                )
+            return projectStatusUiState(
+                states = mapOf("mesh" to InstanceState.Running(info)),
+                savedNetworks = listOf(savedNetwork),
+            )
+        }
+
+        var uiState by mutableStateOf(buildState(peerLatencyMs = 20L, rxBytes = 1_000L))
+
+        composeRule.setContent {
+            EasyTierTheme {
+                CompositionLocalProvider(
+                    LocalNodeInfoCardCompositionObserver provides {
+                        nodeInfoCardCompositions.incrementAndGet()
+                    },
+                    LocalExitNodeSummaryCardCompositionObserver provides {
+                        exitNodeSummaryCardCompositions.incrementAndGet()
+                    },
+                ) {
+                    androidx.compose.foundation.layout.Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                        StatusScreenContent(
+                            uiState = uiState,
+                            serviceRunning = true,
+                            isNetworkAvailable = true,
+                            allowLanAccess = true,
+                            rxRateHistory = rxHistory,
+                            txRateHistory = txHistory,
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        assertEquals(1, nodeInfoCardCompositions.get())
+        assertEquals(1, exitNodeSummaryCardCompositions.get())
+
+        // Expand NodeInfoCard details and verify precomputed details render properly.
+        val detailsLabel = ApplicationProvider.getApplicationContext<Context>().getString(R.string.common_details)
+        composeRule.onNodeWithText(detailsLabel).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("203.0.113.10").assertIsDisplayed()
+        composeRule.onNodeWithText("TCP+UDP 11010").assertIsDisplayed()
+
+        // Reset counters and emit a peer-only poll tick (traffic & candidate latency change).
+        nodeInfoCardCompositions.set(0)
+        exitNodeSummaryCardCompositions.set(0)
+        uiState = buildState(peerLatencyMs = 135L, rxBytes = 500_000L)
+        composeRule.waitForIdle()
+
+        assertEquals(
+            "NodeInfoCard must skip recomposition on peer-only poll ticks",
+            0,
+            nodeInfoCardCompositions.get(),
+        )
+        assertEquals(
+            "ExitNodeSummaryCard must skip recomposition on peer-only poll ticks",
+            0,
+            exitNodeSummaryCardCompositions.get(),
+        )
+
+        // Emit a local node change -> only NodeInfoCard recomposes once.
+        uiState = buildState(peerLatencyMs = 135L, rxBytes = 600_000L, localHostname = "local-android-2")
+        composeRule.waitForIdle()
+
+        assertEquals(1, nodeInfoCardCompositions.get())
+        assertEquals(0, exitNodeSummaryCardCompositions.get())
+        composeRule.onNodeWithText("local-android-2").assertIsDisplayed()
+
+        // Emit an exit node summary change -> only ExitNodeSummaryCard recomposes once.
+        nodeInfoCardCompositions.set(0)
+        exitNodeSummaryCardCompositions.set(0)
+        uiState =
+            buildState(
+                peerLatencyMs = 135L,
+                rxBytes = 700_000L,
+                localHostname = "local-android-2",
+                exitHostname = "exit-gw-updated",
+                exitCapable = false,
+            )
+        composeRule.waitForIdle()
+
+        assertEquals(0, nodeInfoCardCompositions.get())
+        assertEquals(1, exitNodeSummaryCardCompositions.get())
+        // Appears in both ExitNodeSummaryCard and PeerRow below it.
+        composeRule.onAllNodesWithText("exit-gw-updated").assertCountEquals(2)
+        val waitingBadge =
+            ApplicationProvider.getApplicationContext<Context>().getString(R.string.status_exit_node_status_waiting)
+        composeRule.onNodeWithText(waitingBadge).assertIsDisplayed()
     }
 }
 

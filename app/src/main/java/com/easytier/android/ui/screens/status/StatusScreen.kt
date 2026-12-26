@@ -95,6 +95,7 @@ import com.easytier.android.core.toml.TomlGenerator
 import com.easytier.android.core.vpn.ServiceLifecycleState
 import com.easytier.android.core.vpn.TunRoutePlanner
 import com.easytier.android.data.model.LatencyTier
+import com.easytier.android.data.model.NatType
 import com.easytier.android.data.model.NetworkInstanceRunningInfo
 import com.easytier.android.data.model.PeerLatencyBadge
 import com.easytier.android.data.model.PeerRoutePair
@@ -183,6 +184,41 @@ enum class ExitNodeEffectiveStatus {
     OVERRIDDEN_BY_MANUAL_ROUTES,
 }
 
+/** 不可变本机节点展示模型：仅包含 NodeInfoCard 与 NodeDetails 渲染所需的稳定字段。 */
+@Immutable
+data class LocalNodeUiModel(
+    val network: String,
+    val virtualIpv4: String? = null,
+    val hostname: String? = null,
+    val peerId: Long = 0L,
+    val natType: NatType? = null,
+    val publicIps: List<String> = emptyList(),
+    val version: String? = null,
+    val listenerLabels: List<String> = emptyList(),
+)
+
+/** 本机节点不可变列表包装，避免 Compose 对原始 List 退化为引用相等比较。 */
+@Immutable
+data class LocalNodeListUiModel(
+    val items: List<LocalNodeUiModel> = emptyList(),
+)
+
+/** 出口节点摘要卡片不可变展示模型：不含候选延迟列表，避免候选延迟波动触发摘要卡重组。 */
+@Immutable
+data class ExitNodeSummaryUiModel(
+    val network: String,
+    val activePeerHostname: String? = null,
+    val activePeerIp: String? = null,
+    val configuredExitNodes: List<String> = emptyList(),
+    val status: ExitNodeEffectiveStatus = ExitNodeEffectiveStatus.NONE,
+)
+
+/** 出口节点摘要不可变列表包装，避免 Compose 对原始 List 退化为引用相等比较。 */
+@Immutable
+data class ExitNodeSummaryListUiModel(
+    val items: List<ExitNodeSummaryUiModel> = emptyList(),
+)
+
 /** 单个运行中网络的出口节点汇总与候选列表。 */
 @Immutable
 data class NetworkExitNodeUiModel(
@@ -244,9 +280,11 @@ data class NetworkTrafficBytes(
 @Immutable
 data class StatusUiState(
     val running: List<Pair<String, NetworkInstanceRunningInfo>> = emptyList(),
+    val localNodes: LocalNodeListUiModel = projectLocalNodes(running),
     val magicDnsZones: Map<String, String> = emptyMap(),
     val peers: List<PeerRowUiModel> = emptyList(),
     val exitNodes: List<NetworkExitNodeUiModel> = emptyList(),
+    val exitNodeSummaries: ExitNodeSummaryListUiModel = projectExitNodeSummaries(exitNodes),
     val subnetRoutes: List<NetworkSubnetRoutesUiModel> = emptyList(),
     val filteredPeers: List<PeerRowUiModel> = peers,
     val hasDirectPeer: Boolean = false,
@@ -257,6 +295,48 @@ data class StatusUiState(
     val isStarting: Boolean = false,
     val errorMessage: String? = null,
 )
+
+private fun projectLocalNode(
+    network: String,
+    info: NetworkInstanceRunningInfo,
+): LocalNodeUiModel {
+    val myNode = info.myNodeInfo
+    val stunInfo = myNode?.stunInfo
+    return LocalNodeUiModel(
+        network = network,
+        virtualIpv4 = myNode?.virtualIpv4?.toIpString(),
+        hostname = myNode?.hostname,
+        peerId = myNode?.peerId ?: 0L,
+        natType = stunInfo?.udpNatType,
+        publicIps = stunInfo?.publicIps().orEmpty(),
+        version = myNode?.version,
+        listenerLabels = listenerLabels(myNode?.publicListeners().orEmpty()),
+    )
+}
+
+private fun projectLocalNodes(running: List<Pair<String, NetworkInstanceRunningInfo>>): LocalNodeListUiModel =
+    if (running.isEmpty()) {
+        LocalNodeListUiModel()
+    } else {
+        LocalNodeListUiModel(running.map { (network, info) -> projectLocalNode(network, info) })
+    }
+
+private fun projectExitNodeSummaries(exitNodes: List<NetworkExitNodeUiModel>): ExitNodeSummaryListUiModel =
+    if (exitNodes.isEmpty()) {
+        ExitNodeSummaryListUiModel()
+    } else {
+        ExitNodeSummaryListUiModel(
+            exitNodes.map { entry ->
+                ExitNodeSummaryUiModel(
+                    network = entry.network,
+                    activePeerHostname = entry.activePeerHostname,
+                    activePeerIp = entry.activePeerIp,
+                    configuredExitNodes = entry.configuredExitNodes,
+                    status = entry.status,
+                )
+            },
+        )
+    }
 
 /** 节点详情弹窗按需解析结果：仅在用户点击打开弹窗时构建，轮询期间不分配 hostname 映射表。 */
 internal data class PeerDetailData(
@@ -300,9 +380,12 @@ internal fun projectStatusUiState(
     val networkTrafficTotals = LinkedHashMap<String, NetworkTrafficBytes>(running.size)
     val magicDnsZones = LinkedHashMap<String, String>()
     val peers = ArrayList<PeerRowUiModel>()
+    val localNodes = ArrayList<LocalNodeUiModel>(running.size)
     val exitNodes = ArrayList<NetworkExitNodeUiModel>(running.size)
+    val exitNodeSummaries = ArrayList<ExitNodeSummaryUiModel>(running.size)
     val subnetRoutes = ArrayList<NetworkSubnetRoutesUiModel>(running.size)
     for ((network, info, saved) in runningEntries) {
+        localNodes.add(projectLocalNode(network, info))
         val config = saved?.config
         if (config?.enableMagicDns == true) {
             magicDnsZones[network] = TomlGenerator.effectiveDnsZone(config)
@@ -438,12 +521,23 @@ internal fun projectStatusUiState(
                 status = exitNodeStatus,
             ),
         )
+        exitNodeSummaries.add(
+            ExitNodeSummaryUiModel(
+                network = network,
+                activePeerHostname = activeCandidate?.hostname,
+                activePeerIp = activeCandidate?.ip,
+                configuredExitNodes = configuredExitNodes,
+                status = exitNodeStatus,
+            ),
+        )
     }
     return StatusUiState(
         running = running,
+        localNodes = LocalNodeListUiModel(localNodes),
         magicDnsZones = magicDnsZones,
         peers = peers,
         exitNodes = exitNodes,
+        exitNodeSummaries = ExitNodeSummaryListUiModel(exitNodeSummaries),
         subnetRoutes = subnetRoutes,
         filteredPeers = peers,
         hasDirectPeer = hasDirectPeer,
@@ -872,6 +966,12 @@ internal val LocalPeerRowCompositionObserver = staticCompositionLocalOf<((String
 /** 测试用出口节点选项行重组观察点：生产环境恒为 null，无运行时订阅开销。 */
 internal val LocalExitNodeOptionRowCompositionObserver = staticCompositionLocalOf<((String) -> Unit)?> { null }
 
+/** 测试用本机节点卡片重组观察点：生产环境恒为 null，无运行时订阅开销。 */
+internal val LocalNodeInfoCardCompositionObserver = staticCompositionLocalOf<(() -> Unit)?> { null }
+
+/** 测试用出口节点摘要卡重组观察点：生产环境恒为 null，无运行时订阅开销。 */
+internal val LocalExitNodeSummaryCardCompositionObserver = staticCompositionLocalOf<(() -> Unit)?> { null }
+
 /** 状态页 ViewModel：汇总全部运行中实例的流量并在后台线程投影不可变 UI 状态。 */
 class StatusViewModel(
     val container: AppContainer,
@@ -1254,6 +1354,7 @@ internal fun StatusScreenContent(
     }
 
     var showExitNodePicker by remember { mutableStateOf(false) }
+    val openExitNodePicker = remember { { showExitNodePicker = true } }
     var showSubnetRoutesSheet by remember { mutableStateOf(false) }
     var localSearchActive by remember { mutableStateOf(false) }
     val effectiveSearchActive = searchActive ?: localSearchActive
@@ -1397,7 +1498,7 @@ internal fun StatusScreenContent(
 
                     item(key = "local_node", contentType = "local_node") {
                         Box(Modifier.padding(bottom = 20.dp)) {
-                            NodeInfoCard(uiState.running, onCopyIp = copyIpToClipboard)
+                            NodeInfoCard(uiState.localNodes, onCopyIp = copyIpToClipboard)
                         }
                     }
 
@@ -1412,13 +1513,13 @@ internal fun StatusScreenContent(
                         }
                     }
 
-                    if (uiState.exitNodes.isNotEmpty()) {
+                    if (uiState.exitNodeSummaries.items.isNotEmpty()) {
                         item(key = "exit_node", contentType = "exit_node") {
                             Box(Modifier.padding(bottom = 20.dp)) {
                                 ExitNodeSummaryCard(
-                                    exitNodes = uiState.exitNodes,
+                                    exitNodes = uiState.exitNodeSummaries,
                                     allowLanAccess = allowLanAccess,
-                                    onClick = { showExitNodePicker = true },
+                                    onClick = openExitNodePicker,
                                 )
                             }
                         }
@@ -1727,16 +1828,17 @@ private val PROTO_ORDER = listOf("TCP", "UDP", "WG", "WS", "WSS", "QUIC", "TLS")
 /** 本机节点信息面板：扁平 16dp 圆角容器、零边框零分割线、等宽 tnum IP + 可折叠详情。 */
 @Composable
 internal fun NodeInfoCard(
-    running: List<Pair<String, NetworkInstanceRunningInfo>>,
+    localNodes: LocalNodeListUiModel,
     onCopyIp: (String) -> Unit,
 ) {
+    LocalNodeInfoCardCompositionObserver.current?.invoke()
     var expanded by remember { mutableStateOf(false) }
     val chevronRotation by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
         animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
         label = "chevron",
     )
-    val single = running.singleOrNull()?.second
+    val single = localNodes.items.singleOrNull()
     val hostLabel = stringResource(R.string.status_hostname)
     val copyIpLabel = stringResource(R.string.common_copy_ip)
 
@@ -1777,7 +1879,7 @@ internal fun NodeInfoCard(
             }
 
             if (single != null) {
-                val ip = single.myNodeInfo?.virtualIpv4?.toIpString()
+                val ip = single.virtualIpv4
                 if (ip != null) {
                     Row(
                         Modifier
@@ -1806,12 +1908,11 @@ internal fun NodeInfoCard(
                     }
                 }
                 Column(Modifier.padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    InfoRow(hostLabel, single.myNodeInfo?.hostname ?: "--", monospace = false)
+                    InfoRow(hostLabel, single.hostname ?: "--", monospace = false)
                     InfoRow(
                         "Peer ID",
-                        single.myNodeInfo
-                            ?.peerId
-                            ?.takeIf { it != 0L }
+                        single.peerId
+                            .takeIf { it != 0L }
                             ?.toString() ?: "--",
                     )
                     AnimatedVisibility(
@@ -1826,8 +1927,8 @@ internal fun NodeInfoCard(
                 }
             } else {
                 Column(Modifier.padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    running.forEach { (name, info) ->
-                        val ip = info.myNodeInfo?.virtualIpv4?.toIpString()
+                    localNodes.items.forEach { node ->
+                        val ip = node.virtualIpv4
                         Row(
                             Modifier
                                 .fillMaxWidth()
@@ -1844,7 +1945,7 @@ internal fun NodeInfoCard(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                name,
+                                node.network,
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.weight(1f),
@@ -1881,15 +1982,14 @@ internal fun NodeInfoCard(
                                 Modifier.padding(start = 8.dp, bottom = 6.dp),
                                 verticalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
-                                InfoRow(hostLabel, info.myNodeInfo?.hostname ?: "--", monospace = false)
+                                InfoRow(hostLabel, node.hostname ?: "--", monospace = false)
                                 InfoRow(
                                     "Peer ID",
-                                    info.myNodeInfo
-                                        ?.peerId
-                                        ?.takeIf { it != 0L }
+                                    node.peerId
+                                        .takeIf { it != 0L }
                                         ?.toString() ?: "--",
                                 )
-                                NodeDetails(info)
+                                NodeDetails(node)
                             }
                         }
                     }
@@ -1900,20 +2000,19 @@ internal fun NodeInfoCard(
 }
 
 @Composable
-private fun NodeDetails(info: NetworkInstanceRunningInfo) {
+private fun NodeDetails(node: LocalNodeUiModel) {
     val natTypeLabel = stringResource(R.string.status_nat_type)
     val publicIpLabel = stringResource(R.string.status_public_ip)
     val versionLabel = stringResource(R.string.status_version)
     val listenersLabel = stringResource(R.string.status_listeners)
     val noListenersLabel = stringResource(R.string.status_no_listeners)
-    info.myNodeInfo?.stunInfo?.let { stun ->
-        InfoRow(natTypeLabel, stringResource(stun.udpNatType.labelRes), monospace = false)
-        stun.publicIps().takeIf { it.isNotEmpty() }?.let { ips ->
+    node.natType?.let { natType ->
+        InfoRow(natTypeLabel, stringResource(natType.labelRes), monospace = false)
+        node.publicIps.takeIf { it.isNotEmpty() }?.let { ips ->
             InfoRow(publicIpLabel, ips.joinToString("\n"))
         }
     }
-    InfoRow(versionLabel, info.myNodeInfo?.version ?: "--")
-    val listeners = remember(info) { info.myNodeInfo?.publicListeners().orEmpty() }
+    InfoRow(versionLabel, node.version ?: "--")
     Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.Top) {
         Text(
             listenersLabel,
@@ -1921,7 +2020,7 @@ private fun NodeDetails(info: NetworkInstanceRunningInfo) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(end = 12.dp),
         )
-        if (listeners.isEmpty()) {
+        if (node.listenerLabels.isEmpty()) {
             Text(
                 noListenersLabel,
                 style = MaterialTheme.typography.bodyMedium,
@@ -1930,13 +2029,12 @@ private fun NodeDetails(info: NetworkInstanceRunningInfo) {
                 modifier = Modifier.weight(1f),
             )
         } else {
-            val labels = remember(listeners) { listenerLabels(listeners) }
             FlowRow(
                 Modifier.weight(1f),
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                labels.forEach { label -> ListenerChip(label) }
+                node.listenerLabels.forEach { label -> ListenerChip(label) }
             }
         }
     }
@@ -2636,14 +2734,15 @@ private fun ExitNodeWarningHint(
 /** 出口节点摘要卡：展示当前激活的出口节点主机名与 IPv4（或「无」），点击打开底部选择器。 */
 @Composable
 private fun ExitNodeSummaryCard(
-    exitNodes: List<NetworkExitNodeUiModel>,
+    exitNodes: ExitNodeSummaryListUiModel,
     allowLanAccess: Boolean = false,
     onClick: () -> Unit,
 ) {
+    LocalExitNodeSummaryCardCompositionObserver.current?.invoke()
     val noneLabel = stringResource(R.string.status_exit_node_none)
     val pickLabel = stringResource(R.string.status_a11y_pick_exit_node)
-    val single = exitNodes.singleOrNull()
-    val showLanAllowedBadge = allowLanAccess && exitNodes.any { it.status == ExitNodeEffectiveStatus.ACTIVE }
+    val single = exitNodes.items.singleOrNull()
+    val showLanAllowedBadge = allowLanAccess && exitNodes.items.any { it.status == ExitNodeEffectiveStatus.ACTIVE }
 
     AppCard {
         Column(
@@ -2760,7 +2859,7 @@ private fun ExitNodeSummaryCard(
                     Modifier.padding(top = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    exitNodes.forEach { entry ->
+                    exitNodes.items.forEach { entry ->
                         val summaryText =
                             when {
                                 entry.activePeerHostname != null && entry.activePeerIp != null -> {

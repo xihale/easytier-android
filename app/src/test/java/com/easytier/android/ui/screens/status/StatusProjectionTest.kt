@@ -8,6 +8,7 @@ import com.easytier.android.data.model.Ipv4Addr
 import com.easytier.android.data.model.Ipv4Inet
 import com.easytier.android.data.model.LatencyTier
 import com.easytier.android.data.model.MyNodeInfo
+import com.easytier.android.data.model.NatType
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.NetworkInstanceRunningInfo
 import com.easytier.android.data.model.PeerConnInfo
@@ -18,7 +19,9 @@ import com.easytier.android.data.model.PeerLatencyBadge
 import com.easytier.android.data.model.PeerRoutePair
 import com.easytier.android.data.model.Route
 import com.easytier.android.data.model.SavedNetwork
+import com.easytier.android.data.model.StunInfo
 import com.easytier.android.data.model.TunnelInfo
+import com.easytier.android.data.model.UrlValue
 import com.easytier.android.data.model.peerRoutePairs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -1317,4 +1320,159 @@ class StatusProjectionTest {
             assertNull(selectedPeerKey.value)
             job.cancel()
         }
+
+    @Test
+    fun `localNodes and exitNodeSummaries stay structurally equal across poll ticks when only peer traffic or latency changes`() {
+        val saved =
+            SavedNetwork(
+                id = "net-1",
+                config =
+                    NetworkConfig(
+                        networkName = "mesh",
+                        exitNodes = listOf("10.144.144.5"),
+                    ),
+            )
+
+        fun buildTickState(
+            latencyUs: Long,
+            rxBytes: Long,
+            txBytes: Long,
+            localHostname: String = "self-phone",
+            exitHostname: String = "exit-gw",
+        ): Map<String, InstanceState> =
+            mapOf(
+                "mesh" to
+                    InstanceState.Running(
+                        NetworkInstanceRunningInfo(
+                            myNodeInfo =
+                                MyNodeInfo(
+                                    virtualIpv4 = Ipv4Inet(address = Ipv4Addr(0x0A909001L), networkLength = 24),
+                                    hostname = localHostname,
+                                    version = "2.2.0",
+                                    stunInfo =
+                                        StunInfo(
+                                            udpNatType = NatType.FullCone,
+                                            publicIp = listOf("192.168.1.10", "203.0.113.5", "::1", "198.51.100.9"),
+                                        ),
+                                    listeners =
+                                        listOf(
+                                            UrlValue("ring://internal"),
+                                            UrlValue("udp://0.0.0.0:11010"),
+                                            UrlValue("tcp://0.0.0.0:11010"),
+                                            UrlValue("tcp://[::]:11010"),
+                                            UrlValue("wg://0.0.0.0:11011"),
+                                        ),
+                                    peerId = 42L,
+                                ),
+                            routes =
+                                listOf(
+                                    makeRoute(
+                                        peerId = 5L,
+                                        ipAddr = 0x0A909005L,
+                                        hostname = exitHostname,
+                                        proxyCidrs = listOf("0.0.0.0/0"),
+                                    ),
+                                    makeRoute(peerId = 6L, ipAddr = 0x0A909006L, hostname = "peer-b"),
+                                ),
+                            peers =
+                                listOf(
+                                    makePeer(peerId = 5L, latencyUs = latencyUs, rxBytes = rxBytes, txBytes = txBytes),
+                                    makePeer(peerId = 6L, latencyUs = latencyUs + 10_000L, rxBytes = rxBytes * 2, txBytes = txBytes * 2),
+                                ),
+                            running = true,
+                        ),
+                    ),
+            )
+
+        val tick1 = projectStatusUiState(buildTickState(latencyUs = 25_000L, rxBytes = 1_000L, txBytes = 500L), listOf(saved))
+        val tick2 = projectStatusUiState(buildTickState(latencyUs = 145_000L, rxBytes = 999_000L, txBytes = 888_000L), listOf(saved))
+
+        // Full running snapshots and exitNodes (with candidate latency badges) changed,
+        // while projected localNodes and exitNodeSummaries remain structurally equal.
+        assertNotEquals(tick1.running, tick2.running)
+        assertNotEquals(tick1.exitNodes, tick2.exitNodes)
+        assertEquals(tick1.localNodes, tick2.localNodes)
+        assertEquals(tick1.exitNodeSummaries, tick2.exitNodeSummaries)
+
+        // Verify exact local node projection formatting and order.
+        val local = tick1.localNodes.items.single()
+        assertEquals("mesh", local.network)
+        assertEquals("10.144.144.1", local.virtualIpv4)
+        assertEquals("self-phone", local.hostname)
+        assertEquals(42L, local.peerId)
+        assertEquals(NatType.FullCone, local.natType)
+        assertEquals(listOf("203.0.113.5", "198.51.100.9"), local.publicIps)
+        assertEquals("2.2.0", local.version)
+        assertEquals(listOf("TCP+UDP 11010", "WG 11011"), local.listenerLabels)
+
+        // Verify localNodes changes when a local field changes, while exitNodeSummaries stays equal.
+        val tick3 =
+            projectStatusUiState(
+                buildTickState(latencyUs = 145_000L, rxBytes = 999_000L, txBytes = 888_000L, localHostname = "renamed-phone"),
+                listOf(saved),
+            )
+        assertNotEquals(tick2.localNodes, tick3.localNodes)
+        assertEquals(tick2.exitNodeSummaries, tick3.exitNodeSummaries)
+
+        // Verify exitNodeSummaries changes when an exit summary field changes, while localNodes stays equal.
+        val tick4 =
+            projectStatusUiState(
+                buildTickState(
+                    latencyUs = 145_000L,
+                    rxBytes = 999_000L,
+                    txBytes = 888_000L,
+                    localHostname = "renamed-phone",
+                    exitHostname = "exit-gw-2",
+                ),
+                listOf(saved),
+            )
+        assertEquals(tick3.localNodes, tick4.localNodes)
+        assertNotEquals(tick3.exitNodeSummaries, tick4.exitNodeSummaries)
+    }
+
+    @Test
+    fun `localNodes handles null myNodeInfo, zero peerId, missing STUN info, and empty listeners`() {
+        val states =
+            mapOf(
+                "net-a" to InstanceState.Running(NetworkInstanceRunningInfo(myNodeInfo = null, running = true)),
+                "net-b" to
+                    InstanceState.Running(
+                        NetworkInstanceRunningInfo(
+                            myNodeInfo =
+                                MyNodeInfo(
+                                    virtualIpv4 = null,
+                                    hostname = "node-b",
+                                    version = "2.2.0",
+                                    stunInfo = null,
+                                    listeners = listOf(UrlValue("tun://et0")),
+                                    peerId = 0L,
+                                ),
+                            running = true,
+                        ),
+                    ),
+            )
+
+        val projected = projectStatusUiState(states)
+        assertEquals(2, projected.localNodes.items.size)
+
+        val nodeA = projected.localNodes.items[0]
+        assertEquals("net-a", nodeA.network)
+        assertNull(nodeA.virtualIpv4)
+        assertNull(nodeA.hostname)
+        assertEquals(0L, nodeA.peerId)
+        assertNull(nodeA.natType)
+        assertTrue(nodeA.publicIps.isEmpty())
+        assertNull(nodeA.version)
+        assertTrue(nodeA.listenerLabels.isEmpty())
+
+        val nodeB = projected.localNodes.items[1]
+        assertEquals("net-b", nodeB.network)
+        assertNull(nodeB.virtualIpv4)
+        assertEquals("node-b", nodeB.hostname)
+        assertEquals(0L, nodeB.peerId)
+        assertNull(nodeB.natType)
+        assertTrue(nodeB.publicIps.isEmpty())
+        assertEquals("2.2.0", nodeB.version)
+        assertTrue(nodeB.listenerLabels.isEmpty())
+    }
 }
