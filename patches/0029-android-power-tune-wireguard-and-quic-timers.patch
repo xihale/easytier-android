@@ -1,15 +1,3 @@
-diff --git a/Cargo.lock b/Cargo.lock
-index b980c87..88e78ab 100644
---- a/Cargo.lock
-+++ b/Cargo.lock
-@@ -2421,6 +2421,7 @@ dependencies = [
-  "once_cell",
-  "serde",
-  "serde_json",
-+ "tracing",
- ]
- 
- [[package]]
 diff --git a/easytier/src/gateway/quic_proxy.rs b/easytier/src/gateway/quic_proxy.rs
 index ab06d1c..bd7fc0e 100644
 --- a/easytier/src/gateway/quic_proxy.rs

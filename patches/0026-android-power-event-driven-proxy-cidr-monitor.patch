@@ -344,18 +344,18 @@ index e182195..8be8aec 100644
  
      async fn refresh_acl_groups(&self) {}
 diff --git a/easytier-core/src/peers/route/peer_ospf_route.rs b/easytier-core/src/peers/route/peer_ospf_route.rs
-index bb036e7..87e5893 100644
+index a781277..243844b 100644
 --- a/easytier-core/src/peers/route/peer_ospf_route.rs
 +++ b/easytier-core/src/peers/route/peer_ospf_route.rs
-@@ -2385,6 +2385,7 @@ struct PeerRouteServiceImpl {
-     last_update_my_foreign_network: AtomicCell<Option<Instant>>,
+@@ -2464,6 +2464,7 @@ struct PeerRouteServiceImpl {
+     last_update_my_foreign_network: AtomicCell<Option<crate::foundation::time::Instant>>,
  
      peer_info_last_update: AtomicCell<Instant>,
 +    peer_info_update_tx: tokio::sync::watch::Sender<u64>,
  }
  
  impl Debug for PeerRouteServiceImpl {
-@@ -2459,6 +2460,7 @@ impl PeerRouteServiceImpl {
+@@ -2539,6 +2540,7 @@ impl PeerRouteServiceImpl {
              last_update_my_foreign_network: AtomicCell::new(None),
  
              peer_info_last_update: AtomicCell::new(Instant::now()),
@@ -363,7 +363,7 @@ index bb036e7..87e5893 100644
          }
      }
  
-@@ -3522,19 +3524,26 @@ impl PeerRouteServiceImpl {
+@@ -3629,19 +3631,26 @@ impl PeerRouteServiceImpl {
      }
  
      fn update_peer_info_last_update(&self) {
@@ -392,7 +392,7 @@ index bb036e7..87e5893 100644
      fn get_peer_groups(&self, peer_id: PeerId) -> Arc<Vec<String>> {
          self.synced_route_info
              .group_trust_map_cache
-@@ -4818,6 +4827,10 @@ impl Route for PeerRoute {
+@@ -5053,6 +5062,10 @@ impl Route for PeerRoute {
          self.service_impl.get_peer_info_last_update()
      }
  
@@ -403,9 +403,9 @@ index bb036e7..87e5893 100644
      fn get_peer_groups(&self, peer_id: PeerId) -> Arc<Vec<String>> {
          self.service_impl.get_peer_groups(peer_id)
      }
-@@ -6300,4 +6313,16 @@ mod tests {
-         maintain_task.abort();
-         let _ = maintain_task.await;
+@@ -7228,4 +7241,16 @@ mod tests {
+         routine_task.abort();
+         let _ = routine_task.await;
      }
 +
 +    #[tokio::test]
