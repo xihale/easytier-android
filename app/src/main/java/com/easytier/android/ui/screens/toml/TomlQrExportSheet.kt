@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -28,18 +27,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -63,6 +58,7 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.easytier.android.R
 import com.easytier.android.core.toml.TomlQrCodec
+import com.easytier.android.ui.components.AppModalBottomSheet
 import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.util.SecureWindowEffect
 import kotlinx.coroutines.CancellationException
@@ -174,7 +170,6 @@ internal suspend fun prepareQrPngShareIntent(
  * - 支持直接通过系统分享发送 PNG 图片或通过 SAF 保存 PNG 到本地；
  * - 配置超出二维码容量上限时展示清晰提示，引导用户改用 .toml 文件导出。
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun TomlQrExportSheet(
     networkName: String,
@@ -189,7 +184,6 @@ internal fun TomlQrExportSheet(
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     val exportState by produceState<QrExportUiState?>(
         initialValue = null,
@@ -247,18 +241,8 @@ internal fun TomlQrExportSheet(
         }
     }
 
-    ModalBottomSheet(
+    AppModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        modifier = Modifier.statusBarsPadding(),
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-        tonalElevation = 0.dp,
-        dragHandle = {
-            BottomSheetDefaults.DragHandle(
-                color = MaterialTheme.colorScheme.outlineVariant,
-            )
-        },
     ) {
         SecureWindowEffect(
             enabled = true,

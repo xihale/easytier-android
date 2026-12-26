@@ -13,16 +13,11 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.BottomSheetDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -35,13 +30,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.easytier.android.R
+import com.easytier.android.ui.components.AppModalBottomSheet
 import com.easytier.android.ui.icons.AppIcons
 
 /**
  * 统一添加网络底部弹窗：扫码、导入文件、手动创建与粘贴 TOML 四个清晰入口。
  * 遵循 Calm Instrument 规范：纯净 surface、圆角顶部、零水平分割线。
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun AddNetworkSheet(
     onDismiss: () -> Unit,
@@ -50,19 +45,8 @@ internal fun AddNetworkSheet(
     onCreateManual: () -> Unit,
     onPasteToml: () -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
+    AppModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        modifier = Modifier.statusBarsPadding(),
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-        tonalElevation = 0.dp,
-        dragHandle = {
-            BottomSheetDefaults.DragHandle(
-                color = MaterialTheme.colorScheme.outlineVariant,
-            )
-        },
     ) {
         AddNetworkSheetContent(
             onScanQr = {
