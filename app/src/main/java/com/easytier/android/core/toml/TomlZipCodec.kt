@@ -76,6 +76,7 @@ object TomlZipCodec {
         val zipBytes: ByteArray,
         val entries: List<ExportedEntry>,
         val networkCount: Int,
+        val hasSecret: Boolean = false,
     )
 
     data class ImportedEntry(
@@ -137,11 +138,15 @@ object TomlZipCodec {
         val usedNames = HashSet<String>(networks.size)
         val rawEntries = ArrayList<Pair<ExportedEntry, ByteArray>>(networks.size + 1)
         val manifestEntries = ArrayList<ManifestEntry>(networks.size)
+        var hasSecret = false
 
         for (network in networks) {
             val baseName = sanitizeBaseName(network.config.networkName)
             val fileName = allocateUniqueTomlName(baseName, usedNames)
             val tomlText = TomlGenerator.generate(network.config, includeInstanceId = false)
+            if (!hasSecret && TomlGenerator.hasSecret(tomlText)) {
+                hasSecret = true
+            }
             val tomlBytes = tomlText.toByteArray(Charsets.UTF_8)
             rawEntries.add(
                 ExportedEntry(
@@ -176,6 +181,7 @@ object TomlZipCodec {
             zipBytes = out.toByteArray(),
             entries = rawEntries.map { it.first },
             networkCount = networks.size,
+            hasSecret = hasSecret,
         )
     }
 

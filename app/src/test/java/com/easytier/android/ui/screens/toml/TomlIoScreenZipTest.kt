@@ -27,13 +27,13 @@ import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.ui.theme.EasyTierTheme
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import org.robolectric.shadows.ShadowToast
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.util.zip.ZipEntry
@@ -56,7 +56,7 @@ class TomlIoScreenZipTest {
         )
 
     @Test
-    fun `selecting All networks previews ZIP entries and blocks QR and Copy with single-only toast`() {
+    fun `selecting All networks previews ZIP entries and shows Share and Save without QR or Copy`() {
         composeRule.setContent {
             EasyTierTheme {
                 Box(Modifier.size(width = 400.dp, height = 800.dp)) {
@@ -72,6 +72,11 @@ class TomlIoScreenZipTest {
         }
         composeRule.waitForIdle()
 
+        // Single-network scope shows QR Code, Copy, and Save
+        composeRule.onNodeWithText(context.getString(R.string.toml_qr_export_action)).assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.common_copy)).assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.common_save)).assertIsDisplayed()
+
         val allNetworksLabel = context.getString(R.string.toml_export_all)
         composeRule.onNodeWithText(allNetworksLabel).assertIsDisplayed().performClick()
         val zipContentsTitle = context.getString(R.string.toml_zip_contents_title)
@@ -86,17 +91,42 @@ class TomlIoScreenZipTest {
         composeRule.onNodeWithText("lab-cluster.toml").assertIsDisplayed()
         composeRule.onNodeWithText(TomlZipCodec.MANIFEST_FILE_NAME).assertIsDisplayed()
 
-        // Tapping QR Code in All networks mode must not open QR sheet and shows single-only toast
-        composeRule.onNodeWithText(context.getString(R.string.toml_qr_export_action)).performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText(context.getString(R.string.toml_qr_export_title)).assertDoesNotExist()
-        assertEquals(context.getString(R.string.toml_qr_export_single_only), ShadowToast.getTextOfLatestToast())
+        // ZIP scope hides QR Code and Copy and shows Share + Save in the bottom bar
+        composeRule.onNodeWithText(context.getString(R.string.toml_qr_export_action)).assertDoesNotExist()
+        composeRule.onNodeWithText(context.getString(R.string.common_copy)).assertDoesNotExist()
+        composeRule
+            .onNode(hasText(context.getString(R.string.toml_share)) and hasClickAction())
+            .assertIsDisplayed()
+            .assertIsEnabled()
+        composeRule
+            .onNode(hasText(context.getString(R.string.common_save)) and hasClickAction())
+            .assertIsDisplayed()
+            .assertIsEnabled()
+        composeRule.onNodeWithText(context.getString(R.string.toml_zip_secret_locked_title)).assertDoesNotExist()
 
-        // Tapping Copy in All networks mode shows single-only toast and does not switch to Copied
-        composeRule.onNodeWithText(context.getString(R.string.common_copy)).performClick()
+        // Switching back to a single network restores QR Code and Copy
+        composeRule.onNodeWithText("office-mesh").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("office-mesh.toml").fetchSemanticsNodes().isNotEmpty()
+        }
         composeRule.waitForIdle()
-        composeRule.onNodeWithText(context.getString(R.string.common_copied)).assertDoesNotExist()
-        assertEquals(context.getString(R.string.toml_qr_export_single_only), ShadowToast.getTextOfLatestToast())
+        composeRule.onNodeWithText(context.getString(R.string.toml_qr_export_action)).assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.common_copy)).assertIsDisplayed()
+    }
+
+    @Test
+    fun `ZIP excludes device ID copy avoids raw instance_id in English`() {
+        val label = context.getString(R.string.toml_zip_excludes_instance_id)
+        assertFalse(label.contains("instance_id", ignoreCase = true))
+        assertFalse(label.contains("instance id", ignoreCase = true))
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "zh-rCN")
+    fun `ZIP excludes device ID copy uses plain Chinese without instance_id`() {
+        val label = context.getString(R.string.toml_zip_excludes_instance_id)
+        assertEquals("不含本机设备标识", label)
+        assertFalse(label.contains("instance_id", ignoreCase = true))
     }
 
     @Test
