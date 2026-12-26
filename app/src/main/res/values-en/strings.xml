@@ -192,7 +192,6 @@
     <!-- Network editor -->
     <string name="editor_new">New network</string>
     <string name="editor_edit">Edit network</string>
-    <string name="editor_import_toml">Import TOML</string>
     <string name="editor_export_toml">Export TOML</string>
     <string name="editor_tab_basic">Basic</string>
     <string name="editor_tab_advanced">Advanced</string>
@@ -396,7 +395,6 @@
     <string name="split_tunnel_more_apps">+%1$d more</string>
     <string name="split_tunnel_self_excluded_footnote">EasyTier itself is always excluded from the VPN tunnel.</string>
     <string name="split_tunnel_multi_network_notice">Android VPN applies one split-tunnel policy at a time. Another enabled network (%1$s) uses a different policy; the active TUN owner\'s policy will be used.</string>
-    <string name="split_tunnel_summary_global">Use global default (%1$s)</string>
     <string name="settings_socks5">SOCKS5 proxy</string>
     <string name="settings_socks5_on_subtitle">Listening on 127.0.0.1:%1$d</string>
     <string name="settings_socks5_off_subtitle">Expose a local proxy for Clash and other clients</string>
@@ -408,7 +406,6 @@
     <string name="settings_battery_body">With the system VPN off, the SOCKS5 proxy depends on the app staying in the background.\n\nAllow "ignore battery optimizations" so the proxy is not cut off. On Xiaomi/Redmi devices already set to "Unrestricted", tap "Continue anyway" (shown once only).</string>
     <string name="settings_battery_continue_anyway">Continue anyway</string>
     <string name="settings_battery_not_whitelisted_snackbar">Battery optimization not exempted; VPN mode stays on</string>
-    <string name="settings_vpn_permission_denied_snackbar">VPN permission denied; VPN mode stays off</string>
     <string name="settings_start_on_boot">Start on boot</string>
     <string name="settings_start_on_boot_subtitle">Resume automatically after device reboot</string>
     <string name="settings_quick_tile">Add Quick Settings tile</string>
@@ -421,8 +418,6 @@
     <string name="settings_sleep_summary_off">Off</string>
     <string name="settings_sleep_summary_always">On</string>
     <string name="settings_sleep_summary_window">%1$s – %2$s</string>
-    <string name="sleep_section_rules">Rules</string>
-    <string name="sleep_section_window">Active window</string>
     <string name="sleep_description">Stops the VPN after the screen is off with no traffic for the set duration to save battery, and resumes automatically when you unlock the device.</string>
     <string name="sleep_section_policy">Sleep policy</string>
     <string name="sleep_section_exemptions">Exemptions</string>
@@ -630,7 +625,6 @@
     <string name="toml_qr_saved">Saved QR image %1$s</string>
     <string name="toml_qr_save_failed">Failed to save QR image: %1$s</string>
     <string name="toml_qr_share_failed">Failed to share QR image: %1$s</string>
-    <string name="toml_save_as">Save as file</string>
     <string name="toml_choose_file">Choose file</string>
     <string name="toml_zip_export_meta">%1$d networks · %2$s</string>
     <string name="toml_zip_contents_title">ZIP archive contents</string>
@@ -685,7 +679,6 @@
     <string name="error_instance_start_failed">Failed to start "%1$s": %2$s</string>
     <string name="error_instance_runtime_failed">"%1$s" connection error: %2$s</string>
     <string name="error_vpn_start_failed">Failed to start VPN service: %1$s</string>
-    <string name="error_vpn_permission_denied">VPN permission denied. Authorization is required to create the TUN interface.</string>
     <string name="vpn_recovery_conflict_title">Another VPN is active</string>
     <string name="vpn_recovery_conflict_body">Android allows only one active VPN at a time. Disable the other VPN in system settings before starting EasyTier.</string>
     <string name="vpn_recovery_retry_title">VPN permission required</string>

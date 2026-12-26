@@ -193,7 +193,6 @@
     <!-- 网络编辑页 -->
     <string name="editor_new">新建网络</string>
     <string name="editor_edit">编辑网络</string>
-    <string name="editor_import_toml">导入 TOML</string>
     <string name="editor_export_toml">导出 TOML</string>
     <string name="editor_tab_basic">基本</string>
     <string name="editor_tab_advanced">高级</string>
@@ -397,7 +396,6 @@
     <string name="split_tunnel_more_apps">还有 %1$d 个应用</string>
     <string name="split_tunnel_self_excluded_footnote">EasyTier 自身始终排除在 VPN 隧道之外。</string>
     <string name="split_tunnel_multi_network_notice">Android VPN 同时只能应用一套分应用代理策略。其他已启用网络（%1$s）使用了不同策略，同时运行时将以当前接管 TUN 的网络策略为准。</string>
-    <string name="split_tunnel_summary_global">跟随全局默认（%1$s）</string>
     <string name="settings_socks5">SOCKS5 代理</string>
     <string name="settings_socks5_on_subtitle">本地监听 127.0.0.1:%1$d</string>
     <string name="settings_socks5_off_subtitle">为 Clash 等代理客户端提供本地入口</string>
@@ -409,7 +407,6 @@
     <string name="settings_battery_body">关闭系统 VPN 后，SOCKS5 代理依赖应用在后台常驻。\n\n请允许「忽略电池优化」以免连接中断；小米 / Redmi 等机型若已设为「无限制」，点「仍然继续」即可（仅提醒这一次）。</string>
     <string name="settings_battery_continue_anyway">仍然继续</string>
     <string name="settings_battery_not_whitelisted_snackbar">未开启电池优化白名单，已保持 VPN 模式开启</string>
-    <string name="settings_vpn_permission_denied_snackbar">未授予 VPN 权限，已保持关闭</string>
     <string name="settings_start_on_boot">开机自启</string>
     <string name="settings_start_on_boot_subtitle">设备重启后自动恢复运行</string>
     <string name="settings_quick_tile">添加快捷设置磁贴</string>
@@ -422,8 +419,6 @@
     <string name="settings_sleep_summary_off">关闭</string>
     <string name="settings_sleep_summary_always">已开启</string>
     <string name="settings_sleep_summary_window">%1$s – %2$s</string>
-    <string name="sleep_section_rules">休眠规则</string>
-    <string name="sleep_section_window">生效时段</string>
     <string name="sleep_description">息屏且无流量达到设定时长后自动停止 VPN 进入休眠，以降低后台耗电；解锁设备时自动恢复。</string>
     <string name="sleep_section_policy">休眠策略</string>
     <string name="sleep_section_exemptions">豁免条件</string>
@@ -631,7 +626,6 @@
     <string name="toml_qr_saved">已保存二维码 %1$s</string>
     <string name="toml_qr_save_failed">保存二维码失败：%1$s</string>
     <string name="toml_qr_share_failed">分享二维码失败：%1$s</string>
-    <string name="toml_save_as">存为文件</string>
     <string name="toml_choose_file">选择文件</string>
     <string name="toml_zip_export_meta">%1$d 个网络 · %2$s</string>
     <string name="toml_zip_contents_title">ZIP 归档内容</string>
@@ -686,7 +680,6 @@
     <string name="error_instance_start_failed">启动「%1$s」失败：%2$s</string>
     <string name="error_instance_runtime_failed">「%1$s」连接异常：%2$s</string>
     <string name="error_vpn_start_failed">VPN 服务启动失败：%1$s</string>
-    <string name="error_vpn_permission_denied">未授予 VPN 权限，无法创建 TUN 虚拟网卡</string>
     <string name="vpn_recovery_conflict_title">检测到其他 VPN 正在运行</string>
     <string name="vpn_recovery_conflict_body">Android 同时只允许一个 VPN 处于活动状态。请先在系统设置中关闭其他 VPN，再启动 EasyTier。</string>
     <string name="vpn_recovery_retry_title">需要 VPN 权限</string>
