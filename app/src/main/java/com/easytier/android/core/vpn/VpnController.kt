@@ -719,6 +719,7 @@ class VpnController internal constructor(
     init {
         scope.launch {
             for (state in screenSleepEvents) {
+                engine.setScreenInteractive(state.screenInteractive)
                 if (!state.screenInteractive) {
                     connectivityMonitor.cancelDiscoveryBurst()
                 }
@@ -1757,6 +1758,7 @@ class VpnController internal constructor(
                     }
                     runCatching { settingsSource.setServiceDesiredRunning(true) }
                     screenSleepMonitor.start()
+                    engine.setScreenInteractive(screenSleepMonitor.screenInteractive)
                     connectivityMonitor.start()
                     evaluateScreenSleepState()
                     if (persistentMode && snapshot != null && !snapshot.hasPhysicalNetwork) {
@@ -1954,6 +1956,9 @@ class VpnController internal constructor(
                     boundarySleepAlarmState.platformArmed = false
                 }
             }
+        }
+        if (kind == SleepAlarmKind.Idle && !_isSleeping.value && engine.hasRunningInstances()) {
+            engine.refreshStatusNow()
         }
         evaluateScreenSleepState()?.join()
     }
