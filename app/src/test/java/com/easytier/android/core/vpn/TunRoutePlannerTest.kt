@@ -447,26 +447,27 @@ class TunRoutePlannerTest {
     }
 
     @Test
-    fun `isExitCapableRoute detects default and split-default proxy routes including NAT mappings`() {
-        assertTrue(TunRoutePlanner.isExitCapableRoute(Route(peerId = 1, proxyCidrs = listOf("0.0.0.0/0"))))
-        assertTrue(TunRoutePlanner.isExitCapableRoute(Route(peerId = 2, proxyCidrs = listOf("0.0.0.0/1"))))
-        assertTrue(TunRoutePlanner.isExitCapableRoute(Route(peerId = 3, proxyCidrs = listOf("128.0.0.0/1"))))
-        assertTrue(
-            TunRoutePlanner.isExitCapableRoute(
-                Route(peerId = 4, proxyCidrs = listOf("192.168.1.0/24->0.0.0.0/0")),
-            ),
-        )
-        assertTrue(
-            TunRoutePlanner.isExitCapableRoute(
-                Route(peerId = 5, proxyCidrs = listOf("10.0.0.5/0")),
-            ),
-        )
-        assertFalse(
-            TunRoutePlanner.isExitCapableRoute(
-                Route(peerId = 6, proxyCidrs = listOf("192.168.1.0/24", "10.0.0.0/8", "invalid")),
-            ),
-        )
-        assertFalse(TunRoutePlanner.isExitCapableRoute(Route(peerId = 7, proxyCidrs = emptyList())))
+    fun `parseTargetCidr and isDefaultRouteCidr detect default and split-default proxy routes including NAT mappings`() {
+        val defaultInputs =
+            listOf(
+                "0.0.0.0/0",
+                "0.0.0.0/1",
+                "128.0.0.0/1",
+                "192.168.1.0/24->0.0.0.0/0",
+                "10.0.0.5/0",
+            )
+        for (raw in defaultInputs) {
+            val parsed = requireNotNull(TunRoutePlanner.parseTargetCidr(raw)) { "Expected valid CIDR for $raw" }
+            assertTrue("Expected default route for $raw", TunRoutePlanner.isDefaultRouteCidr(parsed))
+        }
+
+        val nonDefaultInputs = listOf("192.168.1.0/24", "10.0.0.0/8")
+        for (raw in nonDefaultInputs) {
+            val parsed = requireNotNull(TunRoutePlanner.parseTargetCidr(raw)) { "Expected valid CIDR for $raw" }
+            assertFalse("Expected non-default route for $raw", TunRoutePlanner.isDefaultRouteCidr(parsed))
+        }
+
+        assertNull(TunRoutePlanner.parseTargetCidr("invalid"))
     }
 
     @Test

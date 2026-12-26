@@ -403,16 +403,6 @@ internal object TunRoutePlanner {
     }
 
     /**
-     * 判断远端对等节点是否通告了默认路由（`0.0.0.0/0`）或拆分默认路由（`0.0.0.0/1`、`128.0.0.0/1`），
-     * 复用与 [plan] 一致的 `extractTargetCidr` 与二进制前缀长度校验（`0` 或 `1`）。
-     */
-    internal fun isExitCapableRoute(route: Route): Boolean =
-        route.proxyCidrs.any { proxy ->
-            val parsed = parseTargetCidr(proxy) ?: return@any false
-            isDefaultRouteCidr(parsed)
-        }
-
-    /**
      * 校验出口节点 IPv4 字符串是否合法且非全零地址，确保写入 `NetworkConfig.exitNodes` 后
      * EasyTier 核心 TOML 解析 `Vec<IpAddr>` 不会失败。
      */

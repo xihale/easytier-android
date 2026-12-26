@@ -179,16 +179,6 @@ object TomlZipCodec {
         )
     }
 
-    /** 将多个 [SavedNetwork] 直接写入目标 [OutputStream]。 */
-    fun writeZip(
-        networks: List<SavedNetwork>,
-        outputStream: OutputStream,
-    ): ExportArchive {
-        val archive = encode(networks)
-        outputStream.write(archive.zipBytes)
-        return archive
-    }
-
     /**
      * 解析 ZIP 归档中的所有 `.toml` 配置文件，并应用可选 `manifest.json` 的 `enabled` 标志。
      */
