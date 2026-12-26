@@ -148,6 +148,7 @@ enum class TomlIoMode {
 data class BatchImportNetwork(
     val config: NetworkConfig,
     val enabled: Boolean = true,
+    val replaceExisting: Boolean = false,
 )
 
 internal const val EXPORT_SCOPE_ALL = "__ALL_ZIP__"
@@ -341,10 +342,38 @@ internal sealed interface ImportValidation {
     ) : ImportValidation
 }
 
+internal enum class BatchDuplicatePolicy {
+    Skip,
+    Replace,
+    Rename,
+}
+
+internal enum class BatchDuplicateSource {
+    ExistingDevice,
+    IntraArchive,
+}
+
 internal sealed interface BatchImportItemStatus {
+    val isSelectable: Boolean
+        get() = this is Ready || this is Replace || this is Rename
+
+    val isConflict: Boolean
+        get() = this is Duplicate || this is Replace || this is Rename
+
     data object Ready : BatchImportItemStatus
 
-    data object Duplicate : BatchImportItemStatus
+    data class Replace(
+        val targetName: String,
+    ) : BatchImportItemStatus
+
+    data class Rename(
+        val targetName: String,
+        val source: BatchDuplicateSource,
+    ) : BatchImportItemStatus
+
+    data class Duplicate(
+        val source: BatchDuplicateSource = BatchDuplicateSource.ExistingDevice,
+    ) : BatchImportItemStatus
 
     data class Error(
         val message: String,
@@ -386,6 +415,8 @@ fun TomlIoScreen(
     initialMode: TomlIoMode = TomlIoMode.Import,
     initialNetworkId: String? = null,
     initialImportText: String = "",
+    initialBatchArchive: TomlZipCodec.ImportArchive? = null,
+    initialBatchArchiveName: String = "",
     lockMode: Boolean = false,
     draftNetwork: SavedNetwork? = null,
     onBatchImported: (List<BatchImportNetwork>) -> Unit = {},
@@ -496,9 +527,17 @@ fun TomlIoScreen(
     var importValue by rememberSaveable(stateSaver = TextFieldValue.Saver) {
         mutableStateOf(TextFieldValue(initialImportText))
     }
-    var batchArchive by remember { mutableStateOf<TomlZipCodec.ImportArchive?>(null) }
-    var batchArchiveName by remember { mutableStateOf("") }
+    var batchArchive by remember { mutableStateOf(initialBatchArchive) }
+    var batchArchiveName by remember {
+        mutableStateOf(
+            initialBatchArchiveName.takeIf { it.isNotBlank() }
+                ?: if (initialBatchArchive != null) TomlZipCodec.suggestedZipFileName() else "",
+        )
+    }
+    var batchDuplicatePolicy by remember { mutableStateOf(BatchDuplicatePolicy.Skip) }
     var selectedBatchEntries by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var previousSelectableEntries by remember(batchArchive) { mutableStateOf<Set<String>?>(null) }
+    var lastPolicyForSelection by remember(batchArchive) { mutableStateOf(BatchDuplicatePolicy.Skip) }
 
     val existingNetworkNames =
         remember(networks) {
@@ -506,22 +545,45 @@ fun TomlIoScreen(
         }
     val parseFailedFallback = stringResource(R.string.toml_parse_failed)
     val batchItems =
-        remember(batchArchive, existingNetworkNames, parseFailedFallback) {
+        remember(batchArchive, existingNetworkNames, parseFailedFallback, batchDuplicatePolicy) {
             batchArchive
                 ?.let { archive ->
                     buildBatchImportItems(
                         archive = archive,
                         existingNetworkNames = existingNetworkNames,
                         fallbackError = parseFailedFallback,
+                        duplicatePolicy = batchDuplicatePolicy,
                     )
                 }.orEmpty()
         }
-    LaunchedEffect(batchArchive) {
-        selectedBatchEntries =
+    LaunchedEffect(batchArchive, batchDuplicatePolicy, batchItems) {
+        val currentSelectable =
             batchItems
-                .filter { it.status is BatchImportItemStatus.Ready }
+                .filter { it.status.isSelectable }
                 .map { it.entryName }
                 .toSet()
+        val prevSelectable = previousSelectableEntries
+        selectedBatchEntries =
+            when {
+                batchArchive == null -> {
+                    emptySet()
+                }
+
+                prevSelectable == null -> {
+                    currentSelectable
+                }
+
+                lastPolicyForSelection != batchDuplicatePolicy -> {
+                    val newlySelectable = currentSelectable - prevSelectable
+                    (selectedBatchEntries intersect currentSelectable) + newlySelectable
+                }
+
+                else -> {
+                    selectedBatchEntries intersect currentSelectable
+                }
+            }
+        previousSelectableEntries = currentSelectable
+        lastPolicyForSelection = batchDuplicatePolicy
     }
 
     val validation by produceState<ImportValidation>(
@@ -731,6 +793,7 @@ fun TomlIoScreen(
                                         } else {
                                             batchArchiveName =
                                                 displayName?.takeIf { it.isNotBlank() } ?: TomlZipCodec.suggestedZipFileName()
+                                            batchDuplicatePolicy = BatchDuplicatePolicy.Skip
                                             batchArchive = opened.archive
                                             importValue = TextFieldValue("")
                                         }
@@ -743,6 +806,7 @@ fun TomlIoScreen(
                                         } else {
                                             batchArchive = null
                                             batchArchiveName = ""
+                                            batchDuplicatePolicy = BatchDuplicatePolicy.Skip
                                             selectedBatchEntries = emptySet()
                                             importValue = TextFieldValue(opened.content)
                                         }
@@ -784,6 +848,7 @@ fun TomlIoScreen(
                     importValue = TextFieldValue("")
                     batchArchive = null
                     batchArchiveName = ""
+                    batchDuplicatePolicy = BatchDuplicatePolicy.Skip
                     selectedBatchEntries = emptySet()
                 },
             )
@@ -892,6 +957,7 @@ fun TomlIoScreen(
                             batchArchiveName = batchArchiveName,
                             batchItems = batchItems,
                             selectedBatchEntries = selectedBatchEntries,
+                            batchDuplicatePolicy = batchDuplicatePolicy,
                             isImportingFile = isImportingFile,
                             palette = palette,
                             onValueChange = { importValue = it },
@@ -907,12 +973,15 @@ fun TomlIoScreen(
                                 selectedBatchEntries =
                                     if (selectAll) {
                                         batchItems
-                                            .filter { it.status is BatchImportItemStatus.Ready }
+                                            .filter { it.status.isSelectable }
                                             .map { it.entryName }
                                             .toSet()
                                     } else {
                                         emptySet()
                                     }
+                            },
+                            onBatchDuplicatePolicyChange = { policy ->
+                                batchDuplicatePolicy = policy
                             },
                             onScanQr = { showQrScanner = true },
                             onPickFile = {
@@ -941,6 +1010,7 @@ fun TomlIoScreen(
                                     } else {
                                         batchArchive = null
                                         batchArchiveName = ""
+                                        batchDuplicatePolicy = BatchDuplicatePolicy.Skip
                                         selectedBatchEntries = emptySet()
                                         importValue = TextFieldValue(pasted)
                                     }
@@ -951,13 +1021,20 @@ fun TomlIoScreen(
                                     val chosen =
                                         batchItems
                                             .filter {
-                                                it.status is BatchImportItemStatus.Ready &&
+                                                it.status.isSelectable &&
                                                     it.entryName in selectedBatchEntries &&
                                                     it.config != null
                                             }.map { item ->
+                                                val targetName =
+                                                    when (val status = item.status) {
+                                                        is BatchImportItemStatus.Replace -> status.targetName
+                                                        is BatchImportItemStatus.Rename -> status.targetName
+                                                        else -> item.networkName
+                                                    }
                                                 BatchImportNetwork(
-                                                    config = item.config!!.copy(networkName = item.networkName),
+                                                    config = item.config!!.copy(networkName = targetName),
                                                     enabled = item.enabled,
+                                                    replaceExisting = item.status is BatchImportItemStatus.Replace,
                                                 )
                                             }
                                     if (chosen.isNotEmpty()) {
@@ -1010,6 +1087,7 @@ fun TomlIoScreen(
                 showQrScanner = false
                 batchArchive = null
                 batchArchiveName = ""
+                batchDuplicatePolicy = BatchDuplicatePolicy.Skip
                 selectedBatchEntries = emptySet()
                 importValue = TextFieldValue(decoded)
             },
@@ -2000,12 +2078,14 @@ internal fun ImportContent(
     onPickFile: () -> Unit,
     onPasteClipboard: () -> Unit,
     onConfirmImport: () -> Unit,
+    batchDuplicatePolicy: BatchDuplicatePolicy = BatchDuplicatePolicy.Skip,
+    onBatchDuplicatePolicyChange: (BatchDuplicatePolicy) -> Unit = {},
     isImportingFile: Boolean = false,
 ) {
     val isBatchMode = batchItems.isNotEmpty()
     val readyItems =
         remember(batchItems) {
-            batchItems.filter { it.status is BatchImportItemStatus.Ready }
+            batchItems.filter { it.status.isSelectable }
         }
     val selectedReadyCount =
         remember(readyItems, selectedBatchEntries) {
@@ -2111,7 +2191,9 @@ internal fun ImportContent(
                 selectedEntries = selectedBatchEntries,
                 readyCount = readyItems.size,
                 selectedReadyCount = selectedReadyCount,
+                duplicatePolicy = batchDuplicatePolicy,
                 palette = palette,
+                onDuplicatePolicyChange = onBatchDuplicatePolicyChange,
                 onToggleEntry = onToggleBatchEntry,
                 onToggleAll = onToggleAllBatchEntries,
                 modifier =
@@ -2314,11 +2396,17 @@ private fun BatchImportReviewCard(
     selectedEntries: Set<String>,
     readyCount: Int,
     selectedReadyCount: Int,
+    duplicatePolicy: BatchDuplicatePolicy,
     palette: TomlPalette,
+    onDuplicatePolicyChange: (BatchDuplicatePolicy) -> Unit,
     onToggleEntry: (String) -> Unit,
     onToggleAll: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val hasConflicts =
+        remember(items) {
+            items.any { it.status.isConflict }
+        }
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(16.dp),
@@ -2386,6 +2474,52 @@ private fun BatchImportReviewCard(
                 }
             }
 
+            if (hasConflicts) {
+                Spacer(Modifier.height(10.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = stringResource(R.string.toml_zip_conflict_policy_label),
+                        style =
+                            MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = FontWeight.Medium,
+                                letterSpacing = 0.sp,
+                            ),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(palette.trackBg)
+                                .padding(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        SegmentedPill(
+                            label = stringResource(R.string.toml_zip_policy_skip),
+                            selected = duplicatePolicy == BatchDuplicatePolicy.Skip,
+                            palette = palette,
+                            onClick = { onDuplicatePolicyChange(BatchDuplicatePolicy.Skip) },
+                            modifier = Modifier.weight(1f),
+                        )
+                        SegmentedPill(
+                            label = stringResource(R.string.toml_zip_policy_replace),
+                            selected = duplicatePolicy == BatchDuplicatePolicy.Replace,
+                            palette = palette,
+                            onClick = { onDuplicatePolicyChange(BatchDuplicatePolicy.Replace) },
+                            modifier = Modifier.weight(1f),
+                        )
+                        SegmentedPill(
+                            label = stringResource(R.string.toml_zip_policy_rename),
+                            selected = duplicatePolicy == BatchDuplicatePolicy.Rename,
+                            palette = palette,
+                            onClick = { onDuplicatePolicyChange(BatchDuplicatePolicy.Rename) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+
             Spacer(Modifier.height(8.dp))
 
             Column(
@@ -2402,24 +2536,27 @@ private fun BatchImportReviewCard(
                             thickness = 1.dp,
                         )
                     }
-                    val isReady = item.status is BatchImportItemStatus.Ready
-                    val isChecked = isReady && item.entryName in selectedEntries
+                    val isSelectable = item.status.isSelectable
+                    val isChecked = isSelectable && item.entryName in selectedEntries
                     Row(
                         modifier =
                             Modifier
                                 .fillMaxWidth()
                                 .defaultMinSize(minHeight = 56.dp)
-                                .clickable(enabled = isReady) { onToggleEntry(item.entryName) }
+                                .clickable(enabled = isSelectable) { onToggleEntry(item.entryName) }
                                 .padding(vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Checkbox(
                             checked = isChecked,
-                            onCheckedChange = if (isReady) ({ onToggleEntry(item.entryName) }) else null,
-                            enabled = isReady,
+                            onCheckedChange = if (isSelectable) ({ onToggleEntry(item.entryName) }) else null,
+                            enabled = isSelectable,
                         )
                         Spacer(Modifier.width(4.dp))
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
                             Text(
                                 text = item.networkName,
                                 style =
@@ -2428,7 +2565,7 @@ private fun BatchImportReviewCard(
                                         letterSpacing = 0.sp,
                                     ),
                                 color =
-                                    if (isReady) {
+                                    if (isSelectable) {
                                         MaterialTheme.colorScheme.onSurface
                                     } else {
                                         MaterialTheme.colorScheme.onSurfaceVariant
@@ -2446,21 +2583,82 @@ private fun BatchImportReviewCard(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            if (item.status is BatchImportItemStatus.Error) {
-                                Text(
-                                    text = item.status.message,
-                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
-                                    color = palette.errorFg,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            } else if (isReady && !item.enabled) {
+                            when (val status = item.status) {
+                                is BatchImportItemStatus.Error -> {
+                                    Text(
+                                        text = status.message,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                                        color = palette.errorFg,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+
+                                is BatchImportItemStatus.Rename -> {
+                                    Text(
+                                        text = stringResource(R.string.toml_zip_rename_target, status.targetName),
+                                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+
+                                is BatchImportItemStatus.Replace -> {
+                                    Text(
+                                        text = stringResource(R.string.toml_zip_replace_hint),
+                                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                                        color = palette.warningFg,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+
+                                is BatchImportItemStatus.Duplicate -> {
+                                    if (status.source == BatchDuplicateSource.IntraArchive) {
+                                        Text(
+                                            text = stringResource(R.string.toml_zip_intra_duplicate_hint),
+                                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                                            color = palette.warningFg,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+
+                                BatchImportItemStatus.Ready -> {}
+                            }
+                            if (isSelectable && !item.enabled) {
                                 Text(
                                     text = stringResource(R.string.toml_zip_entry_disabled),
                                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
                                     color = palette.codeMuted,
                                     maxLines = 1,
                                 )
+                            }
+                            if (item.warnings.isNotEmpty()) {
+                                Box(
+                                    modifier =
+                                        Modifier
+                                            .padding(top = 2.dp)
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(palette.warningBg)
+                                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                                ) {
+                                    Text(
+                                        text =
+                                            stringResource(
+                                                R.string.toml_import_warnings,
+                                                item.warnings.size,
+                                                item.warnings.joinToString("; "),
+                                            ),
+                                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                                        color = palette.warningFg,
+                                        maxLines = 3,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                         }
                         Spacer(Modifier.width(8.dp))
@@ -2474,7 +2672,23 @@ private fun BatchImportReviewCard(
                                     )
                                 }
 
-                                BatchImportItemStatus.Duplicate -> {
+                                is BatchImportItemStatus.Replace -> {
+                                    Triple(
+                                        stringResource(R.string.toml_zip_status_replace),
+                                        palette.warningBg,
+                                        palette.warningFg,
+                                    )
+                                }
+
+                                is BatchImportItemStatus.Rename -> {
+                                    Triple(
+                                        stringResource(R.string.toml_zip_status_rename),
+                                        palette.validBg,
+                                        palette.validFg,
+                                    )
+                                }
+
+                                is BatchImportItemStatus.Duplicate -> {
                                     Triple(
                                         stringResource(R.string.toml_zip_status_duplicate),
                                         palette.warningBg,
@@ -2790,7 +3004,19 @@ internal fun buildBatchImportItems(
     archive: TomlZipCodec.ImportArchive,
     existingNetworkNames: Set<String>,
     fallbackError: String,
+    duplicatePolicy: BatchDuplicatePolicy = BatchDuplicatePolicy.Skip,
 ): List<BatchImportItem> {
+    val reservedNames = HashSet<String>(existingNetworkNames.size + archive.entries.size)
+    reservedNames.addAll(existingNetworkNames)
+    for (entry in archive.entries) {
+        entry.parseResult.getOrNull()?.let { output ->
+            val normalizedName =
+                output.config.networkName
+                    .trim()
+                    .ifBlank { "default" }
+            reservedNames.add(normalizedName)
+        }
+    }
     val seenBatchNames = HashSet<String>(archive.entries.size)
     return archive.entries.map { entry ->
         entry.parseResult.fold(
@@ -2799,12 +3025,59 @@ internal fun buildBatchImportItems(
                     output.config.networkName
                         .trim()
                         .ifBlank { "default" }
-                val isDuplicate = normalizedName in existingNetworkNames || !seenBatchNames.add(normalizedName)
+                val isIntraArchiveDup = !seenBatchNames.add(normalizedName)
+                val isDeviceDup = normalizedName in existingNetworkNames
+                val status =
+                    when {
+                        !isIntraArchiveDup && !isDeviceDup -> {
+                            BatchImportItemStatus.Ready
+                        }
+
+                        isIntraArchiveDup -> {
+                            when (duplicatePolicy) {
+                                BatchDuplicatePolicy.Skip,
+                                BatchDuplicatePolicy.Replace,
+                                -> {
+                                    BatchImportItemStatus.Duplicate(BatchDuplicateSource.IntraArchive)
+                                }
+
+                                BatchDuplicatePolicy.Rename -> {
+                                    val uniqueName = suggestUniqueNetworkName(normalizedName, reservedNames)
+                                    reservedNames.add(uniqueName)
+                                    BatchImportItemStatus.Rename(
+                                        targetName = uniqueName,
+                                        source = BatchDuplicateSource.IntraArchive,
+                                    )
+                                }
+                            }
+                        }
+
+                        else -> {
+                            when (duplicatePolicy) {
+                                BatchDuplicatePolicy.Skip -> {
+                                    BatchImportItemStatus.Duplicate(BatchDuplicateSource.ExistingDevice)
+                                }
+
+                                BatchDuplicatePolicy.Replace -> {
+                                    BatchImportItemStatus.Replace(targetName = normalizedName)
+                                }
+
+                                BatchDuplicatePolicy.Rename -> {
+                                    val uniqueName = suggestUniqueNetworkName(normalizedName, reservedNames)
+                                    reservedNames.add(uniqueName)
+                                    BatchImportItemStatus.Rename(
+                                        targetName = uniqueName,
+                                        source = BatchDuplicateSource.ExistingDevice,
+                                    )
+                                }
+                            }
+                        }
+                    }
                 BatchImportItem(
                     entryName = entry.entryName,
                     networkName = normalizedName,
                     enabled = entry.enabled,
-                    status = if (isDuplicate) BatchImportItemStatus.Duplicate else BatchImportItemStatus.Ready,
+                    status = status,
                     config = output.config,
                     warnings = output.warnings,
                 )
