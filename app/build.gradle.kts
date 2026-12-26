@@ -25,7 +25,8 @@ fun runGit(vararg args: String): String? =
 
 val appVersion: Pair<String, Int> =
     run {
-        val describe = runGit("describe", "--tags", "--long", "--dirty", "--always")
+        // 仅匹配 v* 版本 tag，避免 jni-* 等辅助 tag 遮蔽版本号导致回退 0.0.0
+        val describe = runGit("describe", "--tags", "--match", "v[0-9]*", "--long", "--dirty", "--always")
         val match =
             Regex("""^v?(\d+)\.(\d+)\.(\d+)(?:-(?:alpha|beta|rc)(?:\.\d+)?)?(?:-(\d+)-g[0-9a-f]+)?(-dirty)?$""")
                 .find(describe.orEmpty())
