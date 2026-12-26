@@ -503,7 +503,14 @@ class TomlIoScreenQrComposeTest {
 
         val shareLabel = context.getString(R.string.toml_qr_share_image)
         composeRule.waitUntil(timeoutMillis = 5_000) {
-            composeRule.onAllNodesWithText(shareLabel).fetchSemanticsNodes().isNotEmpty()
+            composeRule
+                .onAllNodes(
+                    androidx.compose.ui.test
+                        .hasText(shareLabel) and
+                        androidx.compose.ui.test
+                            .isEnabled(),
+                ).fetchSemanticsNodes()
+                .isNotEmpty()
         }
         composeRule
             .onNodeWithText(shareLabel)
