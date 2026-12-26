@@ -42,6 +42,10 @@
     bash .github/scripts/verify-patches.sh /tmp/easytier-upstream patches
     ```
   - `.github/workflows/patch-check.yml` runs this check automatically on `pull_request` and `push` to `main` whenever `patches/**`, `.github/scripts/verify-patches.sh`, or `.github/workflows/patch-check.yml` changes.
+  - JNI binary lockfile & drift gate (`.github/actions/fetch-jni/jni-lock.json`):
+    - `.github/workflows/ci.yml` and `.github/workflows/release.yml` enforce `patches_sha256` (computed by `bash .github/scripts/compute-patches-sha256.sh patches` over `patches/UPSTREAM_REF` and sorted `patches/*.patch`) and required JNI symbol exports (`Java_com_easytier_jni_EasyTierJNI_refreshStunInfo`) via `.github/actions/fetch-jni`.
+    - When `patches/` changes, maintainers must trigger `.github/workflows/jni-build.yml` (`workflow_dispatch`) to publish a fresh `jni-*` release and then copy the generated `jni-lock.json` snippet (including `patches_sha256`) into `.github/actions/fetch-jni/jni-lock.json` before releasing.
+    - During bootstrap or maintenance windows prior to publishing a new `jni-*` binary, `.github/actions/fetch-jni` provides an explicit `allow-patch-drift: 'true'` input escape hatch (disabled by default in `ci.yml` and `release.yml`).
 
 ## Release
 
