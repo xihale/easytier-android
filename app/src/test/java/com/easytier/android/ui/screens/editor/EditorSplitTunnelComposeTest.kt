@@ -11,14 +11,19 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
 import com.easytier.android.R
+import com.easytier.android.data.model.NetworkConfig
+import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.data.model.SplitTunnelOverride
 import com.easytier.android.data.store.SplitTunnelMode
+import com.easytier.android.ui.screens.settings.InstalledAppItem
 import com.easytier.android.ui.screens.settings.SplitTunnelPicker
 import com.easytier.android.ui.screens.settings.loadAppLabels
 import com.easytier.android.ui.theme.EasyTierTheme
@@ -38,6 +43,7 @@ import org.robolectric.annotation.Implements
 import org.robolectric.shadows.ShadowApplicationPackageManager
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.abs
 
 @RunWith(RobolectricTestRunner::class)
 @Config(
@@ -171,7 +177,7 @@ class EditorSplitTunnelComposeTest {
         }
 
     @Test
-    fun `SplitTunnelEditorSection limits PackageManager lookups to 3 preview apps and updates when selectedApps changes`() {
+    fun `SplitTunnelEditorSection resolves selected packages without getInstalledApplications and updates when selectedApps changes`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         installFakeApp(context, "com.a.first", "First App")
         installFakeApp(context, "com.b.second", "Second App")
@@ -208,9 +214,10 @@ class EditorSplitTunnelComposeTest {
 
         assertEquals(0, TrackingPackageManagerShadow.installedApplicationsCalls.get())
         assertEquals(
-            listOf("com.a.first", "com.b.second", "com.c.third"),
+            listOf("com.a.first", "com.b.second", "com.c.third", "com.d.fourth", "com.e.fifth"),
             TrackingPackageManagerShadow.applicationInfoRequests.toList(),
         )
+        composeRule.onNodeWithText(context.getString(R.string.split_tunnel_apps_count, 5)).assertIsDisplayed()
         composeRule.onNodeWithText("First App").assertIsDisplayed()
         composeRule.onNodeWithText("Second App").assertIsDisplayed()
         composeRule.onNodeWithText("Third App").assertIsDisplayed()
@@ -226,13 +233,214 @@ class EditorSplitTunnelComposeTest {
 
         assertEquals(0, TrackingPackageManagerShadow.installedApplicationsCalls.get())
         assertEquals(
-            listOf("com.0.zero", "com.a.first", "com.b.second"),
+            listOf("com.0.zero", "com.a.first", "com.b.second", "com.c.third", "com.d.fourth", "com.e.fifth"),
             TrackingPackageManagerShadow.applicationInfoRequests.toList(),
         )
+        composeRule.onNodeWithText(context.getString(R.string.split_tunnel_apps_count, 6)).assertIsDisplayed()
         composeRule.onNodeWithText("Zero App").assertIsDisplayed()
         composeRule.onNodeWithText("First App").assertIsDisplayed()
         composeRule.onNodeWithText("Second App").assertIsDisplayed()
         composeRule.onNodeWithText(context.getString(R.string.split_tunnel_more_apps, 3)).assertIsDisplayed()
+    }
+
+    @Test
+    fun `SplitTunnelEditorSection displays VPN-off banner only when vpnEnabled is false`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        var vpnEnabled by mutableStateOf(false)
+
+        composeRule.setContent {
+            EasyTierTheme {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    SplitTunnelEditorSection(
+                        state =
+                            EditorSplitTunnelState(
+                                override = SplitTunnelOverride(mode = SplitTunnelMode.Exclude, apps = setOf("com.alpha.app")),
+                                vpnEnabled = vpnEnabled,
+                            ),
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        val bannerText = context.getString(R.string.split_tunnel_vpn_off_banner)
+        composeRule.onNodeWithText(bannerText).assertIsDisplayed()
+
+        vpnEnabled = true
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(bannerText).assertDoesNotExist()
+    }
+
+    @Test
+    fun `SplitTunnelEditorSection counts only installed selected apps matching SplitTunnelPicker`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        installFakeApp(context, "com.alpha.app", "Alpha App")
+        installFakeApp(context, "com.beta.app", "Beta App")
+
+        composeRule.setContent {
+            EasyTierTheme {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    SplitTunnelEditorSection(
+                        state =
+                            EditorSplitTunnelState(
+                                override =
+                                    SplitTunnelOverride(
+                                        mode = SplitTunnelMode.Exclude,
+                                        apps = setOf("com.alpha.app", "com.beta.app", "com.uninstalled.legacy"),
+                                    ),
+                            ),
+                    )
+                }
+            }
+        }
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule
+                .onAllNodesWithText(context.getString(R.string.split_tunnel_apps_count, 2))
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText(context.getString(R.string.split_tunnel_apps_count, 2)).assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.split_tunnel_apps_count, 3)).assertDoesNotExist()
+    }
+
+    @Test
+    fun `SplitTunnelEditorSection renders leading RadioButtons without dividers between mode rows`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+
+        composeRule.setContent {
+            EasyTierTheme {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    SplitTunnelEditorSection(
+                        state =
+                            EditorSplitTunnelState(
+                                override = SplitTunnelOverride(mode = SplitTunnelMode.Exclude, apps = emptySet()),
+                                globalMode = SplitTunnelMode.Exclude,
+                                globalApps = setOf("com.global.app"),
+                            ),
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        val modeRows =
+            listOf(
+                "split_tunnel_mode_radio_global" to context.getString(R.string.split_tunnel_mode_global),
+                "split_tunnel_mode_radio_off" to context.getString(R.string.split_tunnel_mode_off),
+                "split_tunnel_mode_radio_exclude" to context.getString(R.string.split_tunnel_mode_exclude),
+                "split_tunnel_mode_radio_include" to context.getString(R.string.split_tunnel_mode_include),
+            )
+
+        for ((radioTag, label) in modeRows) {
+            val radioBounds = composeRule.onNodeWithTag(radioTag, useUnmergedTree = true).getUnclippedBoundsInRoot()
+            val titleBounds = composeRule.onNodeWithText(label, useUnmergedTree = true).getUnclippedBoundsInRoot()
+            assertTrue(
+                "Expected RadioButton ($radioTag) to be leading (left of '$label')",
+                radioBounds.right <= titleBounds.left,
+            )
+        }
+
+        val rowBounds = modeRows.map { (_, label) -> composeRule.onNodeWithText(label).getUnclippedBoundsInRoot() }
+        for (i in 0 until rowBounds.lastIndex) {
+            val gapDp = abs((rowBounds[i + 1].top - rowBounds[i].bottom).value)
+            assertTrue(
+                "Expected no HorizontalDivider between mode rows $i and ${i + 1}, but found gap ${gapDp}dp",
+                gapDp < 0.5f,
+            )
+        }
+    }
+
+    @Test
+    fun `SplitTunnelPicker wired to EditorViewModel restores cleared apps and session cache on Undo`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val initialApps = setOf("com.alpha.bank", "com.beta.chat")
+        val persisted =
+            SavedNetwork(
+                id = "picker-undo-net",
+                config = NetworkConfig(instanceId = "picker-undo-net", networkName = "Picker Net"),
+                splitTunnelOverride = SplitTunnelOverride(mode = SplitTunnelMode.Exclude, apps = initialApps),
+            )
+        val vm =
+            EditorViewModel(
+                container = null,
+                loadNetwork = { id -> if (id == persisted.id) persisted else null },
+            )
+        vm.load(persisted.id)
+        val sampleApps =
+            listOf(
+                InstalledAppItem("com.alpha.bank", "Alpha Bank", isSystemApp = false),
+                InstalledAppItem("com.beta.chat", "Beta Chat", isSystemApp = false),
+            )
+
+        var overrideState by mutableStateOf(persisted.splitTunnelOverride)
+        composeRule.setContent {
+            EasyTierTheme {
+                SplitTunnelPicker(
+                    title = context.getString(R.string.settings_split_tunnel),
+                    mode = overrideState?.mode,
+                    selectedApps = overrideState?.apps.orEmpty(),
+                    allowUseGlobalDefault = true,
+                    globalDefaultSummary = context.getString(R.string.settings_split_tunnel_summary_exclude, 1),
+                    vpnEnabled = true,
+                    onSelectMode = {
+                        vm.selectSplitTunnelMode(it)
+                        overrideState = vm.network.value?.splitTunnelOverride
+                    },
+                    onToggleApp = {
+                        vm.toggleSplitTunnelApp(it)
+                        overrideState = vm.network.value?.splitTunnelOverride
+                    },
+                    onClearApps = {
+                        vm.clearSplitTunnelApps()
+                        overrideState = vm.network.value?.splitTunnelOverride
+                    },
+                    onRestoreApps = {
+                        vm.restoreSplitTunnelApps(it)
+                        overrideState = vm.network.value?.splitTunnelOverride
+                    },
+                    onBack = {},
+                    installedAppsLoader = { sampleApps },
+                )
+            }
+        }
+        composeRule.waitUntil(timeoutMillis = 5_000) { vm.network.value != null }
+        composeRule.waitForIdle()
+
+        // Tap Clear -> both override and cache are cleared
+        composeRule.onNodeWithText(context.getString(R.string.split_tunnel_clear)).performClick()
+        composeRule.waitForIdle()
+        assertEquals(
+            emptySet<String>(),
+            vm.network.value
+                ?.splitTunnelOverride
+                ?.apps,
+        )
+
+        // Tap Undo -> restores both override and cache
+        composeRule.onNodeWithText(context.getString(R.string.common_undo)).performClick()
+        composeRule.waitForIdle()
+        assertEquals(
+            initialApps,
+            vm.network.value
+                ?.splitTunnelOverride
+                ?.apps,
+        )
+
+        // Switching Off and back to Exclude restores from the restored cache
+        composeRule.onNodeWithText(context.getString(R.string.split_tunnel_mode_off)).performClick()
+        composeRule.waitForIdle()
+        assertEquals(
+            SplitTunnelMode.Off,
+            vm.network.value
+                ?.splitTunnelOverride
+                ?.mode,
+        )
+
+        composeRule.onNodeWithText(context.getString(R.string.split_tunnel_mode_exclude)).performClick()
+        composeRule.waitForIdle()
+        assertEquals(SplitTunnelOverride(mode = SplitTunnelMode.Exclude, apps = initialApps), vm.network.value?.splitTunnelOverride)
     }
 
     @Test
