@@ -444,7 +444,9 @@ fun rememberFirstStartNotificationRequester(settingsRepository: SettingsReposito
                 if (shouldPromptNotificationPermission(Build.VERSION.SDK_INT, alreadyGranted, persistedPrompted)) {
                     promptedThisSession = true
                     settingsRepository.setNotificationPermissionPrompted(true)
-                    runCatching { launcher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        runCatching { launcher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+                    }
                 } else {
                     promptedThisSession = true
                 }

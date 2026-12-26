@@ -664,7 +664,7 @@ fun SettingsScreen(
             installJob =
                 scope.launch {
                     try {
-                        if (!ApkUpdater.canInstallPackagesAsync(context)) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !ApkUpdater.canInstallPackagesAsync(context)) {
                             pendingInstallFile = file
                             scope.launch {
                                 snackbar.showSnackbar(context.getString(R.string.update_install_permission_hint))
