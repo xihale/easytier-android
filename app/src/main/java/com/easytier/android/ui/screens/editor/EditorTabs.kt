@@ -65,7 +65,6 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.easytier.android.R
-import com.easytier.android.core.toml.TomlFlagDescriptors
 import com.easytier.android.core.toml.TomlGenerator
 import com.easytier.android.core.validation.ConfigValidator
 import com.easytier.android.data.model.NetworkConfig
@@ -266,11 +265,9 @@ internal fun AdvancedTab(
     )
     GroupedSection {
         Column(Modifier.padding(vertical = 4.dp)) {
-            LatencyFirstSwitch(config.latencyFirst, update)
-            PrivateModeSwitch(config.enablePrivateMode, update)
-            DisableIpv6Switch(config.disableIpv6, update)
-            MultiThreadSwitch(config.multiThread, update)
-            NoTunSwitch(config.noTun, update)
+            COMMON_FLAG_SETTINGS.forEach { meta ->
+                BooleanFlagSwitch(meta, config, update)
+            }
         }
     }
 
@@ -284,16 +281,9 @@ internal fun AdvancedTab(
         onToggle = { expandP2p = !expandP2p },
         modifiedCount = countModifiedP2pFlags(config),
     ) {
-        DisableP2pSwitch(config.disableP2p, update)
-        P2pOnlySwitch(config.p2pOnly, update)
-        LazyP2pSwitch(config.lazyP2p, update)
-        NeedP2pSwitch(config.needP2p, update)
-        DisableUdpHolePunchingSwitch(config.disableUdpHolePunching, update)
-        DisableTcpHolePunchingSwitch(config.disableTcpHolePunching, update)
-        DisableSymHolePunchingSwitch(config.disableSymHolePunching, update)
-        DisableUpnpSwitch(config.disableUpnp, update)
-        DisableRelayDataSwitch(config.disableRelayData, update)
-        RelayAllPeerRpcSwitch(config.relayAllPeerRpc, update)
+        P2P_FLAG_SETTINGS.forEach { meta ->
+            BooleanFlagSwitch(meta, config, update)
+        }
     }
 
     Spacer(Modifier.height(10.dp))
@@ -303,12 +293,9 @@ internal fun AdvancedTab(
         onToggle = { expandTransport = !expandTransport },
         modifiedCount = countModifiedTransportFlags(config),
     ) {
-        KcpProxySwitch(config.enableKcpProxy, update)
-        DisableKcpInputSwitch(config.disableKcpInput, update)
-        QuicProxySwitch(config.enableQuicProxy, update)
-        DisableQuicInputSwitch(config.disableQuicInput, update)
-        SmoltcpSwitch(config.useSmoltcp, update)
-        UdpBroadcastRelaySwitch(config.enableUdpBroadcastRelay, update)
+        TRANSPORT_FLAG_SETTINGS.forEach { meta ->
+            BooleanFlagSwitch(meta, config, update)
+        }
     }
 
     Spacer(Modifier.height(10.dp))
@@ -318,9 +305,9 @@ internal fun AdvancedTab(
         onToggle = { expandSecurity = !expandSecurity },
         modifiedCount = countModifiedSecurityFlags(config),
     ) {
-        DisableEncryptionSwitch(config.disableEncryption, update)
-        BindDeviceSwitch(config.bindDevice, update)
-        ProxyForwardBySystemSwitch(config.proxyForwardBySystem, update)
+        SECURITY_FLAG_SETTINGS.forEach { meta ->
+            BooleanFlagSwitch(meta, config, update)
+        }
     }
 
     SectionHeader(
@@ -460,7 +447,7 @@ internal fun EditorSearchResults(
                 GroupedSection {
                     Column(Modifier.padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         metas.forEach { meta ->
-                            RenderSearchSettingItem(meta.id, config, update, validation, splitTunnel)
+                            RenderSearchSettingItem(meta, config, update, validation, splitTunnel)
                         }
                     }
                 }
@@ -472,13 +459,17 @@ internal fun EditorSearchResults(
 
 @Composable
 private fun RenderSearchSettingItem(
-    id: EditorSettingId,
+    meta: EditorSettingMeta,
     config: NetworkConfig,
     update: ((NetworkConfig) -> NetworkConfig) -> Unit,
     validation: EditorValidationCallbacks,
     splitTunnel: EditorSplitTunnelState,
 ) {
-    when (id) {
+    if (meta.booleanFlag != null) {
+        BooleanFlagSwitch(meta, config, update)
+        return
+    }
+    when (meta.id) {
         EditorSettingId.NetworkName -> {
             NetworkNameField(config.networkName, update, validation)
         }
@@ -565,102 +556,6 @@ private fun RenderSearchSettingItem(
             DnsZoneField(config.tldDnsZone, config.networkName, effectiveDnsZone, update)
         }
 
-        EditorSettingId.LatencyFirst -> {
-            LatencyFirstSwitch(config.latencyFirst, update)
-        }
-
-        EditorSettingId.EnablePrivateMode -> {
-            PrivateModeSwitch(config.enablePrivateMode, update)
-        }
-
-        EditorSettingId.DisableIpv6 -> {
-            DisableIpv6Switch(config.disableIpv6, update)
-        }
-
-        EditorSettingId.MultiThread -> {
-            MultiThreadSwitch(config.multiThread, update)
-        }
-
-        EditorSettingId.NoTun -> {
-            NoTunSwitch(config.noTun, update)
-        }
-
-        EditorSettingId.DisableP2p -> {
-            DisableP2pSwitch(config.disableP2p, update)
-        }
-
-        EditorSettingId.P2pOnly -> {
-            P2pOnlySwitch(config.p2pOnly, update)
-        }
-
-        EditorSettingId.LazyP2p -> {
-            LazyP2pSwitch(config.lazyP2p, update)
-        }
-
-        EditorSettingId.NeedP2p -> {
-            NeedP2pSwitch(config.needP2p, update)
-        }
-
-        EditorSettingId.DisableUdpHolePunching -> {
-            DisableUdpHolePunchingSwitch(config.disableUdpHolePunching, update)
-        }
-
-        EditorSettingId.DisableTcpHolePunching -> {
-            DisableTcpHolePunchingSwitch(config.disableTcpHolePunching, update)
-        }
-
-        EditorSettingId.DisableSymHolePunching -> {
-            DisableSymHolePunchingSwitch(config.disableSymHolePunching, update)
-        }
-
-        EditorSettingId.DisableUpnp -> {
-            DisableUpnpSwitch(config.disableUpnp, update)
-        }
-
-        EditorSettingId.DisableRelayData -> {
-            DisableRelayDataSwitch(config.disableRelayData, update)
-        }
-
-        EditorSettingId.RelayAllPeerRpc -> {
-            RelayAllPeerRpcSwitch(config.relayAllPeerRpc, update)
-        }
-
-        EditorSettingId.EnableKcpProxy -> {
-            KcpProxySwitch(config.enableKcpProxy, update)
-        }
-
-        EditorSettingId.DisableKcpInput -> {
-            DisableKcpInputSwitch(config.disableKcpInput, update)
-        }
-
-        EditorSettingId.EnableQuicProxy -> {
-            QuicProxySwitch(config.enableQuicProxy, update)
-        }
-
-        EditorSettingId.DisableQuicInput -> {
-            DisableQuicInputSwitch(config.disableQuicInput, update)
-        }
-
-        EditorSettingId.UseSmoltcp -> {
-            SmoltcpSwitch(config.useSmoltcp, update)
-        }
-
-        EditorSettingId.EnableUdpBroadcastRelay -> {
-            UdpBroadcastRelaySwitch(config.enableUdpBroadcastRelay, update)
-        }
-
-        EditorSettingId.DisableEncryption -> {
-            DisableEncryptionSwitch(config.disableEncryption, update)
-        }
-
-        EditorSettingId.BindDevice -> {
-            BindDeviceSwitch(config.bindDevice, update)
-        }
-
-        EditorSettingId.ProxyForwardBySystem -> {
-            ProxyForwardBySystemSwitch(config.proxyForwardBySystem, update)
-        }
-
         EditorSettingId.ProxyCidrs -> {
             ProxyCidrsField(config.proxyCidrs, update, validation)
         }
@@ -688,6 +583,10 @@ private fun RenderSearchSettingItem(
 
         EditorSettingId.PortForwards -> {
             PortForwardsControl(config.portForwards, update, validation)
+        }
+
+        else -> {
+            Unit
         }
     }
 }
@@ -1324,244 +1223,18 @@ private fun DnsZoneField(
 }
 
 @Composable
-private fun LatencyFirstSwitch(
-    latencyFirst: Boolean?,
+private fun BooleanFlagSwitch(
+    meta: EditorSettingMeta,
+    config: NetworkConfig,
     update: ((NetworkConfig) -> NetworkConfig) -> Unit,
-) = SwitchRow(
-    title = stringResource(R.string.flag_latency_first),
-    subtitle = stringResource(R.string.flag_latency_first_subtitle),
-    checked = latencyFirst ?: false,
-) { v -> update { it.copy(latencyFirst = v) } }
-
-@Composable
-private fun PrivateModeSwitch(
-    enablePrivateMode: Boolean?,
-    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
-) = SwitchRow(
-    title = stringResource(R.string.flag_private_mode),
-    subtitle = stringResource(R.string.flag_private_mode_subtitle),
-    checked = enablePrivateMode ?: false,
-) { v -> update { it.copy(enablePrivateMode = v) } }
-
-@Composable
-private fun DisableIpv6Switch(
-    disableIpv6: Boolean?,
-    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
-) = SwitchRow(
-    title = stringResource(R.string.flag_disable_ipv6),
-    subtitle = stringResource(R.string.flag_disable_ipv6_subtitle),
-    checked = disableIpv6 ?: false,
-) { v -> update { it.copy(disableIpv6 = v) } }
-
-@Composable
-private fun MultiThreadSwitch(
-    multiThread: Boolean?,
-    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
-) = SwitchRow(
-    title = stringResource(R.string.flag_multi_thread),
-    subtitle = stringResource(R.string.flag_multi_thread_subtitle),
-    checked = multiThread ?: true,
-) { v -> update { it.copy(multiThread = v) } }
-
-@Composable
-private fun NoTunSwitch(
-    noTun: Boolean?,
-    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
-) = SwitchRow(
-    title = stringResource(R.string.flag_no_tun),
-    subtitle = stringResource(R.string.flag_no_tun_subtitle),
-    checked = noTun ?: false,
-) { v -> update { it.copy(noTun = v) } }
-
-@Composable
-private fun DisableP2pSwitch(
-    disableP2p: Boolean?,
-    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
-) = SwitchRow(
-    title = stringResource(R.string.flag_disable_p2p),
-    subtitle = stringResource(R.string.flag_disable_p2p_subtitle),
-    checked = disableP2p ?: false,
-) { v -> update { it.copy(disableP2p = v) } }
-
-@Composable
-private fun P2pOnlySwitch(
-    p2pOnly: Boolean?,
-    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
-) = SwitchRow(
-    title = stringResource(R.string.flag_p2p_only),
-    subtitle = stringResource(R.string.flag_p2p_only_subtitle),
-    checked = p2pOnly ?: false,
-) { v -> update { it.copy(p2pOnly = v) } }
-
-@Composable
-private fun LazyP2pSwitch(
-    lazyP2p: Boolean?,
-    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
-) = SwitchRow(
-    title = stringResource(R.string.flag_lazy_p2p),
-    subtitle = stringResource(R.string.flag_lazy_p2p_subtitle),
-    checked = lazyP2p ?: TomlFlagDescriptors.LAZY_P2P.uiDefault,
-) { v -> update { it.copy(lazyP2p = v) } }
-
-@Composable
-private fun NeedP2pSwitch(
-    needP2p: Boolean?,
-    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
-) = SwitchRow(
-    title = stringResource(R.string.flag_need_p2p),
-    subtitle = stringResource(R.string.flag_need_p2p_subtitle),
-    checked = needP2p ?: false,
-) { v -> update { it.copy(needP2p = v) } }
-
-@Composable
-private fun DisableUdpHolePunchingSwitch(
-    disableUdpHolePunching: Boolean?,
-    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
-) = SwitchRow(
-    title = stringResource(R.string.flag_disable_udp_hole_punching),
-    subtitle = stringResource(R.string.flag_disable_udp_hole_punching_subtitle),
-    checked = disableUdpHolePunching ?: false,
-) { v -> update { it.copy(disableUdpHolePunching = v) } }
-
-@Composable
-private fun DisableTcpHolePunchingSwitch(
-    disableTcpHolePunching: Boolean?,
-    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
-) = SwitchRow(
-    title = stringResource(R.string.flag_disable_tcp_hole_punching),
-    subtitle = stringResource(R.string.flag_disable_tcp_hole_punching_subtitle),
-    checked = disableTcpHolePunching ?: false,
-) { v -> update { it.copy(disableTcpHolePunching = v) } }
-
-@Composable
-private fun DisableSymHolePunchingSwitch(
-    disableSymHolePunching: Boolean?,
-    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
-) = SwitchRow(
-    title = stringResource(R.string.flag_disable_sym_hole_punching),
-    subtitle = stringResource(R.string.flag_disable_sym_hole_punching_subtitle),
-    checked = disableSymHolePunching ?: false,
-) { v -> update { it.copy(disableSymHolePunching = v) } }
-
-@Composable
-private fun DisableUpnpSwitch(
-    disableUpnp: Boolean?,
-    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
-) = SwitchRow(
-    title = stringResource(R.string.flag_disable_upnp),
-    subtitle = stringResource(R.string.flag_disable_upnp_subtitle),
-    checked = disableUpnp ?: TomlFlagDescriptors.DISABLE_UPNP.uiDefault,
-) { v -> update { it.copy(disableUpnp = v) } }
-
-@Composable
-private fun DisableRelayDataSwitch(
-    disableRelayData: Boolean?,
-    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
-) = SwitchRow(
-    title = stringResource(R.string.flag_disable_relay_data),
-    subtitle = stringResource(R.string.flag_disable_relay_data_subtitle),
-    checked = disableRelayData ?: false,
-) { v -> update { it.copy(disableRelayData = v) } }
-
-@Composable
-private fun RelayAllPeerRpcSwitch(
-    relayAllPeerRpc: Boolean?,
-    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
-) = SwitchRow(
-    title = stringResource(R.string.flag_relay_all_peer_rpc),
-    subtitle = stringResource(R.string.flag_relay_all_peer_rpc_subtitle),
-    checked = relayAllPeerRpc ?: false,
-) { v -> update { it.copy(relayAllPeerRpc = v) } }
-
-@Composable
-private fun KcpProxySwitch(
-    enableKcpProxy: Boolean?,
-    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
-) = SwitchRow(
-    title = stringResource(R.string.flag_kcp_proxy),
-    subtitle = stringResource(R.string.flag_kcp_proxy_subtitle),
-    checked = enableKcpProxy ?: false,
-) { v -> update { it.copy(enableKcpProxy = v) } }
-
-@Composable
-private fun DisableKcpInputSwitch(
-    disableKcpInput: Boolean?,
-    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
-) = SwitchRow(
-    title = stringResource(R.string.flag_disable_kcp_input),
-    subtitle = stringResource(R.string.flag_disable_kcp_input_subtitle),
-    checked = disableKcpInput ?: false,
-) { v -> update { it.copy(disableKcpInput = v) } }
-
-@Composable
-private fun QuicProxySwitch(
-    enableQuicProxy: Boolean?,
-    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
-) = SwitchRow(
-    title = stringResource(R.string.flag_quic_proxy),
-    subtitle = stringResource(R.string.flag_quic_proxy_subtitle),
-    checked = enableQuicProxy ?: false,
-) { v -> update { it.copy(enableQuicProxy = v) } }
-
-@Composable
-private fun DisableQuicInputSwitch(
-    disableQuicInput: Boolean?,
-    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
-) = SwitchRow(
-    title = stringResource(R.string.flag_disable_quic_input),
-    subtitle = stringResource(R.string.flag_disable_quic_input_subtitle),
-    checked = disableQuicInput ?: false,
-) { v -> update { it.copy(disableQuicInput = v) } }
-
-@Composable
-private fun SmoltcpSwitch(
-    useSmoltcp: Boolean?,
-    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
-) = SwitchRow(
-    title = stringResource(R.string.flag_smoltcp),
-    subtitle = stringResource(R.string.flag_smoltcp_subtitle),
-    checked = useSmoltcp ?: false,
-) { v -> update { it.copy(useSmoltcp = v) } }
-
-@Composable
-private fun UdpBroadcastRelaySwitch(
-    enableUdpBroadcastRelay: Boolean?,
-    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
-) = SwitchRow(
-    title = stringResource(R.string.flag_udp_broadcast_relay),
-    subtitle = stringResource(R.string.flag_udp_broadcast_relay_subtitle),
-    checked = enableUdpBroadcastRelay ?: false,
-) { v -> update { it.copy(enableUdpBroadcastRelay = v) } }
-
-@Composable
-private fun DisableEncryptionSwitch(
-    disableEncryption: Boolean?,
-    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
-) = SwitchRow(
-    title = stringResource(R.string.flag_disable_encryption),
-    subtitle = stringResource(R.string.flag_disable_encryption_subtitle),
-    checked = disableEncryption ?: false,
-) { v -> update { it.copy(disableEncryption = v) } }
-
-@Composable
-private fun BindDeviceSwitch(
-    bindDevice: Boolean?,
-    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
-) = SwitchRow(
-    title = stringResource(R.string.flag_bind_device),
-    subtitle = stringResource(R.string.flag_bind_device_subtitle),
-    checked = bindDevice ?: true,
-) { v -> update { it.copy(bindDevice = v) } }
-
-@Composable
-private fun ProxyForwardBySystemSwitch(
-    proxyForwardBySystem: Boolean?,
-    update: ((NetworkConfig) -> NetworkConfig) -> Unit,
-) = SwitchRow(
-    title = stringResource(R.string.flag_proxy_forward_by_system),
-    subtitle = stringResource(R.string.flag_proxy_forward_by_system_subtitle),
-    checked = proxyForwardBySystem ?: false,
-) { v -> update { it.copy(proxyForwardBySystem = v) } }
+) {
+    val descriptor = requireNotNull(meta.booleanFlag) { "Missing booleanFlag for ${meta.id}" }
+    SwitchRow(
+        title = stringResource(meta.titleRes),
+        subtitle = meta.subtitleRes?.let { stringResource(it) },
+        checked = descriptor.read(config) ?: descriptor.uiDefault,
+    ) { v -> update { descriptor.write(it, v) } }
+}
 
 @Composable
 private fun ToggleableStringListControl(

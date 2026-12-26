@@ -472,4 +472,83 @@ class EditorValidationComposeTest {
         composeRule.onNodeWithText(manualRoutesAdd).assertDoesNotExist()
         composeRule.onNodeWithText(manualRoutesErr).assertDoesNotExist()
     }
+
+    @Test
+    fun `AdvancedTab boolean flag switches respect defaults and update NetworkConfig`() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val disableIpv6Title = ctx.getString(R.string.flag_disable_ipv6)
+        val multiThreadTitle = ctx.getString(R.string.flag_multi_thread)
+        val p2pHeader = ctx.getString(R.string.editor_section_p2p)
+        val lazyP2pTitle = ctx.getString(R.string.flag_lazy_p2p)
+        val securityHeader = ctx.getString(R.string.editor_section_security)
+        val disableEncryptionTitle = ctx.getString(R.string.flag_disable_encryption)
+        val bindDeviceTitle = ctx.getString(R.string.flag_bind_device)
+
+        var config by mutableStateOf(NetworkConfig(networkName = "mesh"))
+
+        composeRule.setContent {
+            EasyTierTheme {
+                Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        AdvancedTab(
+                            config = config,
+                            update = { transform -> config = transform(config) },
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Common flags: inverted (disableIpv6 default false -> true) and default-true (multiThread default true -> false)
+        composeRule.onNodeWithText(disableIpv6Title).performScrollTo().performClick()
+        composeRule.onNodeWithText(multiThreadTitle).performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(true, config.disableIpv6)
+        assertEquals(false, config.multiThread)
+
+        // Expand P2P section and toggle Android-default-true flag (lazyP2p default true -> false)
+        composeRule.onNodeWithText(p2pHeader).performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(lazyP2pTitle).performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(false, config.lazyP2p)
+        assertEquals(1, countModifiedP2pFlags(config))
+
+        // Expand Security section and toggle inverted + default-true flags
+        composeRule.onNodeWithText(securityHeader).performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(disableEncryptionTitle).performScrollTo().performClick()
+        composeRule.onNodeWithText(bindDeviceTitle).performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(true, config.disableEncryption)
+        assertEquals(false, config.bindDevice)
+        assertEquals(2, countModifiedSecurityFlags(config))
+    }
+
+    @Test
+    fun `EditorSearchResults toggles boolean flag switches and updates NetworkConfig`() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val disableUpnpTitle = ctx.getString(R.string.flag_disable_upnp)
+        var config by mutableStateOf(NetworkConfig(networkName = "mesh"))
+
+        composeRule.setContent {
+            EasyTierTheme {
+                Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    EditorSearchResults(
+                        query = "disable_upnp",
+                        config = config,
+                        update = { transform -> config = transform(config) },
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Android default for disableUpnp is true, so toggling once sets it to false
+        composeRule.onNodeWithText(disableUpnpTitle).assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals(false, config.disableUpnp)
+        assertEquals(1, countModifiedP2pFlags(config))
+    }
 }
