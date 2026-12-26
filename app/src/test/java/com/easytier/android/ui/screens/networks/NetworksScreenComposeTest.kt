@@ -13,10 +13,13 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
@@ -35,7 +38,9 @@ import com.easytier.android.R
 import com.easytier.android.core.vpn.ServiceLifecycleState
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.SavedNetwork
+import com.easytier.android.data.model.SplitTunnelOverride
 import com.easytier.android.data.store.NetworksRepository
+import com.easytier.android.data.store.SplitTunnelMode
 import com.easytier.android.ui.components.ServiceHeroCard
 import com.easytier.android.ui.screens.toml.TomlIoMode
 import com.easytier.android.ui.screens.toml.TomlIoScreen
@@ -43,6 +48,7 @@ import com.easytier.android.ui.theme.EasyTierTheme
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -728,5 +734,212 @@ class NetworksScreenComposeTest {
         composeRule
             .onNodeWithText(context.getString(R.string.networks_delete_message, "delete-me-mesh"))
             .assertIsDisplayed()
+    }
+
+    @Test
+    fun `buildDuplicatedNetwork creates disabled copy with fresh instanceId and unique name suffix`() {
+        val override = SplitTunnelOverride(mode = SplitTunnelMode.Include, apps = setOf("com.example.app"))
+        val source =
+            NetworksRepository
+                .newNetwork(
+                    NetworkConfig(
+                        networkName = "staging-mesh",
+                        networkSecret = "top-secret",
+                        publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+                    ),
+                ).copy(enabled = true, splitTunnelOverride = override)
+
+        val firstCopy = buildDuplicatedNetwork(source, listOf(source))
+        assertNotEquals(source.id, firstCopy.id)
+        assertNotEquals(source.config.instanceId, firstCopy.config.instanceId)
+        assertEquals(firstCopy.id, firstCopy.config.instanceId)
+        assertFalse(firstCopy.enabled)
+        assertEquals("staging-mesh-copy", firstCopy.config.networkName)
+        assertEquals("top-secret", firstCopy.config.networkSecret)
+        assertEquals(override, firstCopy.splitTunnelOverride)
+
+        val secondCopy = buildDuplicatedNetwork(source, listOf(source, firstCopy))
+        assertEquals("staging-mesh-copy-2", secondCopy.config.networkName)
+        assertFalse(secondCopy.enabled)
+        assertNotEquals(firstCopy.id, secondCopy.id)
+    }
+
+    @Test
+    fun `long-press enters selection mode, hides FAB and RoundCheckbox, disables swipe, toggles Select all, and Close exits`() {
+        val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
+        val netA = NetworksRepository.newNetwork(NetworkConfig(networkName = "office-mesh"))
+        val netB = NetworksRepository.newNetwork(NetworkConfig(networkName = "home-lab"))
+        val netC = NetworksRepository.newNetwork(NetworkConfig(networkName = "staging-mesh"))
+        runBlocking {
+            app.container.networksRepository.deleteAll(
+                app.container.networksRepository
+                    .getAll()
+                    .map { it.id },
+            )
+            app.container.networksRepository.saveAll(listOf(netA, netB, netC))
+        }
+        val editedIds = mutableListOf<String>()
+        val exportedBatches = mutableListOf<List<String>>()
+
+        composeRule.setContent {
+            EasyTierTheme {
+                NetworksScreen(
+                    container = app.container,
+                    onCreateNetwork = {},
+                    onEditNetwork = { editedIds += it },
+                    onOpenStatus = {},
+                    onExportNetworks = { exportedBatches += it },
+                )
+            }
+        }
+
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("office-mesh").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+
+        // Normal mode: FAB and overflow actions are visible
+        composeRule.onNodeWithContentDescription(context.getString(R.string.networks_add_sheet_title)).assertIsDisplayed()
+        composeRule.onAllNodesWithTag("networks_selection_top_bar").assertCountEquals(0)
+
+        // Long-press enters multi-select mode and selects office-mesh
+        composeRule.onNodeWithText("office-mesh").performTouchInput { longClick() }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("networks_selection_top_bar").assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.networks_selection_count, 1)).assertIsDisplayed()
+        composeRule
+            .onAllNodesWithContentDescription(context.getString(R.string.networks_add_sheet_title))
+            .assertCountEquals(0)
+        // SelectionCheckbox replaces RoundCheckbox and overflow button is hidden
+        composeRule.onAllNodesWithTag("selection_checkbox", useUnmergedTree = true).assertCountEquals(3)
+        composeRule
+            .onAllNodesWithContentDescription(context.getString(R.string.networks_row_more_actions, "office-mesh"))
+            .assertCountEquals(0)
+        // Duplicate is enabled when exactly 1 item is selected
+        composeRule
+            .onNodeWithContentDescription(context.getString(R.string.networks_selection_duplicate))
+            .assertIsEnabled()
+
+        // Swipe left is disabled during selection mode (must not open single-delete dialog)
+        composeRule.onNodeWithText("home-lab").performTouchInput { swipeLeft(startX = centerX, endX = -50f) }
+        composeRule.waitForIdle()
+        composeRule.onAllNodesWithText(context.getString(R.string.networks_delete_title)).assertCountEquals(0)
+
+        // Tapping another row selects it instead of opening editor, and disables Duplicate
+        composeRule.onNodeWithText("home-lab").performClick()
+        composeRule.waitForIdle()
+        assertTrue(editedIds.isEmpty())
+        composeRule.onNodeWithText(context.getString(R.string.networks_selection_count, 2)).assertIsDisplayed()
+        composeRule
+            .onNodeWithContentDescription(context.getString(R.string.networks_selection_duplicate))
+            .assertIsNotEnabled()
+
+        // Select all -> 3 selected -> button becomes Deselect all -> 0 selected
+        composeRule.onNodeWithContentDescription(context.getString(R.string.networks_selection_select_all)).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(context.getString(R.string.networks_selection_count, 3)).assertIsDisplayed()
+        composeRule
+            .onNodeWithContentDescription(context.getString(R.string.networks_selection_deselect_all))
+            .assertIsDisplayed()
+            .performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(context.getString(R.string.networks_selection_count, 0)).assertIsDisplayed()
+        composeRule.onNodeWithContentDescription(context.getString(R.string.common_export)).assertIsNotEnabled()
+        composeRule.onNodeWithContentDescription(context.getString(R.string.common_delete)).assertIsNotEnabled()
+
+        // Re-select two networks and tap Export
+        composeRule.onNodeWithText("office-mesh").performClick()
+        composeRule.onNodeWithText("staging-mesh").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithContentDescription(context.getString(R.string.common_export)).performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf(listOf(netA.id, netC.id)), exportedBatches)
+        composeRule.onAllNodesWithTag("networks_selection_top_bar").assertCountEquals(0)
+
+        // Enter selection mode again and exit via Close button, restoring tap-to-edit
+        composeRule.onNodeWithText("home-lab").performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithContentDescription(context.getString(R.string.networks_selection_close)).performClick()
+        composeRule.waitForIdle()
+        composeRule.onAllNodesWithTag("networks_selection_top_bar").assertCountEquals(0)
+        composeRule.onNodeWithContentDescription(context.getString(R.string.networks_add_sheet_title)).assertIsDisplayed()
+        composeRule.onNodeWithText("home-lab").performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf(netB.id), editedIds)
+    }
+
+    @Test
+    fun `multi-select Duplicate saves disabled copy and shows Edit snackbar, and bulk Delete removes all selected`() {
+        val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
+        val netA = NetworksRepository.newNetwork(NetworkConfig(networkName = "alpha-mesh")).copy(enabled = true)
+        val netB = NetworksRepository.newNetwork(NetworkConfig(networkName = "beta-mesh")).copy(enabled = false)
+        runBlocking {
+            app.container.networksRepository.deleteAll(
+                app.container.networksRepository
+                    .getAll()
+                    .map { it.id },
+            )
+            app.container.networksRepository.saveAll(listOf(netA, netB))
+        }
+        val editedIds = mutableListOf<String>()
+
+        composeRule.setContent {
+            EasyTierTheme {
+                NetworksScreen(
+                    container = app.container,
+                    onCreateNetwork = {},
+                    onEditNetwork = { editedIds += it },
+                    onOpenStatus = {},
+                )
+            }
+        }
+
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("alpha-mesh").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // Duplicate alpha-mesh
+        composeRule.onNodeWithText("alpha-mesh").performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithContentDescription(context.getString(R.string.networks_selection_duplicate)).performClick()
+
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("alpha-mesh-copy").fetchSemanticsNodes().isNotEmpty()
+        }
+        val allAfterDup = runBlocking { app.container.networksRepository.getAll() }
+        val copy = allAfterDup.first { it.config.networkName == "alpha-mesh-copy" }
+        assertFalse(copy.enabled)
+        assertNotEquals(netA.config.instanceId, copy.config.instanceId)
+
+        // Snackbar with Edit action is displayed
+        composeRule.onNodeWithText(context.getString(R.string.networks_duplicated, "alpha-mesh-copy")).assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.common_edit)).performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf(copy.id), editedIds)
+
+        // Bulk delete beta-mesh and alpha-mesh-copy
+        composeRule.onNodeWithText("beta-mesh").performTouchInput { longClick() }
+        composeRule.onNodeWithText("alpha-mesh-copy").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithContentDescription(context.getString(R.string.common_delete)).performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText(context.getString(R.string.networks_delete_bulk_title)).assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.networks_delete_bulk_message, 2)).assertIsDisplayed()
+        composeRule
+            .onNodeWithText(context.getString(R.string.common_delete))
+            .performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            runBlocking {
+                app.container.networksRepository
+                    .getAll()
+                    .size == 1
+            }
+        }
+        val remaining = runBlocking { app.container.networksRepository.getAll() }
+        assertEquals(listOf(netA.id), remaining.map { it.id })
     }
 }

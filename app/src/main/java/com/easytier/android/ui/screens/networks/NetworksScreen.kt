@@ -1,6 +1,7 @@
 package com.easytier.android.ui.screens.networks
 
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -9,13 +10,16 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,6 +34,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.selection.toggleable
@@ -38,6 +43,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MoreVert
@@ -66,6 +72,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -73,6 +81,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
@@ -81,6 +90,7 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
@@ -91,6 +101,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
@@ -116,6 +128,7 @@ import com.easytier.android.ui.screens.toml.OpenedImportFile
 import com.easytier.android.ui.screens.toml.TomlQrScannerDialog
 import com.easytier.android.ui.screens.toml.queryImportMetadata
 import com.easytier.android.ui.screens.toml.readImportFileFromStream
+import com.easytier.android.ui.screens.toml.suggestUniqueNetworkName
 import com.easytier.android.ui.theme.LocalStatusColors
 import com.easytier.android.util.Format
 import kotlinx.coroutines.CoroutineDispatcher
@@ -178,6 +191,28 @@ internal suspend fun directImportToml(
     val saved = NetworksRepository.newNetwork(output.config.copy(networkName = normalizedName))
     networksRepository.save(saved)
     return DirectImportOutcome.Saved(saved)
+}
+
+internal fun buildDuplicatedNetwork(
+    source: SavedNetwork,
+    existingNetworks: List<SavedNetwork>,
+): SavedNetwork {
+    val existingNames = existingNetworks.map { it.config.networkName.trim() }.toSet()
+    val baseName =
+        source.config.networkName
+            .trim()
+            .ifBlank { "default" }
+    val uniqueName = suggestUniqueNetworkName("$baseName-copy", existingNames)
+    return NetworksRepository
+        .newNetwork(
+            source.config.copy(
+                instanceId = null,
+                networkName = uniqueName,
+            ),
+        ).copy(
+            enabled = false,
+            splitTunnelOverride = source.splitTunnelOverride,
+        )
 }
 
 /** 首页 ViewModel：网络列表 + 投影状态 + 服务开关状态。 */
@@ -284,6 +319,22 @@ class NetworksViewModel(
             container.networksRepository.delete(network.id)
         }
 
+    fun deleteAll(networks: List<SavedNetwork>) =
+        viewModelScope.launch {
+            if (networks.isEmpty()) return@launch
+            for (network in networks) {
+                container.vpnController.stopNetwork(network)
+            }
+            container.networksRepository.deleteAll(networks.map { it.id })
+        }
+
+    suspend fun duplicate(network: SavedNetwork): SavedNetwork {
+        val existing = container.networksRepository.getAll()
+        val duplicated = buildDuplicatedNetwork(network, existing)
+        container.networksRepository.save(duplicated)
+        return duplicated
+    }
+
     /** 尝试直接导入二维码或文件 TOML；无警告且无重名时立即保存，否则交由 TOML 编辑器人工复核。 */
     internal suspend fun tryDirectImport(rawToml: String): DirectImportOutcome =
         directImportToml(
@@ -355,6 +406,7 @@ fun NetworksScreen(
     onOpenStatus: () -> Unit,
     onOpenTomlIo: ((String?, DirectImportReviewReason?) -> Unit)? = null,
     onOpenBatchImport: ((TomlZipCodec.ImportArchive, String) -> Unit)? = null,
+    onExportNetworks: ((List<String>) -> Unit)? = null,
     onOpenClashHelp: (() -> Unit)? = null,
     onRequestNotificationPermission: (() -> Unit)? = null,
     pendingDeferredSaveNetworkId: String? = null,
@@ -370,8 +422,39 @@ fun NetworksScreen(
     val resources = LocalResources.current
     val haptics = rememberHaptics()
     var pendingDelete by remember { mutableStateOf<SavedNetwork?>(null) }
+    var pendingBulkDelete by remember { mutableStateOf<List<SavedNetwork>?>(null) }
     var showAddSheet by remember { mutableStateOf(false) }
     var showQrScanner by remember { mutableStateOf(false) }
+    val selectedIdsSaver =
+        remember {
+            listSaver<Set<String>, String>(
+                save = { it.toList() },
+                restore = { it.toSet() },
+            )
+        }
+    var selectionModeActive by rememberSaveable { mutableStateOf(false) }
+    var selectedIds by rememberSaveable(stateSaver = selectedIdsSaver) { mutableStateOf(emptySet<String>()) }
+
+    fun exitSelectionMode() {
+        selectionModeActive = false
+        selectedIds = emptySet()
+    }
+
+    LaunchedEffect(networksState) {
+        val loaded = networksState as? NetworksListState.Loaded ?: return@LaunchedEffect
+        val validIds = loaded.networks.mapTo(HashSet(loaded.networks.size)) { it.id }
+        val pruned = selectedIds.filterTo(LinkedHashSet()) { it in validIds }
+        if (pruned.size != selectedIds.size) {
+            selectedIds = pruned
+        }
+        if (selectionModeActive && validIds.isEmpty()) {
+            selectionModeActive = false
+        }
+    }
+
+    BackHandler(enabled = selectionModeActive) {
+        exitSelectionMode()
+    }
     val importJobHolder =
         remember {
             object {
@@ -555,14 +638,74 @@ fun NetworksScreen(
         heroContent = {
             NetworksHeroItem(
                 vm = vm,
-                onStartService = onStartService,
+                onStartService = if (selectionModeActive) ({}) else onStartService,
                 onOpenStatus = onOpenStatus,
+                interactive = !selectionModeActive,
             )
         },
         onOpenAddSheet = { showAddSheet = true },
         onToggleEnabled = { network, enabled -> vm.setEnabled(network, enabled) },
         onEditNetwork = onEditNetwork,
         onRequestDelete = { pendingDelete = it },
+        isSelectionMode = selectionModeActive,
+        selectedIds = selectedIds,
+        onEnterSelectionMode = { networkId ->
+            selectionModeActive = true
+            selectedIds = selectedIds + networkId
+        },
+        onToggleSelection = { networkId ->
+            selectedIds =
+                if (networkId in selectedIds) {
+                    selectedIds - networkId
+                } else {
+                    selectedIds + networkId
+                }
+        },
+        onExitSelectionMode = ::exitSelectionMode,
+        onToggleSelectAll = {
+            val allSelected = loadedNetworks.isNotEmpty() && selectedIds.size == loadedNetworks.size
+            selectedIds =
+                if (allSelected) {
+                    emptySet()
+                } else {
+                    loadedNetworks.mapTo(LinkedHashSet(loadedNetworks.size)) { it.id }
+                }
+        },
+        onDuplicateSelected = {
+            val target = loadedNetworks.firstOrNull { it.id in selectedIds }
+            if (selectedIds.size == 1 && target != null) {
+                exitSelectionMode()
+                scope.launch {
+                    val duplicated = vm.duplicate(target)
+                    val result =
+                        snackbar.showSnackbar(
+                            message =
+                                resources.getString(
+                                    R.string.networks_duplicated,
+                                    duplicated.config.networkName,
+                                ),
+                            actionLabel = resources.getString(R.string.common_edit),
+                            duration = SnackbarDuration.Long,
+                        )
+                    if (result == SnackbarResult.ActionPerformed) {
+                        onEditNetwork(duplicated.id)
+                    }
+                }
+            }
+        },
+        onExportSelected = {
+            val orderedIds = loadedNetworks.filter { it.id in selectedIds }.map { it.id }
+            if (orderedIds.isNotEmpty()) {
+                exitSelectionMode()
+                onExportNetworks?.invoke(orderedIds)
+            }
+        },
+        onRequestBulkDelete = {
+            val targets = loadedNetworks.filter { it.id in selectedIds }
+            if (targets.isNotEmpty()) {
+                pendingBulkDelete = targets
+            }
+        },
     )
 
     if (showAddSheet) {
@@ -645,6 +788,57 @@ fun NetworksScreen(
             },
         )
     }
+    pendingBulkDelete?.let { targets ->
+        AlertDialog(
+            onDismissRequest = { pendingBulkDelete = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+            modifier =
+                Modifier
+                    .padding(horizontal = 24.dp)
+                    .fillMaxWidth()
+                    .widthIn(max = 560.dp),
+            shape = MaterialTheme.shapes.large,
+            containerColor = MaterialTheme.colorScheme.surface,
+            tonalElevation = 0.dp,
+            title = {
+                Text(
+                    text = stringResource(R.string.networks_delete_bulk_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            },
+            text = {
+                Text(
+                    text = stringResource(R.string.networks_delete_bulk_message, targets.size),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingBulkDelete = null
+                        exitSelectionMode()
+                        vm.deleteAll(targets)
+                        showSnack(resources.getString(R.string.networks_deleted_bulk, targets.size))
+                    },
+                ) {
+                    Text(
+                        text = stringResource(R.string.common_delete),
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingBulkDelete = null }) {
+                    Text(
+                        text = stringResource(R.string.common_cancel),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+        )
+    }
 }
 
 @Composable
@@ -657,12 +851,41 @@ internal fun NetworksScreenContent(
     onToggleEnabled: (SavedNetwork, Boolean) -> Unit,
     onEditNetwork: (String) -> Unit,
     onRequestDelete: (SavedNetwork) -> Unit,
+    isSelectionMode: Boolean = false,
+    selectedIds: Set<String> = emptySet(),
+    onEnterSelectionMode: (String) -> Unit = {},
+    onToggleSelection: (String) -> Unit = {},
+    onExitSelectionMode: () -> Unit = {},
+    onToggleSelectAll: () -> Unit = {},
+    onDuplicateSelected: () -> Unit = {},
+    onExportSelected: () -> Unit = {},
+    onRequestBulkDelete: () -> Unit = {},
 ) {
-    val showFab = networksState is NetworksListState.Loaded && networksState.networks.isNotEmpty()
+    val loadedCount = (networksState as? NetworksListState.Loaded)?.networks?.size ?: 0
+    val selectedCount = selectedIds.size
+    val allSelected = loadedCount > 0 && selectedCount >= loadedCount
+    val showFab = !isSelectionMode && networksState is NetworksListState.Loaded && networksState.networks.isNotEmpty()
     Scaffold(
         containerColor = Color.Transparent,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = { AppSnackbarHost(snackbar) },
+        topBar = {
+            AnimatedVisibility(
+                visible = isSelectionMode,
+                enter = fadeIn(tween(150)) + expandVertically(tween(180)),
+                exit = fadeOut(tween(120)) + shrinkVertically(tween(150)),
+            ) {
+                NetworksSelectionTopBar(
+                    selectedCount = selectedCount,
+                    allSelected = allSelected,
+                    onClose = onExitSelectionMode,
+                    onToggleSelectAll = onToggleSelectAll,
+                    onDuplicate = onDuplicateSelected,
+                    onExport = onExportSelected,
+                    onDelete = onRequestBulkDelete,
+                )
+            }
+        },
         floatingActionButton = {
             if (showFab) {
                 // 唯一悬浮元素：56dp 圆形 primary FAB（仅非空列表显示，拉起统一添加弹窗）
@@ -714,7 +937,14 @@ internal fun NetworksScreenContent(
                     val networks = networksState.networks
                     if (networks.isNotEmpty()) {
                         item(key = "hero") {
-                            heroContent()
+                            Box(
+                                modifier =
+                                    Modifier.graphicsLayer {
+                                        alpha = if (isSelectionMode) 0.55f else 1f
+                                    },
+                            ) {
+                                heroContent()
+                            }
                             Spacer(Modifier.height(20.dp))
                         }
                     }
@@ -757,9 +987,18 @@ internal fun NetworksScreenContent(
                         ) { index, network ->
                             val isFirst = index == 0
                             val isLast = index == networks.lastIndex
+                            val isSelected = isSelectionMode && network.id in selectedIds
+                            val rowSurfaceColor =
+                                if (isSelected) {
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerLowest
+                                }
                             val currentNetwork by rememberUpdatedState(network)
                             val currentOnToggleEnabled by rememberUpdatedState(onToggleEnabled)
                             val currentOnRequestDelete by rememberUpdatedState(onRequestDelete)
+                            val currentOnEnterSelectionMode by rememberUpdatedState(onEnterSelectionMode)
+                            val currentOnToggleSelection by rememberUpdatedState(onToggleSelection)
                             val onToggle: (Boolean) -> Unit =
                                 remember(network.id) {
                                     { on -> currentOnToggleEnabled(currentNetwork, on) }
@@ -772,9 +1011,18 @@ internal fun NetworksScreenContent(
                                 remember(network.id) {
                                     { currentOnRequestDelete(currentNetwork) }
                                 }
+                            val onLongPress =
+                                remember(network.id) {
+                                    { currentOnEnterSelectionMode(network.id) }
+                                }
+                            val onSelectToggle =
+                                remember(network.id) {
+                                    { currentOnToggleSelection(network.id) }
+                                }
                             GroupedListItemSurface(
                                 isFirst = isFirst,
                                 isLast = isLast,
+                                containerColor = rowSurfaceColor,
                             ) {
                                 NetworkRow(
                                     network = network,
@@ -782,11 +1030,132 @@ internal fun NetworksScreenContent(
                                     onToggleEnabled = onToggle,
                                     onEdit = onEdit,
                                     onDelete = onDelete,
+                                    isSelectionMode = isSelectionMode,
+                                    isSelected = isSelected,
+                                    rowBackgroundColor = rowSurfaceColor,
+                                    onLongPress = onLongPress,
+                                    onToggleSelection = onSelectToggle,
                                 )
                             }
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NetworksSelectionTopBar(
+    selectedCount: Int,
+    allSelected: Boolean,
+    onClose: () -> Unit,
+    onToggleSelectAll: () -> Unit,
+    onDuplicate: () -> Unit,
+    onExport: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val canDuplicate = selectedCount == 1
+    val hasSelection = selectedCount > 0
+    Surface(
+        modifier = Modifier.fillMaxWidth().testTag("networks_selection_top_bar"),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+    ) {
+        Row(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .height(56.dp)
+                    .padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onClose) {
+                Icon(
+                    imageVector = Icons.Filled.Close,
+                    contentDescription = stringResource(R.string.networks_selection_close),
+                    tint = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+            Text(
+                text = stringResource(R.string.networks_selection_count, selectedCount),
+                style =
+                    MaterialTheme.typography.titleMedium.copy(
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.sp,
+                    ),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier =
+                    Modifier
+                        .weight(1f)
+                        .padding(horizontal = 4.dp),
+            )
+            IconButton(onClick = onToggleSelectAll) {
+                Icon(
+                    imageVector = if (allSelected) AppIcons.Deselect else AppIcons.SelectAll,
+                    contentDescription =
+                        stringResource(
+                            if (allSelected) {
+                                R.string.networks_selection_deselect_all
+                            } else {
+                                R.string.networks_selection_select_all
+                            },
+                        ),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+            IconButton(
+                onClick = onDuplicate,
+                enabled = canDuplicate,
+            ) {
+                Icon(
+                    imageVector = AppIcons.ContentCopy,
+                    contentDescription = stringResource(R.string.networks_selection_duplicate),
+                    tint =
+                        if (canDuplicate) {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+                        },
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+            IconButton(
+                onClick = onExport,
+                enabled = hasSelection,
+            ) {
+                Icon(
+                    imageVector = AppIcons.IosShare,
+                    contentDescription = stringResource(R.string.common_export),
+                    tint =
+                        if (hasSelection) {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+                        },
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+            IconButton(
+                onClick = onDelete,
+                enabled = hasSelection,
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Delete,
+                    contentDescription = stringResource(R.string.common_delete),
+                    tint =
+                        if (hasSelection) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.error.copy(alpha = 0.35f)
+                        },
+                    modifier = Modifier.size(22.dp),
+                )
             }
         }
     }
@@ -913,6 +1282,7 @@ private fun NetworksHeroItem(
     vm: NetworksViewModel,
     onStartService: () -> Unit,
     onOpenStatus: () -> Unit,
+    interactive: Boolean = true,
 ) {
     val summary by vm.heroSummary.collectAsStateWithLifecycle()
     val lifecycleState by vm.lifecycleState.collectAsStateWithLifecycle()
@@ -990,20 +1360,22 @@ private fun NetworksHeroItem(
                 }
             },
         onToggle = { on ->
+            if (!interactive) return@ServiceHeroCard
             if (on) {
                 onStartService()
             } else {
                 vm.stopService()
             }
         },
-        onClick = if (effectiveState != ServiceLifecycleState.Stopped) onOpenStatus else null,
+        onClick = if (interactive && effectiveState != ServiceLifecycleState.Stopped) onOpenStatus else null,
     )
 }
 
 /**
  * 分组网络行：Things 3 圆形勾选框 + 名称与等宽状态/IP 副标题 + 48dp 更多操作菜单按钮。
- * 点按行编辑，菜单支持编辑与删除，左滑快捷删除；无背景方块图标，无行间分割线。
+ * 点按行编辑，菜单支持编辑与删除，左滑快捷删除；长按进入多选模式，隐藏圆形开关并禁用左滑。
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun NetworkRow(
     network: SavedNetwork,
@@ -1011,6 +1383,11 @@ private fun NetworkRow(
     onToggleEnabled: (Boolean) -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
+    isSelectionMode: Boolean = false,
+    isSelected: Boolean = false,
+    rowBackgroundColor: Color = MaterialTheme.colorScheme.surfaceContainerLowest,
+    onLongPress: () -> Unit = {},
+    onToggleSelection: () -> Unit = {},
 ) {
     val statusColors = LocalStatusColors.current
     val haptics = rememberHaptics()
@@ -1083,25 +1460,30 @@ private fun NetworkRow(
             Modifier
                 .fillMaxWidth()
                 .semantics {
-                    customActions =
-                        listOf(
-                            CustomAccessibilityAction(editAction) {
-                                onEdit()
-                                true
-                            },
-                            CustomAccessibilityAction(deleteAction) {
-                                onDelete()
-                                true
-                            },
-                        )
+                    if (isSelectionMode) {
+                        selected = isSelected
+                    } else {
+                        customActions =
+                            listOf(
+                                CustomAccessibilityAction(editAction) {
+                                    onEdit()
+                                    true
+                                },
+                                CustomAccessibilityAction(deleteAction) {
+                                    onDelete()
+                                    true
+                                },
+                            )
+                    }
                 },
     ) {
         SwipeToDismissBox(
             state = dismissState,
             enableDismissFromStartToEnd = false,
-            enableDismissFromEndToStart = true,
+            enableDismissFromEndToStart = !isSelectionMode,
+            gesturesEnabled = !isSelectionMode,
             onDismiss = { direction ->
-                if (direction != SwipeToDismissBoxValue.EndToStart) return@SwipeToDismissBox
+                if (isSelectionMode || direction != SwipeToDismissBoxValue.EndToStart) return@SwipeToDismissBox
                 currentOnDelete()
                 scope.launch { dismissState.reset() }
             },
@@ -1154,16 +1536,34 @@ private fun NetworkRow(
                 modifier =
                     Modifier
                         .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surfaceContainerLowest)
-                        .clickable(onClick = onEdit)
-                        .heightIn(min = 68.dp)
-                        .padding(start = 6.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
+                        .background(rowBackgroundColor)
+                        .combinedClickable(
+                            onClick = if (isSelectionMode) onToggleSelection else onEdit,
+                            onLongClick = {
+                                haptics.heavy()
+                                if (isSelectionMode) {
+                                    onToggleSelection()
+                                } else {
+                                    onLongPress()
+                                }
+                            },
+                        ).heightIn(min = 68.dp)
+                        .padding(
+                            start = 6.dp,
+                            end = if (isSelectionMode) 16.dp else 4.dp,
+                            top = 12.dp,
+                            bottom = 12.dp,
+                        ),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                RoundCheckbox(
-                    checked = network.enabled,
-                    onCheckedChange = onToggleEnabled,
-                )
+                if (isSelectionMode) {
+                    SelectionCheckbox(checked = isSelected)
+                } else {
+                    RoundCheckbox(
+                        checked = network.enabled,
+                        onCheckedChange = onToggleEnabled,
+                    )
+                }
                 Column(
                     modifier =
                         Modifier
@@ -1186,58 +1586,107 @@ private fun NetworkRow(
                         modifier = Modifier.padding(top = 2.dp),
                     )
                 }
-                Box {
-                    IconButton(
-                        onClick = { menuExpanded = true },
-                        modifier = Modifier.size(48.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.MoreVert,
-                            contentDescription = moreActionsLabel,
-                            tint = appSecondaryIconTint(),
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = menuExpanded,
-                        onDismissRequest = { menuExpanded = false },
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.common_edit)) },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Filled.Edit,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                onEdit()
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = stringResource(R.string.common_delete),
-                                    color = MaterialTheme.colorScheme.error,
-                                )
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Filled.Delete,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.error,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                onDelete()
-                            },
-                        )
+                if (!isSelectionMode) {
+                    Box {
+                        IconButton(
+                            onClick = { menuExpanded = true },
+                            modifier = Modifier.size(48.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.MoreVert,
+                                contentDescription = moreActionsLabel,
+                                tint = appSecondaryIconTint(),
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = menuExpanded,
+                            onDismissRequest = { menuExpanded = false },
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.common_edit)) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Filled.Edit,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onEdit()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = stringResource(R.string.common_delete),
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Filled.Delete,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onDelete()
+                                },
+                            )
+                        }
                     }
                 }
+            }
+        }
+    }
+}
+
+/**
+ * 多选模式圆角方形勾选指示器（20dp，6dp 圆角）：与圆形 VPN 启用开关 [RoundCheckbox] 视觉显著区分。
+ */
+@Composable
+internal fun SelectionCheckbox(
+    checked: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val shape = RoundedCornerShape(6.dp)
+    val fillColor by animateColorAsState(
+        targetValue = if (checked) MaterialTheme.colorScheme.primary else Color.Transparent,
+        animationSpec = tween(durationMillis = 150),
+        label = "selectionCheckboxFill",
+    )
+    val strokeColor by animateColorAsState(
+        targetValue = if (checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+        animationSpec = tween(durationMillis = 150),
+        label = "selectionCheckboxStroke",
+    )
+    Box(
+        modifier = modifier.size(48.dp).testTag("selection_checkbox"),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier =
+                Modifier
+                    .size(20.dp)
+                    .background(fillColor, shape)
+                    .border(2.dp, strokeColor, shape),
+            contentAlignment = Alignment.Center,
+        ) {
+            AnimatedVisibility(
+                visible = checked,
+                enter = scaleIn(tween(120)) + fadeIn(tween(120)),
+                exit = scaleOut(tween(100)) + fadeOut(tween(90)),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Check,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.size(14.dp),
+                )
             }
         }
     }

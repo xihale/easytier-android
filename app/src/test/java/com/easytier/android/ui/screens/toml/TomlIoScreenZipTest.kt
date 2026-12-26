@@ -515,4 +515,73 @@ class TomlIoScreenZipTest {
             assertEquals("copy-secret", created.config.networkSecret)
             assertTrue(created.enabled)
         }
+
+    @Test
+    fun `selective export with two or more network IDs previews only that subset ZIP under lockMode`() {
+        val allNetworks = sampleNetworks()
+        composeRule.setContent {
+            EasyTierTheme {
+                Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    TomlIoScreen(
+                        networks = allNetworks,
+                        initialMode = TomlIoMode.Export,
+                        selectedExportNetworkIds = listOf("id-1", "id-3"),
+                        lockMode = true,
+                        onBack = {},
+                        onImported = {},
+                    )
+                }
+            }
+        }
+
+        val zipContentsTitle = context.getString(R.string.toml_zip_contents_title)
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText(zipContentsTitle).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("office-mesh.toml").assertIsDisplayed()
+        composeRule.onNodeWithText("lab-cluster.toml").assertIsDisplayed()
+        composeRule.onNodeWithText("home-nas.toml").assertDoesNotExist()
+        composeRule.onNodeWithText(TomlZipCodec.MANIFEST_FILE_NAME).assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.toml_qr_export_action)).assertDoesNotExist()
+        composeRule.onNodeWithText(context.getString(R.string.common_copy)).assertDoesNotExist()
+        composeRule
+            .onNode(hasText(context.getString(R.string.toml_share)) and hasClickAction())
+            .assertIsDisplayed()
+            .assertIsEnabled()
+        composeRule
+            .onNode(hasText(context.getString(R.string.common_save)) and hasClickAction())
+            .assertIsDisplayed()
+            .assertIsEnabled()
+    }
+
+    @Test
+    fun `selective export with single network ID uses single TOML mode`() {
+        val allNetworks = sampleNetworks()
+        composeRule.setContent {
+            EasyTierTheme {
+                Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    TomlIoScreen(
+                        networks = allNetworks,
+                        initialMode = TomlIoMode.Export,
+                        selectedExportNetworkIds = listOf("id-2"),
+                        lockMode = true,
+                        onBack = {},
+                        onImported = {},
+                    )
+                }
+            }
+        }
+
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("home-nas.toml").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("home-nas.toml").assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.toml_qr_export_action)).assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.common_copy)).assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.toml_zip_contents_title)).assertDoesNotExist()
+    }
 }
