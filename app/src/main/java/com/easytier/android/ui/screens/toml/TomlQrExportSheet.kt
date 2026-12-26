@@ -38,8 +38,12 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -164,6 +168,17 @@ internal suspend fun prepareQrPngShareIntent(
         }
     }
 
+internal val LocalQrPngShareIntentPreparer =
+    staticCompositionLocalOf<suspend (Context, Bitmap, String) -> Result<Intent>> {
+        { context, bitmap, fileName ->
+            prepareQrPngShareIntent(
+                context = context,
+                bitmap = bitmap,
+                fileName = fileName,
+            )
+        }
+    }
+
 /**
  * 单网络配置二维码导出底部弹窗。
  *
@@ -186,6 +201,8 @@ internal fun TomlQrExportSheet(
     val context = LocalContext.current
     val resources = LocalResources.current
     val coroutineScope = rememberCoroutineScope()
+    val qrPngShareIntentPreparer = LocalQrPngShareIntentPreparer.current
+    var isSharingPng by remember { mutableStateOf(false) }
 
     val exportState by produceState<QrExportUiState?>(
         initialValue = null,
@@ -214,31 +231,32 @@ internal fun TomlQrExportSheet(
     fun toast(message: String) = Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
 
     fun sharePng() {
+        if (isSharingPng) return
         val bitmap = currentBitmap ?: return
+        isSharingPng = true
         coroutineScope.launch {
-            val result =
-                prepareQrPngShareIntent(
-                    context = context,
-                    bitmap = bitmap,
-                    fileName = suggestedPngFileName,
-                )
-            withContext(Dispatchers.Main.immediate) {
-                result.fold(
-                    onSuccess = { send ->
-                        try {
-                            context.startActivity(
-                                Intent.createChooser(send, resources.getString(R.string.toml_qr_share_chooser)),
-                            )
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
+            try {
+                val result = qrPngShareIntentPreparer(context, bitmap, suggestedPngFileName)
+                withContext(Dispatchers.Main.immediate) {
+                    result.fold(
+                        onSuccess = { send ->
+                            try {
+                                context.startActivity(
+                                    Intent.createChooser(send, resources.getString(R.string.toml_qr_share_chooser)),
+                                )
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                toast(resources.getString(R.string.toml_qr_share_failed, e.message ?: ""))
+                            }
+                        },
+                        onFailure = { e ->
                             toast(resources.getString(R.string.toml_qr_share_failed, e.message ?: ""))
-                        }
-                    },
-                    onFailure = { e ->
-                        toast(resources.getString(R.string.toml_qr_share_failed, e.message ?: ""))
-                    },
-                )
+                        },
+                    )
+                }
+            } finally {
+                isSharingPng = false
             }
         }
     }
@@ -475,7 +493,7 @@ internal fun TomlQrExportSheet(
                     ) {
                         Button(
                             onClick = ::sharePng,
-                            enabled = currentBitmap != null,
+                            enabled = currentBitmap != null && !isSharingPng,
                             shape = RoundedCornerShape(12.dp),
                             contentPadding = PaddingValues(horizontal = 14.dp),
                             colors =

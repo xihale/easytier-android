@@ -576,6 +576,8 @@
     <string name="toml_clipboard_empty">剪贴板为空</string>
     <string name="toml_export_meta">%1$d 行 · %2$s</string>
     <string name="toml_export_empty">暂无可导出配置</string>
+    <string name="toml_export_loading">正在生成导出配置…</string>
+    <string name="toml_import_loading">正在读取配置文件…</string>
     <string name="toml_import_placeholder"># 在此粘贴 TOML 配置\n[network_identity]\nnetwork_name = \"office-mesh\"\nnetwork_secret = \"\"</string>
     <string name="toml_detected_network">已识别网络：%1$s</string>
     <string name="toml_duplicate_banner">已存在同名网络「%1$s」，点击导入可替换或重命名。</string>
@@ -605,7 +607,9 @@
     <string name="toml_qr_camera_permission_desc">授予相机权限即可扫描二维码；也可以直接从相册选择已保存的二维码图片导入。</string>
     <string name="toml_qr_grant_camera">授予相机权限</string>
     <string name="toml_qr_open_settings">打开应用设置</string>
+    <string name="toml_qr_camera_unavailable_title">无法启动相机</string>
     <string name="toml_qr_camera_unavailable">无法启动相机，请改用从相册选择二维码图片</string>
+    <string name="toml_qr_camera_retry">重试</string>
     <string name="toml_qr_image_not_found">图片中未识别到二维码</string>
     <string name="toml_qr_image_read_failed">读取二维码图片失败</string>
     <string name="toml_qr_invalid_payload">二维码不是有效的 EasyTier 配置</string>

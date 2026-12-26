@@ -49,6 +49,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -180,34 +182,12 @@ internal sealed interface QrDecodeOutcome {
     data object InvalidPayload : QrDecodeOutcome
 }
 
-internal suspend fun decodeGalleryQrPayload(
+private suspend fun decodeValidatedQrPayload(
     raw: String,
-    maxBytes: Int = MAX_IMPORT_TOML_BYTES,
-    dispatcher: CoroutineDispatcher = Dispatchers.Default,
-    decodePayload: (String, Int) -> Result<String> = { payload, limit ->
-        TomlQrCodec.decode(payload, maxBytes = limit)
-    },
-): QrDecodeOutcome =
-    withContext(dispatcher) {
-        decodePayload(raw, maxBytes).fold(
-            onSuccess = { decodedToml -> QrDecodeOutcome.Success(decodedToml) },
-            onFailure = { err ->
-                when (err) {
-                    is TomlQrCodec.PayloadTooLargeException -> QrDecodeOutcome.PayloadTooLarge
-                    else -> QrDecodeOutcome.InvalidPayload
-                }
-            },
-        )
-    }
-
-internal suspend fun decodeLiveQrPayload(
-    raw: String,
-    maxBytes: Int = MAX_IMPORT_TOML_BYTES,
-    dispatcher: CoroutineDispatcher = Dispatchers.Default,
-    decodePayload: (String, Int) -> Result<String> = { payload, limit ->
-        TomlQrCodec.decode(payload, maxBytes = limit)
-    },
-    parseToml: (String) -> Result<*> = TomlImporter::parse,
+    maxBytes: Int,
+    dispatcher: CoroutineDispatcher,
+    decodePayload: (String, Int) -> Result<String>,
+    parseToml: (String) -> Result<*>,
 ): QrDecodeOutcome =
     withContext(dispatcher) {
         decodePayload(raw, maxBytes).fold(
@@ -227,6 +207,40 @@ internal suspend fun decodeLiveQrPayload(
         )
     }
 
+internal suspend fun decodeGalleryQrPayload(
+    raw: String,
+    maxBytes: Int = MAX_IMPORT_TOML_BYTES,
+    dispatcher: CoroutineDispatcher = Dispatchers.Default,
+    decodePayload: (String, Int) -> Result<String> = { payload, limit ->
+        TomlQrCodec.decode(payload, maxBytes = limit)
+    },
+    parseToml: (String) -> Result<*> = TomlImporter::parse,
+): QrDecodeOutcome =
+    decodeValidatedQrPayload(
+        raw = raw,
+        maxBytes = maxBytes,
+        dispatcher = dispatcher,
+        decodePayload = decodePayload,
+        parseToml = parseToml,
+    )
+
+internal suspend fun decodeLiveQrPayload(
+    raw: String,
+    maxBytes: Int = MAX_IMPORT_TOML_BYTES,
+    dispatcher: CoroutineDispatcher = Dispatchers.Default,
+    decodePayload: (String, Int) -> Result<String> = { payload, limit ->
+        TomlQrCodec.decode(payload, maxBytes = limit)
+    },
+    parseToml: (String) -> Result<*> = TomlImporter::parse,
+): QrDecodeOutcome =
+    decodeValidatedQrPayload(
+        raw = raw,
+        maxBytes = maxBytes,
+        dispatcher = dispatcher,
+        decodePayload = decodePayload,
+        parseToml = parseToml,
+    )
+
 /**
  * 全屏二维码扫描器弹窗。
  *
@@ -239,6 +253,19 @@ internal fun TomlQrScannerDialog(
     onDismiss: () -> Unit,
     onDecodedToml: (String) -> Unit,
     hostLifecycleOwner: LifecycleOwner = LocalLifecycleOwner.current,
+    cameraPreview: @Composable (
+        hasCompleted: AtomicBoolean,
+        onCameraError: () -> Unit,
+        onLiveQrPayload: (String) -> Unit,
+        onClearInlineError: () -> Unit,
+    ) -> Unit = { hasCompleted, onCameraError, onLiveQrPayload, onClearInlineError ->
+        CameraQrPreview(
+            hasCompleted = hasCompleted,
+            onCameraError = onCameraError,
+            onLiveQrPayload = onLiveQrPayload,
+            onClearInlineError = onClearInlineError,
+        )
+    },
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -252,6 +279,7 @@ internal fun TomlQrScannerDialog(
     var permissionRequested by rememberSaveable { mutableStateOf(false) }
     var permanentlyDenied by rememberSaveable { mutableStateOf(false) }
     var cameraError by remember { mutableStateOf<String?>(null) }
+    var cameraBindAttempt by remember { mutableIntStateOf(0) }
     var inlineError by remember { mutableStateOf<String?>(null) }
     var isDecodingImage by remember { mutableStateOf(false) }
     var liveDecodeJob by remember { mutableStateOf<Job?>(null) }
@@ -384,40 +412,42 @@ internal fun TomlQrScannerDialog(
                     .background(Color.Black),
         ) {
             if (hasCameraPermission && cameraError == null) {
-                CameraQrPreview(
-                    hasCompleted = hasCompleted,
-                    onCameraError = { cameraError = cameraUnavailableMsg },
-                    onLiveQrPayload = { raw ->
-                        if (!hasCompleted.get()) {
-                            liveDecodeJob?.cancel()
-                            liveDecodeJob =
-                                coroutineScope.launch {
-                                    val outcome =
-                                        decodeLiveQrPayload(
-                                            raw = raw,
-                                            maxBytes = MAX_IMPORT_TOML_BYTES,
-                                        )
-                                    if (!isActive || hasCompleted.get()) return@launch
-                                    when (outcome) {
-                                        is QrDecodeOutcome.Success -> {
-                                            if (hasCompleted.compareAndSet(false, true)) {
-                                                onDecodedToml(outcome.decodedToml)
+                key(cameraBindAttempt) {
+                    cameraPreview(
+                        hasCompleted,
+                        { cameraError = cameraUnavailableMsg },
+                        { raw ->
+                            if (!hasCompleted.get()) {
+                                liveDecodeJob?.cancel()
+                                liveDecodeJob =
+                                    coroutineScope.launch {
+                                        val outcome =
+                                            decodeLiveQrPayload(
+                                                raw = raw,
+                                                maxBytes = MAX_IMPORT_TOML_BYTES,
+                                            )
+                                        if (!isActive || hasCompleted.get()) return@launch
+                                        when (outcome) {
+                                            is QrDecodeOutcome.Success -> {
+                                                if (hasCompleted.compareAndSet(false, true)) {
+                                                    onDecodedToml(outcome.decodedToml)
+                                                }
+                                            }
+
+                                            QrDecodeOutcome.PayloadTooLarge -> {
+                                                inlineError = payloadTooLargeMsg
+                                            }
+
+                                            QrDecodeOutcome.InvalidPayload -> {
+                                                inlineError = invalidPayloadMsg
                                             }
                                         }
-
-                                        QrDecodeOutcome.PayloadTooLarge -> {
-                                            inlineError = payloadTooLargeMsg
-                                        }
-
-                                        QrDecodeOutcome.InvalidPayload -> {
-                                            inlineError = invalidPayloadMsg
-                                        }
                                     }
-                                }
-                        }
-                    },
-                    onClearInlineError = { inlineError = null },
-                )
+                            }
+                        },
+                        { inlineError = null },
+                    )
+                }
 
                 // 取景框
                 Box(
@@ -433,6 +463,7 @@ internal fun TomlQrScannerDialog(
                 }
             } else {
                 // 相机权限被拒绝或设备无可用相机时的回退视图
+                val isCameraUnavailable = hasCameraPermission && cameraError != null
                 Column(
                     modifier =
                         Modifier
@@ -450,7 +481,14 @@ internal fun TomlQrScannerDialog(
                     )
                     Spacer(Modifier.height(16.dp))
                     Text(
-                        text = stringResource(R.string.toml_qr_camera_permission_title),
+                        text =
+                            stringResource(
+                                if (isCameraUnavailable) {
+                                    R.string.toml_qr_camera_unavailable_title
+                                } else {
+                                    R.string.toml_qr_camera_permission_title
+                                },
+                            ),
                         style =
                             MaterialTheme.typography.titleMedium.copy(
                                 fontWeight = FontWeight.SemiBold,
@@ -460,7 +498,12 @@ internal fun TomlQrScannerDialog(
                     )
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        text = cameraError ?: stringResource(R.string.toml_qr_camera_permission_desc),
+                        text =
+                            if (isCameraUnavailable) {
+                                cameraError.orEmpty()
+                            } else {
+                                stringResource(R.string.toml_qr_camera_permission_desc)
+                            },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
@@ -508,6 +551,21 @@ internal fun TomlQrScannerDialog(
                                         },
                                     ),
                             )
+                        }
+                    } else if (isCameraUnavailable) {
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedButton(
+                            onClick = {
+                                cameraError = null
+                                cameraBindAttempt++
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp),
+                        ) {
+                            Text(text = stringResource(R.string.toml_qr_camera_retry))
                         }
                     }
                 }

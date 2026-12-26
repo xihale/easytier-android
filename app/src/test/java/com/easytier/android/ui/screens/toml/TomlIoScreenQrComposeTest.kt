@@ -12,12 +12,22 @@ import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.result.ActivityResultRegistry
 import androidx.activity.result.ActivityResultRegistryOwner
 import androidx.activity.result.contract.ActivityResultContract
+import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onLast
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
@@ -49,8 +59,13 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.util.Random
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(RobolectricTestRunner::class)
@@ -731,5 +746,476 @@ class TomlIoScreenQrComposeTest {
         composeRule
             .onNodeWithText(context.getString(R.string.toml_qr_camera_permission_title))
             .assertDoesNotExist()
+    }
+
+    @Test
+    fun scannerDialogShowsCameraUnavailableHeadingAndRetriesCameraBind() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        shadowOf(app).grantPermissions(Manifest.permission.CAMERA)
+        val bindAttempts = AtomicInteger(0)
+
+        composeRule.setContent {
+            EasyTierTheme {
+                TomlQrScannerDialog(
+                    onDismiss = {},
+                    onDecodedToml = {},
+                    cameraPreview = { _, onCameraError, _, _ ->
+                        val attempt =
+                            androidx.compose.runtime.remember {
+                                bindAttempts.incrementAndGet()
+                            }
+                        if (attempt == 1) {
+                            LaunchedEffect(Unit) {
+                                onCameraError()
+                            }
+                        } else {
+                            Text("fake-camera-ready")
+                        }
+                    },
+                )
+            }
+        }
+
+        val unavailableTitle = context.getString(R.string.toml_qr_camera_unavailable_title)
+        val retryLabel = context.getString(R.string.toml_qr_camera_retry)
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText(unavailableTitle).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText(unavailableTitle).assertIsDisplayed()
+        composeRule
+            .onNodeWithText(context.getString(R.string.toml_qr_camera_permission_title))
+            .assertDoesNotExist()
+        composeRule
+            .onNodeWithText(retryLabel)
+            .assertIsDisplayed()
+            .performSemanticsAction(SemanticsActions.OnClick)
+
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("fake-camera-ready").fetchSemanticsNodes().isNotEmpty()
+        }
+        assertEquals(2, bindAttempts.get())
+        composeRule.onNodeWithText(unavailableTitle).assertDoesNotExist()
+    }
+
+    @Test
+    fun galleryNonTomlQrKeepsScannerOpenAndShowsInvalidPayloadBanner() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        shadowOf(app).denyPermissions(Manifest.permission.CAMERA)
+
+        val nonTomlText = "https://example.com/unrelated-qr"
+        val qrBitmap = TomlQrImageHelper.renderQrBitmap(nonTomlText, sizePx = 256).getOrThrow()
+        val pngBytes =
+            ByteArrayOutputStream().use { out ->
+                qrBitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                out.toByteArray()
+            }
+        qrBitmap.recycle()
+
+        val imageUri = Uri.parse("content://com.easytier.android.test/unrelated-qr.png")
+        shadowOf(context.contentResolver).registerInputStream(imageUri, ByteArrayInputStream(pngBytes))
+
+        var pickRequestCode: Int? = null
+        val fakeRegistry =
+            object : ActivityResultRegistry() {
+                override fun <I, O> onLaunch(
+                    requestCode: Int,
+                    contract: ActivityResultContract<I, O>,
+                    input: I,
+                    options: ActivityOptionsCompat?,
+                ) {
+                    if (contract is androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia) {
+                        pickRequestCode = requestCode
+                    }
+                }
+            }
+        val registryOwner =
+            object : ActivityResultRegistryOwner {
+                override val activityResultRegistry: ActivityResultRegistry = fakeRegistry
+            }
+
+        var decodedCount = 0
+        composeRule.setContent {
+            EasyTierTheme {
+                CompositionLocalProvider(LocalActivityResultRegistryOwner provides registryOwner) {
+                    TomlQrScannerDialog(
+                        onDismiss = {},
+                        onDecodedToml = { decodedCount++ },
+                    )
+                }
+            }
+        }
+
+        composeRule
+            .onNodeWithText(context.getString(R.string.toml_qr_pick_image))
+            .assertIsDisplayed()
+            .performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+
+        val requestCode = pickRequestCode
+        assertNotNull(requestCode)
+        composeRule.runOnIdle {
+            fakeRegistry.dispatchResult(requestCode!!, imageUri)
+        }
+
+        val invalidMsg = context.getString(R.string.toml_qr_invalid_payload)
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText(invalidMsg).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText(invalidMsg).assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.toml_qr_scanner_title)).assertIsDisplayed()
+        assertEquals(0, decodedCount)
+    }
+
+    @Test
+    fun exportModeShowsProgressIndicatorWhileGeneratingPayload() {
+        val buildStarted = CountDownLatch(1)
+        val allowFinish = CountDownLatch(1)
+        val network =
+            SavedNetwork(
+                id = "net-loading",
+                config =
+                    NetworkConfig(
+                        networkName = "alpha-net",
+                        networkingMethod = NetworkingMethod.Standalone,
+                    ),
+            )
+
+        composeRule.setContent {
+            EasyTierTheme {
+                CompositionLocalProvider(
+                    LocalExportPayloadBuilder provides { nets, scope ->
+                        buildStarted.countDown()
+                        allowFinish.await(5, TimeUnit.SECONDS)
+                        buildExportPayload(nets, scope)
+                    },
+                ) {
+                    TomlIoScreen(
+                        networks = listOf(network),
+                        onBack = {},
+                        onImported = {},
+                        initialMode = TomlIoMode.Export,
+                        initialNetworkId = network.id,
+                    )
+                }
+            }
+        }
+
+        assertTrue(buildStarted.await(5, TimeUnit.SECONDS))
+        val loadingDesc = context.getString(R.string.toml_export_loading)
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithContentDescription(loadingDesc).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithContentDescription(loadingDesc).assertIsDisplayed()
+
+        allowFinish.countDown()
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("alpha-net.toml").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithContentDescription(loadingDesc).assertDoesNotExist()
+    }
+
+    @Test
+    fun importModeShowsLoadingIndicatorDuringFileReadAndHandlesRapidReselection() {
+        val firstStarted = CountDownLatch(1)
+        val firstRelease = CountDownLatch(1)
+        val secondStarted = CountDownLatch(1)
+        val secondRelease = CountDownLatch(1)
+
+        fun blockingTomlStream(
+            started: CountDownLatch,
+            release: CountDownLatch,
+            toml: String,
+        ): InputStream {
+            val delegate = ByteArrayInputStream(toml.toByteArray(Charsets.UTF_8))
+            return object : InputStream() {
+                private var unblocked = false
+
+                private fun awaitRelease() {
+                    if (!unblocked) {
+                        unblocked = true
+                        started.countDown()
+                        release.await(5, TimeUnit.SECONDS)
+                    }
+                }
+
+                override fun read(): Int {
+                    awaitRelease()
+                    return delegate.read()
+                }
+
+                override fun read(
+                    b: ByteArray,
+                    off: Int,
+                    len: Int,
+                ): Int {
+                    awaitRelease()
+                    return delegate.read(b, off, len)
+                }
+            }
+        }
+
+        val firstUri = Uri.parse("content://com.easytier.android.test/first.toml")
+        val secondUri = Uri.parse("content://com.easytier.android.test/second.toml")
+        shadowOf(context.contentResolver).registerInputStream(
+            firstUri,
+            blockingTomlStream(
+                started = firstStarted,
+                release = firstRelease,
+                toml = "[network_identity]\nnetwork_name = \"first-net\"\n",
+            ),
+        )
+        shadowOf(context.contentResolver).registerInputStream(
+            secondUri,
+            blockingTomlStream(
+                started = secondStarted,
+                release = secondRelease,
+                toml = "[network_identity]\nnetwork_name = \"second-net\"\n",
+            ),
+        )
+
+        var lastRequestCode: Int? = null
+        val fakeRegistry =
+            object : ActivityResultRegistry() {
+                override fun <I, O> onLaunch(
+                    requestCode: Int,
+                    contract: ActivityResultContract<I, O>,
+                    input: I,
+                    options: ActivityOptionsCompat?,
+                ) {
+                    if (contract is androidx.activity.result.contract.ActivityResultContracts.OpenDocument) {
+                        lastRequestCode = requestCode
+                    }
+                }
+            }
+        val registryOwner =
+            object : ActivityResultRegistryOwner {
+                override val activityResultRegistry: ActivityResultRegistry = fakeRegistry
+            }
+
+        composeRule.setContent {
+            EasyTierTheme {
+                CompositionLocalProvider(LocalActivityResultRegistryOwner provides registryOwner) {
+                    TomlIoScreen(
+                        networks = emptyList(),
+                        onBack = {},
+                        onImported = {},
+                        initialMode = TomlIoMode.Import,
+                    )
+                }
+            }
+        }
+
+        val chooseFileLabel = context.getString(R.string.toml_choose_file)
+        val loadingLabel = context.getString(R.string.toml_import_loading)
+
+        // Start first file read
+        composeRule.onNodeWithText(chooseFileLabel).performClick()
+        composeRule.waitForIdle()
+        val firstRequestCode = lastRequestCode
+        assertNotNull(firstRequestCode)
+        composeRule.runOnIdle {
+            fakeRegistry.dispatchResult(firstRequestCode!!, firstUri)
+        }
+        assertTrue(firstStarted.await(5, TimeUnit.SECONDS))
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText(loadingLabel).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText(loadingLabel).assertIsDisplayed()
+        composeRule
+            .onAllNodes(hasText(context.getString(R.string.common_import)) and hasClickAction())
+            .onLast()
+            .assertIsNotEnabled()
+
+        // Rapidly re-select a second file before the first completes
+        composeRule.onNodeWithText(chooseFileLabel).performClick()
+        composeRule.waitForIdle()
+        val secondRequestCode = lastRequestCode
+        assertNotNull(secondRequestCode)
+        composeRule.runOnIdle {
+            fakeRegistry.dispatchResult(secondRequestCode!!, secondUri)
+        }
+        assertTrue(secondStarted.await(5, TimeUnit.SECONDS))
+
+        // Unblock the cancelled first read: loading indicator must stay visible for the second read
+        firstRelease.countDown()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(loadingLabel).assertIsDisplayed()
+
+        // Unblock the second read: loading clears and second file content appears
+        secondRelease.countDown()
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText(loadingLabel).fetchSemanticsNodes().isEmpty()
+        }
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("second-net", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText(loadingLabel).assertDoesNotExist()
+    }
+
+    @Test
+    fun zipShareDebouncesRapidDoubleTapsWhileInFlight() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val networks =
+            listOf(
+                SavedNetwork(
+                    id = "net-1",
+                    config = NetworkConfig(networkName = "alpha-net", networkingMethod = NetworkingMethod.Standalone),
+                ),
+                SavedNetwork(
+                    id = "net-2",
+                    config = NetworkConfig(networkName = "beta-net", networkingMethod = NetworkingMethod.Standalone),
+                ),
+            )
+        val prepareCalls = AtomicInteger(0)
+        val prepareStarted = CountDownLatch(1)
+        val deferred = CompletableDeferred<Result<Intent>>()
+
+        composeRule.setContent {
+            EasyTierTheme {
+                CompositionLocalProvider(
+                    LocalZipShareIntentPreparer provides { _, _, fileName ->
+                        prepareCalls.incrementAndGet()
+                        prepareStarted.countDown()
+                        deferred.await()
+                    },
+                ) {
+                    TomlIoScreen(
+                        networks = networks,
+                        onBack = {},
+                        onImported = {},
+                        initialMode = TomlIoMode.Export,
+                        initialNetworkId = EXPORT_SCOPE_ALL,
+                    )
+                }
+            }
+        }
+
+        composeRule
+            .onNodeWithText(context.getString(R.string.toml_export_all))
+            .assertIsDisplayed()
+            .performClick()
+
+        val shareDesc = context.getString(R.string.toml_share)
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule
+                .onAllNodesWithContentDescription(shareDesc)
+                .fetchSemanticsNodes()
+                .isNotEmpty() &&
+                composeRule
+                    .onAllNodesWithText(context.getString(R.string.toml_zip_contents_title))
+                    .fetchSemanticsNodes()
+                    .isNotEmpty()
+        }
+
+        val shareNode = composeRule.onNodeWithContentDescription(shareDesc)
+        shareNode.assertIsEnabled()
+        shareNode.performClick()
+        assertTrue(prepareStarted.await(5, TimeUnit.SECONDS))
+        composeRule.waitForIdle()
+
+        shareNode.assertIsNotEnabled()
+        assertEquals(1, prepareCalls.get())
+
+        deferred.complete(
+            Result.success(
+                Intent(Intent.ACTION_SEND).apply {
+                    type = "application/zip"
+                },
+            ),
+        )
+
+        var startedIntent: Intent? = null
+        val deadlineMs = System.currentTimeMillis() + 5_000L
+        while (System.currentTimeMillis() < deadlineMs) {
+            shadowOf(Looper.getMainLooper()).idle()
+            startedIntent = shadowOf(app).nextStartedActivity
+            if (startedIntent != null) break
+            Thread.sleep(25L)
+        }
+        assertNotNull(startedIntent)
+        assertEquals(Intent.ACTION_CHOOSER, startedIntent?.action)
+        assertEquals(null, shadowOf(app).nextStartedActivity)
+        assertEquals(1, prepareCalls.get())
+
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            try {
+                shareNode.assertIsEnabled()
+                true
+            } catch (_: AssertionError) {
+                false
+            }
+        }
+    }
+
+    @Test
+    fun qrExportSheetSharePngDebouncesRapidDoubleTapsWhileInFlight() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val prepareCalls = AtomicInteger(0)
+        val prepareStarted = CountDownLatch(1)
+        val deferred = CompletableDeferred<Result<Intent>>()
+
+        composeRule.setContent {
+            EasyTierTheme {
+                CompositionLocalProvider(
+                    LocalQrPngShareIntentPreparer provides { _, _, _ ->
+                        prepareCalls.incrementAndGet()
+                        prepareStarted.countDown()
+                        deferred.await()
+                    },
+                ) {
+                    TomlQrExportSheet(
+                        networkName = "office-mesh",
+                        toml = "[network_identity]\nnetwork_name = \"office-mesh\"\n",
+                        suggestedPngFileName = "office-mesh.png",
+                        palette = LightTomlPalette,
+                        onDismiss = {},
+                    )
+                }
+            }
+        }
+
+        val shareLabel = context.getString(R.string.toml_qr_share_image)
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule
+                .onAllNodes(hasText(shareLabel) and isEnabled())
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+
+        val shareNode = composeRule.onNodeWithText(shareLabel)
+        shareNode.performSemanticsAction(SemanticsActions.OnClick)
+        assertTrue(prepareStarted.await(5, TimeUnit.SECONDS))
+        composeRule.waitForIdle()
+
+        shareNode.assertIsNotEnabled()
+        assertEquals(1, prepareCalls.get())
+
+        deferred.complete(
+            Result.success(
+                Intent(Intent.ACTION_SEND).apply {
+                    type = "image/png"
+                },
+            ),
+        )
+
+        var startedIntent: Intent? = null
+        val deadlineMs = System.currentTimeMillis() + 5_000L
+        while (System.currentTimeMillis() < deadlineMs) {
+            shadowOf(Looper.getMainLooper()).idle()
+            startedIntent = shadowOf(app).nextStartedActivity
+            if (startedIntent != null) break
+            Thread.sleep(25L)
+        }
+        assertNotNull(startedIntent)
+        assertEquals(Intent.ACTION_CHOOSER, startedIntent?.action)
+        assertEquals(null, shadowOf(app).nextStartedActivity)
+        assertEquals(1, prepareCalls.get())
+
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule
+                .onAllNodes(hasText(shareLabel) and isEnabled())
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
     }
 }
