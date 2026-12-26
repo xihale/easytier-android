@@ -1,21 +1,39 @@
 diff --git a/easytier-core/src/peers/conn/peer.rs b/easytier-core/src/peers/conn/peer.rs
-index 7ab3435..19417c7 100644
+index 7ab3435..bcf61d8 100644
 --- a/easytier-core/src/peers/conn/peer.rs
 +++ b/easytier-core/src/peers/conn/peer.rs
-@@ -26,6 +26,8 @@ use tokio_util::task::AbortOnDropHandle;
+@@ -1,4 +1,7 @@
+-use std::sync::Arc;
++use std::sync::{
++    Arc,
++    atomic::{AtomicU64, AtomicUsize, Ordering},
++};
+ 
+ use arc_swap::ArcSwapOption;
+ use crossbeam::atomic::AtomicCell;
+@@ -26,6 +29,8 @@ use tokio_util::task::AbortOnDropHandle;
  type ArcPeerConn = Arc<PeerConn>;
  type ConnMap = Arc<DashMap<PeerConnId, ArcPeerConn>>;
  
-+const DEFAULT_CONN_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(5);
++const DEFAULT_CONN_CACHE_TTL_MS: u64 = 5_000;
 +
  fn conn_latency_sort_key(latency_us: u64, is_hole_punched: bool) -> (bool, u64) {
      (is_hole_punched && latency_us == 0, latency_us)
  }
-@@ -44,11 +46,10 @@ pub struct Peer {
+@@ -33,6 +38,8 @@ fn conn_latency_sort_key(latency_us: u64, is_hole_punched: bool) -> (bool, u64)
+ pub struct Peer {
+     pub peer_node_id: PeerId,
+     conns: ConnMap,
++    conn_count: Arc<AtomicUsize>,
++    created_at: crate::foundation::time::Instant,
+     context: ArcPeerContext,
+ 
+     packet_recv_chan: PacketRecvChan,
+@@ -44,11 +51,10 @@ pub struct Peer {
      shutdown_notifier: Arc<tokio::sync::Notify>,
  
      default_conn: Arc<ArcSwapOption<PeerConn>>,
-+    default_conn_selected_at: Arc<AtomicCell<Option<crate::foundation::time::Instant>>>,
++    default_conn_selected_at_ms: Arc<AtomicU64>,
      default_conn_update_lock: Arc<Mutex<()>>,
      peer_identity_type: Arc<AtomicCell<Option<PeerIdentityType>>>,
      peer_public_key: Arc<RwLock<Option<Vec<u8>>>>,
@@ -24,30 +42,47 @@ index 7ab3435..19417c7 100644
  }
  
  impl Peer {
-@@ -65,12 +66,14 @@ impl Peer {
+@@ -58,6 +64,8 @@ impl Peer {
+         context: ArcPeerContext,
+     ) -> Self {
+         let conns: ConnMap = Arc::new(DashMap::new());
++        let conn_count = Arc::new(AtomicUsize::new(0));
++        let created_at = crate::foundation::time::Instant::now();
+         let (close_event_sender, mut close_event_receiver) = mpsc::channel(10);
+         let shutdown_notifier = Arc::new(tokio::sync::Notify::new());
+         let peer_identity_type = Arc::new(AtomicCell::new(None));
+@@ -65,12 +73,15 @@ impl Peer {
          let peer_public_key = Arc::new(RwLock::new(None));
          let peer_public_key_copy = peer_public_key.clone();
          let default_conn = Arc::new(ArcSwapOption::empty());
-+        let default_conn_selected_at = Arc::new(AtomicCell::new(None));
++        let default_conn_selected_at_ms = Arc::new(AtomicU64::new(0));
          let default_conn_update_lock = Arc::new(Mutex::new(()));
  
          let conns_copy = conns.clone();
++        let conn_count_copy = conn_count.clone();
          let shutdown_notifier_copy = shutdown_notifier.clone();
          let context_copy = context.clone();
          let default_conn_copy = default_conn.clone();
-+        let default_conn_selected_at_copy = default_conn_selected_at.clone();
++        let default_conn_selected_at_ms_copy = default_conn_selected_at_ms.clone();
          let default_conn_update_lock_copy = default_conn_update_lock.clone();
          let close_event_listener = AbortOnDropHandle::new(tokio::spawn(
              async move {
-@@ -97,6 +100,7 @@ impl Peer {
+@@ -91,12 +102,14 @@ impl Peer {
+                                 let _update_guard = default_conn_update_lock_copy.lock();
+                                 let removed_conn = conns_copy.remove(&ret);
+                                 if let Some((_, conn)) = removed_conn.as_ref() {
++                                    conn_count_copy.fetch_sub(1, Ordering::Relaxed);
+                                     let cached_conn = default_conn_copy.load();
+                                     if cached_conn
+                                         .as_ref()
                                          .is_some_and(|cached| Arc::ptr_eq(cached, conn))
                                      {
                                          default_conn_copy.store(None);
-+                                        default_conn_selected_at_copy.store(None);
++                                        default_conn_selected_at_ms_copy.store(0, Ordering::Relaxed);
                                      }
                                  }
                                  removed_conn
-@@ -128,17 +132,6 @@ impl Peer {
+@@ -128,20 +141,11 @@ impl Peer {
              )),
          ));
  
@@ -65,11 +100,16 @@ index 7ab3435..19417c7 100644
          Peer {
              peer_node_id,
              conns,
-@@ -150,10 +143,10 @@ impl Peer {
++            conn_count,
++            created_at,
+             packet_recv_chan,
+             context,
+ 
+@@ -150,10 +154,10 @@ impl Peer {
  
              shutdown_notifier,
              default_conn,
-+            default_conn_selected_at,
++            default_conn_selected_at_ms,
              default_conn_update_lock,
              peer_identity_type,
              peer_public_key,
@@ -77,16 +117,69 @@ index 7ab3435..19417c7 100644
          }
      }
  
-@@ -210,10 +203,22 @@ impl Peer {
+@@ -192,7 +196,7 @@ impl Peer {
+ 
+         conn.start_recv_loop(self.packet_recv_chan.clone()).await;
+         conn.start_pingpong();
+-        self.conns.insert(conn.get_conn_id(), Arc::new(conn));
++        self.insert_conn(conn.get_conn_id(), Arc::new(conn));
+ 
+         let close_event_sender = self.close_event_sender.clone();
+         tokio::spawn(async move {
+@@ -210,10 +214,66 @@ impl Peer {
          Ok(())
      }
  
++    fn insert_conn(&self, conn_id: PeerConnId, conn: ArcPeerConn) {
++        if self.conns.insert(conn_id, conn).is_none() {
++            self.conn_count.fetch_add(1, Ordering::Relaxed);
++        }
++    }
++
++    #[cfg(test)]
++    fn remove_conn(&self, conn_id: &PeerConnId) -> Option<ArcPeerConn> {
++        let _update_guard = self.default_conn_update_lock.lock();
++        let removed = self.conns.remove(conn_id);
++        if let Some((_, conn)) = removed.as_ref() {
++            self.conn_count.fetch_sub(1, Ordering::Relaxed);
++            let cached_conn = self.default_conn.load();
++            if cached_conn
++                .as_ref()
++                .is_some_and(|cached| Arc::ptr_eq(cached, conn))
++            {
++                self.default_conn.store(None);
++                self.default_conn_selected_at_ms.store(0, Ordering::Relaxed);
++            }
++        }
++        removed.map(|(_, conn)| conn)
++    }
++
++    #[cfg(test)]
++    fn clear_conns(&self) {
++        let _update_guard = self.default_conn_update_lock.lock();
++        self.conns.clear();
++        self.conn_count.store(0, Ordering::Relaxed);
++        self.default_conn.store(None);
++        self.default_conn_selected_at_ms.store(0, Ordering::Relaxed);
++    }
++
++    fn elapsed_ms_since_creation(&self) -> u64 {
++        let elapsed_ms = self.created_at.elapsed().as_millis();
++        u64::try_from(elapsed_ms)
++            .unwrap_or(u64::MAX)
++            .min(u64::MAX - 1)
++            + 1
++    }
++
 +    fn is_default_conn_stale(&self) -> bool {
-+        self.conns.len() > 1
-+            && self
-+                .default_conn_selected_at
-+                .load()
-+                .is_some_and(|selected_at| selected_at.elapsed() >= DEFAULT_CONN_CACHE_TTL)
++        if self.conn_count.load(Ordering::Relaxed) <= 1 {
++            return false;
++        }
++        let selected_ms = self.default_conn_selected_at_ms.load(Ordering::Relaxed);
++        if selected_ms == 0 {
++            return false;
++        }
++        self.elapsed_ms_since_creation().saturating_sub(selected_ms) >= DEFAULT_CONN_CACHE_TTL_MS
 +    }
 +
      fn select_conn(&self) -> Option<ArcPeerConn> {
@@ -97,16 +190,16 @@ index 7ab3435..19417c7 100644
 +                return Some(conn);
 +            }
 +            self.default_conn.store(None);
-+            self.default_conn_selected_at.store(None);
++            self.default_conn_selected_at_ms.store(0, Ordering::Relaxed);
          }
  
          // A zero latency on a hole-punched connection means the ping loop has not
-@@ -232,17 +237,20 @@ impl Peer {
+@@ -232,17 +292,20 @@ impl Peer {
  
          if let Some(conn) = selected.as_ref() {
              self.default_conn.store(Some(conn.clone()));
-+            self.default_conn_selected_at
-+                .store(Some(crate::foundation::time::Instant::now()));
++            self.default_conn_selected_at_ms
++                .store(self.elapsed_ms_since_creation(), Ordering::Relaxed);
          }
          selected
      }
@@ -127,14 +220,22 @@ index 7ab3435..19417c7 100644
  
          let Some(conn) = self.select_conn() else {
              return Err(Error::PeerNoConnectionError(self.peer_node_id));
-@@ -354,4 +362,90 @@ mod tests {
+@@ -331,6 +394,7 @@ impl Drop for Peer {
+                 .issue_event(PeerEvent::PeerConnRemoved(conn.get_conn_info()));
+             false
+         });
++        self.conn_count.store(0, Ordering::Relaxed);
+         self.shutdown_notifier.notify_one();
+         tracing::info!("peer {} drop", self.peer_node_id);
+     }
+@@ -354,4 +418,203 @@ mod tests {
      fn verified_lower_latency_path_can_be_preferred() {
          assert!(conn_latency_sort_key(5_000, true) < conn_latency_sort_key(20_000, false));
      }
 +
 +    #[tokio::test(flavor = "current_thread")]
 +    async fn peer_schedules_no_timers_and_lazily_expires_default_conn_after_5s() {
-+        use std::sync::Arc;
++        use std::sync::{Arc, atomic::Ordering};
 +        use std::time::Duration;
 +
 +        use crate::peers::{
@@ -151,7 +252,7 @@ index 7ab3435..19417c7 100644
 +
 +        let context: ArcPeerContext = Arc::new(NoopPeerContext::default());
 +        let (pkt_tx, _pkt_rx) = tokio::sync::mpsc::channel(4);
-+        let peer = super::Peer::new(42, PacketRecvChan(pkt_tx), context.clone());
++        let mut peer = super::Peer::new(42, PacketRecvChan(pkt_tx), context.clone());
 +
 +        for _ in 0..8 {
 +            tokio::task::yield_now().await;
@@ -161,52 +262,65 @@ index 7ab3435..19417c7 100644
 +            None,
 +            "Peer::new should not schedule any background timer"
 +        );
++        assert_eq!(peer.default_conn_selected_at_ms.load(Ordering::Relaxed), 0);
++        assert!(!peer.is_default_conn_stale());
 +
 +        let session_store = Arc::new(PeerSessionStore::new());
 +        let (t1_a, _t1_b) = create_ring_tunnel_pair();
 +        let conn1 = Arc::new(PeerConn::new(1, context.clone(), t1_a, session_store.clone()));
-+        peer.conns.insert(conn1.get_conn_id(), conn1.clone());
++        peer.insert_conn(conn1.get_conn_id(), conn1.clone());
++        assert_eq!(peer.conn_count.load(Ordering::Relaxed), 1);
 +
-+        // First send selects conn1 and records selection timestamp.
++        // First send selects conn1 and records a non-zero 1-based selection timestamp.
 +        peer.send_msg(crate::packet::ZCPacket::new_with_payload(b"hello"))
 +            .await
 +            .unwrap();
-+        let first_selected_at = peer.default_conn_selected_at.load().unwrap();
++        let first_selected_ms = peer.default_conn_selected_at_ms.load(Ordering::Relaxed);
++        assert!(first_selected_ms >= 1);
 +        assert_eq!(peer.get_default_conn_id(), conn1.get_conn_id());
 +
++        // Shift created_at backwards by 10s so first_selected_ms is > 5s old.
++        peer.created_at = peer
++            .created_at
++            .checked_sub(Duration::from_secs(10))
++            .expect("monotonic clock uptime > 10s");
++
 +        // With only 1 connection, even an old selection timestamp is never stale.
-+        let expired_ts = first_selected_at
-+            .checked_sub(Duration::from_secs(6))
-+            .expect("monotonic clock uptime > 6s");
-+        peer.default_conn_selected_at.store(Some(expired_ts));
 +        assert!(!peer.is_default_conn_stale());
 +
-+        // Add a second connection; now an elapsed >= 5s timestamp makes default_conn stale.
++        // Add a second connection; 0 (unset) is never stale, while an elapsed >= 5s timestamp is.
 +        let (t2_a, _t2_b) = create_ring_tunnel_pair();
 +        let conn2 = Arc::new(PeerConn::new(1, context, t2_a, session_store));
-+        peer.conns.insert(conn2.get_conn_id(), conn2);
++        peer.insert_conn(conn2.get_conn_id(), conn2);
++        assert_eq!(peer.conn_count.load(Ordering::Relaxed), 2);
++
++        peer.default_conn_selected_at_ms.store(0, Ordering::Relaxed);
++        assert!(!peer.is_default_conn_stale());
++
++        peer.default_conn_selected_at_ms
++            .store(first_selected_ms, Ordering::Relaxed);
 +        assert!(peer.is_default_conn_stale());
 +
-+        // Sending lazily re-selects and refreshes default_conn_selected_at without any timers.
++        // Sending lazily re-selects and refreshes default_conn_selected_at_ms without any timers.
 +        peer.send_msg(crate::packet::ZCPacket::new_with_payload(b"world"))
 +            .await
 +            .unwrap();
-+        let refreshed_selected_at = peer.default_conn_selected_at.load().unwrap();
-+        assert!(refreshed_selected_at > expired_ts);
++        let refreshed_selected_ms = peer.default_conn_selected_at_ms.load(Ordering::Relaxed);
++        assert!(refreshed_selected_ms > first_selected_ms);
 +        assert!(!peer.is_default_conn_stale());
 +
 +        // Before 5s elapses, cached default_conn stays valid.
-+        let recent_ts = refreshed_selected_at
-+            .checked_sub(Duration::from_secs(4))
-+            .expect("monotonic clock uptime > 4s");
-+        peer.default_conn_selected_at.store(Some(recent_ts));
++        let recent_ms = refreshed_selected_ms.saturating_sub(4_000);
++        assert!(recent_ms >= 1);
++        peer.default_conn_selected_at_ms
++            .store(recent_ms, Ordering::Relaxed);
 +        assert!(!peer.is_default_conn_stale());
 +
 +        // At >= 5s, it becomes stale again.
-+        let stale_ts = refreshed_selected_at
-+            .checked_sub(Duration::from_secs(5))
-+            .expect("monotonic clock uptime > 5s");
-+        peer.default_conn_selected_at.store(Some(stale_ts));
++        let stale_ms = refreshed_selected_ms.saturating_sub(5_000);
++        assert!(stale_ms >= 1);
++        peer.default_conn_selected_at_ms
++            .store(stale_ms, Ordering::Relaxed);
 +        assert!(peer.is_default_conn_stale());
 +
 +        assert_eq!(
@@ -214,7 +328,107 @@ index 7ab3435..19417c7 100644
 +            None,
 +            "lazy default_conn expiry must not register any timer"
 +        );
-+        peer.conns.clear();
++        peer.clear_conns();
++        assert_eq!(peer.conn_count.load(Ordering::Relaxed), 0);
++        assert_eq!(peer.default_conn_selected_at_ms.load(Ordering::Relaxed), 0);
 +        crate::wasi::time::clear_domain(domain);
++    }
++
++    #[tokio::test(flavor = "current_thread")]
++    async fn peer_conn_count_tracks_inserts_duplicates_removals_and_close_cleanup() {
++        use std::sync::{Arc, atomic::Ordering};
++
++        use crate::peers::{
++            PacketRecvChan,
++            conn::{peer_conn::PeerConn, peer_session::PeerSessionStore},
++            context::ArcPeerContext,
++            error::Error,
++            test_support::NoopPeerContext,
++        };
++        use crate::tunnel::ring::create_ring_tunnel_pair;
++
++        async fn make_handshaked_conn(
++            context: ArcPeerContext,
++            session_store: Arc<PeerSessionStore>,
++        ) -> Arc<PeerConn> {
++            let (client_tunnel, server_tunnel) = create_ring_tunnel_pair();
++            let mut client = PeerConn::new(1, context.clone(), client_tunnel, session_store.clone());
++            let mut server = PeerConn::new(43, context, server_tunnel, session_store);
++            let (client_ret, server_ret) = tokio::join!(
++                client.do_handshake_as_client(),
++                server.do_handshake_as_server_ext(|_, _| Ok(()))
++            );
++            client_ret.unwrap();
++            server_ret.unwrap();
++            Arc::new(client)
++        }
++
++        let context: ArcPeerContext = Arc::new(NoopPeerContext::default());
++        let (pkt_tx, _pkt_rx) = tokio::sync::mpsc::channel(4);
++        let peer = super::Peer::new(43, PacketRecvChan(pkt_tx), context.clone());
++        assert_eq!(peer.conn_count.load(Ordering::Relaxed), 0);
++
++        let session_store = Arc::new(PeerSessionStore::new());
++        let conn1 = make_handshaked_conn(context.clone(), session_store.clone()).await;
++        let conn1_id = conn1.get_conn_id();
++        peer.insert_conn(conn1_id, conn1.clone());
++        assert_eq!(peer.conn_count.load(Ordering::Relaxed), 1);
++        assert_eq!(peer.conns.len(), 1);
++
++        // Overwriting an existing key must not increment conn_count.
++        peer.insert_conn(conn1_id, conn1.clone());
++        assert_eq!(peer.conn_count.load(Ordering::Relaxed), 1);
++        assert_eq!(peer.conns.len(), 1);
++
++        let conn2 = make_handshaked_conn(context.clone(), session_store.clone()).await;
++        let conn2_id = conn2.get_conn_id();
++        peer.insert_conn(conn2_id, conn2);
++        assert_eq!(peer.conn_count.load(Ordering::Relaxed), 2);
++        assert_eq!(peer.conns.len(), 2);
++
++        // Cache default_conn via send_msg so we can also verify close_event_listener resets timestamp.
++        peer.send_msg(crate::packet::ZCPacket::new_with_payload(b"ping"))
++            .await
++            .unwrap();
++        let cached_id = peer.get_default_conn_id();
++        assert!(peer.default_conn_selected_at_ms.load(Ordering::Relaxed) >= 1);
++
++        // Close the cached connection via close_peer_conn -> close_event_listener cleanup.
++        peer.close_peer_conn(&cached_id).await.unwrap();
++        for _ in 0..32 {
++            if peer.conn_count.load(Ordering::Relaxed) == 1 {
++                break;
++            }
++            tokio::task::yield_now().await;
++        }
++        assert_eq!(peer.conn_count.load(Ordering::Relaxed), 1);
++        assert_eq!(peer.conns.len(), 1);
++        assert_eq!(peer.default_conn_selected_at_ms.load(Ordering::Relaxed), 0);
++
++        // Removing an already-removed key returns None / NotFound and does not change conn_count.
++        assert!(peer.remove_conn(&cached_id).is_none());
++        assert!(matches!(
++            peer.close_peer_conn(&cached_id).await,
++            Err(Error::NotFound)
++        ));
++        assert_eq!(peer.conn_count.load(Ordering::Relaxed), 1);
++
++        // Direct removal decrements conn_count to 0.
++        let remaining_id = if cached_id == conn1_id {
++            conn2_id
++        } else {
++            conn1_id
++        };
++        assert!(peer.remove_conn(&remaining_id).is_some());
++        assert_eq!(peer.conn_count.load(Ordering::Relaxed), 0);
++        assert_eq!(peer.conns.len(), 0);
++
++        // Re-insert and verify clear_conns resets conn_count.
++        let conn3 = make_handshaked_conn(context, session_store).await;
++        peer.insert_conn(conn3.get_conn_id(), conn3);
++        assert_eq!(peer.conn_count.load(Ordering::Relaxed), 1);
++        peer.clear_conns();
++        assert_eq!(peer.conn_count.load(Ordering::Relaxed), 0);
++        assert_eq!(peer.conns.len(), 0);
 +    }
  }
