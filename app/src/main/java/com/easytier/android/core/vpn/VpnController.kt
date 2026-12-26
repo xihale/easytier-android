@@ -570,6 +570,13 @@ class VpnController internal constructor(
         val cancelBoundary: Boolean,
     )
 
+    private data class ServiceTeardownPlan(
+        val epoch: Long,
+        val pendingAlarmCancels: PendingAlarmCancels,
+        val clearDesiredRunning: Boolean,
+        val stopEngine: Boolean,
+    )
+
     private data class AlarmSyncSnapshot(
         val generation: Long,
         val deadlineMs: Long,
@@ -976,42 +983,44 @@ class VpnController internal constructor(
                     }
                 if (!hasFailedRunning && updates == null && !needsLifecycleReconcile) return@collect
 
-                startMutex.withLock {
-                    if (!isServiceActive()) return@withLock
-                    if (hasFailedRunning) {
-                        for ((id, state) in states) {
-                            val err = state as? InstanceState.Error ?: continue
-                            if (!runningConfigs.containsKey(id)) continue
-                            val lastNetwork = runningNetworks[id]
-                            val displayName = lastNetwork?.config?.networkName?.takeIf { it.isNotBlank() } ?: displayNameFor(id)
-                            clearInstanceLocked(id, keepRecoveryState = autoRecoverMode)
-                            if (autoRecoverMode && lastNetwork != null) {
-                                platform.logW(TAG, "实例 $displayName 运行异常 (${err.message})，调度自动恢复")
-                                scheduleInstanceRecoveryLocked(lastNetwork)
-                            } else {
-                                emitServiceError(
-                                    platform.getString(R.string.error_instance_runtime_failed, displayName, err.message),
-                                )
+                val teardownPlan =
+                    startMutex.withLock {
+                        if (!isServiceActive()) return@withLock null
+                        if (hasFailedRunning) {
+                            for ((id, state) in states) {
+                                val err = state as? InstanceState.Error ?: continue
+                                if (!runningConfigs.containsKey(id)) continue
+                                val lastNetwork = runningNetworks[id]
+                                val displayName = lastNetwork?.config?.networkName?.takeIf { it.isNotBlank() } ?: displayNameFor(id)
+                                clearInstanceLocked(id, keepRecoveryState = autoRecoverMode)
+                                if (autoRecoverMode && lastNetwork != null) {
+                                    platform.logW(TAG, "实例 $displayName 运行异常 (${err.message})，调度自动恢复")
+                                    scheduleInstanceRecoveryLocked(lastNetwork)
+                                } else {
+                                    emitServiceError(
+                                        platform.getString(R.string.error_instance_runtime_failed, displayName, err.message),
+                                    )
+                                }
+                            }
+                            if (runningConfigs.isEmpty() && !autoRecoverMode) {
+                                return@withLock prepareTeardownServiceResourcesLocked(clearDesiredRunning = true)
+                            }
+                            refreshVpnNotificationLocked()
+                        }
+                        if (vpnEnabled && updates != null) {
+                            updates.forEach { update ->
+                                val currentConfig = runningConfigs[update.name] ?: return@forEach
+                                if (currentConfig == update.config) {
+                                    applyTunSpecLocked(update.name, update.spec)
+                                } else {
+                                    reconcileTunLocked(update.name, update.info)
+                                }
                             }
                         }
-                        if (runningConfigs.isEmpty() && !autoRecoverMode) {
-                            teardownServiceResourcesLocked(clearDesiredRunning = true)
-                            return@withLock
-                        }
-                        refreshVpnNotificationLocked()
+                        reconcileLifecycleStateLocked(states)
+                        null
                     }
-                    if (vpnEnabled && updates != null) {
-                        updates.forEach { update ->
-                            val currentConfig = runningConfigs[update.name] ?: return@forEach
-                            if (currentConfig == update.config) {
-                                applyTunSpecLocked(update.name, update.spec)
-                            } else {
-                                reconcileTunLocked(update.name, update.info)
-                            }
-                        }
-                    }
-                    reconcileLifecycleStateLocked(states)
-                }
+                teardownPlan?.let { executeServiceTeardownUnlocked(it) }
             }
         }
     }
@@ -1577,68 +1586,71 @@ class VpnController internal constructor(
         connectWatchdogJobs[networkId] =
             scope.launch {
                 delay(CONNECT_WATCHDOG_TIMEOUT_MS)
-                startMutex.withLock {
-                    connectWatchdogJobs.remove(networkId)
-                    if (!_serviceRunning.value) return@withLock
-                    val currentConfig = runningConfigs[networkId] ?: return@withLock
-                    val state = engine.states.value[networkId] as? InstanceState.Running ?: return@withLock
-                    if (hasConnectedPeers(state.info)) return@withLock
+                val teardownPlan =
+                    startMutex.withLock {
+                        connectWatchdogJobs.remove(networkId)
+                        if (!_serviceRunning.value) return@withLock null
+                        val currentConfig = runningConfigs[networkId] ?: return@withLock null
+                        val state = engine.states.value[networkId] as? InstanceState.Running ?: return@withLock null
+                        if (hasConnectedPeers(state.info)) return@withLock null
 
-                    val snap = connectivityMonitor.querySnapshot()
-                    val failureReason =
-                        evaluateUnconnectedFailure(
-                            config = currentConfig,
-                            hasPhysicalNetwork = snap.hasPhysicalNetwork,
-                            hasValidatedInternet = snap.hasValidatedInternet,
-                        ) ?: run {
-                            // 纯局域网 / Standalone 正常度过首轮探测即视作进入稳定常驻恢复态
-                            autoRecoverMode = true
-                            return@withLock
-                        }
+                        val snap = connectivityMonitor.querySnapshot()
+                        val failureReason =
+                            evaluateUnconnectedFailure(
+                                config = currentConfig,
+                                hasPhysicalNetwork = snap.hasPhysicalNetwork,
+                                hasValidatedInternet = snap.hasValidatedInternet,
+                            ) ?: run {
+                                // 纯局域网 / Standalone 正常度过首轮探测即视作进入稳定常驻恢复态
+                                autoRecoverMode = true
+                                return@withLock null
+                            }
 
-                    if (shouldAbortOnWatchdog(autoRecoverMode)) {
-                        val message = platform.getString(failureReason.messageRes)
-                        clearInstanceLocked(networkId)
-                        engine.failInstance(networkId, message)
-                        emitServiceError(message)
-                        if (runningConfigs.isEmpty()) {
-                            teardownServiceResourcesLocked(clearDesiredRunning = true)
-                        }
-                    } else {
-                        val network = runningNetworks[networkId] ?: return@withLock
-                        platform.logW(TAG, "实例 ${displayNameFor(networkId)} 建连超时（原因=$failureReason），保持常驻并继续等待恢复")
-                        if (!snap.hasPhysicalNetwork && requiresPhysicalNetworkConfigs(listOf(currentConfig))) {
-                            // 等待物理网络恢复后重新探测或唤醒引擎
-                            scheduleInstanceRecoveryLocked(network, stopEngineFirst = false)
+                        if (shouldAbortOnWatchdog(autoRecoverMode)) {
+                            val message = platform.getString(failureReason.messageRes)
+                            clearInstanceLocked(networkId)
+                            engine.failInstance(networkId, message)
+                            emitServiceError(message)
+                            if (runningConfigs.isEmpty()) {
+                                return@withLock prepareTeardownServiceResourcesLocked(clearDesiredRunning = true)
+                            }
                         } else {
-                            scheduleInstanceRecoveryLocked(network, stopEngineFirst = true)
+                            val network = runningNetworks[networkId] ?: return@withLock null
+                            platform.logW(TAG, "实例 ${displayNameFor(networkId)} 建连超时（原因=$failureReason），保持常驻并继续等待恢复")
+                            if (!snap.hasPhysicalNetwork && requiresPhysicalNetworkConfigs(listOf(currentConfig))) {
+                                // 等待物理网络恢复后重新探测或唤醒引擎
+                                scheduleInstanceRecoveryLocked(network, stopEngineFirst = false)
+                            } else {
+                                scheduleInstanceRecoveryLocked(network, stopEngineFirst = true)
+                            }
                         }
+                        null
                     }
-                }
+                teardownPlan?.let { executeServiceTeardownUnlocked(it) }
             }
     }
 
     /** 停止单个网络实例；若已无运行中或恢复中的网络，则同步停止服务并拆除 TUN。 */
     fun stopNetwork(network: SavedNetwork) {
         scope.launch {
-            startMutex.withLock { stopNetworkLocked(network) }
+            val teardownPlan = startMutex.withLock { stopNetworkLocked(network) }
+            teardownPlan?.let { executeServiceTeardownUnlocked(it) }
         }
     }
 
-    private suspend fun stopNetworkLocked(network: SavedNetwork) {
+    private suspend fun stopNetworkLocked(network: SavedNetwork): ServiceTeardownPlan? {
         val id = network.id
         val wasActiveTunOwner = activeTunOwner == id
         clearInstanceLocked(id)
         sleepingNetworks.remove(id)
         stopEngineInstance(id)
-        if (!isServiceActive()) return
+        if (!isServiceActive()) return null
         if (runningConfigs.isEmpty() &&
             recoveryJobs.isEmpty() &&
             offlineWaitJob?.isActive != true &&
             sleepingNetworks.isEmpty()
         ) {
-            teardownServiceResourcesLocked(clearDesiredRunning = true)
-            return
+            return prepareTeardownServiceResourcesLocked(clearDesiredRunning = true)
         }
         if (wasActiveTunOwner && vpnEnabled && !_isSleeping.value && runningConfigs.isNotEmpty()) {
             val states = engine.states.value
@@ -1657,6 +1669,7 @@ class VpnController internal constructor(
             refreshVpnNotificationLocked()
         }
         reconcileLifecycleStateLocked()
+        return null
     }
 
     private fun clearInstanceLocked(
@@ -1733,35 +1746,36 @@ class VpnController internal constructor(
         engine.markTrafficActiveNow()
         return scope.launch {
             reconcilePendingAlarmCancelsOnIo(pendingAlarmCancels)
-            startMutex.withLock {
-                if (!isServiceActive() || lifecycleEpoch.get() != epoch) return@withLock
-                val requiresPhysical = requiresPhysicalNetwork(enabledNetworks)
-                val snapshot = if (requiresPhysical) connectivityMonitor.querySnapshot() else null
-                if (!persistentMode && snapshot != null && !snapshot.hasPhysicalNetwork) {
-                    emitServiceError(platform.getString(R.string.error_no_network))
-                    teardownServiceResourcesLocked(clearDesiredRunning = true)
-                    return@withLock
-                }
-                runCatching { settingsSource.setServiceDesiredRunning(true) }
-                screenSleepMonitor.start()
-                connectivityMonitor.start()
-                evaluateScreenSleepState()
-                if (persistentMode && snapshot != null && !snapshot.hasPhysicalNetwork) {
-                    if (vpnEnabled) {
-                        platform.startForegroundService(
-                            platform.getString(R.string.vpn_state_starting),
-                        )
-                    } else {
-                        platform.startForegroundService(
-                            noTunText(enabledNetworks.map { it.config.networkName }),
-                        )
+            val teardownPlan =
+                startMutex.withLock {
+                    if (!isServiceActive() || lifecycleEpoch.get() != epoch) return@withLock null
+                    val requiresPhysical = requiresPhysicalNetwork(enabledNetworks)
+                    val snapshot = if (requiresPhysical) connectivityMonitor.querySnapshot() else null
+                    if (!persistentMode && snapshot != null && !snapshot.hasPhysicalNetwork) {
+                        emitServiceError(platform.getString(R.string.error_no_network))
+                        return@withLock prepareTeardownServiceResourcesLocked(clearDesiredRunning = true)
                     }
-                    setLifecycleState(ServiceLifecycleState.Offline)
-                    scheduleOfflineStartLocked(enabledNetworks, epoch)
-                    return@withLock
+                    runCatching { settingsSource.setServiceDesiredRunning(true) }
+                    screenSleepMonitor.start()
+                    connectivityMonitor.start()
+                    evaluateScreenSleepState()
+                    if (persistentMode && snapshot != null && !snapshot.hasPhysicalNetwork) {
+                        if (vpnEnabled) {
+                            platform.startForegroundService(
+                                platform.getString(R.string.vpn_state_starting),
+                            )
+                        } else {
+                            platform.startForegroundService(
+                                noTunText(enabledNetworks.map { it.config.networkName }),
+                            )
+                        }
+                        setLifecycleState(ServiceLifecycleState.Offline)
+                        scheduleOfflineStartLocked(enabledNetworks, epoch)
+                        return@withLock null
+                    }
+                    startEnabledNetworksLocked(enabledNetworks, persistentMode, epoch)
                 }
-                startEnabledNetworksLocked(enabledNetworks, persistentMode, epoch)
-            }
+            teardownPlan?.let { executeServiceTeardownUnlocked(it) }
         }
     }
 
@@ -1770,7 +1784,7 @@ class VpnController internal constructor(
         enabledNetworks: List<SavedNetwork>,
         persistentMode: Boolean,
         epoch: Long,
-    ) {
+    ): ServiceTeardownPlan? {
         val settings = settingsSource.settings.first()
         syncNetworksBatchLocked(
             targetNetworks = enabledNetworks,
@@ -1778,7 +1792,7 @@ class VpnController internal constructor(
             settings = settings,
         )
         if (!isServiceActive() || lifecycleEpoch.get() != epoch) {
-            return
+            return null
         }
         if (persistentMode) {
             enabledNetworks.forEach { network ->
@@ -1788,8 +1802,7 @@ class VpnController internal constructor(
             }
         }
         if (runningConfigs.isEmpty() && !persistentMode) {
-            teardownServiceResourcesLocked(clearDesiredRunning = true)
-            return
+            return prepareTeardownServiceResourcesLocked(clearDesiredRunning = true)
         }
         if (!vpnEnabled) {
             platform.startForegroundService(
@@ -1808,6 +1821,7 @@ class VpnController internal constructor(
             }
         }
         reconcileLifecycleStateLocked()
+        return null
     }
 
     /** 断网开机/恢复时等待物理网络就绪后再拉起实例。调用方需持有 [startMutex]。 */
@@ -1819,20 +1833,21 @@ class VpnController internal constructor(
         offlineWaitJob =
             scope.launch {
                 connectivityMonitor.hasPhysicalNetwork.first { it }
-                startMutex.withLock {
-                    if (!isServiceActive() || !autoRecoverMode || lifecycleEpoch.get() != epoch) return@withLock
-                    offlineWaitJob = null
-                    val latestEnabled =
-                        runCatching {
-                            networksSource.networks.first().filter { it.enabled }
-                        }.getOrDefault(enabledNetworks)
-                    if (latestEnabled.isEmpty()) {
-                        teardownServiceResourcesLocked(clearDesiredRunning = true)
-                        return@withLock
+                val teardownPlan =
+                    startMutex.withLock {
+                        if (!isServiceActive() || !autoRecoverMode || lifecycleEpoch.get() != epoch) return@withLock null
+                        offlineWaitJob = null
+                        val latestEnabled =
+                            runCatching {
+                                networksSource.networks.first().filter { it.enabled }
+                            }.getOrDefault(enabledNetworks)
+                        if (latestEnabled.isEmpty()) {
+                            return@withLock prepareTeardownServiceResourcesLocked(clearDesiredRunning = true)
+                        }
+                        setLifecycleState(ServiceLifecycleState.Starting)
+                        startEnabledNetworksLocked(latestEnabled, persistentMode = true, epoch = epoch)
                     }
-                    setLifecycleState(ServiceLifecycleState.Starting)
-                    startEnabledNetworksLocked(latestEnabled, persistentMode = true, epoch = epoch)
-                }
+                teardownPlan?.let { executeServiceTeardownUnlocked(it) }
             }
     }
 
@@ -1948,7 +1963,7 @@ class VpnController internal constructor(
         requestStopServiceAsync(clearDesiredRunning = true)
     }
 
-    /** 挂起式停止服务：等待 [startMutex] 内的资源回收完成（供广播接收器 `goAsync()` 使用）。 */
+    /** 挂起式停止服务：等待停止服务的资源回收完成（供广播接收器 `goAsync()` 使用）。 */
     suspend fun stopServiceAndAwait() {
         requestStopServiceAsync(clearDesiredRunning = true).join()
     }
@@ -2010,13 +2025,15 @@ class VpnController internal constructor(
         val pendingAlarmCancels = resetServiceStateInMemory()
         return scope.launch {
             reconcilePendingAlarmCancelsOnIo(pendingAlarmCancels)
-            startMutex.withLock {
-                if (lifecycleEpoch.get() != epoch) return@withLock
-                teardownServiceResourcesLocked(
-                    clearDesiredRunning = clearDesiredRunning,
-                    stopEngine = true,
-                )
-            }
+            val plan =
+                startMutex.withLock {
+                    prepareTeardownServiceResourcesLocked(
+                        expectedEpoch = epoch,
+                        clearDesiredRunning = clearDesiredRunning,
+                        stopEngine = true,
+                    )
+                } ?: return@launch
+            executeServiceTeardownUnlocked(plan)
         }
     }
 
@@ -2039,23 +2056,48 @@ class VpnController internal constructor(
         return pendingAlarmCancels
     }
 
-    /** 在 IO 协程与 [startMutex] 保护下停止监听、服务与引擎资源（每项仅执行一次）。 */
-    private suspend fun teardownServiceResourcesLocked(
+    /** 在 [startMutex] 保护下完成内存态清理并生成解锁后待执行的资源回收计划。 */
+    private fun prepareTeardownServiceResourcesLocked(
+        expectedEpoch: Long? = null,
         clearDesiredRunning: Boolean = false,
         stopEngine: Boolean = false,
-    ) {
+    ): ServiceTeardownPlan? {
+        val epoch =
+            if (expectedEpoch != null) {
+                if (lifecycleEpoch.get() != expectedEpoch) return null
+                expectedEpoch
+            } else {
+                lifecycleEpoch.incrementAndGet()
+            }
         val pendingAlarmCancels = resetServiceStateInMemory()
-        reconcilePendingAlarmCancelsOnIo(pendingAlarmCancels)
         clearAllInstancesLocked()
+        return ServiceTeardownPlan(
+            epoch = epoch,
+            pendingAlarmCancels = pendingAlarmCancels,
+            clearDesiredRunning = clearDesiredRunning,
+            stopEngine = stopEngine,
+        )
+    }
+
+    /** 在释放 [startMutex] 后按 [lifecycleEpoch] 保护执行停止清理 I/O，避免阻塞快速重启或误杀新启动资源。 */
+    private suspend fun executeServiceTeardownUnlocked(plan: ServiceTeardownPlan) {
+        if (lifecycleEpoch.get() != plan.epoch) return
+        reconcilePendingAlarmCancelsOnIo(plan.pendingAlarmCancels)
+        if (lifecycleEpoch.get() != plan.epoch) return
         screenSleepMonitor.stop()
+        if (lifecycleEpoch.get() != plan.epoch) return
         connectivityMonitor.stop()
-        if (clearDesiredRunning) {
+        if (lifecycleEpoch.get() != plan.epoch) return
+        if (plan.clearDesiredRunning) {
             runCatching { settingsSource.setServiceDesiredRunning(false) }
+            if (lifecycleEpoch.get() != plan.epoch) return
         }
         platform.stopVpnTun()
+        if (lifecycleEpoch.get() != plan.epoch) return
         platform.stopForegroundService()
-        if (stopEngine) {
-            stopAllEngineInstances { true }
+        if (lifecycleEpoch.get() != plan.epoch) return
+        if (plan.stopEngine) {
+            stopAllEngineInstances { lifecycleEpoch.get() == plan.epoch }
         }
     }
 
@@ -2388,41 +2430,42 @@ class VpnController internal constructor(
     }
 
     internal suspend fun exitSleep() {
-        startMutex.withLock {
-            if (!isServiceActive() || !_isSleeping.value) return@withLock
-            platform.logI(TAG, "退出无流量休眠：恢复网络监听与核心实例")
-            val wakeEpoch = lifecycleEpoch.incrementAndGet()
-            _isSleeping.value = false
-            cancelIdleSleepAlarm()
-            engine.markTrafficActiveNow()
-            val fallback = sleepingNetworks.values.toList()
-            sleepingNetworks.clear()
-            connectivityMonitor.start()
-            val latestEnabled =
-                runCatching {
-                    networksSource.networks.first().filter { it.enabled }
-                }.getOrDefault(fallback).ifEmpty { fallback }
-            if (latestEnabled.isEmpty()) {
-                teardownServiceResourcesLocked(clearDesiredRunning = true)
-                return@withLock
+        val teardownPlan =
+            startMutex.withLock {
+                if (!isServiceActive() || !_isSleeping.value) return@withLock null
+                platform.logI(TAG, "退出无流量休眠：恢复网络监听与核心实例")
+                val wakeEpoch = lifecycleEpoch.incrementAndGet()
+                _isSleeping.value = false
+                cancelIdleSleepAlarm()
+                engine.markTrafficActiveNow()
+                val fallback = sleepingNetworks.values.toList()
+                sleepingNetworks.clear()
+                connectivityMonitor.start()
+                val latestEnabled =
+                    runCatching {
+                        networksSource.networks.first().filter { it.enabled }
+                    }.getOrDefault(fallback).ifEmpty { fallback }
+                if (latestEnabled.isEmpty()) {
+                    return@withLock prepareTeardownServiceResourcesLocked(clearDesiredRunning = true)
+                }
+                if (requiresPhysicalNetwork(latestEnabled) &&
+                    !connectivityMonitor.querySnapshot().hasPhysicalNetwork
+                ) {
+                    platform.startForegroundService(
+                        if (vpnEnabled) {
+                            platform.getString(R.string.vpn_state_starting)
+                        } else {
+                            noTunText(latestEnabled.map { it.config.networkName })
+                        },
+                    )
+                    setLifecycleState(ServiceLifecycleState.Offline)
+                    scheduleOfflineStartLocked(latestEnabled, wakeEpoch)
+                    return@withLock null
+                }
+                setLifecycleState(ServiceLifecycleState.Starting)
+                startEnabledNetworksLocked(latestEnabled, persistentMode = autoRecoverMode, epoch = wakeEpoch)
             }
-            if (requiresPhysicalNetwork(latestEnabled) &&
-                !connectivityMonitor.querySnapshot().hasPhysicalNetwork
-            ) {
-                platform.startForegroundService(
-                    if (vpnEnabled) {
-                        platform.getString(R.string.vpn_state_starting)
-                    } else {
-                        noTunText(latestEnabled.map { it.config.networkName })
-                    },
-                )
-                setLifecycleState(ServiceLifecycleState.Offline)
-                scheduleOfflineStartLocked(latestEnabled, wakeEpoch)
-                return@withLock
-            }
-            setLifecycleState(ServiceLifecycleState.Starting)
-            startEnabledNetworksLocked(latestEnabled, persistentMode = autoRecoverMode, epoch = wakeEpoch)
-        }
+        teardownPlan?.let { executeServiceTeardownUnlocked(it) }
     }
 
     private fun clearAllInstancesLocked() {
