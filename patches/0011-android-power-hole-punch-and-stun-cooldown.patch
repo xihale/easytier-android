@@ -1,13 +1,18 @@
 diff --git a/easytier-core/src/connectivity/hole_punch/tcp.rs b/easytier-core/src/connectivity/hole_punch/tcp.rs
-index e6d611a..b822a96 100644
+index e6d611a..c2d1289 100644
 --- a/easytier-core/src/connectivity/hole_punch/tcp.rs
 +++ b/easytier-core/src/connectivity/hole_punch/tcp.rs
-@@ -431,6 +431,58 @@ fn is_symmetric_tcp_nat(nat_type: NatType) -> bool {
+@@ -431,6 +431,101 @@ fn is_symmetric_tcp_nat(nat_type: NatType) -> bool {
      )
  }
  
 +const REMOTE_COOLDOWN_INITIAL_SECS: u64 = 30;
 +const REMOTE_COOLDOWN_MAX_SECS: u64 = 600;
++
++#[cfg_attr(not(target_os = "android"), allow(dead_code))]
++const REMOTE_COOLDOWN_MAX_ENTRIES: usize = 128;
++#[cfg_attr(not(target_os = "android"), allow(dead_code))]
++const REMOTE_COOLDOWN_PRUNE_INTERVAL: Duration = Duration::from_secs(30);
 +
 +fn remote_cooldown_duration(failures: u32) -> Duration {
 +    let shift = failures.saturating_sub(1).min(5);
@@ -18,50 +23,88 @@ index e6d611a..b822a96 100644
 +}
 +
 +#[cfg_attr(not(target_os = "android"), allow(dead_code))]
++struct TcpHolePunchCooldownState {
++    entries: std::collections::HashMap<IpAddr, (u32, Instant)>,
++    last_prune: Option<Instant>,
++}
++
++#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 +struct TcpHolePunchCooldown {
-+    entries: DashMap<IpAddr, (u32, Instant)>,
++    state: Mutex<TcpHolePunchCooldownState>,
 +}
 +
 +#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 +impl TcpHolePunchCooldown {
 +    fn new() -> Self {
 +        Self {
-+            entries: DashMap::new(),
++            state: Mutex::new(TcpHolePunchCooldownState {
++                entries: std::collections::HashMap::new(),
++                last_prune: None,
++            }),
 +        }
 +    }
 +
 +    fn is_cooling_down(&self, ip: IpAddr) -> bool {
-+        let Some(entry) = self.entries.get(&ip) else {
++        self.is_cooling_down_at(ip, Instant::now())
++    }
++
++    fn is_cooling_down_at(&self, ip: IpAddr, now: Instant) -> bool {
++        let mut state = self.state.lock().unwrap();
++        let Some(&(failures, failed_at)) = state.entries.get(&ip) else {
 +            return false;
 +        };
-+        let (failures, failed_at) = *entry;
-+        drop(entry);
-+        if failed_at.elapsed() < remote_cooldown_duration(failures) {
++        if now.saturating_duration_since(failed_at) < remote_cooldown_duration(failures) {
 +            true
 +        } else {
++            state.entries.remove(&ip);
 +            false
 +        }
 +    }
 +
 +    fn record_failure(&self, ip: IpAddr) {
-+        if self.entries.len() > 128 {
-+            self.entries
-+                .retain(|_, (failures, failed_at)| failed_at.elapsed() < remote_cooldown_duration(*failures));
++        self.record_failure_at(ip, Instant::now());
++    }
++
++    fn record_failure_at(&self, ip: IpAddr, now: Instant) {
++        let mut state = self.state.lock().unwrap();
++        if let Some(entry) = state.entries.get_mut(&ip) {
++            entry.0 = entry.0.saturating_add(1);
++            entry.1 = now;
++            return;
 +        }
-+        let mut entry = self.entries.entry(ip).or_insert((0, Instant::now()));
-+        entry.0 = entry.0.saturating_add(1);
-+        entry.1 = Instant::now();
++        if state.entries.len() >= REMOTE_COOLDOWN_MAX_ENTRIES {
++            let should_prune = state.last_prune.is_none_or(|last| {
++                now.saturating_duration_since(last) >= REMOTE_COOLDOWN_PRUNE_INTERVAL
++            });
++            if should_prune {
++                state.entries.retain(|_, (failures, failed_at)| {
++                    now.saturating_duration_since(*failed_at) < remote_cooldown_duration(*failures)
++                });
++                state.last_prune = Some(now);
++            }
++            if state.entries.len() >= REMOTE_COOLDOWN_MAX_ENTRIES {
++                if let Some(oldest_ip) = state
++                    .entries
++                    .iter()
++                    .min_by_key(|(_, (_, failed_at))| *failed_at)
++                    .map(|(ip, _)| *ip)
++                {
++                    state.entries.remove(&oldest_ip);
++                }
++            }
++        }
++        state.entries.insert(ip, (1, now));
 +    }
 +
 +    fn record_success(&self, ip: IpAddr) {
-+        self.entries.remove(&ip);
++        self.state.lock().unwrap().entries.remove(&ip);
 +    }
 +}
 +
  struct TcpHolePunchServer<H>
  where
      H: TcpHolePunchHost,
-@@ -443,6 +495,8 @@ where
+@@ -443,6 +538,8 @@ where
      reaper_owner: JoinSetReaper,
      reaper: Mutex<Option<AbortOnDropHandle<()>>>,
      stopping: AtomicBool,
@@ -70,7 +113,7 @@ index e6d611a..b822a96 100644
  }
  
  impl<H> TcpHolePunchServer<H>
-@@ -464,6 +518,7 @@ where
+@@ -464,6 +561,7 @@ where
              reaper_owner: JoinSetReaper::new(),
              reaper: Mutex::new(None),
              stopping: AtomicBool::new(true),
@@ -78,7 +121,7 @@ index e6d611a..b822a96 100644
          })
      }
  
-@@ -538,17 +593,29 @@ where
+@@ -538,17 +636,29 @@ where
              return Err(anyhow::anyhow!("connector_mapped_addr is malformed").into());
          }
  
@@ -113,7 +156,7 @@ index e6d611a..b822a96 100644
  
          tracing::info!(
              ?remote_mapped_addr,
-@@ -560,12 +627,14 @@ where
+@@ -560,12 +670,14 @@ where
          let host = self.host.clone();
          let socket_context = self.socket_context.clone();
          let transport_sink = self.transport_sink.clone();
@@ -129,7 +172,7 @@ index e6d611a..b822a96 100644
                  host,
                  transport_sink,
                  remote_mapped_addr,
-@@ -575,6 +644,13 @@ where
+@@ -575,6 +687,13 @@ where
                  5,
              )
              .await;
@@ -143,10 +186,120 @@ index e6d611a..b822a96 100644
          });
  
          Ok(TcpHolePunchResponse {
-@@ -1112,4 +1188,22 @@ mod tests {
+@@ -1112,4 +1231,132 @@ mod tests {
          assert_eq!(options.bind.reuse_addr, None);
          assert!(!options.bind.reuse_port);
      }
++
++    #[test]
++    fn remote_cooldown_lazily_evicts_expired_entry() {
++        let cooldown = TcpHolePunchCooldown::new();
++        let ip: IpAddr = "1.2.3.4".parse().unwrap();
++        let base = Instant::now();
++
++        cooldown.record_failure_at(ip, base);
++        assert!(cooldown.is_cooling_down_at(ip, base + Duration::from_secs(29)));
++        assert!(!cooldown.is_cooling_down_at(ip, base + Duration::from_secs(30)));
++        assert!(cooldown.state.lock().unwrap().entries.is_empty());
++    }
++
++    #[test]
++    fn remote_cooldown_rate_limits_pruning() {
++        let cooldown = TcpHolePunchCooldown::new();
++        let base = Instant::now();
++
++        for i in 0..64u8 {
++            cooldown.record_failure_at(IpAddr::V4(Ipv4Addr::new(10, 0, 0, i)), base);
++        }
++        for i in 64..128u8 {
++            cooldown.record_failure_at(
++                IpAddr::V4(Ipv4Addr::new(10, 0, 0, i)),
++                base + Duration::from_secs(20),
++            );
++        }
++
++        // First capacity hit prunes (0 expired) and sets last_prune, then evicts oldest.
++        let ip_129 = IpAddr::V4(Ipv4Addr::new(10, 0, 1, 0));
++        let first_prune_at = base + Duration::from_secs(25);
++        cooldown.record_failure_at(ip_129, first_prune_at);
++        {
++            let state = cooldown.state.lock().unwrap();
++            assert_eq!(state.entries.len(), REMOTE_COOLDOWN_MAX_ENTRIES);
++            assert_eq!(state.last_prune, Some(first_prune_at));
++        }
++
++        // Within REMOTE_COOLDOWN_PRUNE_INTERVAL, pruning is skipped even though earlier
++        // entries have expired; only a single oldest entry is evicted.
++        let ip_130 = IpAddr::V4(Ipv4Addr::new(10, 0, 1, 1));
++        cooldown.record_failure_at(ip_130, base + Duration::from_secs(35));
++        {
++            let state = cooldown.state.lock().unwrap();
++            assert_eq!(state.entries.len(), REMOTE_COOLDOWN_MAX_ENTRIES);
++            assert_eq!(state.last_prune, Some(first_prune_at));
++            assert!(state.entries.contains_key(&ip_130));
++        }
++
++        // Once REMOTE_COOLDOWN_PRUNE_INTERVAL elapses, pruning runs and drops expired entries.
++        let ip_131 = IpAddr::V4(Ipv4Addr::new(10, 0, 1, 2));
++        let second_prune_at = base + Duration::from_secs(55);
++        cooldown.record_failure_at(ip_131, second_prune_at);
++        {
++            let state = cooldown.state.lock().unwrap();
++            assert_eq!(state.last_prune, Some(second_prune_at));
++            assert_eq!(state.entries.len(), 2);
++            assert!(state.entries.contains_key(&ip_130));
++            assert!(state.entries.contains_key(&ip_131));
++        }
++    }
++
++    #[test]
++    fn remote_cooldown_evicts_oldest_at_capacity() {
++        let cooldown = TcpHolePunchCooldown::new();
++        let base = Instant::now();
++
++        for i in 0..REMOTE_COOLDOWN_MAX_ENTRIES {
++            let ip = IpAddr::V4(Ipv4Addr::new(10, 1, 0, i as u8));
++            cooldown.record_failure_at(ip, base + Duration::from_millis(i as u64));
++        }
++
++        // Updating an existing IP happens in place and refreshes its timestamp.
++        let ip0 = IpAddr::V4(Ipv4Addr::new(10, 1, 0, 0));
++        let ip1 = IpAddr::V4(Ipv4Addr::new(10, 1, 0, 1));
++        cooldown.record_failure_at(ip0, base + Duration::from_secs(1));
++        {
++            let state = cooldown.state.lock().unwrap();
++            assert_eq!(state.entries.len(), REMOTE_COOLDOWN_MAX_ENTRIES);
++            assert_eq!(state.entries.get(&ip0).map(|(f, _)| *f), Some(2));
++        }
++
++        // Inserting a 129th IP evicts the current oldest entry (ip1).
++        let ip_new = IpAddr::V4(Ipv4Addr::new(10, 1, 1, 0));
++        cooldown.record_failure_at(ip_new, base + Duration::from_secs(2));
++        {
++            let state = cooldown.state.lock().unwrap();
++            assert_eq!(state.entries.len(), REMOTE_COOLDOWN_MAX_ENTRIES);
++            assert!(!state.entries.contains_key(&ip1));
++            assert!(state.entries.contains_key(&ip0));
++            assert!(state.entries.contains_key(&ip_new));
++        }
++    }
++
++    #[test]
++    fn remote_cooldown_stays_bounded_under_high_churn() {
++        let cooldown = TcpHolePunchCooldown::new();
++        let start = Instant::now();
++
++        for i in 0..2_000u32 {
++            let ip = IpAddr::V4(Ipv4Addr::new(10, 2, (i >> 8) as u8, (i & 0xff) as u8));
++            cooldown.record_failure(ip);
++        }
++
++        assert!(start.elapsed() < Duration::from_secs(1));
++        assert_eq!(
++            cooldown.state.lock().unwrap().entries.len(),
++            REMOTE_COOLDOWN_MAX_ENTRIES
++        );
++    }
 +
 +    #[test]
 +    fn remote_cooldown_backs_off_and_resets() {
