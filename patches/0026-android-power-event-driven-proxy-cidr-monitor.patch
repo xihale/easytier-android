@@ -1,0 +1,422 @@
+diff --git a/easytier-core/src/gateway/proxy/cidr_monitor.rs b/easytier-core/src/gateway/proxy/cidr_monitor.rs
+index ef3d58d..873fd38 100644
+--- a/easytier-core/src/gateway/proxy/cidr_monitor.rs
++++ b/easytier-core/src/gateway/proxy/cidr_monitor.rs
+@@ -1,4 +1,4 @@
+-use std::{collections::BTreeSet, sync::Arc, time::Duration};
++use std::{collections::BTreeSet, sync::Arc};
+ 
+ use cidr::Ipv4Cidr;
+ #[cfg(feature = "proxy-cidr-monitor")]
+@@ -8,7 +8,7 @@ use tokio_util::task::AbortOnDropHandle;
+ use crate::{
+     config::runtime::{CoreInstanceRuntimeConfig, CoreRuntimeConfigStore},
+     events::{CoreEvent, CoreEventSink},
+-    peers::peer_manager::PeerManagerCore,
++    peers::{peer_manager::PeerManagerCore, route::ArcRoute},
+ };
+ 
+ #[derive(Clone, Debug, Default, PartialEq, Eq)]
+@@ -129,6 +129,16 @@ async fn collect_proxy_cidr_diff_from_snapshot(
+     diff_proxy_cidrs(previous, current)
+ }
+ 
++async fn collect_proxy_cidr_diff_from_route(
++    route: &ArcRoute,
++    config: &CoreInstanceRuntimeConfig,
++    previous: &BTreeSet<Ipv4Cidr>,
++) -> ProxyCidrDiff {
++    let peer_routes = route.list_proxy_cidrs().await;
++    let current = resolve_proxy_cidrs_from_runtime(peer_routes, config);
++    diff_proxy_cidrs(previous, current)
++}
++
+ #[cfg_attr(not(feature = "proxy-cidr-monitor"), allow(dead_code))]
+ pub(crate) struct ProxyCidrMonitor {
+     peer_manager: std::sync::Weak<PeerManagerCore>,
+@@ -151,43 +161,93 @@ impl ProxyCidrMonitor {
+     }
+ 
+     pub(crate) fn start(self) -> AbortOnDropHandle<()> {
++        let peer_manager = self.peer_manager;
++        Self::start_with_route_source(
++            move || {
++                peer_manager
++                    .upgrade()
++                    .map(|peer_manager| peer_manager.get_route())
++            },
++            self.runtime_config,
++            self.events,
++        )
++    }
++
++    fn start_with_route_source<F>(
++        get_route: F,
++        runtime_config: CoreRuntimeConfigStore,
++        events: Arc<dyn CoreEventSink>,
++    ) -> AbortOnDropHandle<()>
++    where
++        F: Fn() -> Option<ArcRoute> + Send + 'static,
++    {
+         AbortOnDropHandle::new(tokio::spawn(async move {
+             let mut current = BTreeSet::new();
+             let mut last_update = None;
+             let mut last_runtime_config: Option<Arc<CoreInstanceRuntimeConfig>> = None;
+ 
+-            loop {
+-                crate::foundation::time::sleep(Duration::from_secs(1)).await;
+-                let Some(peer_manager) = self.peer_manager.upgrade() else {
+-                    break;
++            // Subscribe to both watch channels before the initial reconciliation
++            // pass so no updates arriving during startup are missed.
++            let mut route_rx = {
++                let Some(route) = get_route() else {
++                    return;
+                 };
+-                let update = peer_manager
+-                    .get_route()
+-                    .get_peer_info_last_update_time()
+-                    .await;
+-                let runtime_config = self.runtime_config.snapshot();
+-                let runtime_config_changed = last_runtime_config
+-                    .as_ref()
+-                    .map(|previous| !Arc::ptr_eq(previous, &runtime_config))
+-                    .unwrap_or(true);
+-                if last_update == Some(update) && !runtime_config_changed {
+-                    continue;
++                route.subscribe_peer_info_updates()
++            };
++            let mut config_rx = runtime_config.subscribe_service_runtime_changes();
++
++            loop {
++                if let Some(rx) = route_rx.as_mut() {
++                    let _ = *rx.borrow_and_update();
+                 }
+-                last_update = Some(update);
+-                last_runtime_config = Some(runtime_config.clone());
+-
+-                let diff = collect_proxy_cidr_diff_from_snapshot(
+-                    peer_manager.as_ref(),
+-                    runtime_config.as_ref(),
+-                    &current,
+-                )
+-                .await;
+-                current = diff.current;
+-                if !diff.added.is_empty() || !diff.removed.is_empty() {
+-                    self.events.emit(CoreEvent::ProxyCidrsUpdated {
+-                        added: diff.added,
+-                        removed: diff.removed,
+-                    });
++                let _ = *config_rx.borrow_and_update();
++
++                {
++                    let Some(route) = get_route() else {
++                        break;
++                    };
++                    let update = route.get_peer_info_last_update_time().await;
++                    let config_snapshot = runtime_config.snapshot();
++                    let runtime_config_changed = last_runtime_config
++                        .as_ref()
++                        .map(|previous| !Arc::ptr_eq(previous, &config_snapshot))
++                        .unwrap_or(true);
++                    if last_update != Some(update) || runtime_config_changed {
++                        last_update = Some(update);
++                        last_runtime_config = Some(config_snapshot.clone());
++
++                        let diff = collect_proxy_cidr_diff_from_route(
++                            &route,
++                            config_snapshot.as_ref(),
++                            &current,
++                        )
++                        .await;
++                        current = diff.current;
++                        if !diff.added.is_empty() || !diff.removed.is_empty() {
++                            events.emit(CoreEvent::ProxyCidrsUpdated {
++                                added: diff.added,
++                                removed: diff.removed,
++                            });
++                        }
++                    }
++                }
++
++                tokio::select! {
++                    res = async {
++                        match route_rx.as_mut() {
++                            Some(rx) => rx.changed().await,
++                            None => std::future::pending().await,
++                        }
++                    } => {
++                        if res.is_err() {
++                            break;
++                        }
++                    }
++                    res = config_rx.changed() => {
++                        if res.is_err() {
++                            break;
++                        }
++                    }
+                 }
+             }
+         }))
+@@ -260,4 +320,169 @@ mod tests {
+             cidrs(&["10.0.0.0/8"])
+         );
+     }
++
++    struct WatchMockRoute {
++        proxy_cidrs: std::sync::Mutex<BTreeSet<Ipv4Cidr>>,
++        last_update: std::sync::Mutex<quanta::Instant>,
++        update_tx: tokio::sync::watch::Sender<u64>,
++        poll_count: std::sync::atomic::AtomicUsize,
++    }
++
++    impl WatchMockRoute {
++        fn new(initial_cidrs: BTreeSet<Ipv4Cidr>) -> Arc<Self> {
++            Arc::new(Self {
++                proxy_cidrs: std::sync::Mutex::new(initial_cidrs),
++                last_update: std::sync::Mutex::new(quanta::Instant::now()),
++                update_tx: tokio::sync::watch::channel(0).0,
++                poll_count: std::sync::atomic::AtomicUsize::new(0),
++            })
++        }
++
++        fn set_cidrs(&self, next: BTreeSet<Ipv4Cidr>) {
++            *self.proxy_cidrs.lock().unwrap() = next;
++            let mut last = self.last_update.lock().unwrap();
++            let next_instant = (*last) + std::time::Duration::from_millis(1);
++            *last = next_instant;
++            self.update_tx
++                .send_modify(|version| *version = version.wrapping_add(1));
++        }
++
++        fn poll_count(&self) -> usize {
++            self.poll_count.load(std::sync::atomic::Ordering::Acquire)
++        }
++    }
++
++    #[async_trait::async_trait]
++    impl crate::peers::route::Route for WatchMockRoute {
++        async fn open(&self, _interface: crate::peers::route::RouteInterfaceBox) -> Result<u8, ()> {
++            unimplemented!()
++        }
++
++        async fn close(&self) {}
++
++        async fn get_next_hop(
++            &self,
++            _peer_id: crate::config::PeerId,
++        ) -> Option<crate::config::PeerId> {
++            None
++        }
++
++        async fn list_routes(&self) -> Vec<crate::proto::core_peer::peer::Route> {
++            Vec::new()
++        }
++
++        async fn list_proxy_cidrs(&self) -> BTreeSet<Ipv4Cidr> {
++            self.proxy_cidrs.lock().unwrap().clone()
++        }
++
++        async fn list_proxy_cidrs_v6(&self) -> BTreeSet<cidr::Ipv6Cidr> {
++            BTreeSet::new()
++        }
++
++        async fn get_peer_info(
++            &self,
++            _peer_id: crate::config::PeerId,
++        ) -> Option<crate::proto::peer_rpc::RoutePeerInfo> {
++            None
++        }
++
++        async fn get_peer_info_last_update_time(&self) -> quanta::Instant {
++            self.poll_count
++                .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
++            *self.last_update.lock().unwrap()
++        }
++
++        fn subscribe_peer_info_updates(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
++            Some(self.update_tx.subscribe())
++        }
++
++        fn get_peer_groups(&self, _peer_id: crate::config::PeerId) -> Arc<Vec<String>> {
++            Arc::new(Vec::new())
++        }
++    }
++
++    struct RecordingEventSink {
++        updates: std::sync::Mutex<Vec<(Vec<Ipv4Cidr>, Vec<Ipv4Cidr>)>>,
++        notify: tokio::sync::Notify,
++    }
++
++    impl RecordingEventSink {
++        fn new() -> Arc<Self> {
++            Arc::new(Self {
++                updates: std::sync::Mutex::new(Vec::new()),
++                notify: tokio::sync::Notify::new(),
++            })
++        }
++
++        fn take_updates(&self) -> Vec<(Vec<Ipv4Cidr>, Vec<Ipv4Cidr>)> {
++            std::mem::take(&mut *self.updates.lock().unwrap())
++        }
++    }
++
++    impl CoreEventSink for RecordingEventSink {
++        fn emit(&self, event: CoreEvent) {
++            if let CoreEvent::ProxyCidrsUpdated { added, removed } = event {
++                self.updates.lock().unwrap().push((added, removed));
++                self.notify.notify_one();
++            }
++        }
++    }
++
++    #[tokio::test]
++    async fn event_driven_monitor_parks_when_idle_and_reacts_to_route_and_config_updates() {
++        let route = WatchMockRoute::new(BTreeSet::new());
++        let weak_route = Arc::downgrade(&route);
++        let store = CoreRuntimeConfigStore::new(
++            CoreRuntimeConfig::default(),
++            Arc::new(PeerRuntimeSnapshot::default()),
++        );
++        let sink = RecordingEventSink::new();
++
++        let _handle = ProxyCidrMonitor::start_with_route_source(
++            move || weak_route.upgrade().map(|r| r as ArcRoute),
++            store.clone(),
++            sink.clone(),
++        );
++
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        assert_eq!(route.poll_count(), 1, "initial pass should reconcile once");
++        assert!(sink.take_updates().is_empty());
++
++        // Sleep past the old 1-second polling interval: zero idle wakeups allowed.
++        tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
++        assert_eq!(
++            route.poll_count(),
++            1,
++            "idle ProxyCidrMonitor must not poll while routes and config are unchanged"
++        );
++
++        // Route update should wake immediately and emit ProxyCidrsUpdated.
++        route.set_cidrs(cidrs(&["10.10.0.0/16"]));
++        tokio::time::timeout(std::time::Duration::from_secs(1), sink.notify.notified())
++            .await
++            .expect("route update should wake ProxyCidrMonitor immediately");
++        assert_eq!(route.poll_count(), 2);
++        assert_eq!(
++            sink.take_updates(),
++            vec![(vec!["10.10.0.0/16".parse().unwrap()], vec![])]
++        );
++
++        // Runtime config manual_routes update should wake immediately and emit diff.
++        store.update_services(|services| {
++            services.manual_routes = Some(cidrs(&["192.168.50.0/24"]));
++        });
++        tokio::time::timeout(std::time::Duration::from_secs(1), sink.notify.notified())
++            .await
++            .expect("manual_routes update should wake ProxyCidrMonitor immediately");
++        assert_eq!(route.poll_count(), 3);
++        assert_eq!(
++            sink.take_updates(),
++            vec![(
++                vec!["192.168.50.0/24".parse().unwrap()],
++                vec!["10.10.0.0/16".parse().unwrap()],
++            )]
++        );
++    }
+ }
+diff --git a/easytier-core/src/peers/route/mod.rs b/easytier-core/src/peers/route/mod.rs
+index e182195..8be8aec 100644
+--- a/easytier-core/src/peers/route/mod.rs
++++ b/easytier-core/src/peers/route/mod.rs
+@@ -168,6 +168,10 @@ pub trait Route {
+ 
+     async fn get_peer_info_last_update_time(&self) -> Instant;
+ 
++    fn subscribe_peer_info_updates(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
++        None
++    }
++
+     fn get_peer_groups(&self, peer_id: PeerId) -> Arc<Vec<String>>;
+ 
+     async fn refresh_acl_groups(&self) {}
+diff --git a/easytier-core/src/peers/route/peer_ospf_route.rs b/easytier-core/src/peers/route/peer_ospf_route.rs
+index bb036e7..87e5893 100644
+--- a/easytier-core/src/peers/route/peer_ospf_route.rs
++++ b/easytier-core/src/peers/route/peer_ospf_route.rs
+@@ -2385,6 +2385,7 @@ struct PeerRouteServiceImpl {
+     last_update_my_foreign_network: AtomicCell<Option<Instant>>,
+ 
+     peer_info_last_update: AtomicCell<Instant>,
++    peer_info_update_tx: tokio::sync::watch::Sender<u64>,
+ }
+ 
+ impl Debug for PeerRouteServiceImpl {
+@@ -2459,6 +2460,7 @@ impl PeerRouteServiceImpl {
+             last_update_my_foreign_network: AtomicCell::new(None),
+ 
+             peer_info_last_update: AtomicCell::new(Instant::now()),
++            peer_info_update_tx: tokio::sync::watch::channel(0).0,
+         }
+     }
+ 
+@@ -3522,19 +3524,26 @@ impl PeerRouteServiceImpl {
+     }
+ 
+     fn update_peer_info_last_update(&self) {
++        let now = Instant::now();
+         tracing::debug!(
+             "update_peer_info_last_update, my_peer_id: {:?}, prev: {:?}, new: {:?}",
+             self.my_peer_id,
+             self.peer_info_last_update.load(),
+-            Instant::now()
++            now
+         );
+-        self.peer_info_last_update.store(Instant::now());
++        self.peer_info_last_update.store(now);
++        self.peer_info_update_tx
++            .send_modify(|version| *version = version.wrapping_add(1));
+     }
+ 
+     fn get_peer_info_last_update(&self) -> Instant {
+         self.peer_info_last_update.load()
+     }
+ 
++    fn subscribe_peer_info_updates(&self) -> tokio::sync::watch::Receiver<u64> {
++        self.peer_info_update_tx.subscribe()
++    }
++
+     fn get_peer_groups(&self, peer_id: PeerId) -> Arc<Vec<String>> {
+         self.synced_route_info
+             .group_trust_map_cache
+@@ -4818,6 +4827,10 @@ impl Route for PeerRoute {
+         self.service_impl.get_peer_info_last_update()
+     }
+ 
++    fn subscribe_peer_info_updates(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
++        Some(self.service_impl.subscribe_peer_info_updates())
++    }
++
+     fn get_peer_groups(&self, peer_id: PeerId) -> Arc<Vec<String>> {
+         self.service_impl.get_peer_groups(peer_id)
+     }
+@@ -6300,4 +6313,16 @@ mod tests {
+         maintain_task.abort();
+         let _ = maintain_task.await;
+     }
++
++    #[tokio::test]
++    async fn peer_info_update_watch_notifies_subscribers_on_update() {
++        let context: ArcPeerContext = Arc::new(NoopPeerContext::default());
++        let service = PeerRouteServiceImpl::new(1, context);
++        let mut rx = service.subscribe_peer_info_updates();
++        assert_eq!(*rx.borrow_and_update(), 0);
++
++        service.update_peer_info_last_update();
++        assert!(rx.has_changed().unwrap());
++        assert_eq!(*rx.borrow_and_update(), 1);
++    }
+ }
