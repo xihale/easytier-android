@@ -11,8 +11,11 @@ object AutomationContract {
     const val ACTION_CONNECT = "com.easytier.android.action.CONNECT"
     const val ACTION_DISCONNECT = "com.easytier.android.action.DISCONNECT"
     const val ACTION_TOGGLE = "com.easytier.android.action.TOGGLE"
+    const val ACTION_USE_EXIT_NODE = "com.easytier.android.action.USE_EXIT_NODE"
 
     const val EXTRA_NETWORK = "network"
+    const val EXTRA_EXIT_NODE = "exit_node"
+    const val EXTRA_ALLOW_LAN_ACCESS = "allow_lan_access"
 
     /** 网络名最大长度上限，拦截异常超长 extra。 */
     const val MAX_NETWORK_NAME_LENGTH = 128

@@ -13,12 +13,14 @@ import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.data.store.AppSettings
 import com.easytier.android.data.store.NetworksRepository
 import com.easytier.android.data.store.SettingsRepository
+import com.easytier.android.ui.screens.status.applyExitNodeSelection
 import kotlinx.coroutines.flow.first
 
 internal enum class AutomationAction {
     Connect,
     Disconnect,
     Toggle,
+    UseExitNode,
     ;
 
     companion object {
@@ -27,6 +29,7 @@ internal enum class AutomationAction {
                 AutomationContract.ACTION_CONNECT -> Connect
                 AutomationContract.ACTION_DISCONNECT -> Disconnect
                 AutomationContract.ACTION_TOGGLE -> Toggle
+                AutomationContract.ACTION_USE_EXIT_NODE -> UseExitNode
                 else -> null
             }
     }
@@ -36,9 +39,15 @@ internal enum class AutomationOutcome {
     IgnoredUnknownAction,
     RejectedDisabled,
     RejectedInvalidNetwork,
+    RejectedAmbiguousNetwork,
+    RejectedInvalidExitNode,
+    RejectedInvalidAllowLanAccess,
+    RejectedManualRoutes,
     IgnoredNoEnabledNetworks,
     Connected,
     Disconnected,
+    UpdatedExitNode,
+    ClearedExitNode,
     RequestedVpnGrantActivity,
     PostedVpnGrantNotification,
 }
@@ -60,6 +69,9 @@ class AutomationIntentHandler internal constructor(
     private val stopServiceAndAwait: suspend () -> Unit,
     private val launchVpnGrantActivity: (targetNetworkName: String?) -> Unit,
     private val postVpnGrantNotification: (targetNetworkName: String?) -> Unit,
+    private val saveNetwork: suspend (SavedNetwork) -> Unit = {},
+    private val reloadNetwork: (SavedNetwork) -> Unit = {},
+    private val setAllowLanAccess: suspend (Boolean) -> Unit = {},
     private val warnLog: (String) -> Unit = { msg -> Log.w(TAG, msg) },
 ) {
     constructor(
@@ -89,6 +101,9 @@ class AutomationIntentHandler internal constructor(
         postVpnGrantNotification = { targetNetworkName ->
             postConsentRequiredNotification(context, targetNetworkName)
         },
+        saveNetwork = { updated -> networksRepository.save(updated) },
+        reloadNetwork = { updated -> vpnController.startNetwork(updated) },
+        setAllowLanAccess = { enabled -> settingsRepository.setAllowLanAccess(enabled) },
     )
 
     internal suspend fun handleIntent(
@@ -122,6 +137,14 @@ class AutomationIntentHandler internal constructor(
                 null
             }
 
+        if (action == AutomationAction.UseExitNode) {
+            return handleUseExitNode(
+                intent = requireNotNull(intent),
+                targetNetwork = targetNetwork,
+                savedNetworks = savedNetworks,
+            )
+        }
+
         val effectiveAction =
             when (action) {
                 AutomationAction.Connect -> {
@@ -140,6 +163,10 @@ class AutomationIntentHandler internal constructor(
                             isServiceRunning()
                         }
                     if (active) AutomationAction.Disconnect else AutomationAction.Connect
+                }
+
+                AutomationAction.UseExitNode -> {
+                    error("UseExitNode should already be handled")
                 }
             }
 
@@ -177,9 +204,126 @@ class AutomationIntentHandler internal constructor(
                 }
             }
 
-            AutomationAction.Toggle -> {
-                error("Toggle should already be resolved")
+            AutomationAction.Toggle, AutomationAction.UseExitNode -> {
+                error("Action $effectiveAction should already be resolved")
             }
+        }
+    }
+
+    private suspend fun handleUseExitNode(
+        intent: Intent,
+        targetNetwork: SavedNetwork?,
+        savedNetworks: List<SavedNetwork>,
+    ): AutomationOutcome {
+        val resolvedNetwork =
+            if (targetNetwork != null) {
+                targetNetwork
+            } else {
+                val runningNetworks = savedNetworks.filter { isNetworkRunning(it.config.networkName) }
+                when {
+                    runningNetworks.size > 1 -> {
+                        warnLog("Rejecting automation USE_EXIT_NODE because multiple networks are running")
+                        return AutomationOutcome.RejectedAmbiguousNetwork
+                    }
+
+                    runningNetworks.size == 1 -> {
+                        runningNetworks.single()
+                    }
+
+                    else -> {
+                        val enabledNetworks = savedNetworks.filter { it.enabled }
+                        when {
+                            enabledNetworks.size > 1 -> {
+                                warnLog("Rejecting automation USE_EXIT_NODE because multiple enabled networks exist")
+                                return AutomationOutcome.RejectedAmbiguousNetwork
+                            }
+
+                            enabledNetworks.size == 1 -> {
+                                enabledNetworks.single()
+                            }
+
+                            else -> {
+                                warnLog("Ignoring automation USE_EXIT_NODE because no enabled networks are configured")
+                                return AutomationOutcome.IgnoredNoEnabledNetworks
+                            }
+                        }
+                    }
+                }
+            }
+
+        val desiredExitNode: String? =
+            if (intent.hasExtra(AutomationContract.EXTRA_EXIT_NODE)) {
+                @Suppress("DEPRECATION")
+                val rawExitNode = intent.extras?.get(AutomationContract.EXTRA_EXIT_NODE)
+                when {
+                    rawExitNode == null -> {
+                        null
+                    }
+
+                    rawExitNode !is String -> {
+                        warnLog("Rejecting automation USE_EXIT_NODE due to non-string exit_node extra")
+                        return AutomationOutcome.RejectedInvalidExitNode
+                    }
+
+                    rawExitNode.any { it.isISOControl() } -> {
+                        warnLog("Rejecting automation USE_EXIT_NODE due to control characters in exit_node extra")
+                        return AutomationOutcome.RejectedInvalidExitNode
+                    }
+
+                    else -> {
+                        val trimmed = rawExitNode.trim()
+                        if (trimmed.isEmpty()) {
+                            null
+                        } else if (!TunRoutePlanner.isValidExitNodeIpv4(trimmed)) {
+                            warnLog("Rejecting automation USE_EXIT_NODE due to invalid IPv4 exit_node extra")
+                            return AutomationOutcome.RejectedInvalidExitNode
+                        } else {
+                            trimmed
+                        }
+                    }
+                }
+            } else {
+                null
+            }
+
+        val allowLanAccessOverride: Boolean? =
+            if (intent.hasExtra(AutomationContract.EXTRA_ALLOW_LAN_ACCESS)) {
+                @Suppress("DEPRECATION")
+                val rawAllowLan = intent.extras?.get(AutomationContract.EXTRA_ALLOW_LAN_ACCESS)
+                if (rawAllowLan !is Boolean) {
+                    warnLog("Rejecting automation USE_EXIT_NODE due to non-boolean allow_lan_access extra")
+                    return AutomationOutcome.RejectedInvalidAllowLanAccess
+                }
+                rawAllowLan
+            } else {
+                null
+            }
+
+        if (resolvedNetwork.config.enableManualRoutes == true && !resolvedNetwork.config.routes.isNullOrEmpty()) {
+            warnLog("Rejecting automation USE_EXIT_NODE because target network uses manual routes")
+            return AutomationOutcome.RejectedManualRoutes
+        }
+
+        if (allowLanAccessOverride != null) {
+            setAllowLanAccess(allowLanAccessOverride)
+        }
+
+        applyExitNodeSelection(
+            networkName = resolvedNetwork.config.networkName,
+            peerIp = desiredExitNode,
+            loadSavedNetworks = { listOf(resolvedNetwork) },
+            saveNetwork = saveNetwork,
+            reloadNetwork = { updated ->
+                if (isNetworkRunning(updated.config.networkName)) {
+                    reloadNetwork(updated)
+                }
+            },
+        )
+
+        return if (desiredExitNode != null) {
+            AutomationOutcome.UpdatedExitNode
+        } else {
+            AutomationOutcome.ClearedExitNode
         }
     }
 
