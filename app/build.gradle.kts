@@ -413,7 +413,7 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0")
 
     // TOML 解析（导入配置用）；checker-qual 为 tomlj 编译期注解依赖
-    implementation("org.tomlj:tomlj:1.1.1")
+    implementation("org.tomlj:tomlj:2.2.0")
     implementation("org.checkerframework:checker-qual:3.49.5")
 
     // 轻量二维码编解码（纯 Java，无原生 ML 模型）与 CameraX 实时扫码
