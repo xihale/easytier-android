@@ -1798,7 +1798,7 @@ class StatusScreenComposeTest {
 
         composeRule.setContent {
             EasyTierTheme {
-                androidx.compose.foundation.layout.Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                androidx.compose.foundation.layout.Box(Modifier.size(width = 400.dp, height = 1200.dp)) {
                     StatusScreenContent(
                         uiState = uiState,
                         serviceRunning = true,

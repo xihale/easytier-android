@@ -2,63 +2,14 @@ package com.easytier.android.ui.icons
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.vector.PathData
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.unit.dp
 
 /**
- * 按需内置的 Material 图标（官方 path 数据）与应用 logo。
+ * 按需内置的 Material 图标（官方 path 数据）。
  */
 object AppIcons {
-    val EasyTierLogo: ImageVector by lazy {
-        ImageVector
-            .Builder(
-                name = "EasyTierLogo",
-                defaultWidth = 24.dp,
-                defaultHeight = 24.dp,
-                viewportWidth = 1024f,
-                viewportHeight = 1024f,
-            ).addPath(
-                pathData =
-                    PathData {
-                        moveTo(512f, 512f)
-                        moveToRelative(-100f, 0f)
-                        arcToRelative(100f, 100f, 0f, isMoreThanHalf = true, isPositiveArc = false, 200f, 0f)
-                        arcToRelative(100f, 100f, 0f, isMoreThanHalf = true, isPositiveArc = false, -200f, 0f)
-                    },
-                fill = SolidColor(Color(0xFFBB86FC)),
-            ).addPath(
-                pathData =
-                    PathData {
-                        moveTo(512f, 280f)
-                        arcTo(232f, 232f, 0f, isMoreThanHalf = false, isPositiveArc = true, 713f, 396f)
-                    },
-                stroke = SolidColor(Color(0xFF03DAC6)),
-                strokeLineWidth = 80f,
-                strokeLineCap = StrokeCap.Round,
-            ).addPath(
-                pathData =
-                    PathData {
-                        moveTo(311f, 628f)
-                        arcTo(232f, 232f, 0f, isMoreThanHalf = false, isPositiveArc = true, 311f, 396f)
-                    },
-                stroke = SolidColor(Color(0xFF03DAC6)),
-                strokeLineWidth = 80f,
-                strokeLineCap = StrokeCap.Round,
-            ).addPath(
-                pathData =
-                    PathData {
-                        moveTo(713f, 628f)
-                        arcTo(232f, 232f, 0f, isMoreThanHalf = false, isPositiveArc = true, 512f, 744f)
-                    },
-                stroke = SolidColor(Color(0xFF03DAC6)),
-                strokeLineWidth = 80f,
-                strokeLineCap = StrokeCap.Round,
-            ).build()
-    }
-
     // Material 图标统一走官方数据：path 原样取自 google/material-design-icons（materialicons 24px），
     // 经 Compose PathParser 解析，避免手抄转写出错。多 path 图标（如 Schedule）按官方顺序逐个 add。
     private fun icon(

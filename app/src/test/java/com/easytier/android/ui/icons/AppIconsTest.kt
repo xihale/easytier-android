@@ -18,7 +18,7 @@ class AppIconsTest {
                     it.isAccessible = true
                     it.get(null) as Lazy<*>
                 }
-        check(icons.size >= 20) { "应至少有 20 个图标（logo + 19 个 Material 图标），实际发现 ${icons.size}" }
+        check(icons.size >= 20) { "应至少有 20 个内置 Material 图标，实际发现 ${icons.size}" }
         // 触发全部 lazy 初始化 = 执行 PathParser().parsePathString(...)，失败即抛异常
         icons.forEach { it.value }
     }

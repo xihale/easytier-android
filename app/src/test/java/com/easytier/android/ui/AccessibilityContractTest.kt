@@ -40,7 +40,6 @@ import com.easytier.android.data.model.NetworkInstanceRunningInfo
 import com.easytier.android.data.model.PeerLatencyBadge
 import com.easytier.android.ui.components.CollapsibleCardSection
 import com.easytier.android.ui.components.InlineSearchBar
-import com.easytier.android.ui.components.LatencySparkline
 import com.easytier.android.ui.components.RadioChoiceDialog
 import com.easytier.android.ui.components.RateChart
 import com.easytier.android.ui.components.ServiceHeroCard
@@ -551,16 +550,12 @@ class AccessibilityContractTest {
     }
 
     @Test
-    fun rateChartAndLatencySparkline_exposeLocalizedContentDescriptions() {
+    fun rateChart_exposesLocalizedContentDescription() {
         composeRule.setContent {
             EasyTierTheme(darkTheme = false) {
                 RateChart(
                     rxHistory = listOf(1024L, 2048L),
                     txHistory = listOf(512L, 1024L),
-                )
-                LatencySparkline(
-                    samples = listOf(15L, 25L, 20L),
-                    lineColor = Primary,
                 )
             }
         }
@@ -568,31 +563,21 @@ class AccessibilityContractTest {
         composeRule
             .onNodeWithContentDescription("Traffic rate chart, download", substring = true)
             .assertExists()
-        composeRule
-            .onNodeWithContentDescription("Latency trend chart, latest 20 ms, range 15 to 25 ms")
-            .assertExists()
     }
 
     @Test
-    fun rateChartAndLatencySparkline_exposeEmptyContentDescriptions() {
+    fun rateChart_exposesEmptyContentDescription() {
         composeRule.setContent {
             EasyTierTheme(darkTheme = false) {
                 RateChart(
                     rxHistory = emptyList(),
                     txHistory = emptyList(),
                 )
-                LatencySparkline(
-                    samples = emptyList(),
-                    lineColor = Primary,
-                )
             }
         }
 
         composeRule
             .onNodeWithContentDescription("Traffic rate chart, no data yet")
-            .assertExists()
-        composeRule
-            .onNodeWithContentDescription("Latency trend chart, no data yet")
             .assertExists()
     }
 

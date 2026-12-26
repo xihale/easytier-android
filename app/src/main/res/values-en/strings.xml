@@ -576,8 +576,6 @@
     <string name="a11y_hero_stat_rx">Download</string>
     <string name="a11y_rate_chart_empty">Traffic rate chart, no data yet</string>
     <string name="a11y_rate_chart_summary">Traffic rate chart, download %1$s, upload %2$s</string>
-    <string name="a11y_latency_chart_empty">Latency trend chart, no data yet</string>
-    <string name="a11y_latency_chart_summary">Latency trend chart, latest %1$d ms, range %2$d to %3$d ms</string>
     <string name="toml_io_title">Import &amp; export</string>
     <string name="toml_clipboard_empty">Clipboard is empty</string>
     <string name="toml_export_meta">%1$d lines · %2$s</string>
