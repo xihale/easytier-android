@@ -179,18 +179,36 @@ class ApkUpdater internal constructor(
         active?.cancel()
     }
 
+    private fun matchingCachedApk(
+        version: String,
+        expectedSize: Long,
+        normalizedExpectedSha256: String?,
+    ): File? {
+        val cached = cachedApkRef ?: return null
+        return if (
+            cached.version == version &&
+            (expectedSize <= 0L || cached.size == expectedSize) &&
+            (normalizedExpectedSha256 == null || cached.sha256 == normalizedExpectedSha256)
+        ) {
+            cached.file
+        } else {
+            null
+        }
+    }
+
     private fun launchMainThreadProbe(
         version: String,
         expectedSize: Long,
         expectedSha256: String?,
-    ) {
+    ): File? {
         val key = ProbeKey(version, expectedSize, expectedSha256)
         var previousJob: Job? = null
         val newJob: Job
         synchronized(probeLock) {
+            matchingCachedApk(version, expectedSize, expectedSha256)?.let { return it }
             val active = probeJob
             if (probeKey == key && active != null && !active.isCompleted && !active.isCancelled) {
-                return
+                return null
             }
             if (probeKey != key) {
                 previousJob = active
@@ -219,6 +237,7 @@ class ApkUpdater internal constructor(
         }
         previousJob?.cancel()
         newJob.start()
+        return null
     }
 
     private fun monotonicMillis(): Long = monotonicMillisProvider()
@@ -279,20 +298,13 @@ class ApkUpdater internal constructor(
         expectedSha256: String? = null,
     ): File? {
         val normalizedExpectedSha256 = parseSha256Digest(expectedSha256)
-        val cached = cachedApkRef
-        if (cached != null && cached.version == version &&
-            (expectedSize <= 0L || cached.size == expectedSize) &&
-            (normalizedExpectedSha256 == null || cached.sha256 == normalizedExpectedSha256)
-        ) {
-            return cached.file
-        }
+        matchingCachedApk(version, expectedSize, normalizedExpectedSha256)?.let { return it }
         val current = _state.value
         if (current is ApkDownloadState.Downloading && current.version == version) {
             return null
         }
         if (isMainThread()) {
-            launchMainThreadProbe(version, expectedSize, normalizedExpectedSha256)
-            return null
+            return launchMainThreadProbe(version, expectedSize, normalizedExpectedSha256)
         }
         return cachedApkOnDisk(version, expectedSize, normalizedExpectedSha256)?.also { file ->
             cachedApkRef = CachedApk(version, file.length(), normalizedExpectedSha256, file)
