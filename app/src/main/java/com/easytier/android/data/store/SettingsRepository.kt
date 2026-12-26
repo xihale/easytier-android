@@ -192,9 +192,11 @@ class SettingsRepository(
             }.distinctUntilChanged()
             .onEach { snapshot ->
                 latestSnapshot = snapshot
-                cachedBootThemeMode = snapshot.themeMode
-                if (bootPrefs.getString(BOOT_THEME_KEY, DEFAULT_THEME_MODE) != snapshot.themeMode) {
-                    bootPrefs.edit().putString(BOOT_THEME_KEY, snapshot.themeMode).apply()
+                if (!disableBootCacheSyncForTest) {
+                    cachedBootThemeMode = snapshot.themeMode
+                    if (bootPrefs.getString(BOOT_THEME_KEY, DEFAULT_THEME_MODE) != snapshot.themeMode) {
+                        bootPrefs.edit().putString(BOOT_THEME_KEY, snapshot.themeMode).apply()
+                    }
                 }
             }.flowOn(Dispatchers.IO)
             .shareIn(scope, SharingStarted.Eagerly, replay = 1)
@@ -345,6 +347,9 @@ class SettingsRepository(
 
         @Volatile
         private var cachedBootThemeMode: String? = null
+
+        @Volatile
+        internal var disableBootCacheSyncForTest: Boolean = false
 
         /**
          * 在 IO 线程预热主题模式缓存，避免主线程首帧读取 SharedPreferences 触发磁盘 I/O。

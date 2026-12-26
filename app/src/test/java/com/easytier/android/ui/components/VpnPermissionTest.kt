@@ -938,6 +938,7 @@ class VpnPermissionTest {
                 ActivityResult(Activity.RESULT_CANCELED, null)
             }
         var openedClashHelp = 0
+        var serviceRunningAtClashHelp = false
 
         composeRule.setContent {
             EasyTierTheme {
@@ -946,7 +947,10 @@ class VpnPermissionTest {
                         container = app.container,
                         networkId = existing.id,
                         onBack = {},
-                        onOpenClashHelp = { openedClashHelp++ },
+                        onOpenClashHelp = {
+                            serviceRunningAtClashHelp = app.container.vpnController.serviceRunning.value
+                            openedClashHelp++
+                        },
                     )
                 }
             }
@@ -973,7 +977,7 @@ class VpnPermissionTest {
         assertTrue("Edited network must be enabled after Proxy mode switch", savedNetwork!!.enabled)
         assertTrue(
             "Engine must be started before opening Clash Help",
-            app.container.vpnController.serviceRunning.value,
+            serviceRunningAtClashHelp,
         )
         assertEquals(
             app.getString(R.string.vpn_recovery_proxy_mode_enabled),
