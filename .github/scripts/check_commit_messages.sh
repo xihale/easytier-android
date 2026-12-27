@@ -79,12 +79,17 @@ failed=0
 for sha in $commits; do
     echo "Checking commit $sha..."
     git log -1 --format=%B "$sha" > "$tmp_msg"
+    author_identity="$(git log -1 --format='%an|%ae' "$sha")"
+    allow_dependabot_long_subject=0
+    if [ "$author_identity" = "dependabot[bot]|49699333+dependabot[bot]@users.noreply.github.com" ]; then
+        allow_dependabot_long_subject=1
+    fi
     if [ -x "$HOOK_PATH" ]; then
-        if ! "$HOOK_PATH" "$tmp_msg"; then
+        if ! ALLOW_DEPENDABOT_LONG_SUBJECT="$allow_dependabot_long_subject" "$HOOK_PATH" "$tmp_msg"; then
             failed=1
         fi
     else
-        if ! sh "$HOOK_PATH" "$tmp_msg"; then
+        if ! ALLOW_DEPENDABOT_LONG_SUBJECT="$allow_dependabot_long_subject" sh "$HOOK_PATH" "$tmp_msg"; then
             failed=1
         fi
     fi
