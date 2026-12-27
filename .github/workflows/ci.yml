@@ -11,7 +11,7 @@ permissions:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 jobs:
   checks:
@@ -117,10 +117,6 @@ jobs:
         with:
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
           cache-cleanup: on-success
-          gradle-home-cache-excludes: |
-            caches/*/transforms
-            caches/transforms-*
-            caches/build-cache-1
 
       - name: Android Lint
         run: ./gradlew :app:lintDebug
