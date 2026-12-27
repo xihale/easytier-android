@@ -78,6 +78,7 @@ import kotlinx.coroutines.launch
 internal fun UrlImportDialog(
     onDismiss: () -> Unit,
     onFetched: (String) -> Unit,
+    initialUrl: String = "",
     fetchToml: suspend (String) -> RemoteTomlFetchResult = remember { RemoteTomlFetcher()::fetch },
 ) {
     val resources = LocalResources.current
@@ -86,11 +87,11 @@ internal fun UrlImportDialog(
     val scope = rememberCoroutineScope()
     val focusRequester = remember { FocusRequester() }
 
-    var urlText by rememberSaveable { mutableStateOf("") }
+    var urlText by rememberSaveable(initialUrl) { mutableStateOf(initialUrl) }
     var isFetching by remember { mutableStateOf(false) }
-    var fetchError by rememberSaveable { mutableStateOf<String?>(null) }
-    var canRetry by rememberSaveable { mutableStateOf(false) }
-    var showValidationError by rememberSaveable { mutableStateOf(false) }
+    var fetchError by rememberSaveable(initialUrl) { mutableStateOf<String?>(null) }
+    var canRetry by rememberSaveable(initialUrl) { mutableStateOf(false) }
+    var showValidationError by rememberSaveable(initialUrl) { mutableStateOf(false) }
 
     val lifecycleHolder =
         remember {

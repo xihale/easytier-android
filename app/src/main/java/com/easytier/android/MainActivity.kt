@@ -144,9 +144,24 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun handleExternalImportIntent(incomingIntent: Intent?) {
-        val payload = extractExternalImportPayload(applicationContext, incomingIntent) ?: return
-        exportDraftHolder.enqueueExternalImport(payload)
-        clearConsumedExternalImportIntent(incomingIntent)
+        when (val result = extractExternalImportPayload(applicationContext, incomingIntent)) {
+            ExternalImportResult.Ignored -> {}
+
+            is ExternalImportResult.Accepted -> {
+                exportDraftHolder.enqueueExternalImport(result.payload)
+                clearConsumedExternalImportIntent(incomingIntent)
+            }
+
+            is ExternalImportResult.Rejected -> {
+                clearConsumedExternalImportIntent(incomingIntent)
+                val messageRes =
+                    when (result.reason) {
+                        ExternalImportRejectionReason.BlockedUri -> R.string.toml_import_uri_blocked
+                        ExternalImportRejectionReason.UnsupportedScheme -> R.string.toml_import_uri_unsupported
+                    }
+                Toast.makeText(this, getString(messageRes), Toast.LENGTH_LONG).show()
+            }
+        }
     }
 }
 
@@ -308,11 +323,29 @@ private fun EasyTierAppNavHost(
     }
 
     LaunchedEffect(pendingExternalImport?.requestId) {
-        if (pendingExternalImport == null) return@LaunchedEffect
-        val currentDestRoute = navController.currentDestination?.route
-        navController.navigate("toml_io?mode=import&locked=true") {
-            if (currentDestRoute != null && currentDestRoute.startsWith("toml_io")) {
-                popUpTo(currentDestRoute) { inclusive = true }
+        val pending = pendingExternalImport ?: return@LaunchedEffect
+        when (pending.payload) {
+            is ExternalImportPayload.UrlPayload -> {
+                val currentDestRoute = navController.currentDestination?.route
+                if (currentDestRoute != "networks") {
+                    navController.navigate("networks") {
+                        popUpTo(navController.graph.findStartDestination().id) {
+                            inclusive = false
+                        }
+                        launchSingleTop = true
+                    }
+                }
+            }
+
+            is ExternalImportPayload.UriPayload,
+            is ExternalImportPayload.TextPayload,
+            -> {
+                val currentDestRoute = navController.currentDestination?.route
+                navController.navigate("toml_io?mode=import&locked=true") {
+                    if (currentDestRoute != null && currentDestRoute.startsWith("toml_io")) {
+                        popUpTo(currentDestRoute) { inclusive = true }
+                    }
+                }
             }
         }
     }
@@ -420,6 +453,8 @@ private fun EasyTierAppNavHost(
             },
         ) {
             composable("networks") {
+                val pendingExternalUrl =
+                    pendingExternalImport?.takeIf { it.payload is ExternalImportPayload.UrlPayload }
                 NetworksScreen(
                     container = container,
                     onCreateNetwork = { navController.navigate("editor/new") },
@@ -452,6 +487,11 @@ private fun EasyTierAppNavHost(
                     onRequestNotificationPermission = requestNotificationPermission,
                     pendingDeferredSaveNetworkId = pendingDeferredSaveNetworkId,
                     onConsumeDeferredSaveNotice = { pendingDeferredSaveNetworkId = null },
+                    externalImportUrl = (pendingExternalUrl?.payload as? ExternalImportPayload.UrlPayload)?.url,
+                    externalImportUrlRequestId = pendingExternalUrl?.requestId ?: 0L,
+                    onConsumeExternalImportUrl = { requestId ->
+                        exportDraftHolder.consumeExternalImport(requestId)
+                    },
                 )
             }
             composable("status") {
@@ -569,7 +609,7 @@ private fun EasyTierAppNavHost(
                     }
                 val externalImportForEntry =
                     if (modeArg != "export") {
-                        pendingExternalImport
+                        pendingExternalImport?.takeUnless { it.payload is ExternalImportPayload.UrlPayload }
                     } else {
                         null
                     }

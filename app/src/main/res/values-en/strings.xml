@@ -723,6 +723,7 @@
     <string name="toml_shared_text_empty">Shared text is empty</string>
     <string name="toml_shared_text_too_large">Shared text exceeds the 1 MiB size limit</string>
     <string name="toml_import_uri_blocked">Importing from this location is blocked for security reasons</string>
+    <string name="toml_import_uri_unsupported">Importing from this link type is not supported</string>
     <string name="toml_write_failed">Cannot write to selected location</string>
     <string name="toml_saved">Saved %1$s</string>
     <string name="toml_save_failed">Save failed: %1$s</string>
