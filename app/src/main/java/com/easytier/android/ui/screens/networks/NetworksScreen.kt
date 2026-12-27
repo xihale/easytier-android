@@ -143,6 +143,7 @@ import com.easytier.android.ui.screens.toml.TomlQrScannerDialog
 import com.easytier.android.ui.screens.toml.decodeGalleryQrPayload
 import com.easytier.android.ui.screens.toml.queryImportMetadata
 import com.easytier.android.ui.screens.toml.readImportFileFromStream
+import com.easytier.android.ui.screens.toml.resolveImportReadErrorMessage
 import com.easytier.android.ui.screens.toml.suggestUniqueNetworkName
 import com.easytier.android.ui.theme.LocalStatusColors
 import com.easytier.android.util.Format
@@ -659,7 +660,7 @@ fun NetworksScreen(
                         },
                         onFailure = { e ->
                             haptics.reject()
-                            showSnack(resources.getString(R.string.toml_file_read_failed, e.message ?: ""))
+                            showSnack(resolveImportReadErrorMessage(resources, e))
                         },
                     )
                 }
