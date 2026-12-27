@@ -3,6 +3,7 @@ package com.easytier.android.core.diagnostics
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -10,6 +11,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
@@ -22,6 +24,7 @@ import java.nio.charset.StandardCharsets
 import java.util.Calendar
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 class ProcessLogcatReaderTest {
@@ -293,4 +296,325 @@ class ProcessLogcatReaderTest {
                 dispatcher.close()
             }
         }
+
+    @Test
+    fun `multiple live lines within one flushIntervalMs window trigger a single callback`() =
+        runBlocking {
+            val harness = createPipeProcessHarness()
+            val dispatcher = newSingleThreadTestDispatcher("logcat-batch-window-test")
+            val callbackCount = AtomicInteger(0)
+            val batchDelivered = CompletableDeferred<List<DiagnosticLogEntry>>()
+            try {
+                val reader =
+                    DefaultProcessLogcatReader(
+                        pidProvider = { 4242 },
+                        processStarter = { harness.process },
+                        ioDispatcher = dispatcher,
+                        batchSize = 64,
+                        flushIntervalMs = 200L,
+                    )
+                val buffer = ProcessLogcatBuffer(maxEntries = 100)
+
+                val job =
+                    launch {
+                        reader.stream(
+                            buffer = buffer,
+                            knownSecretsProvider = { emptySet() },
+                            onEntriesUpdated = { entries ->
+                                callbackCount.incrementAndGet()
+                                if (entries.size >= 5) {
+                                    batchDelivered.complete(entries)
+                                }
+                            },
+                        )
+                    }
+
+                repeat(5) { idx ->
+                    harness.writeLine("12-26 14:22:08.41$idx  4242  4243 I easytier_core: live-line-$idx")
+                    if (idx < 4) {
+                        delay(10L)
+                    }
+                }
+
+                val entries = withTimeout(5_000L) { batchDelivered.await() }
+                assertEquals(1, callbackCount.get())
+                assertEquals(5, entries.size)
+                assertEquals((0..4).map { "live-line-$it" }, entries.map { it.message })
+
+                job.cancel(CancellationException("done"))
+                job.join()
+                assertTrue(harness.destroyed.get())
+                assertTrue(harness.streamClosed.get())
+            } finally {
+                harness.close()
+                dispatcher.close()
+            }
+        }
+
+    @Test
+    fun `batchSize burst flushes immediately without waiting for flushIntervalMs`() =
+        runBlocking {
+            val harness = createPipeProcessHarness()
+            val dispatcher = newSingleThreadTestDispatcher("logcat-burst-test")
+            val batchDelivered = CompletableDeferred<List<DiagnosticLogEntry>>()
+            val callbackCount = AtomicInteger(0)
+            try {
+                val reader =
+                    DefaultProcessLogcatReader(
+                        pidProvider = { 4242 },
+                        processStarter = { harness.process },
+                        ioDispatcher = dispatcher,
+                        batchSize = 8,
+                        flushIntervalMs = 10_000L,
+                    )
+                val buffer = ProcessLogcatBuffer(maxEntries = 100)
+
+                val job =
+                    launch {
+                        reader.stream(
+                            buffer = buffer,
+                            knownSecretsProvider = { emptySet() },
+                            onEntriesUpdated = { entries ->
+                                callbackCount.incrementAndGet()
+                                if (entries.size >= 8) {
+                                    batchDelivered.complete(entries)
+                                }
+                            },
+                        )
+                    }
+
+                val burst =
+                    (0 until 8).joinToString(separator = "\n", postfix = "\n") { idx ->
+                        "12-26 14:22:08.41$idx  4242  4243 I easytier_core: burst-$idx"
+                    }
+                harness.writeRaw(burst)
+
+                val entries = withTimeout(2_000L) { batchDelivered.await() }
+                assertEquals(1, callbackCount.get())
+                assertEquals(8, entries.size)
+                assertEquals((0..7).map { "burst-$it" }, entries.map { it.message })
+
+                job.cancel(CancellationException("done"))
+                job.join()
+                assertTrue(harness.destroyed.get())
+                assertTrue(harness.streamClosed.get())
+            } finally {
+                harness.close()
+                dispatcher.close()
+            }
+        }
+
+    @Test
+    fun `isolated live line flushes promptly after flushIntervalMs`() =
+        runBlocking {
+            val harness = createPipeProcessHarness()
+            val dispatcher = newSingleThreadTestDispatcher("logcat-isolated-test")
+            val lineDelivered = CompletableDeferred<List<DiagnosticLogEntry>>()
+            try {
+                val reader =
+                    DefaultProcessLogcatReader(
+                        pidProvider = { 4242 },
+                        processStarter = { harness.process },
+                        ioDispatcher = dispatcher,
+                        batchSize = 64,
+                        flushIntervalMs = 80L,
+                    )
+                val buffer = ProcessLogcatBuffer(maxEntries = 100)
+
+                val job =
+                    launch {
+                        reader.stream(
+                            buffer = buffer,
+                            knownSecretsProvider = { emptySet() },
+                            onEntriesUpdated = { entries ->
+                                if (entries.isNotEmpty()) {
+                                    lineDelivered.complete(entries)
+                                }
+                            },
+                        )
+                    }
+
+                val startNanos = System.nanoTime()
+                harness.writeLine("12-26 14:22:08.412  4242  4243 W easytier_core: isolated-event")
+
+                val entries = withTimeout(2_000L) { lineDelivered.await() }
+                val elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L
+                assertEquals(1, entries.size)
+                assertEquals("isolated-event", entries[0].message)
+                assertTrue("Expected flush after flushIntervalMs, got ${elapsedMs}ms", elapsedMs >= 50L)
+
+                job.cancel(CancellationException("done"))
+                job.join()
+                assertTrue(harness.destroyed.get())
+                assertTrue(harness.streamClosed.get())
+            } finally {
+                harness.close()
+                dispatcher.close()
+            }
+        }
+
+    @Test
+    fun `200 live lines spaced 5 ms apart batch into at most 15 flushes`() =
+        runBlocking {
+            val harness = createPipeProcessHarness()
+            val dispatcher = newSingleThreadTestDispatcher("logcat-200-lines-test")
+            val callbackCount = AtomicInteger(0)
+            val lastSnapshot = AtomicReference<List<DiagnosticLogEntry>>(emptyList())
+            try {
+                val reader =
+                    DefaultProcessLogcatReader(
+                        pidProvider = { 4242 },
+                        processStarter = { harness.process },
+                        ioDispatcher = dispatcher,
+                    )
+                val buffer = ProcessLogcatBuffer(maxEntries = 500)
+
+                val job =
+                    launch {
+                        reader.stream(
+                            buffer = buffer,
+                            knownSecretsProvider = { emptySet() },
+                            onEntriesUpdated = { entries ->
+                                callbackCount.incrementAndGet()
+                                lastSnapshot.set(entries)
+                            },
+                        )
+                    }
+
+                repeat(200) { idx ->
+                    val ms = (idx % 1000).toString().padStart(3, '0')
+                    harness.writeLine("12-26 14:22:08.$ms  4242  4243 I easytier_core: line-$idx")
+                    delay(5L)
+                }
+                harness.closeWriter()
+
+                withTimeout(5_000L) { job.join() }
+
+                val count = callbackCount.get()
+                val entries = lastSnapshot.get()
+                assertEquals(200, entries.size)
+                assertEquals("line-0", entries.first().message)
+                assertEquals("line-199", entries.last().message)
+                assertTrue(
+                    "Expected at most 15 flush callbacks for 200 live lines spaced 5 ms apart, but got $count",
+                    count in 1..15,
+                )
+            } finally {
+                harness.close()
+                dispatcher.close()
+            }
+        }
+
+    @Test
+    fun `constructor rejects non-positive batchSize or flushIntervalMs`() {
+        assertThrows(IllegalArgumentException::class.java) {
+            DefaultProcessLogcatReader(batchSize = 0)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            DefaultProcessLogcatReader(batchSize = -5)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            DefaultProcessLogcatReader(flushIntervalMs = 0L)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            DefaultProcessLogcatReader(flushIntervalMs = -100L)
+        }
+    }
+
+    private fun newSingleThreadTestDispatcher(name: String) =
+        Executors
+            .newSingleThreadExecutor { runnable ->
+                Thread(runnable, name).apply { isDaemon = true }
+            }.asCoroutineDispatcher()
+
+    private class PipeProcessHarness(
+        val process: Process,
+        val destroyed: AtomicBoolean,
+        val streamClosed: AtomicBoolean,
+        private val pipeOut: PipedOutputStream,
+        private val pipeIn: PipedInputStream,
+    ) {
+        fun writeLine(line: String) {
+            writeRaw("$line\n")
+        }
+
+        fun writeRaw(text: String) {
+            pipeOut.write(text.toByteArray(StandardCharsets.UTF_8))
+            pipeOut.flush()
+        }
+
+        fun closeWriter() {
+            try {
+                pipeOut.close()
+            } catch (_: Throwable) {
+            }
+        }
+
+        fun close() {
+            try {
+                pipeOut.close()
+            } catch (_: Throwable) {
+            }
+            try {
+                pipeIn.close()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun createPipeProcessHarness(): PipeProcessHarness {
+        val destroyed = AtomicBoolean(false)
+        val streamClosed = AtomicBoolean(false)
+        val pipeOut = PipedOutputStream()
+        val pipeIn = PipedInputStream(pipeOut, 64 * 1024)
+        val fakeProcess =
+            object : Process() {
+                private val trackedInput =
+                    object : InputStream() {
+                        override fun read(): Int = pipeIn.read()
+
+                        override fun read(
+                            b: ByteArray,
+                            off: Int,
+                            len: Int,
+                        ): Int = pipeIn.read(b, off, len)
+
+                        override fun available(): Int = pipeIn.available()
+
+                        override fun close() {
+                            streamClosed.set(true)
+                            pipeIn.close()
+                        }
+                    }
+
+                override fun getOutputStream(): OutputStream = ByteArrayOutputStream()
+
+                override fun getInputStream(): InputStream = trackedInput
+
+                override fun getErrorStream(): InputStream = ByteArrayInputStream(ByteArray(0))
+
+                override fun waitFor(): Int = 0
+
+                override fun exitValue(): Int = 0
+
+                override fun destroy() {
+                    destroyed.set(true)
+                    try {
+                        pipeOut.close()
+                    } catch (_: Throwable) {
+                    }
+                    try {
+                        pipeIn.close()
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+        return PipeProcessHarness(
+            process = fakeProcess,
+            destroyed = destroyed,
+            streamClosed = streamClosed,
+            pipeOut = pipeOut,
+            pipeIn = pipeIn,
+        )
+    }
 }

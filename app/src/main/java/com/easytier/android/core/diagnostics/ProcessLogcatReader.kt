@@ -6,16 +6,22 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ChannelResult
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.onTimeout
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.nio.charset.StandardCharsets
 import java.util.Calendar
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
 /** 诊断日志数据源页签。 */
@@ -229,7 +235,13 @@ class DefaultProcessLogcatReader(
     private val clockMs: () -> Long = { System.currentTimeMillis() },
     private val batchSize: Int = DEFAULT_BATCH_SIZE,
     private val flushIntervalMs: Long = DEFAULT_FLUSH_INTERVAL_MS,
+    private val flushDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : ProcessLogcatReader {
+    init {
+        require(batchSize > 0) { "batchSize must be positive" }
+        require(flushIntervalMs > 0L) { "flushIntervalMs must be positive" }
+    }
+
     private val nextId = AtomicLong(1L)
 
     override suspend fun stream(
@@ -241,80 +253,190 @@ class DefaultProcessLogcatReader(
             val pid = pidProvider()
             val command = listOf("logcat", "--pid=$pid", "-v", "threadtime")
             val process = processStarter(command)
+            val channelCapacity =
+                (batchSize.toLong() * 2L)
+                    .coerceIn(MIN_CHANNEL_CAPACITY.toLong(), MAX_CHANNEL_CAPACITY.toLong())
+                    .toInt()
+            val channel = Channel<DiagnosticLogEntry>(capacity = channelCapacity)
             coroutineScope {
                 val cancellationWatcher =
                     launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
                         try {
                             awaitCancellation()
                         } finally {
+                            channel.cancel()
                             destroyProcessQuietly(process)
                         }
                     }
-                try {
-                    BufferedReader(InputStreamReader(process.inputStream, StandardCharsets.UTF_8)).use { reader ->
-                        var cachedSecretSet: Set<String> = knownSecretsProvider()
-                        var cachedSortedSecrets: List<String> = LogRedactor.prepareSecrets(cachedSecretSet)
-                        val pending = ArrayList<DiagnosticLogEntry>(batchSize)
-                        var lastFlushMs = clockMs()
-
-                        while (true) {
-                            currentCoroutineContext().ensureActive()
-                            val line =
-                                try {
-                                    reader.readLine()
-                                } catch (e: Exception) {
-                                    currentCoroutineContext().ensureActive()
-                                    throw e
-                                } ?: break
-
-                            val latestSecretSet = knownSecretsProvider()
-                            if (latestSecretSet !== cachedSecretSet && latestSecretSet != cachedSecretSet) {
-                                cachedSecretSet = latestSecretSet
-                                cachedSortedSecrets = LogRedactor.prepareSecrets(latestSecretSet)
-                            }
-
-                            val nowMs = clockMs()
-                            val parsed =
-                                ProcessLogcatParser.parseLine(
-                                    line = line,
-                                    id = nextId.getAndIncrement(),
-                                    sortedSecrets = cachedSortedSecrets,
-                                    secretSet = cachedSecretSet,
-                                    nowMs = nowMs,
-                                )
-                            if (parsed != null) {
-                                pending.add(parsed)
-                            }
-
-                            val shouldFlush =
-                                pending.isNotEmpty() &&
-                                    (
-                                        pending.size >= batchSize ||
-                                            nowMs - lastFlushMs >= flushIntervalMs ||
-                                            !reader.ready()
-                                    )
-                            if (shouldFlush) {
-                                buffer.appendAll(pending)
-                                pending.clear()
-                                lastFlushMs = nowMs
-                                onEntriesUpdated(buffer.snapshot())
-                            }
-                        }
-
-                        if (pending.isNotEmpty()) {
-                            buffer.appendAll(pending)
-                            pending.clear()
-                            onEntriesUpdated(buffer.snapshot())
-                        }
+                val flusher =
+                    launch(flushDispatcher) {
+                        flushEntries(
+                            channel = channel,
+                            buffer = buffer,
+                            onEntriesUpdated = onEntriesUpdated,
+                        )
                     }
+                try {
+                    readLinesToChannel(
+                        process = process,
+                        knownSecretsProvider = knownSecretsProvider,
+                        channel = channel,
+                    )
+                    flusher.join()
                 } catch (e: CancellationException) {
                     throw e
                 } finally {
+                    channel.close()
                     cancellationWatcher.cancel()
                     destroyProcessQuietly(process)
                 }
             }
         }
+    }
+
+    private suspend fun readLinesToChannel(
+        process: java.lang.Process,
+        knownSecretsProvider: () -> Set<String>,
+        channel: Channel<DiagnosticLogEntry>,
+    ) {
+        var failure: Throwable? = null
+        try {
+            BufferedReader(InputStreamReader(process.inputStream, StandardCharsets.UTF_8)).use { reader ->
+                var cachedSecretSet: Set<String> = knownSecretsProvider()
+                var cachedSortedSecrets: List<String> = LogRedactor.prepareSecrets(cachedSecretSet)
+
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val line =
+                        try {
+                            reader.readLine()
+                        } catch (e: Exception) {
+                            currentCoroutineContext().ensureActive()
+                            throw e
+                        } ?: break
+
+                    val latestSecretSet = knownSecretsProvider()
+                    if (latestSecretSet !== cachedSecretSet && latestSecretSet != cachedSecretSet) {
+                        cachedSecretSet = latestSecretSet
+                        cachedSortedSecrets = LogRedactor.prepareSecrets(latestSecretSet)
+                    }
+
+                    val parsed =
+                        ProcessLogcatParser.parseLine(
+                            line = line,
+                            id = nextId.getAndIncrement(),
+                            sortedSecrets = cachedSortedSecrets,
+                            secretSet = cachedSecretSet,
+                            nowMs = clockMs(),
+                        )
+                    if (parsed != null) {
+                        channel.send(parsed)
+                    }
+                }
+            }
+        } catch (e: Throwable) {
+            failure = e
+            throw e
+        } finally {
+            channel.close(failure)
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private suspend fun flushEntries(
+        channel: Channel<DiagnosticLogEntry>,
+        buffer: ProcessLogcatBuffer,
+        onEntriesUpdated: (List<DiagnosticLogEntry>) -> Unit,
+    ) {
+        val pending = ArrayList<DiagnosticLogEntry>(minOf(batchSize, MAX_CHANNEL_CAPACITY))
+        val flushIntervalNanos = TimeUnit.MILLISECONDS.toNanos(flushIntervalMs)
+
+        suspend fun flushPending() {
+            if (pending.isEmpty()) return
+            currentCoroutineContext().ensureActive()
+            buffer.appendAll(pending)
+            pending.clear()
+            onEntriesUpdated(buffer.snapshot())
+        }
+
+        while (true) {
+            val firstResult = channel.receiveCatching()
+            val firstEntry = firstResult.getOrNull()
+            if (firstEntry == null) {
+                firstResult.exceptionOrNull()?.let { throw it }
+                break
+            }
+            pending.add(firstEntry)
+
+            var channelClosed = false
+            while (pending.size < batchSize) {
+                val next = channel.tryReceive()
+                val entry = next.getOrNull()
+                if (entry != null) {
+                    pending.add(entry)
+                } else {
+                    if (next.isClosed) {
+                        next.exceptionOrNull()?.let { throw it }
+                        channelClosed = true
+                    }
+                    break
+                }
+            }
+
+            if (pending.size >= batchSize || channelClosed) {
+                flushPending()
+                if (channelClosed) {
+                    return
+                }
+                continue
+            }
+
+            val deadlineNanos = System.nanoTime() + flushIntervalNanos
+            while (pending.size < batchSize) {
+                val remainingNanos = deadlineNanos - System.nanoTime()
+                if (remainingNanos <= 0L) {
+                    break
+                }
+                val waitMs = maxOf(1L, (remainingNanos + NANOS_PER_MS - 1L) / NANOS_PER_MS)
+                val nextResult =
+                    select<ChannelResult<DiagnosticLogEntry>?> {
+                        channel.onReceiveCatching { it }
+                        onTimeout(waitMs) { null }
+                    } ?: break
+
+                val entry = nextResult.getOrNull()
+                if (entry == null) {
+                    nextResult.exceptionOrNull()?.let { throw it }
+                    channelClosed = true
+                    break
+                }
+                pending.add(entry)
+
+                while (pending.size < batchSize) {
+                    val polled = channel.tryReceive()
+                    val polledEntry = polled.getOrNull()
+                    if (polledEntry != null) {
+                        pending.add(polledEntry)
+                    } else {
+                        if (polled.isClosed) {
+                            polled.exceptionOrNull()?.let { throw it }
+                            channelClosed = true
+                        }
+                        break
+                    }
+                }
+                if (channelClosed) {
+                    break
+                }
+            }
+
+            flushPending()
+            if (channelClosed) {
+                return
+            }
+        }
+
+        flushPending()
     }
 
     private fun destroyProcessQuietly(process: java.lang.Process) {
@@ -345,5 +467,8 @@ class DefaultProcessLogcatReader(
     companion object {
         private const val DEFAULT_BATCH_SIZE = 64
         private const val DEFAULT_FLUSH_INTERVAL_MS = 100L
+        private const val MIN_CHANNEL_CAPACITY = 128
+        private const val MAX_CHANNEL_CAPACITY = 8_192
+        private const val NANOS_PER_MS = 1_000_000L
     }
 }
