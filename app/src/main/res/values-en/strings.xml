@@ -2,9 +2,15 @@
 <resources>
     <string name="app_name">EasyTier</string>
     <string name="tile_label">EasyTier</string>
+    <string name="tile_label_multi_networks">%1$d networks</string>
     <string name="tile_subtitle_active">Running</string>
+    <string name="tile_subtitle_starting">Starting</string>
+    <string name="tile_subtitle_offline">Offline</string>
+    <string name="tile_subtitle_exit_node">Exit: %1$s</string>
     <string name="tile_subtitle_inactive">Off</string>
     <string name="tile_subtitle_no_network">No network selected</string>
+    <string name="tile_cd_summary">%1$s, %2$s</string>
+    <string name="tile_cd_network_summary">EasyTier: %1$s, %2$s</string>
     <string name="tile_no_network">No network selected. Select one in the app first.</string>
     <string name="tile_need_vpn_permission">VPN not authorized. Grant permission in the prompt to connect.</string>
 

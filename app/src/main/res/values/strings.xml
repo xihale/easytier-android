@@ -3,9 +3,15 @@
     <string name="app_name">EasyTier</string>
     <!-- 下拉快捷设置磁贴 -->
     <string name="tile_label">EasyTier</string>
+    <string name="tile_label_multi_networks">%1$d 个网络</string>
     <string name="tile_subtitle_active">运行中</string>
+    <string name="tile_subtitle_starting">正在启动</string>
+    <string name="tile_subtitle_offline">无网络</string>
+    <string name="tile_subtitle_exit_node">出口：%1$s</string>
     <string name="tile_subtitle_inactive">未运行</string>
     <string name="tile_subtitle_no_network">未勾选网络</string>
+    <string name="tile_cd_summary">%1$s，%2$s</string>
+    <string name="tile_cd_network_summary">EasyTier：%1$s，%2$s</string>
     <string name="tile_no_network">没有勾选的网络，请先在应用中勾选</string>
     <string name="tile_need_vpn_permission">VPN 未授权，请在弹出的页面授权后自动连接</string>
 

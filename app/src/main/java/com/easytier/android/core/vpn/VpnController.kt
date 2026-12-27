@@ -67,6 +67,19 @@ enum class ServiceLifecycleState {
     Offline,
 }
 
+/**
+ * 快捷设置磁贴所需的运行时上下文快照：封装服务生命周期状态、已排序的活跃网络显示名，
+ * 以及当前生效的出口节点标签（若存在）。
+ */
+data class TileRuntimeContext(
+    val lifecycleState: ServiceLifecycleState = ServiceLifecycleState.Stopped,
+    val activeNetworkNames: List<String> = emptyList(),
+    val activeExitNodeLabel: String? = null,
+) {
+    val isServiceActive: Boolean
+        get() = lifecycleState != ServiceLifecycleState.Stopped
+}
+
 internal interface VpnServiceActions {
     fun startVpn(
         context: Context,
@@ -530,11 +543,41 @@ class VpnController internal constructor(
     /** 派生布尔状态（非 [ServiceLifecycleState.Stopped] 即为 true），兼容开机恢复、休眠监听与快捷磁贴等调用方。 */
     val serviceRunning: StateFlow<Boolean> = _serviceRunning.asStateFlow()
 
+    private val _tileRuntimeContext = MutableStateFlow(TileRuntimeContext())
+
+    /** 快捷设置磁贴消费的运行时状态快照（生命周期、已排序活跃网络名与出口节点标签）。 */
+    val tileRuntimeContext: StateFlow<TileRuntimeContext> = _tileRuntimeContext.asStateFlow()
+
     private fun isServiceActive(): Boolean = _lifecycleState.value != ServiceLifecycleState.Stopped
 
-    private fun setLifecycleState(state: ServiceLifecycleState) {
+    private fun publishTileRuntimeContext(states: Map<String, InstanceState> = engine.states.value) {
+        val state = _lifecycleState.value
+        if (state == ServiceLifecycleState.Stopped) {
+            _tileRuntimeContext.value = TileRuntimeContext()
+            return
+        }
+        val activeNames = activeVpnNetworkNamesLocked()
+        val exitNodeLabel =
+            if (vpnEnabled && activeTunOwner != null && !_isSleeping.value) {
+                resolveActiveExitNodeLabel(states)
+            } else {
+                null
+            }
+        _tileRuntimeContext.value =
+            TileRuntimeContext(
+                lifecycleState = state,
+                activeNetworkNames = activeNames,
+                activeExitNodeLabel = exitNodeLabel,
+            )
+    }
+
+    private fun setLifecycleState(
+        state: ServiceLifecycleState,
+        states: Map<String, InstanceState> = engine.states.value,
+    ) {
         _lifecycleState.value = state
         _serviceRunning.value = state != ServiceLifecycleState.Stopped
+        publishTileRuntimeContext(states)
     }
 
     /**
@@ -566,7 +609,7 @@ class VpnController internal constructor(
                     ServiceLifecycleState.Starting
                 }
             }
-        setLifecycleState(next)
+        setLifecycleState(next, states)
     }
 
     private val _isSleeping = MutableStateFlow(false)
@@ -793,10 +836,12 @@ class VpnController internal constructor(
                         if (!enabled) {
                             establishedTunSpecs.clear()
                             activeTunOwner = null
+                            lastNotifiedExitNodeLabel = null
                             platform.stopVpnTun()
                             if (_serviceRunning.value) {
                                 platform.startForegroundService(noTunText(runningDisplayNames()))
                             }
+                            publishTileRuntimeContext()
                         } else if (_serviceRunning.value) {
                             engine.states.value.forEach { (name, state) ->
                                 (state as? InstanceState.Running)?.info?.let { reconcileTunLocked(name, it) }
@@ -917,6 +962,7 @@ class VpnController internal constructor(
             // 运行中网络重命名时同步展示名，保持实例 ID 与名称映射一致；分应用覆写与其余配置改动统一等待显式「保存并应用」或重启生效
             networksSource.networks.collect { networks ->
                 if (!_serviceRunning.value || _isSleeping.value) return@collect
+                var renamed = false
                 for (net in networks) {
                     val id = net.id
                     if (runningNetworks[id] == null) continue
@@ -924,7 +970,11 @@ class VpnController internal constructor(
                     if (nameChanged && net.config.networkName.isNotBlank()) {
                         displayNames[id] = net.config.networkName
                         engine.updateDisplayName(id, net.config.networkName)
+                        renamed = true
                     }
+                }
+                if (renamed) {
+                    publishTileRuntimeContext()
                 }
             }
         }
@@ -1280,6 +1330,7 @@ class VpnController internal constructor(
         }.onFailure { err ->
             platform.logW(TAG, "刷新 VPN 通知失败: ${err.message}")
         }
+        publishTileRuntimeContext(states)
     }
 
     private fun applyTunSpecLocked(
@@ -1310,6 +1361,7 @@ class VpnController internal constructor(
                 ),
             )
         }
+        publishTileRuntimeContext(states)
     }
 
     /**
@@ -1329,12 +1381,16 @@ class VpnController internal constructor(
                 runningNetworks[id] = network
                 displayNames[id] = network.config.networkName
                 engine.updateDisplayName(id, network.config.networkName)
-                if (updatedConfig == currentConfig) return@withLock
+                if (updatedConfig == currentConfig) {
+                    publishTileRuntimeContext()
+                    return@withLock
+                }
                 runningConfigs[id] = updatedConfig
                 lastTunPlanInputs.remove(id)
                 (engine.states.value[id] as? InstanceState.Running)?.info?.let { info ->
                     reconcileTunLocked(id, info)
                 }
+                publishTileRuntimeContext()
             }
         }
     }
@@ -1403,6 +1459,7 @@ class VpnController internal constructor(
             (engine.states.value[id] as? InstanceState.Running)?.info?.let { info ->
                 reconcileTunLocked(id, info)
             }
+            publishTileRuntimeContext()
             return
         }
         runningNetworks[id] = network
@@ -1652,6 +1709,7 @@ class VpnController internal constructor(
         if (startedCount > 0 || allToStop.isNotEmpty()) {
             refreshVpnNotificationLocked()
         }
+        publishTileRuntimeContext()
         return startedCount
     }
 
@@ -1767,6 +1825,7 @@ class VpnController internal constructor(
             lastNotifiedExitNodeLabel = null
         }
         lastTunPlanInputs.remove(name)
+        publishTileRuntimeContext()
     }
 
     /**
@@ -2564,6 +2623,7 @@ class VpnController internal constructor(
         activeTunOwner = null
         lastNotifiedExitNodeLabel = null
         lastTunPlanInputs.clear()
+        publishTileRuntimeContext()
     }
 
     private fun emitServiceError(message: String) {
