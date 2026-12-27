@@ -1,5 +1,5 @@
 diff --git a/easytier/src/gateway/kcp_proxy.rs b/easytier/src/gateway/kcp_proxy.rs
-index e54e777..f266823 100644
+index e54e777..521bbe7 100644
 --- a/easytier/src/gateway/kcp_proxy.rs
 +++ b/easytier/src/gateway/kcp_proxy.rs
 @@ -1,4 +1,13 @@
@@ -8,7 +8,7 @@ index e54e777..f266823 100644
 +    net::SocketAddr,
 +    pin::Pin,
 +    sync::{
-+        Arc, Weak,
++        Arc, RwLock, Weak,
 +        atomic::{AtomicU64, AtomicUsize, Ordering},
 +    },
 +    task::{Context as TaskContext, Poll},
@@ -27,45 +27,61 @@ index e54e777..f266823 100644
      task::{JoinHandle, JoinSet},
  };
  use tokio_util::sync::CancellationToken;
-@@ -132,9 +142,113 @@ impl KcpProxySrc {
+@@ -132,9 +142,139 @@ impl KcpProxySrc {
      }
  }
  
 +pub const DEFAULT_KCP_DST_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 +
 +struct KcpDstActivity {
++    epoch: tokio::time::Instant,
 +    active_streams: AtomicUsize,
 +    activity_seq: AtomicU64,
-+    last_activity: std::sync::Mutex<tokio::time::Instant>,
++    last_activity_ms: AtomicU64,
 +    notify: Notify,
++    #[cfg(test)]
++    watcher_notify_wakeups: AtomicU64,
++    #[cfg(test)]
++    watcher_timer_creations: AtomicU64,
 +}
 +
 +impl KcpDstActivity {
 +    fn new() -> Arc<Self> {
 +        Arc::new(Self {
++            epoch: tokio::time::Instant::now(),
 +            active_streams: AtomicUsize::new(0),
 +            activity_seq: AtomicU64::new(0),
-+            last_activity: std::sync::Mutex::new(tokio::time::Instant::now()),
++            last_activity_ms: AtomicU64::new(0),
 +            notify: Notify::new(),
++            #[cfg(test)]
++            watcher_notify_wakeups: AtomicU64::new(0),
++            #[cfg(test)]
++            watcher_timer_creations: AtomicU64::new(0),
 +        })
 +    }
 +
-+    fn record_datagram(&self) {
-+        *self.last_activity.lock().unwrap() = tokio::time::Instant::now();
++    fn now_offset_ms(&self) -> u64 {
++        let elapsed = tokio::time::Instant::now().saturating_duration_since(self.epoch);
++        u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
++    }
++
++    fn touch_activity(&self) {
++        let now_ms = self.now_offset_ms();
++        self.last_activity_ms.fetch_max(now_ms, Ordering::Release);
 +        self.activity_seq.fetch_add(1, Ordering::AcqRel);
-+        self.notify.notify_one();
++    }
++
++    fn record_datagram(&self) {
++        self.touch_activity();
 +    }
 +
 +    fn on_stream_opened(&self) {
-+        *self.last_activity.lock().unwrap() = tokio::time::Instant::now();
-+        self.activity_seq.fetch_add(1, Ordering::AcqRel);
++        self.touch_activity();
 +        self.active_streams.fetch_add(1, Ordering::AcqRel);
-+        self.notify.notify_one();
 +    }
 +
 +    fn on_stream_closed(&self) {
-+        *self.last_activity.lock().unwrap() = tokio::time::Instant::now();
-+        self.activity_seq.fetch_add(1, Ordering::AcqRel);
++        self.touch_activity();
 +        if self.active_streams.fetch_sub(1, Ordering::AcqRel) == 1 {
 +            self.notify.notify_one();
 +        }
@@ -80,7 +96,17 @@ index e54e777..f266823 100644
 +    }
 +
 +    fn last_activity(&self) -> tokio::time::Instant {
-+        *self.last_activity.lock().unwrap()
++        self.epoch + Duration::from_millis(self.last_activity_ms.load(Ordering::Acquire))
++    }
++
++    #[cfg(test)]
++    fn watcher_notify_wakeups(&self) -> u64 {
++        self.watcher_notify_wakeups.load(Ordering::Acquire)
++    }
++
++    #[cfg(test)]
++    fn watcher_timer_creations(&self) -> u64 {
++        self.watcher_timer_creations.load(Ordering::Acquire)
 +    }
 +}
 +
@@ -136,12 +162,27 @@ index e54e777..f266823 100644
 +
  pub struct KcpProxyDst {
      kcp_endpoint: Arc<KcpEndpoint>,
-     destination_ingress: WrappedTransportDestinationIngress,
+-    destination_ingress: WrappedTransportDestinationIngress,
++    destination_ingress: Option<WrappedTransportDestinationIngress>,
 +    activity: Arc<KcpDstActivity>,
      tasks: JoinSet<()>,
      accept_cancel: CancellationToken,
      accept_task: Option<JoinHandle<()>>,
-@@ -158,15 +272,17 @@ impl KcpProxyDst {
+@@ -144,6 +284,13 @@ impl KcpProxyDst {
+     pub async fn new(
+         destination_ingress: WrappedTransportDestinationIngress,
+         datagrams: tokio::sync::mpsc::Sender<WrappedTransportDatagram>,
++    ) -> Self {
++        Self::new_inner(Some(destination_ingress), datagrams).await
++    }
++
++    async fn new_inner(
++        destination_ingress: Option<WrappedTransportDestinationIngress>,
++        datagrams: tokio::sync::mpsc::Sender<WrappedTransportDatagram>,
+     ) -> Self {
+         let mut kcp_endpoint = create_kcp_endpoint();
+         kcp_endpoint.run().await;
+@@ -158,17 +305,21 @@ impl KcpProxyDst {
          Self {
              kcp_endpoint: Arc::new(kcp_endpoint),
              destination_ingress,
@@ -156,11 +197,16 @@ index e54e777..f266823 100644
 +    #[tracing::instrument(ret, skip(destination_ingress, guard))]
      async fn handle_one_in_stream(
          kcp_stream: KcpStream,
+-        destination_ingress: WrappedTransportDestinationIngress,
 +        guard: ActiveKcpDstStreamGuard,
-         destination_ingress: WrappedTransportDestinationIngress,
++        destination_ingress: Option<WrappedTransportDestinationIngress>,
      ) -> anyhow::Result<()> {
++        let destination_ingress =
++            destination_ingress.ok_or_else(|| anyhow!("KCP destination ingress is required"))?;
          let mut conn_data = kcp_stream.conn_data().clone();
-@@ -186,14 +302,21 @@ impl KcpProxyDst {
+         let parsed_conn_data = KcpConnData::decode(&mut conn_data)
+             .with_context(|| format!("failed to decode kcp conn data: {:?}", conn_data))?;
+@@ -186,14 +337,21 @@ impl KcpProxyDst {
                  src: src_socket,
                  dst: dst_socket,
                  initial_acl_packet_size: conn_data.len(),
@@ -173,7 +219,8 @@ index e54e777..f266823 100644
              .await
      }
  
-     async fn run_accept_task(&mut self) {
+-    async fn run_accept_task(&mut self) {
++    fn start_accept_task(&mut self) {
 +        if self.accept_task.is_some() {
 +            return;
 +        }
@@ -183,7 +230,7 @@ index e54e777..f266823 100644
          let cancel = self.accept_cancel.clone();
          self.accept_task = Some(tokio::spawn(async move {
              let mut streams = JoinSet::new();
-@@ -214,9 +337,11 @@ impl KcpProxyDst {
+@@ -214,9 +372,11 @@ impl KcpProxyDst {
                              continue;
                          };
  
@@ -196,13 +243,22 @@ index e54e777..f266823 100644
                          });
                      }
                      _ = streams.join_next(), if !streams.is_empty() => {}
-@@ -239,10 +364,19 @@ impl KcpProxyDst {
+@@ -226,7 +386,7 @@ impl KcpProxyDst {
+     }
+ 
+     pub async fn start(&mut self) {
+-        self.run_accept_task().await;
++        self.start_accept_task();
+     }
+ 
+     async fn stop(&mut self) {
+@@ -239,10 +399,19 @@ impl KcpProxyDst {
      }
  }
  
 +#[derive(Clone)]
 +struct KcpProxyDstConfig {
-+    destination_ingress: WrappedTransportDestinationIngress,
++    destination_ingress: Option<WrappedTransportDestinationIngress>,
 +    datagrams: tokio::sync::mpsc::Sender<WrappedTransportDatagram>,
 +}
 +
@@ -216,7 +272,7 @@ index e54e777..f266823 100644
  }
  
  impl KcpProxyServiceState {
-@@ -250,22 +384,102 @@ impl KcpProxyServiceState {
+@@ -250,20 +419,199 @@ impl KcpProxyServiceState {
          if let Some(dst) = &mut self.dst {
              dst.stop().await;
          }
@@ -232,8 +288,13 @@ index e54e777..f266823 100644
  
  pub struct KcpProxyService {
 -    state: Mutex<Option<KcpProxyServiceState>>,
-+    state: Arc<Mutex<Option<KcpProxyServiceState>>>,
++    state: Arc<RwLock<Option<KcpProxyServiceState>>>,
++    dst_init_lock: Mutex<()>,
 +    dst_idle_timeout: Duration,
++    #[cfg(test)]
++    dst_init_pause: RwLock<Option<(Arc<Notify>, Arc<Notify>)>>,
++    #[cfg(test)]
++    orphaned_dst_stops: AtomicUsize,
  }
  
  impl KcpProxyService {
@@ -244,22 +305,37 @@ index e54e777..f266823 100644
 +    pub fn with_dst_idle_timeout(dst_idle_timeout: Duration) -> Self {
          Self {
 -            state: Mutex::new(None),
-+            state: Arc::new(Mutex::new(None)),
++            state: Arc::new(RwLock::new(None)),
++            dst_init_lock: Mutex::new(()),
 +            dst_idle_timeout,
-         }
-     }
++            #[cfg(test)]
++            dst_init_pause: RwLock::new(None),
++            #[cfg(test)]
++            orphaned_dst_stops: AtomicUsize::new(0),
++        }
++    }
 +
 +    #[cfg(test)]
 +    pub(crate) async fn is_dst_active(&self) -> bool {
 +        self.state
-+            .lock()
-+            .await
++            .read()
++            .unwrap()
 +            .as_ref()
 +            .is_some_and(|state| state.dst.is_some())
 +    }
 +
++    #[cfg(test)]
++    fn dst_activity(&self) -> Option<Arc<KcpDstActivity>> {
++        self.state
++            .read()
++            .unwrap()
++            .as_ref()
++            .and_then(|state| state.dst.as_ref())
++            .map(|dst| dst.activity.clone())
++    }
++
 +    fn spawn_dst_idle_watcher(
-+        weak_state: Weak<Mutex<Option<KcpProxyServiceState>>>,
++        weak_state: Weak<RwLock<Option<KcpProxyServiceState>>>,
 +        generation: u64,
 +        activity: Arc<KcpDstActivity>,
 +        cancel: CancellationToken,
@@ -267,14 +343,21 @@ index e54e777..f266823 100644
 +    ) {
 +        tokio::spawn(async move {
 +            loop {
-+                let notified = activity.notify.notified();
-+                tokio::pin!(notified);
-+                notified.as_mut().enable();
-+
 +                if activity.active_stream_count() > 0 {
-+                    tokio::select! {
-+                        _ = cancel.cancelled() => return,
-+                        _ = &mut notified => continue,
++                    let notified = activity.notify.notified();
++                    tokio::pin!(notified);
++                    notified.as_mut().enable();
++                    if activity.active_stream_count() > 0 {
++                        tokio::select! {
++                            _ = cancel.cancelled() => return,
++                            _ = &mut notified => {
++                                #[cfg(test)]
++                                activity
++                                    .watcher_notify_wakeups
++                                    .fetch_add(1, Ordering::AcqRel);
++                                continue;
++                            }
++                        }
 +                    }
 +                }
 +
@@ -282,10 +365,13 @@ index e54e777..f266823 100644
 +                let deadline = activity.last_activity() + idle_timeout;
 +                let now = tokio::time::Instant::now();
 +                if deadline > now {
++                    #[cfg(test)]
++                    activity
++                        .watcher_timer_creations
++                        .fetch_add(1, Ordering::AcqRel);
 +                    tokio::select! {
 +                        _ = cancel.cancelled() => return,
 +                        _ = tokio::time::sleep_until(deadline) => {}
-+                        _ = &mut notified => continue,
 +                    }
 +                    continue;
 +                }
@@ -294,7 +380,7 @@ index e54e777..f266823 100644
 +                    return;
 +                };
 +                let dst_to_stop = {
-+                    let mut guard = state_arc.lock().await;
++                    let mut guard = state_arc.write().unwrap();
 +                    let Some(service_state) = guard.as_mut() else {
 +                        return;
 +                    };
@@ -318,13 +404,94 @@ index e54e777..f266823 100644
 +            }
 +        });
 +    }
++
++    async fn get_or_init_dst_endpoint(&self) -> Option<Arc<KcpEndpoint>> {
++        let _init_guard = self.dst_init_lock.lock().await;
++
++        let (dst_config, dst_activated) = {
++            let state = self.state.read().unwrap();
++            let service_state = state.as_ref()?;
++            if let Some(dst) = service_state.dst.as_ref() {
++                dst.activity.record_datagram();
++                return Some(dst.kcp_endpoint.clone());
++            }
++            let dst_config = service_state.dst_config.clone()?;
++            (dst_config, service_state.dst_activated)
++        };
++
++        #[cfg(test)]
++        let pause = self.dst_init_pause.read().unwrap().clone();
++        #[cfg(test)]
++        if let Some((entered, release)) = pause {
++            entered.notify_one();
++            release.notified().await;
++        }
++
++        let mut dst = match dst_config.destination_ingress {
++            Some(ingress) => KcpProxyDst::new(ingress, dst_config.datagrams).await,
++            None => KcpProxyDst::new_inner(None, dst_config.datagrams).await,
++        };
++        if dst_activated {
++            dst.start().await;
++        }
++
++        let install_result = {
++            let mut state = self.state.write().unwrap();
++            if let Some(service_state) = state.as_mut() {
++                if service_state.dst_config.is_some() {
++                    if service_state.dst_activated && dst.accept_task.is_none() {
++                        dst.start_accept_task();
++                    }
++                    service_state.dst_generation = service_state.dst_generation.wrapping_add(1);
++                    let generation = service_state.dst_generation;
++                    dst.activity.record_datagram();
++                    let endpoint = dst.kcp_endpoint.clone();
++                    Self::spawn_dst_idle_watcher(
++                        Arc::downgrade(&self.state),
++                        generation,
++                        dst.activity.clone(),
++                        dst.accept_cancel.clone(),
++                        self.dst_idle_timeout,
++                    );
++                    service_state.dst = Some(dst);
++                    Ok(endpoint)
++                } else {
++                    Err(dst)
++                }
++            } else {
++                Err(dst)
++            }
++        };
++
++        match install_result {
++            Ok(endpoint) => Some(endpoint),
++            Err(mut orphaned_dst) => {
++                orphaned_dst.stop().await;
++                #[cfg(test)]
++                self.orphaned_dst_stops.fetch_add(1, Ordering::AcqRel);
++                None
++            }
+         }
+     }
  }
- 
+@@ -271,39 +619,60 @@ impl KcpProxyService {
  #[async_trait::async_trait]
-@@ -283,17 +497,25 @@ impl WrappedTransportEngine for KcpProxyService {
-         } else {
-             None
-         };
+ impl WrappedTransportEngine for KcpProxyService {
+     async fn prepare(&self, options: WrappedTransportEngineStart) -> anyhow::Result<()> {
+-        let mut state = self.state.lock().await;
+-        if state.is_some() {
++        let _init_guard = self.dst_init_lock.lock().await;
++        if self.state.read().unwrap().is_some() {
+             return Ok(());
+         }
+         let directions = options.directions;
+ 
+-        let src = if directions.source {
+-            let src = KcpProxySrc::new(options.datagrams.clone()).await;
+-            Some(src)
+-        } else {
+-            None
+-        };
 -        let dst = if directions.destination {
 +        let dst_config = if directions.destination {
              let destination_ingress = options
@@ -333,82 +500,118 @@ index e54e777..f266823 100644
 -            let dst = KcpProxyDst::new(destination_ingress, options.datagrams).await;
 -            Some(dst)
 +            Some(KcpProxyDstConfig {
-+                destination_ingress,
-+                datagrams: options.datagrams,
++                destination_ingress: Some(destination_ingress),
++                datagrams: options.datagrams.clone(),
 +            })
++        } else {
++            None
++        };
++        let src = if directions.source {
++            let src = KcpProxySrc::new(options.datagrams).await;
++            Some(src)
          } else {
              None
          };
  
 -        *state = Some(KcpProxyServiceState { src, dst });
-+        *state = Some(KcpProxyServiceState {
-+            src,
-+            dst_config,
-+            dst_activated: false,
-+            dst: None,
-+            dst_generation: 0,
-+        });
++        let existing = {
++            let mut state = self.state.write().unwrap();
++            if state.is_some() {
++                Some(src)
++            } else {
++                *state = Some(KcpProxyServiceState {
++                    src,
++                    dst_config,
++                    dst_activated: false,
++                    dst: None,
++                    dst_generation: 0,
++                });
++                None
++            }
++        };
++        if let Some(Some(mut src)) = existing {
++            src.stop().await;
++        }
          Ok(())
      }
  
-@@ -302,6 +524,7 @@ impl WrappedTransportEngine for KcpProxyService {
+     async fn activate(&self) -> anyhow::Result<()> {
+-        let mut state = self.state.lock().await;
++        let _init_guard = self.dst_init_lock.lock().await;
++        let mut state = self.state.write().unwrap();
          let state = state
              .as_mut()
              .ok_or_else(|| anyhow!("KCP engine is not prepared"))?;
 +        state.dst_activated = true;
          if let Some(dst) = state.dst.as_mut() {
-             dst.start().await;
+-            dst.start().await;
++            dst.start_accept_task();
          }
-@@ -315,13 +538,39 @@ impl WrappedTransportEngine for KcpProxyService {
+         Ok(())
+     }
+@@ -314,16 +683,37 @@ impl WrappedTransportEngine for KcpProxyService {
+         _from_peer_id: u32,
          payload: Bytes,
      ) -> anyhow::Result<()> {
-         let endpoint = {
+-        let endpoint = {
 -            let state = self.state.lock().await;
 -            match (state.as_ref(), role) {
-+            let mut state = self.state.lock().await;
-+            match (state.as_mut(), role) {
-                 (Some(state), WrappedTransportRole::Source) => {
-                     state.src.as_ref().map(KcpProxySrc::get_kcp_endpoint)
-                 }
-                 (Some(state), WrappedTransportRole::Destination) => {
+-                (Some(state), WrappedTransportRole::Source) => {
+-                    state.src.as_ref().map(KcpProxySrc::get_kcp_endpoint)
+-                }
+-                (Some(state), WrappedTransportRole::Destination) => {
 -                    state.dst.as_ref().map(|dst| dst.kcp_endpoint.clone())
-+                    if let Some(dst_config) = state.dst_config.clone() {
-+                        if state.dst.is_none() {
-+                            state.dst_generation = state.dst_generation.wrapping_add(1);
-+                            let generation = state.dst_generation;
-+                            let mut dst = KcpProxyDst::new(
-+                                dst_config.destination_ingress,
-+                                dst_config.datagrams,
-+                            )
-+                            .await;
-+                            if state.dst_activated {
-+                                dst.start().await;
++        let endpoint = match role {
++            WrappedTransportRole::Source => {
++                let state = self.state.read().unwrap();
++                state
++                    .as_ref()
++                    .and_then(|state| state.src.as_ref())
++                    .map(KcpProxySrc::get_kcp_endpoint)
++            }
++            WrappedTransportRole::Destination => {
++                let fast_path = {
++                    let state = self.state.read().unwrap();
++                    match state.as_ref() {
++                        Some(service_state) => {
++                            if let Some(dst) = service_state.dst.as_ref() {
++                                dst.activity.record_datagram();
++                                Some(Ok(dst.kcp_endpoint.clone()))
++                            } else if service_state.dst_config.is_some() {
++                                None
++                            } else {
++                                Some(Err(()))
 +                            }
-+                            Self::spawn_dst_idle_watcher(
-+                                Arc::downgrade(&self.state),
-+                                generation,
-+                                dst.activity.clone(),
-+                                dst.accept_cancel.clone(),
-+                                self.dst_idle_timeout,
-+                            );
-+                            state.dst = Some(dst);
 +                        }
-+                        let dst = state.dst.as_ref().unwrap();
-+                        dst.activity.record_datagram();
-+                        Some(dst.kcp_endpoint.clone())
-+                    } else {
-+                        None
++                        None => Some(Err(())),
 +                    }
++                };
++
++                match fast_path {
++                    Some(Ok(endpoint)) => Some(endpoint),
++                    Some(Err(())) => None,
++                    None => self.get_or_init_dst_endpoint().await,
                  }
-                 (None, _) => None,
+-                (None, _) => None,
              }
-@@ -359,10 +608,36 @@ impl WrappedTransportEngine for KcpProxyService {
+         }
+         .ok_or_else(|| anyhow!("KCP {role:?} endpoint is not active"))?;
+@@ -340,7 +730,7 @@ impl WrappedTransportEngine for KcpProxyService {
+         request: WrappedTransportConnect,
+     ) -> anyhow::Result<Box<dyn TcpProxyStream>> {
+         let endpoint = {
+-            let state = self.state.lock().await;
++            let state = self.state.read().unwrap();
+             state
+                 .as_ref()
+                 .and_then(|state| state.src.as_ref())
+@@ -359,10 +749,356 @@ impl WrappedTransportEngine for KcpProxyService {
      }
  
      async fn stop(&self) {
 -        let mut state = self.state.lock().await;
 -        if let Some(active) = state.as_mut() {
-+        let active = self.state.lock().await.take();
++        let active = self.state.write().unwrap().take();
 +        if let Some(mut active) = active {
              active.stop().await;
          }
@@ -419,6 +622,37 @@ index e54e777..f266823 100644
 +#[cfg(test)]
 +mod tests {
 +    use super::*;
++    use easytier_core::gateway::proxy::wrapped_transport::WrappedTransportDirections;
++
++    impl KcpProxyService {
++        async fn prepare_for_test(
++            &self,
++            directions: WrappedTransportDirections,
++            datagrams: tokio::sync::mpsc::Sender<WrappedTransportDatagram>,
++        ) {
++            let _init_guard = self.dst_init_lock.lock().await;
++            let src = if directions.source {
++                Some(KcpProxySrc::new(datagrams.clone()).await)
++            } else {
++                None
++            };
++            let dst_config = if directions.destination {
++                Some(KcpProxyDstConfig {
++                    destination_ingress: None,
++                    datagrams,
++                })
++            } else {
++                None
++            };
++            *self.state.write().unwrap() = Some(KcpProxyServiceState {
++                src,
++                dst_config,
++                dst_activated: false,
++                dst: None,
++                dst_generation: 0,
++            });
++        }
++    }
 +
 +    #[test]
 +    fn kcp_dst_activity_tracks_streams_and_datagrams() {
@@ -440,6 +674,295 @@ index e54e777..f266823 100644
 +        drop(guard2);
 +        assert_eq!(activity.active_stream_count(), 0);
 +        assert!(activity.seq() > initial_seq + 1);
++    }
++
++    #[tokio::test]
++    async fn record_datagram_produces_zero_notify_wakeups_during_active_stream_and_idle_countdown() {
++        let idle_timeout = Duration::from_millis(180);
++        let service = KcpProxyService::with_dst_idle_timeout(idle_timeout);
++        let (tx, _rx) = tokio::sync::mpsc::channel(64);
++        service
++            .prepare_for_test(
++                WrappedTransportDirections {
++                    source: false,
++                    destination: true,
++                },
++                tx,
++            )
++            .await;
++        service.activate().await.unwrap();
++
++        // Trigger lazy KcpProxyDst startup.
++        service
++            .inject_peer_datagram(
++                WrappedTransportRole::Destination,
++                1,
++                Bytes::from(KcpPacket::new_with_payload(b"init")),
++            )
++            .await
++            .unwrap();
++        assert!(service.is_dst_active().await);
++        let activity = service.dst_activity().expect("dst activity should exist");
++
++        // Let the idle watcher enter its first sleep_until(deadline).
++        for _ in 0..4 {
++            tokio::task::yield_now().await;
++        }
++        assert_eq!(activity.watcher_notify_wakeups(), 0);
++        assert_eq!(activity.watcher_timer_creations(), 1);
++
++        // Repeated record_datagram() calls during idle countdown must produce zero Notify wakeups
++        // and zero timer recreations before the initial deadline expires.
++        for _ in 0..4 {
++            tokio::time::sleep(Duration::from_millis(15)).await;
++            for _ in 0..100 {
++                activity.record_datagram();
++            }
++            tokio::task::yield_now().await;
++        }
++        assert_eq!(activity.watcher_notify_wakeups(), 0);
++        assert_eq!(activity.watcher_timer_creations(), 1);
++        assert!(service.is_dst_active().await);
++
++        // Open a stream and wait past the initial deadline so the watcher transitions into the
++        // active-stream wait state (waiting only on cancellation and stream-close notify).
++        let stream_guard = ActiveKcpDstStreamGuard::new(activity.clone());
++        tokio::time::sleep(Duration::from_millis(160)).await;
++        assert_eq!(activity.watcher_notify_wakeups(), 0);
++        assert_eq!(activity.watcher_timer_creations(), 1);
++
++        // Repeated record_datagram() calls while a stream is active must produce zero Notify
++        // wakeups and zero timer creations even well past idle_timeout.
++        for _ in 0..5 {
++            tokio::time::sleep(Duration::from_millis(45)).await;
++            for _ in 0..100 {
++                activity.record_datagram();
++            }
++            tokio::task::yield_now().await;
++        }
++        assert_eq!(activity.watcher_notify_wakeups(), 0);
++        assert_eq!(activity.watcher_timer_creations(), 1);
++        assert!(service.is_dst_active().await);
++
++        // Closing the last stream notifies the watcher once and starts a single idle timer.
++        drop(stream_guard);
++        tokio::time::sleep(Duration::from_millis(20)).await;
++        assert_eq!(activity.watcher_notify_wakeups(), 1);
++        assert_eq!(activity.watcher_timer_creations(), 2);
++        assert!(service.is_dst_active().await);
++
++        // Wait for idle teardown once idle_timeout elapses.
++        tokio::time::timeout(Duration::from_secs(2), async {
++            while service.is_dst_active().await {
++                tokio::time::sleep(Duration::from_millis(20)).await;
++            }
++        })
++        .await
++        .expect("KcpProxyDst should tear down after idle_timeout");
++
++        service.stop().await;
++    }
++
++    #[tokio::test]
++    async fn instrumented_burst_records_before_and_after_wakeups_timers_and_latency() {
++        const BURST_PACKETS: usize = 1_000;
++        let idle_timeout = Duration::from_secs(60);
++
++        // Measure legacy behavior (tokio::sync::Mutex state lock + dst_config clone +
++        // per-packet std::sync::Mutex + notify_one + watcher select on notified + KcpEndpoint send).
++        let (legacy_tx, _legacy_rx) = tokio::sync::mpsc::channel(BURST_PACKETS + 16);
++        let mut legacy_dst = KcpProxyDst::new_inner(None, legacy_tx.clone()).await;
++        legacy_dst.start().await;
++        let legacy_config = KcpProxyDstConfig {
++            destination_ingress: None,
++            datagrams: legacy_tx,
++        };
++        let legacy_state = Mutex::new((legacy_config, legacy_dst.kcp_endpoint.clone()));
++        let legacy_last_activity = Arc::new(std::sync::Mutex::new(tokio::time::Instant::now()));
++        let legacy_notify = Arc::new(Notify::new());
++        let legacy_cancel = CancellationToken::new();
++        let legacy_wakeups = Arc::new(AtomicU64::new(0));
++        let legacy_timers = Arc::new(AtomicU64::new(0));
++        let legacy_watcher = {
++            let last_activity = legacy_last_activity.clone();
++            let notify = legacy_notify.clone();
++            let cancel = legacy_cancel.clone();
++            let wakeups = legacy_wakeups.clone();
++            let timers = legacy_timers.clone();
++            tokio::spawn(async move {
++                loop {
++                    let notified = notify.notified();
++                    tokio::pin!(notified);
++                    notified.as_mut().enable();
++                    let deadline = *last_activity.lock().unwrap() + idle_timeout;
++                    timers.fetch_add(1, Ordering::AcqRel);
++                    tokio::select! {
++                        _ = cancel.cancelled() => return,
++                        _ = tokio::time::sleep_until(deadline) => {}
++                        _ = &mut notified => {
++                            wakeups.fetch_add(1, Ordering::AcqRel);
++                            continue;
++                        }
++                    }
++                }
++            })
++        };
++        tokio::task::yield_now().await;
++        let payload = Bytes::from(KcpPacket::new_with_payload(b"burst-datagram"));
++        let legacy_start = std::time::Instant::now();
++        for _ in 0..BURST_PACKETS {
++            let endpoint = {
++                let guard = legacy_state.lock().await;
++                let _cloned_cfg = guard.0.clone();
++                *legacy_last_activity.lock().unwrap() = tokio::time::Instant::now();
++                legacy_notify.notify_one();
++                guard.1.clone()
++            };
++            endpoint
++                .input_sender_ref()
++                .send(KcpPacket::from(bytes::BytesMut::from(payload.clone())))
++                .await
++                .unwrap();
++            tokio::task::yield_now().await;
++        }
++        let legacy_elapsed = legacy_start.elapsed();
++        legacy_cancel.cancel();
++        let _ = legacy_watcher.await;
++        legacy_dst.stop().await;
++        let before_wakeups = legacy_wakeups.load(Ordering::Acquire);
++        let before_timers = legacy_timers.load(Ordering::Acquire);
++        let before_per_packet_ns = legacy_elapsed.as_nanos() / BURST_PACKETS as u128;
++
++        // Measure new deferred idle watcher + split RwLock fast path on KcpProxyService.
++        let service = KcpProxyService::with_dst_idle_timeout(idle_timeout);
++        let (tx, _rx) = tokio::sync::mpsc::channel(BURST_PACKETS + 16);
++        service
++            .prepare_for_test(
++                WrappedTransportDirections {
++                    source: false,
++                    destination: true,
++                },
++                tx,
++            )
++            .await;
++        service.activate().await.unwrap();
++
++        // Warm up KcpProxyDst with an initial datagram.
++        service
++            .inject_peer_datagram(
++                WrappedTransportRole::Destination,
++                1,
++                Bytes::from(KcpPacket::new_with_payload(b"warmup")),
++            )
++            .await
++            .unwrap();
++        let activity = service.dst_activity().expect("dst activity should exist");
++        tokio::task::yield_now().await;
++
++        let after_start = std::time::Instant::now();
++        for _ in 0..BURST_PACKETS {
++            service
++                .inject_peer_datagram(WrappedTransportRole::Destination, 1, payload.clone())
++                .await
++                .unwrap();
++            tokio::task::yield_now().await;
++        }
++        let after_elapsed = after_start.elapsed();
++        let after_wakeups = activity.watcher_notify_wakeups();
++        let after_timers = activity.watcher_timer_creations();
++        let after_per_packet_ns = after_elapsed.as_nanos() / BURST_PACKETS as u128;
++
++        println!(
++            "KCP dst burst ({BURST_PACKETS} packets): before(wakeups={before_wakeups}, timers={before_timers}, per_pkt={before_per_packet_ns}ns) -> after(wakeups={after_wakeups}, timers={after_timers}, per_pkt={after_per_packet_ns}ns)"
++        );
++
++        assert!(before_wakeups >= BURST_PACKETS as u64 / 2);
++        assert!(before_timers >= BURST_PACKETS as u64 / 2);
++        assert_eq!(after_wakeups, 0);
++        assert!(after_timers <= 1);
++        assert!(
++            after_per_packet_ns < before_per_packet_ns,
++            "expected deferred watcher + split lock per-packet latency ({after_per_packet_ns}ns) to improve over legacy ({before_per_packet_ns}ns)"
++        );
++
++        service.stop().await;
++    }
++
++    #[tokio::test]
++    async fn source_datagrams_proceed_during_lazy_dst_init_and_concurrent_stop_leaves_no_orphan() {
++        let service = Arc::new(KcpProxyService::with_dst_idle_timeout(Duration::from_secs(
++            60,
++        )));
++        let (tx, _rx) = tokio::sync::mpsc::channel(64);
++        service
++            .prepare_for_test(
++                WrappedTransportDirections {
++                    source: true,
++                    destination: true,
++                },
++                tx,
++            )
++            .await;
++        service.activate().await.unwrap();
++
++        let init_entered = Arc::new(Notify::new());
++        let init_release = Arc::new(Notify::new());
++        *service.dst_init_pause.write().unwrap() =
++            Some((init_entered.clone(), init_release.clone()));
++
++        let dst_service = service.clone();
++        let cold_dst_task = tokio::spawn(async move {
++            dst_service
++                .inject_peer_datagram(
++                    WrappedTransportRole::Destination,
++                    1,
++                    Bytes::from(KcpPacket::new_with_payload(b"cold-dst")),
++                )
++                .await
++        });
++
++        // Wait until cold-start destination init has released the state lock and paused.
++        tokio::time::timeout(Duration::from_secs(2), init_entered.notified())
++            .await
++            .expect("cold-start dst init should enter pause hook");
++
++        // Concurrent Source datagrams must proceed without blocking on dst_init_lock.
++        tokio::time::timeout(
++            Duration::from_millis(500),
++            service.inject_peer_datagram(
++                WrappedTransportRole::Source,
++                2,
++                Bytes::from(KcpPacket::new_with_payload(b"concurrent-src")),
++            ),
++        )
++        .await
++        .expect("Source datagram must not stall during KcpProxyDst lazy startup")
++        .expect("Source datagram injection should succeed");
++
++        // Concurrent stop() while KcpProxyDst is still initializing must complete and
++        // cause the finishing initializer to stop and discard the orphaned KcpProxyDst.
++        tokio::time::timeout(Duration::from_secs(2), service.stop())
++            .await
++            .expect("stop() must not block on in-flight KcpProxyDst initialization");
++
++        init_release.notify_one();
++        let cold_result = tokio::time::timeout(Duration::from_secs(2), cold_dst_task)
++            .await
++            .expect("cold-start dst task should finish after release")
++            .expect("cold-start dst task should not panic");
++        assert!(
++            cold_result.is_err(),
++            "cold-start dst datagram should fail after concurrent stop()"
++        );
++        assert!(
++            !service.is_dst_active().await,
++            "concurrent stop() must leave no active KcpProxyDst"
++        );
++        assert_eq!(
++            service.orphaned_dst_stops.load(Ordering::Acquire),
++            1,
++            "newly initialized KcpProxyDst must be explicitly stopped when service stopped concurrently"
++        );
      }
  }
 diff --git a/easytier/src/instance/composition.rs b/easytier/src/instance/composition.rs
