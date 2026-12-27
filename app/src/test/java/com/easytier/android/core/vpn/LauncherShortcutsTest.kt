@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.ConnectivityManager
 import com.easytier.android.AppContainer
 import com.easytier.android.EasyTierApp
+import com.easytier.android.MainActivity
 import com.easytier.android.R
 import com.easytier.android.core.engine.EasyTierEngine
 import com.easytier.android.core.engine.NativeEngineBridge
@@ -39,6 +40,7 @@ import org.w3c.dom.Element
 import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import javax.xml.parsers.DocumentBuilderFactory
 
 @RunWith(RobolectricTestRunner::class)
@@ -171,6 +173,7 @@ class LauncherShortcutsTest {
 
             assertTrue("Disconnect shortcut must finish immediately", activity.isFinishing)
             assertNull("Disconnect shortcut must not invoke VpnService.prepare", shadowActivity.nextStartedActivityForResult)
+            assertEquals(app.getString(R.string.shortcut_disconnecting), ShadowToast.getTextOfLatestToast())
 
             awaitCondition { !testController.serviceRunning.value && stopAllEngineCount.get() == 1 }
             assertFalse(testController.serviceRunning.value)
@@ -180,7 +183,67 @@ class LauncherShortcutsTest {
         }
 
     @Test
-    fun shortcutConnectWithNoEnabledNetworkShowsToastAndFinishes() =
+    fun shortcutDisconnectOnColdProcessSkipsControllerInitAndShowsAlreadyDisconnectedToast() =
+        runBlocking {
+            val uninitializedLazy =
+                lazy<VpnController> {
+                    error("VpnController must not be initialized on cold disconnect")
+                }
+            replaceVpnControllerLazy(app.container, uninitializedLazy)
+            assertFalse(app.container.isVpnControllerInitialized)
+
+            val intent =
+                Intent(app, VpnGrantTrampolineActivity::class.java).apply {
+                    action = VpnGrantTrampolineActivity.ACTION_SHORTCUT_DISCONNECT
+                }
+            val controller = Robolectric.buildActivity(VpnGrantTrampolineActivity::class.java, intent).create()
+            val activity = controller.get()
+            val shadowActivity = shadowOf(activity)
+
+            try {
+                assertTrue("Cold disconnect shortcut must finish immediately", activity.isFinishing)
+                assertFalse(
+                    "Cold disconnect shortcut must leave VpnController uninitialized",
+                    app.container.isVpnControllerInitialized,
+                )
+                assertEquals(
+                    app.getString(R.string.shortcut_already_disconnected),
+                    ShadowToast.getTextOfLatestToast(),
+                )
+                assertNull(shadowActivity.nextStartedActivityForResult)
+                assertEquals(0, stopAllEngineCount.get())
+            } finally {
+                controller.destroy()
+                replaceVpnController(app.container, testController)
+            }
+            Unit
+        }
+
+    @Test
+    fun shortcutDisconnectWhenStoppedSkipsStopServiceAndShowsAlreadyDisconnectedToast() =
+        runBlocking {
+            assertFalse(testController.serviceRunning.value)
+            assertEquals(ServiceLifecycleState.Stopped, testController.lifecycleState.value)
+
+            val intent =
+                Intent(app, VpnGrantTrampolineActivity::class.java).apply {
+                    action = VpnGrantTrampolineActivity.ACTION_SHORTCUT_DISCONNECT
+                }
+            val controller = Robolectric.buildActivity(VpnGrantTrampolineActivity::class.java, intent).setup()
+            val activity = controller.get()
+
+            assertTrue(activity.isFinishing)
+            assertEquals(
+                app.getString(R.string.shortcut_already_disconnected),
+                ShadowToast.getTextOfLatestToast(),
+            )
+            assertEquals(0, stopAllEngineCount.get())
+            controller.pause().stop().destroy()
+            Unit
+        }
+
+    @Test
+    fun shortcutConnectWithNoEnabledNetworkShowsToastOpensMainActivityAndFinishes() =
         runBlocking {
             ShadowVpnService.setPrepareResult(Intent("com.easytier.test.VPN_PREPARE"))
             app.container.networksRepository.save(enabledNetwork.copy(enabled = false))
@@ -202,8 +265,107 @@ class LauncherShortcutsTest {
                 activity.isFinishing && ShadowToast.getTextOfLatestToast() == app.getString(R.string.tile_no_network)
             }
             assertEquals(app.getString(R.string.tile_no_network), ShadowToast.getTextOfLatestToast())
-            assertNull(shadowActivity.nextStartedActivityForResult)
+            val launched = shadowActivity.nextStartedActivity
+            assertNotNull("Connect with no enabled networks must open MainActivity", launched)
+            assertEquals(MainActivity::class.java.name, launched.component?.className)
+            assertEquals(
+                Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP,
+                launched.flags and (Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            )
+            assertNull("No additional activity should be launched", shadowActivity.nextStartedActivity)
+            val launchedForResult = shadowActivity.nextStartedActivityForResult
+            assertNotNull(launchedForResult)
+            assertEquals(-1, launchedForResult.requestCode)
+            assertEquals(MainActivity::class.java.name, launchedForResult.intent.component?.className)
+            assertNull("Must not invoke VpnService.prepare", shadowActivity.nextStartedActivityForResult)
             assertEquals(0, startEngineCount.get())
+            controller.pause().stop().destroy()
+            Unit
+        }
+
+    @Test
+    fun shortcutConnectWhileRunningDoesNotRestartAndShowsAlreadyConnectedToast() =
+        runBlocking {
+            testController.startService(listOf(enabledNetwork))
+            awaitCondition { testController.serviceRunning.value && startEngineCount.get() == 1 }
+            val epochBefore = readLifecycleEpoch(testController)
+            ShadowToast.reset()
+            ShadowVpnService.setPrepareResult(Intent("com.easytier.test.VPN_PREPARE"))
+
+            val intent =
+                Intent(app, VpnGrantTrampolineActivity::class.java).apply {
+                    action = VpnGrantTrampolineActivity.ACTION_SHORTCUT_CONNECT
+                }
+            val controller = Robolectric.buildActivity(VpnGrantTrampolineActivity::class.java, intent).setup()
+            val activity = controller.get()
+            val shadowActivity = shadowOf(activity)
+
+            awaitCondition {
+                ShadowLooper.idleMainLooper()
+                activity.isFinishing &&
+                    ShadowToast.getTextOfLatestToast() == app.getString(R.string.shortcut_already_connected)
+            }
+            assertEquals(app.getString(R.string.shortcut_already_connected), ShadowToast.getTextOfLatestToast())
+            assertEquals(epochBefore, readLifecycleEpoch(testController))
+            assertEquals(1, startEngineCount.get())
+            assertNull(shadowActivity.nextStartedActivity)
+            assertNull(shadowActivity.nextStartedActivityForResult)
+            controller.pause().stop().destroy()
+            Unit
+        }
+
+    @Test
+    fun shortcutConnectWhileStartingDoesNotRestartAndShowsAlreadyConnectedToast() =
+        runBlocking {
+            setLifecycleStateForTest(testController, ServiceLifecycleState.Starting)
+            val epochBefore = readLifecycleEpoch(testController)
+            ShadowToast.reset()
+
+            val intent =
+                Intent(app, VpnGrantTrampolineActivity::class.java).apply {
+                    action = VpnGrantTrampolineActivity.ACTION_SHORTCUT_CONNECT
+                }
+            val controller = Robolectric.buildActivity(VpnGrantTrampolineActivity::class.java, intent).setup()
+            val activity = controller.get()
+            val shadowActivity = shadowOf(activity)
+
+            awaitCondition {
+                ShadowLooper.idleMainLooper()
+                activity.isFinishing &&
+                    ShadowToast.getTextOfLatestToast() == app.getString(R.string.shortcut_already_connected)
+            }
+            assertEquals(app.getString(R.string.shortcut_already_connected), ShadowToast.getTextOfLatestToast())
+            assertEquals(epochBefore, readLifecycleEpoch(testController))
+            assertEquals(0, startEngineCount.get())
+            assertNull(shadowActivity.nextStartedActivityForResult)
+            controller.pause().stop().destroy()
+            Unit
+        }
+
+    @Test
+    fun shortcutConnectWhileOfflineRecoveringDoesNotRestartAndShowsAlreadyConnectedToast() =
+        runBlocking {
+            setLifecycleStateForTest(testController, ServiceLifecycleState.Offline)
+            val epochBefore = readLifecycleEpoch(testController)
+            ShadowToast.reset()
+
+            val intent =
+                Intent(app, VpnGrantTrampolineActivity::class.java).apply {
+                    action = VpnGrantTrampolineActivity.ACTION_SHORTCUT_CONNECT
+                }
+            val controller = Robolectric.buildActivity(VpnGrantTrampolineActivity::class.java, intent).setup()
+            val activity = controller.get()
+            val shadowActivity = shadowOf(activity)
+
+            awaitCondition {
+                ShadowLooper.idleMainLooper()
+                activity.isFinishing &&
+                    ShadowToast.getTextOfLatestToast() == app.getString(R.string.shortcut_already_connected)
+            }
+            assertEquals(app.getString(R.string.shortcut_already_connected), ShadowToast.getTextOfLatestToast())
+            assertEquals(epochBefore, readLifecycleEpoch(testController))
+            assertEquals(0, startEngineCount.get())
+            assertNull(shadowActivity.nextStartedActivityForResult)
             controller.pause().stop().destroy()
             Unit
         }
@@ -269,6 +431,7 @@ class LauncherShortcutsTest {
             assertNull("Proxy-only mode must not request VPN permission", shadowActivity.nextStartedActivityForResult)
             assertTrue(testController.serviceRunning.value)
             assertEquals(1, startEngineCount.get())
+            assertEquals(app.getString(R.string.shortcut_connecting), ShadowToast.getTextOfLatestToast())
             controller.pause().stop().destroy()
             Unit
         }
@@ -336,11 +499,36 @@ class LauncherShortcutsTest {
                 assertNull(shadowActivity.nextStartedActivityForResult)
                 assertTrue(vpnController.serviceRunning.value)
                 assertEquals(1, startEngineCount.get())
+                assertEquals(app.getString(R.string.shortcut_connecting), ShadowToast.getTextOfLatestToast())
             } finally {
                 controller.pause().stop().destroy()
                 vpnController.shutdown()
                 replaceVpnController(app.container, testController)
             }
+        }
+
+    @Test
+    fun nonShortcutTrampolineStartDoesNotShowShortcutConnectingToast() =
+        runBlocking {
+            ShadowVpnService.setPrepareResult(null)
+            ShadowToast.reset()
+
+            val intent = VpnGrantTrampolineActivity.createIntent(app)
+            val controller = Robolectric.buildActivity(VpnGrantTrampolineActivity::class.java, intent).setup()
+            val activity = controller.get()
+
+            awaitCondition {
+                ShadowLooper.idleMainLooper()
+                activity.isFinishing && testController.serviceRunning.value && startEngineCount.get() == 1
+            }
+            assertTrue(testController.serviceRunning.value)
+            assertEquals(1, startEngineCount.get())
+            assertNull(
+                "Non-shortcut callers must not display shortcut connecting toast",
+                ShadowToast.getTextOfLatestToast(),
+            )
+            controller.pause().stop().destroy()
+            Unit
         }
 
     private fun assertShortcutsXml(
@@ -533,9 +721,32 @@ class LauncherShortcutsTest {
         container: AppContainer,
         controller: VpnController,
     ) {
+        replaceVpnControllerLazy(container, lazyOf(controller))
+    }
+
+    private fun replaceVpnControllerLazy(
+        container: AppContainer,
+        lazyController: Lazy<VpnController>,
+    ) {
         val field = AppContainer::class.java.getDeclaredField("vpnControllerLazy")
         field.isAccessible = true
-        field.set(container, lazyOf(controller))
+        field.set(container, lazyController)
+    }
+
+    private fun readLifecycleEpoch(controller: VpnController): Long {
+        val field = VpnController::class.java.getDeclaredField("lifecycleEpoch")
+        field.isAccessible = true
+        return (field.get(controller) as AtomicLong).get()
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun setLifecycleStateForTest(
+        controller: VpnController,
+        state: ServiceLifecycleState,
+    ) {
+        val field = VpnController::class.java.getDeclaredField("_lifecycleState")
+        field.isAccessible = true
+        (field.get(controller) as MutableStateFlow<ServiceLifecycleState>).value = state
     }
 
     companion object {

@@ -20,6 +20,10 @@
     <string name="shortcut_connect_long">Connect EasyTier</string>
     <string name="shortcut_disconnect_short">Disconnect</string>
     <string name="shortcut_disconnect_long">Disconnect EasyTier</string>
+    <string name="shortcut_connecting">Connecting EasyTier…</string>
+    <string name="shortcut_already_connected">EasyTier is already running</string>
+    <string name="shortcut_disconnecting">Disconnecting EasyTier…</string>
+    <string name="shortcut_already_disconnected">EasyTier is not running</string>
 
     <!-- Common -->
     <string name="common_ok">OK</string>
