@@ -6,6 +6,7 @@
     <string name="tile_subtitle_active">Running</string>
     <string name="tile_subtitle_starting">Starting</string>
     <string name="tile_subtitle_offline">Offline</string>
+    <string name="tile_subtitle_sleeping">Sleeping</string>
     <string name="tile_subtitle_exit_node">Exit: %1$s</string>
     <string name="tile_subtitle_inactive">Off</string>
     <string name="tile_subtitle_no_network">No network selected</string>

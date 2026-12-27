@@ -152,6 +152,12 @@ class QuickSettingsTileService : TileService() {
             if (vpnEnabled && controller.needsPermission() != null) {
                 requestPermissionInApp()
             } else {
+                update(
+                    resolveQuickTileViewState(
+                        TileRuntimeContext(lifecycleState = ServiceLifecycleState.Starting),
+                        enabled,
+                    ),
+                )
                 controller.startService(enabled).onFailure { err ->
                     mainHandler.post {
                         Toast
@@ -228,6 +234,7 @@ class QuickSettingsTileService : TileService() {
                         QuickTileStatus.RUNNING -> R.string.tile_subtitle_active
                         QuickTileStatus.STARTING -> R.string.tile_subtitle_starting
                         QuickTileStatus.OFFLINE -> R.string.tile_subtitle_offline
+                        QuickTileStatus.SLEEPING -> R.string.tile_subtitle_sleeping
                         QuickTileStatus.NO_NETWORK -> R.string.tile_subtitle_no_network
                         QuickTileStatus.OFF -> R.string.tile_subtitle_inactive
                     },
@@ -265,6 +272,7 @@ internal enum class QuickTileStatus {
     STARTING,
     RUNNING,
     OFFLINE,
+    SLEEPING,
 }
 
 internal data class QuickTileViewState(
@@ -281,32 +289,36 @@ internal fun resolveQuickTileViewState(
     networksLoaded: Boolean = true,
 ): QuickTileViewState {
     val enabledNetworks = savedNetworks.filter { it.enabled }
-    val active = runtime.isServiceActive
+    val active = runtime.lifecycleState == ServiceLifecycleState.Running && !runtime.isSleeping
     val status =
-        when (runtime.lifecycleState) {
-            ServiceLifecycleState.Starting -> {
-                QuickTileStatus.STARTING
-            }
-
-            ServiceLifecycleState.Running -> {
-                QuickTileStatus.RUNNING
-            }
-
-            ServiceLifecycleState.Offline -> {
-                QuickTileStatus.OFFLINE
-            }
-
-            ServiceLifecycleState.Stopped -> {
+        when {
+            runtime.lifecycleState == ServiceLifecycleState.Stopped -> {
                 if (networksLoaded && enabledNetworks.isEmpty()) {
                     QuickTileStatus.NO_NETWORK
                 } else {
                     QuickTileStatus.OFF
                 }
             }
+
+            runtime.isSleeping -> {
+                QuickTileStatus.SLEEPING
+            }
+
+            runtime.lifecycleState == ServiceLifecycleState.Starting -> {
+                QuickTileStatus.STARTING
+            }
+
+            runtime.lifecycleState == ServiceLifecycleState.Running -> {
+                QuickTileStatus.RUNNING
+            }
+
+            else -> {
+                QuickTileStatus.OFFLINE
+            }
         }
     val runtimeNames = runtime.activeNetworkNames
     val (networkCount, singleNetworkName) =
-        if (active && runtimeNames.isNotEmpty()) {
+        if (runtime.isServiceActive && runtimeNames.isNotEmpty()) {
             runtimeNames.size to
                 runtimeNames
                     .singleOrNull()
@@ -322,7 +334,7 @@ internal fun resolveQuickTileViewState(
                     ?.takeIf { it.isNotEmpty() }
         }
     val exitNodeLabel =
-        if (runtime.lifecycleState == ServiceLifecycleState.Running) {
+        if (status == QuickTileStatus.RUNNING) {
             runtime.activeExitNodeLabel
                 ?.trim()
                 ?.takeIf { it.isNotEmpty() }
