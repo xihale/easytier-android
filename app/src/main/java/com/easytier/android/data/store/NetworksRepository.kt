@@ -96,6 +96,24 @@ class NetworksRepository internal constructor(
         }
     }
 
+    suspend fun markUsed(
+        ids: Collection<String>,
+        timestamp: Long = System.currentTimeMillis(),
+    ) {
+        if (ids.isEmpty()) return
+        val targetIds = ids.toSet()
+        dataStore.edit { prefs ->
+            for (id in targetIds) {
+                val key = stringPreferencesKey(id)
+                val existing = decodeEntry(id, prefs[key]) ?: continue
+                val updated = existing.copy(lastUsedAt = timestamp)
+                val encoded = DEFAULT_JSON.encodeToString(updated)
+                prefs[key] = encoded
+                decodeCache[id] = CachedEntry(encoded, updated)
+            }
+        }
+    }
+
     suspend fun delete(id: String) {
         dataStore.edit { prefs ->
             prefs.remove(stringPreferencesKey(id))

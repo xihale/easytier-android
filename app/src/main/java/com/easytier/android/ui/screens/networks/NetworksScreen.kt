@@ -5,6 +5,7 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
@@ -51,6 +52,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -123,12 +125,14 @@ import com.easytier.android.core.toml.TomlImporter
 import com.easytier.android.core.toml.TomlZipCodec
 import com.easytier.android.core.vpn.ServiceLifecycleState
 import com.easytier.android.data.model.SavedNetwork
+import com.easytier.android.data.store.NetworkSortMode
 import com.easytier.android.data.store.NetworksRepository
 import com.easytier.android.ui.components.AppCard
 import com.easytier.android.ui.components.AppSnackbarHost
 import com.easytier.android.ui.components.EmptyState
 import com.easytier.android.ui.components.GroupedListItemSurface
 import com.easytier.android.ui.components.PillBadge
+import com.easytier.android.ui.components.SearchableTopBar
 import com.easytier.android.ui.components.SectionHeader
 import com.easytier.android.ui.components.ServiceHeroCard
 import com.easytier.android.ui.components.SkeletonBox
@@ -280,6 +284,46 @@ class NetworksViewModel(
             .distinctUntilChanged()
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
+    private val _searchQuery = MutableStateFlow("")
+    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+
+    val sortMode: StateFlow<NetworkSortMode> =
+        container.settingsRepository.settings
+            .map { it.networksSortMode }
+            .distinctUntilChanged()
+            .stateIn(
+                viewModelScope,
+                SharingStarted.WhileSubscribed(5000),
+                container.settingsRepository.initialSettings().networksSortMode,
+            )
+
+    /** 过滤并排序后的网络列表（在 Dispatchers.Default 上计算，避免阻塞主线程）。 */
+    val displayedNetworksState: StateFlow<NetworksListState> =
+        combine(
+            container.networksRepository.networks,
+            container.settingsRepository.settings
+                .map { it.networksSortMode }
+                .distinctUntilChanged(),
+            rowStatuses,
+            _searchQuery,
+        ) { networks, activeSortMode, statuses, query ->
+            NetworksListState.Loaded(
+                networks = filterAndSortNetworks(networks, query, activeSortMode, statuses),
+            ) as NetworksListState
+        }.flowOn(Dispatchers.Default)
+            .distinctUntilChanged()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), NetworksListState.Loading)
+
+    fun setSearchQuery(query: String) {
+        _searchQuery.value = query
+    }
+
+    fun setSortMode(mode: NetworkSortMode) {
+        viewModelScope.launch {
+            container.settingsRepository.setNetworksSortMode(mode)
+        }
+    }
+
     /** 当前运行中网络已启用的出口节点横幅列表（稳态流量跳动时不发射）。 */
     val activeExitNodes: StateFlow<List<ActiveExitNodeBanner>> =
         combine(
@@ -322,10 +366,15 @@ class NetworksViewModel(
         network: SavedNetwork,
         enabled: Boolean,
     ) = viewModelScope.launch {
-        container.networksRepository.save(
-            network.copy(enabled = enabled, updatedAt = System.currentTimeMillis()),
-        )
-        container.vpnController.onEnabledChanged(network, enabled)
+        val now = System.currentTimeMillis()
+        val updated =
+            network.copy(
+                enabled = enabled,
+                updatedAt = now,
+                lastUsedAt = if (enabled) now else network.lastUsedAt,
+            )
+        container.networksRepository.save(updated)
+        container.vpnController.onEnabledChanged(updated, enabled)
     }
 
     /** 显式立即应用已保存的运行中网络配置（热更新 TUN 或按需重启该网络实例）。 */
@@ -471,11 +520,20 @@ class NetworksViewModel(
         container.vpnController.checkStartPreconditions(enabledNetworks)
 
     /** 启动服务（引擎 + 勾选网络）；没有勾选的网络时报错并不启动。 */
-    fun startService(enabledNetworks: List<SavedNetwork>): String? =
-        container.vpnController
-            .startService(enabledNetworks)
-            .exceptionOrNull()
-            ?.let { it.message ?: container.appContext.getString(R.string.editor_err_start_failed) }
+    fun startService(enabledNetworks: List<SavedNetwork>): String? {
+        val error =
+            container.vpnController
+                .startService(enabledNetworks)
+                .exceptionOrNull()
+                ?.let { it.message ?: container.appContext.getString(R.string.editor_err_start_failed) }
+        if (error == null && enabledNetworks.isNotEmpty()) {
+            val ids = enabledNetworks.map { it.id }
+            viewModelScope.launch {
+                container.networksRepository.markUsed(ids)
+            }
+        }
+        return error
+    }
 
     /**
      * 切换到代理 / Clash 模式（原子关闭 VPN 并开启 SOCKS5）后立即启动已勾选网络。
@@ -647,8 +705,13 @@ fun NetworksScreen(
 ) {
     val vm: NetworksViewModel = viewModel { NetworksViewModel(container) }
     val networksState by vm.networksState.collectAsStateWithLifecycle()
+    val displayedNetworksState by vm.displayedNetworksState.collectAsStateWithLifecycle()
     val loadedNetworks = (networksState as? NetworksListState.Loaded)?.networks.orEmpty()
+    val displayedNetworks = (displayedNetworksState as? NetworksListState.Loaded)?.networks.orEmpty()
+    val searchQuery by vm.searchQuery.collectAsStateWithLifecycle()
+    val sortMode by vm.sortMode.collectAsStateWithLifecycle()
     val rowStatuses by vm.rowStatuses.collectAsStateWithLifecycle()
+    var searchActive by rememberSaveable { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -698,6 +761,10 @@ fun NetworksScreen(
         }
         if (selectionModeActive && validIds.isEmpty()) {
             selectionModeActive = false
+        }
+        if (validIds.isEmpty() && (searchActive || searchQuery.isNotEmpty())) {
+            searchActive = false
+            vm.setSearchQuery("")
         }
     }
 
@@ -922,9 +989,20 @@ fun NetworksScreen(
     }
 
     NetworksScreenContent(
-        networksState = networksState,
+        networksState = displayedNetworksState,
         rowStatuses = rowStatuses,
         snackbar = snackbar,
+        hasSavedNetworks = loadedNetworks.isNotEmpty(),
+        searchActive = searchActive,
+        searchQuery = searchQuery,
+        onOpenSearch = { searchActive = true },
+        onSearchQueryChange = { vm.setSearchQuery(it) },
+        onCloseSearch = {
+            searchActive = false
+            vm.setSearchQuery("")
+        },
+        sortMode = sortMode,
+        onSelectSortMode = { vm.setSortMode(it) },
         heroContent = {
             NetworksHeroItem(
                 vm = vm,
@@ -999,12 +1077,13 @@ fun NetworksScreen(
         },
         onExitSelectionMode = ::exitSelectionMode,
         onToggleSelectAll = {
-            val allSelected = loadedNetworks.isNotEmpty() && selectedIds.size == loadedNetworks.size
+            val selectableNetworks = displayedNetworks
+            val allSelected = selectableNetworks.isNotEmpty() && selectedIds.size >= selectableNetworks.size
             selectedIds =
                 if (allSelected) {
                     emptySet()
                 } else {
-                    loadedNetworks.mapTo(LinkedHashSet(loadedNetworks.size)) { it.id }
+                    selectableNetworks.mapTo(LinkedHashSet(selectableNetworks.size)) { it.id }
                 }
         },
         onDuplicateSelected = {
@@ -1117,6 +1196,15 @@ internal fun NetworkRowStatus?.isActiveConnection(): Boolean =
     this is NetworkRowStatus.Running ||
         this === NetworkRowStatus.Starting ||
         this === NetworkRowStatus.Connecting
+
+@StringRes
+private fun NetworkSortMode.labelRes(): Int =
+    when (this) {
+        NetworkSortMode.Created -> R.string.networks_sort_created
+        NetworkSortMode.Name -> R.string.networks_sort_name
+        NetworkSortMode.ActiveFirst -> R.string.networks_sort_active_first
+        NetworkSortMode.RecentlyUsed -> R.string.networks_sort_recently_used
+    }
 
 @Composable
 internal fun DeleteNetworkConfirmDialog(
@@ -1256,6 +1344,14 @@ internal fun NetworksScreenContent(
     onToggleEnabled: (SavedNetwork, Boolean) -> Unit,
     onEditNetwork: (String) -> Unit,
     onRequestDelete: (SavedNetwork) -> Unit,
+    hasSavedNetworks: Boolean = (networksState as? NetworksListState.Loaded)?.networks?.isNotEmpty() == true,
+    searchActive: Boolean = false,
+    searchQuery: String = "",
+    onOpenSearch: () -> Unit = {},
+    onSearchQueryChange: (String) -> Unit = {},
+    onCloseSearch: () -> Unit = {},
+    sortMode: NetworkSortMode = NetworkSortMode.Created,
+    onSelectSortMode: (NetworkSortMode) -> Unit = {},
     onDuplicateNetwork: (SavedNetwork) -> Unit = {},
     onExportNetwork: (SavedNetwork) -> Unit = {},
     onScanQr: () -> Unit = {},
@@ -1280,21 +1376,23 @@ internal fun NetworksScreenContent(
     val loadedCount = (networksState as? NetworksListState.Loaded)?.networks?.size ?: 0
     val selectedCount = selectedIds.size
     val allSelected = loadedCount > 0 && selectedCount >= loadedCount
+    var sortMenuExpanded by remember { mutableStateOf(false) }
     val showFab =
         !isSelectionMode &&
             !isImportingFile &&
             networksState is NetworksListState.Loaded &&
-            networksState.networks.isNotEmpty()
+            hasSavedNetworks
+
+    BackHandler(enabled = !isSelectionMode && (searchActive || searchQuery.isNotEmpty())) {
+        onCloseSearch()
+    }
+
     Scaffold(
         containerColor = Color.Transparent,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = { AppSnackbarHost(snackbar) },
         topBar = {
-            AnimatedVisibility(
-                visible = isSelectionMode,
-                enter = fadeIn(tween(150)) + expandVertically(tween(180)),
-                exit = fadeOut(tween(120)) + shrinkVertically(tween(150)),
-            ) {
+            if (isSelectionMode) {
                 NetworksSelectionTopBar(
                     selectedCount = selectedCount,
                     allSelected = allSelected,
@@ -1304,6 +1402,15 @@ internal fun NetworksScreenContent(
                     onExport = onExportSelected,
                     onDelete = onRequestBulkDelete,
                 )
+            } else if (hasSavedNetworks) {
+                SearchableTopBar(
+                    searchActive = searchActive,
+                    query = searchQuery,
+                    onQueryChange = onSearchQueryChange,
+                    onCloseSearch = onCloseSearch,
+                    placeholder = stringResource(R.string.networks_search_placeholder),
+                    label = "networksTopBarMode",
+                ) {}
             }
         },
         floatingActionButton = {
@@ -1358,7 +1465,7 @@ internal fun NetworksScreenContent(
 
                     is NetworksListState.Loaded -> {
                         val networks = networksState.networks
-                        if (networks.isNotEmpty()) {
+                        if (hasSavedNetworks) {
                             item(key = "hero") {
                                 Box(
                                     modifier =
@@ -1397,17 +1504,122 @@ internal fun NetworksScreenContent(
                         item(key = "header") {
                             SectionHeader(
                                 title = stringResource(R.string.networks_mine),
+                                trailing =
+                                    if (hasSavedNetworks && !isSelectionMode) {
+                                        {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                if (!searchActive) {
+                                                    IconButton(
+                                                        onClick = onOpenSearch,
+                                                        modifier = Modifier.testTag("networks_search_button"),
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Filled.Search,
+                                                            contentDescription = stringResource(R.string.common_search),
+                                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            modifier = Modifier.size(20.dp),
+                                                        )
+                                                    }
+                                                }
+                                                Box {
+                                                    IconButton(
+                                                        onClick = { sortMenuExpanded = true },
+                                                        modifier = Modifier.testTag("networks_sort_button"),
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = AppIcons.Sort,
+                                                            contentDescription = stringResource(R.string.networks_sort),
+                                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            modifier = Modifier.size(20.dp),
+                                                        )
+                                                    }
+                                                    DropdownMenu(
+                                                        expanded = sortMenuExpanded,
+                                                        onDismissRequest = { sortMenuExpanded = false },
+                                                        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                                                        shape = MaterialTheme.shapes.large,
+                                                    ) {
+                                                        NetworkSortMode.entries.forEach { mode ->
+                                                            val selected = mode == sortMode
+                                                            DropdownMenuItem(
+                                                                text = {
+                                                                    Text(
+                                                                        text = stringResource(mode.labelRes()),
+                                                                        color =
+                                                                            if (selected) {
+                                                                                MaterialTheme.colorScheme.primary
+                                                                            } else {
+                                                                                MaterialTheme.colorScheme.onSurface
+                                                                            },
+                                                                        fontWeight =
+                                                                            if (selected) {
+                                                                                FontWeight.Medium
+                                                                            } else {
+                                                                                FontWeight.Normal
+                                                                            },
+                                                                    )
+                                                                },
+                                                                trailingIcon =
+                                                                    if (selected) {
+                                                                        {
+                                                                            Icon(
+                                                                                imageVector = Icons.Filled.Check,
+                                                                                contentDescription = null,
+                                                                                tint = MaterialTheme.colorScheme.primary,
+                                                                                modifier = Modifier.size(18.dp),
+                                                                            )
+                                                                        }
+                                                                    } else {
+                                                                        null
+                                                                    },
+                                                                onClick = {
+                                                                    sortMenuExpanded = false
+                                                                    onSelectSortMode(mode)
+                                                                },
+                                                                modifier =
+                                                                    Modifier.testTag(
+                                                                        "networks_sort_option_${mode.wireValue}",
+                                                                    ),
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        null
+                                    },
                             )
                             Spacer(Modifier.height(4.dp))
                         }
 
-                        if (networks.isEmpty()) {
+                        if (!hasSavedNetworks) {
                             item(key = "empty") {
                                 NetworksEmptyOnboarding(
                                     onOpenAddSheet = onOpenAddSheet,
                                     onScanQr = onScanQr,
                                     onImportFile = onImportFile,
                                     onOpenGuide = onOpenGuide,
+                                )
+                            }
+                        } else if (networks.isEmpty()) {
+                            item(key = "search_empty") {
+                                EmptyState(
+                                    icon = Icons.Filled.Search,
+                                    title = stringResource(R.string.networks_search_empty_title),
+                                    hint = stringResource(R.string.networks_search_empty_hint),
+                                    modifier =
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = 24.dp)
+                                            .testTag("networks_search_empty_state"),
+                                    action = {
+                                        OutlinedButton(onClick = onCloseSearch) {
+                                            Text(stringResource(R.string.networks_search_reset))
+                                        }
+                                    },
                                 )
                             }
                         } else {

@@ -18,6 +18,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.isToggleable
@@ -31,6 +32,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
@@ -42,6 +44,7 @@ import com.easytier.android.core.vpn.ServiceLifecycleState
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.data.model.SplitTunnelOverride
+import com.easytier.android.data.store.NetworkSortMode
 import com.easytier.android.data.store.NetworksRepository
 import com.easytier.android.data.store.SplitTunnelMode
 import com.easytier.android.ui.components.ServiceHeroCard
@@ -1739,5 +1742,115 @@ class NetworksScreenComposeTest {
         }
         assertEquals(listOf("vpn reload failed"), errors.toList())
         assertEquals(listOf("10.144.0.5"), disabledIps.toList())
+    }
+
+    @Test
+    fun `search bar filters live, shows empty-search reset while keeping hero visible, and sort menu updates mode`() {
+        val officeProd =
+            NetworksRepository.newNetwork(
+                NetworkConfig(networkName = "office-prod", virtualIpv4 = "10.144.0.8"),
+            )
+        val homeLab =
+            NetworksRepository.newNetwork(
+                NetworkConfig(networkName = "homelab", virtualIpv4 = "10.126.0.2"),
+            )
+        val allNetworks = listOf(officeProd, homeLab)
+        val statuses =
+            mapOf(
+                officeProd.id to NetworkRowStatus.Running("10.144.0.8"),
+                homeLab.id to NetworkRowStatus.Stopped,
+            )
+
+        var searchActive by mutableStateOf(false)
+        var searchQuery by mutableStateOf("")
+        var sortMode by mutableStateOf(NetworkSortMode.Created)
+        var isSelectionMode by mutableStateOf(false)
+        val snackbar = SnackbarHostState()
+
+        composeRule.setContent {
+            EasyTierTheme {
+                val displayed = filterAndSortNetworks(allNetworks, searchQuery, sortMode, statuses)
+                NetworksScreenContent(
+                    networksState = NetworksListState.Loaded(displayed),
+                    rowStatuses = statuses,
+                    snackbar = snackbar,
+                    hasSavedNetworks = allNetworks.isNotEmpty(),
+                    searchActive = searchActive,
+                    searchQuery = searchQuery,
+                    onOpenSearch = { searchActive = true },
+                    onSearchQueryChange = { searchQuery = it },
+                    onCloseSearch = {
+                        searchActive = false
+                        searchQuery = ""
+                    },
+                    sortMode = sortMode,
+                    onSelectSortMode = { sortMode = it },
+                    isSelectionMode = isSelectionMode,
+                    selectedIds = if (isSelectionMode) setOf(officeProd.id) else emptySet(),
+                    onExitSelectionMode = { isSelectionMode = false },
+                    heroContent = {
+                        ServiceHeroCard(
+                            lifecycleState = ServiceLifecycleState.Running,
+                            statusText = context.getString(R.string.networks_hero_running, 1, 2),
+                            headline = "10.144.0.8",
+                            stats = emptyList(),
+                            onToggle = {},
+                            onClick = {},
+                        )
+                    },
+                    onOpenAddSheet = {},
+                    onToggleEnabled = { _, _ -> },
+                    onEditNetwork = {},
+                    onRequestDelete = {},
+                )
+            }
+        }
+
+        // Both search and sort icons are shown in normal mode when networks exist
+        composeRule.onNodeWithTag("networks_search_button").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertTrue(searchActive)
+
+        // Type query matching one network -> filters live; clear button restores all networks
+        composeRule.onNode(hasSetTextAction()).performTextInput("office")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("office-prod").assertIsDisplayed()
+        composeRule.onAllNodesWithText("homelab").assertCountEquals(0)
+        composeRule.onNodeWithContentDescription(context.getString(R.string.common_clear)).performClick()
+        composeRule.waitForIdle()
+        assertEquals("", searchQuery)
+        composeRule.onNodeWithText("homelab").assertIsDisplayed()
+
+        // Type query matching zero networks -> shows dedicated empty-search state, keeps Hero visible, hides onboarding
+        composeRule.onNode(hasSetTextAction()).performTextInput("nomatch")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("networks_search_empty_state").assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.networks_search_empty_title)).assertIsDisplayed()
+        composeRule.onAllNodesWithText(context.getString(R.string.networks_empty_title)).assertCountEquals(0)
+        composeRule.onNodeWithText("10.144.0.8").assertIsDisplayed()
+
+        // One-tap reset button clears query and restores all saved networks
+        composeRule.onNodeWithText(context.getString(R.string.networks_search_reset)).performClick()
+        composeRule.waitForIdle()
+        assertFalse(searchActive)
+        assertEquals("", searchQuery)
+        composeRule.onNodeWithText("office-prod").assertIsDisplayed()
+        composeRule.onNodeWithText("homelab").assertIsDisplayed()
+
+        // Open sort menu and select Active first
+        composeRule.onNodeWithTag("networks_sort_button").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("networks_sort_option_active_first").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals(NetworkSortMode.ActiveFirst, sortMode)
+
+        // Entering selection mode while search is active hides search/sort header buttons and shows only selection bar
+        searchActive = true
+        isSelectionMode = true
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("networks_selection_top_bar").assertIsDisplayed()
+        composeRule.onAllNodesWithTag("networks_search_button").assertCountEquals(0)
+        composeRule.onAllNodesWithTag("networks_sort_button").assertCountEquals(0)
+        composeRule.onAllNodesWithText(context.getString(R.string.networks_search_placeholder)).assertCountEquals(0)
     }
 }

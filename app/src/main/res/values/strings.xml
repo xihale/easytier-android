@@ -64,6 +64,15 @@
 
     <!-- 网络（首页） -->
     <string name="networks_mine">我的网络</string>
+    <string name="networks_search_placeholder">搜索网络…</string>
+    <string name="networks_search_empty_title">没有匹配的网络</string>
+    <string name="networks_search_empty_hint">尝试更换名称、主机名、虚拟 IP 或服务器关键词</string>
+    <string name="networks_search_reset">重置搜索</string>
+    <string name="networks_sort">排序方式</string>
+    <string name="networks_sort_created">创建时间</string>
+    <string name="networks_sort_name">名称</string>
+    <string name="networks_sort_active_first">运行中优先</string>
+    <string name="networks_sort_recently_used">最近使用</string>
     <string name="networks_empty_title">还没有网络</string>
     <string name="networks_empty_hint">通过公共中继或自建节点，将多台设备互联为私有网格网络。</string>
     <string name="networks_empty_guide_button">入门指南</string>

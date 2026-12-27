@@ -579,4 +579,32 @@ class NetworksRepositoryTest {
                 repoScope.cancel()
             }
         }
+
+    @Test
+    fun `legacy SavedNetwork JSON without lastUsedAt decodes with 0 and markUsed updates targeted entries atomically`() =
+        runBlocking {
+            val dataStore = InMemoryPreferencesDataStore()
+            val legacyJson =
+                """{"id":"legacy-1","config":{"network_name":"legacy-mesh"},"enabled":true,"createdAt":100,"updatedAt":100}"""
+            val otherNet = sampleNetwork(2, createdAt = 200L)
+            dataStore.edit { prefs ->
+                prefs[stringPreferencesKey("legacy-1")] = legacyJson
+                prefs[stringPreferencesKey(otherNet.id)] = json.encodeToString(otherNet)
+            }
+
+            val repoScope = CoroutineScope(SupervisorJob())
+            try {
+                val repo = NetworksRepository(dataStore = dataStore, scope = repoScope)
+                val decodedLegacy = repo.get("legacy-1")
+                assertEquals(0L, decodedLegacy?.lastUsedAt)
+                assertEquals("legacy-mesh", decodedLegacy?.config?.networkName)
+
+                repo.markUsed(listOf("legacy-1", "missing-id"), timestamp = 987654321L)
+
+                assertEquals(987654321L, repo.get("legacy-1")?.lastUsedAt)
+                assertEquals(0L, repo.get(otherNet.id)?.lastUsedAt)
+            } finally {
+                repoScope.cancel()
+            }
+        }
 }

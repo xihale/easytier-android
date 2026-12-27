@@ -161,6 +161,7 @@ data class SavedNetwork(
     val enabled: Boolean = true,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
+    val lastUsedAt: Long = 0L,
     val splitTunnelOverride: SplitTunnelOverride? = null,
     val lastUsedExitNode: String? = null,
 )

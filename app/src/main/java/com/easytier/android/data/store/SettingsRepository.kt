@@ -50,9 +50,25 @@ enum class SplitTunnelMode(
     }
 }
 
+/** 首页网络列表排序模式。 */
+enum class NetworkSortMode(
+    val wireValue: String,
+) {
+    Created("created"),
+    Name("name"),
+    ActiveFirst("active_first"),
+    RecentlyUsed("recently_used"),
+    ;
+
+    companion object {
+        fun fromWireValue(raw: String?): NetworkSortMode = entries.firstOrNull { it.wireValue == raw } ?: Created
+    }
+}
+
 /** 应用设置。 */
 data class AppSettings(
     val themeMode: String = "system", // system | light | dark
+    val networksSortMode: NetworkSortMode = NetworkSortMode.Created,
     val enableVpn: Boolean = true,
     val splitTunnelMode: SplitTunnelMode = SplitTunnelMode.Off,
     val splitTunnelApps: Set<String> = emptySet(),
@@ -114,6 +130,7 @@ class SettingsRepository(
 
     private object Keys {
         val THEME = stringPreferencesKey("theme_mode")
+        val NETWORKS_SORT_MODE = stringPreferencesKey("networks_sort_mode")
         val ENABLE_VPN = booleanPreferencesKey("enable_vpn")
         val SPLIT_TUNNEL_MODE = stringPreferencesKey("split_tunnel_mode")
         val SPLIT_TUNNEL_APPS = stringSetPreferencesKey("split_tunnel_apps")
@@ -156,6 +173,7 @@ class SettingsRepository(
             }.map { p ->
                 AppSettings(
                     themeMode = p[Keys.THEME] ?: "system",
+                    networksSortMode = NetworkSortMode.fromWireValue(p[Keys.NETWORKS_SORT_MODE]),
                     enableVpn = p[Keys.ENABLE_VPN] ?: true,
                     splitTunnelMode = SplitTunnelMode.fromWireValue(p[Keys.SPLIT_TUNNEL_MODE]),
                     splitTunnelApps =
@@ -231,6 +249,8 @@ class SettingsRepository(
         )
 
     suspend fun setVpnEnabled(enabled: Boolean) = context.settingsDataStore.edit { it[Keys.ENABLE_VPN] = enabled }
+
+    suspend fun setNetworksSortMode(mode: NetworkSortMode) = context.settingsDataStore.edit { it[Keys.NETWORKS_SORT_MODE] = mode.wireValue }
 
     /**
      * 关闭系统 VPN 模式并同步开启 SOCKS5 代理（单次 DataStore 原子写入），
