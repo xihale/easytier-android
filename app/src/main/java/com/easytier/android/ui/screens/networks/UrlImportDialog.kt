@@ -91,7 +91,7 @@ internal fun UrlImportDialog(
     var isFetching by remember { mutableStateOf(false) }
     var fetchError by rememberSaveable(initialUrl) { mutableStateOf<String?>(null) }
     var canRetry by rememberSaveable(initialUrl) { mutableStateOf(false) }
-    var showValidationError by rememberSaveable(initialUrl) { mutableStateOf(false) }
+    var showValidationError by rememberSaveable(initialUrl) { mutableStateOf(initialUrl.isNotBlank()) }
 
     val lifecycleHolder =
         remember {
@@ -130,7 +130,7 @@ internal fun UrlImportDialog(
         }
 
     val displayError = validationError ?: fetchError
-    val canSubmit = !isFetching && urlText.isNotBlank()
+    val canSubmit = !isFetching && urlText.isNotBlank() && validationError == null
 
     fun cancelFetch() {
         lifecycleHolder.fetchJob?.cancel()
