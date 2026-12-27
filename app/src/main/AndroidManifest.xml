@@ -120,6 +120,9 @@
                 <data android:mimeType="application/zip" />
                 <data android:mimeType="application/x-zip-compressed" />
             </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
         </activity>
 
         <!-- 仅内部组件（磁贴 / VPN 失败通知）可用的透明授权跳板，禁止外部应用拉起 -->

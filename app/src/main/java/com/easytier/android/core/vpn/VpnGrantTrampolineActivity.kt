@@ -60,6 +60,13 @@ class VpnGrantTrampolineActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        if (intent?.action == ACTION_SHORTCUT_DISCONNECT) {
+            (application as? EasyTierApp)?.container?.vpnController?.stopService()
+            finish()
+            return
+        }
+
         recoveryMode =
             savedInstanceState
                 ?.getString(STATE_RECOVERY_MODE)
@@ -113,7 +120,10 @@ class VpnGrantTrampolineActivity : ComponentActivity() {
         // 配置变更重建时等待既有 ActivityResult 回调或恢复既有弹窗，不重复拉起授权框
         if (savedInstanceState != null) return
 
-        launchVpnPrepareOrStart()
+        when (intent?.action) {
+            ACTION_SHORTCUT_CONNECT -> handleShortcutConnect()
+            else -> launchVpnPrepareOrStart()
+        }
     }
 
     override fun onResume() {
@@ -137,6 +147,41 @@ class VpnGrantTrampolineActivity : ComponentActivity() {
         super.onSaveInstanceState(outState)
         recoveryMode?.let { outState.putString(STATE_RECOVERY_MODE, it.name) }
         outState.putBoolean(STATE_AWAITING_SETTINGS_RETURN, awaitingSettingsReturn)
+    }
+
+    private fun handleShortcutConnect() {
+        lifecycleScope.launch {
+            val container = (application as? EasyTierApp)?.container
+            if (container == null) {
+                finish()
+                return@launch
+            }
+            val enabled =
+                container.networksRepository.networks
+                    .first()
+                    .filter { it.enabled }
+            if (enabled.isEmpty()) {
+                Toast.makeText(applicationContext, R.string.tile_no_network, Toast.LENGTH_SHORT).show()
+                finish()
+                return@launch
+            }
+            val controller = container.vpnController
+            val preconditionError = controller.checkStartPreconditions(enabled)
+            if (preconditionError != null) {
+                Toast.makeText(applicationContext, preconditionError, Toast.LENGTH_LONG).show()
+                finish()
+                return@launch
+            }
+            val vpnEnabled =
+                container.settingsRepository.settings
+                    .first()
+                    .enableVpn
+            if (vpnEnabled) {
+                launchVpnPrepareOrStart()
+            } else {
+                startServiceInternal(container, preloadedTargets = enabled)
+            }
+        }
     }
 
     private fun launchVpnPrepareOrStart() {
@@ -186,18 +231,24 @@ class VpnGrantTrampolineActivity : ComponentActivity() {
         }
     }
 
-    private suspend fun startServiceInternal(container: com.easytier.android.AppContainer) {
+    private suspend fun startServiceInternal(
+        container: com.easytier.android.AppContainer,
+        preloadedTargets: List<com.easytier.android.data.model.SavedNetwork>? = null,
+    ) {
         try {
-            val allNetworks = container.networksRepository.networks.first()
-            val targetName = intent?.getStringExtra(EXTRA_TARGET_NETWORK_NAME)
             val targets =
-                if (targetName != null) {
-                    val matched = AutomationIntentHandler.validateTargetNetwork(targetName, allNetworks)
-                    if (matched == null) return
-                    listOf(matched)
-                } else {
-                    allNetworks.filter { it.enabled }
-                }
+                preloadedTargets
+                    ?: run {
+                        val allNetworks = container.networksRepository.networks.first()
+                        val targetName = intent?.getStringExtra(EXTRA_TARGET_NETWORK_NAME)
+                        if (targetName != null) {
+                            val matched = AutomationIntentHandler.validateTargetNetwork(targetName, allNetworks)
+                            if (matched == null) return
+                            listOf(matched)
+                        } else {
+                            allNetworks.filter { it.enabled }
+                        }
+                    }
             container.vpnController.startService(targets).onFailure { err ->
                 Toast
                     .makeText(
@@ -216,6 +267,8 @@ class VpnGrantTrampolineActivity : ComponentActivity() {
         private const val STATE_RECOVERY_MODE = "recovery_mode"
         private const val STATE_AWAITING_SETTINGS_RETURN = "awaiting_settings_return"
         private const val EXTRA_TARGET_NETWORK_NAME = "com.easytier.android.internal.TARGET_NETWORK_NAME"
+        internal const val ACTION_SHORTCUT_CONNECT = "com.easytier.android.internal.SHORTCUT_CONNECT"
+        internal const val ACTION_SHORTCUT_DISCONNECT = "com.easytier.android.internal.SHORTCUT_DISCONNECT"
 
         fun createIntent(
             context: Context,
