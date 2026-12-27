@@ -25,6 +25,7 @@ jobs:
       - name: Validate annotated release tag
         run: |
           TAG="${GITHUB_REF_NAME}"
+          bash .github/scripts/check_release_tag.sh "${TAG}"
           # actions/checkout@v4 在 tag 触发时可能把 refs/tags/${TAG} 覆盖为 commit SHA，
           # 强制重新拉取远端 tag ref 以还原真正的 annotated tag 对象与发布说明。
           git fetch --force --no-tags origin "refs/tags/${TAG}:refs/tags/${TAG}"
@@ -43,6 +44,9 @@ jobs:
       - name: Test fetch-jni action
         run: bash .github/actions/fetch-jni/test_fetch_jni.sh
 
+      - name: Test release tag check script
+        run: bash .github/scripts/test_check_release_tag.sh
+
       - name: Set up JDK 17
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
@@ -54,6 +58,9 @@ jobs:
 
       - name: Check Kotlin formatting
         run: ./gradlew spotlessCheck
+
+      - name: Verify app version
+        run: ./gradlew :app:verifyAppVersion
 
       - name: Verify localization
         run: ./gradlew :app:verifyLocalization
