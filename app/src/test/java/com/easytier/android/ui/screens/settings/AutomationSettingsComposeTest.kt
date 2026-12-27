@@ -52,7 +52,7 @@ class AutomationSettingsComposeTest {
     }
 
     @Test
-    fun `automation settings screen toggles opt-in and copies package, permission, actions, and network extra`() {
+    fun `automation settings screen toggles opt-in and copies package, permission, actions, and extras`() {
         val clipboard = FakeClipboard()
         var enabled by mutableStateOf(false)
         val packageName = "com.easytier.android.native"
@@ -85,7 +85,18 @@ class AutomationSettingsComposeTest {
         composeRule.onNodeWithText(AutomationContract.ACTION_CONNECT).performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText(AutomationContract.ACTION_DISCONNECT).performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText(AutomationContract.ACTION_TOGGLE).performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Use exit node").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText(AutomationContract.ACTION_USE_EXIT_NODE).performScrollTo().assertIsDisplayed()
+        composeRule
+            .onNodeWithText("Unsupported when manual routes are enabled", substring = true)
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeRule.onNodeWithText("Optional extras").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("Target network").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Exit node").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("exit_node (IPv4 address)").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Allow LAN access").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("allow_lan_access (true / false)").performScrollTo().assertIsDisplayed()
 
         // Toggle switch on
         assertFalse(enabled)
@@ -118,10 +129,29 @@ class AutomationSettingsComposeTest {
         composeRule.waitForIdle()
         assertEquals(AutomationContract.ACTION_TOGGLE, clipboard.lastCopied)
 
+        // Copy Use exit node
+        composeRule.onNodeWithContentDescription("Copy Use exit node").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(AutomationContract.ACTION_USE_EXIT_NODE, clipboard.lastCopied)
+
         // Copy Target network extra key
         composeRule.onNodeWithContentDescription("Copy Target network").performScrollTo().performClick()
         composeRule.waitForIdle()
         assertEquals(AutomationContract.EXTRA_NETWORK, clipboard.lastCopied)
+        composeRule.mainClock.advanceTimeBy(5_000L)
+        composeRule.waitForIdle()
+
+        // Copy Exit node extra key
+        composeRule.onNodeWithContentDescription("Copy Exit node").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(AutomationContract.EXTRA_EXIT_NODE, clipboard.lastCopied)
+        composeRule.mainClock.advanceTimeBy(5_000L)
+        composeRule.waitForIdle()
+
+        // Copy Allow LAN access extra key
+        composeRule.onNodeWithContentDescription("Copy Allow LAN access").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(AutomationContract.EXTRA_ALLOW_LAN_ACCESS, clipboard.lastCopied)
     }
 
     @Test

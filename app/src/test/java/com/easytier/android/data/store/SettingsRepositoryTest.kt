@@ -165,11 +165,15 @@ class SettingsRepositoryTest {
                         }
                     }
 
-                // Pre-cancel coldScope so flowOn(Dispatchers.IO).shareIn(..., Eagerly) never starts
-                // collecting DataStore and racing to populate latestSnapshot during cold-boot checks.
-                val coldScope = CoroutineScope(SupervisorJob().apply { cancel() })
+                val coldDispatcher = StandardTestDispatcher()
+                val coldScope = CoroutineScope(SupervisorJob() + coldDispatcher)
                 try {
-                    val coldRepo = SettingsRepository(trackingContext, scope = coldScope)
+                    val coldRepo =
+                        SettingsRepository(
+                            trackingContext,
+                            scope = coldScope,
+                            ioDispatcher = coldDispatcher,
+                        )
                     // Before preload completes, initialSettings() returns default without reading SharedPreferences
                     assertEquals("system", coldRepo.initialSettings().themeMode)
                     assertEquals(0, callerThreadPrefsCalls.get())

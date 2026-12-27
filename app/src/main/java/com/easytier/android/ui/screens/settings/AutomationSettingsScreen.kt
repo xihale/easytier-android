@@ -190,6 +190,7 @@ internal fun AutomationSettingsContent(
                 val connectTitle = stringResource(R.string.automation_action_connect)
                 val disconnectTitle = stringResource(R.string.automation_action_disconnect)
                 val toggleTitle = stringResource(R.string.automation_action_toggle)
+                val useExitNodeTitle = stringResource(R.string.automation_action_use_exit_node)
 
                 AutomationCopyRow(
                     title = connectTitle,
@@ -218,17 +219,36 @@ internal fun AutomationSettingsContent(
                     copyContentDescription = stringResource(R.string.automation_copy_cd, toggleTitle),
                     onCopy = { copyValue(AutomationContract.ACTION_TOGGLE, AutomationContract.ACTION_TOGGLE) },
                 )
+                HorizontalDivider(
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                )
+                AutomationCopyRow(
+                    title = useExitNodeTitle,
+                    codeText = AutomationContract.ACTION_USE_EXIT_NODE,
+                    helperText = stringResource(R.string.automation_action_use_exit_node_hint),
+                    copied = recentlyCopiedKey == AutomationContract.ACTION_USE_EXIT_NODE,
+                    copyContentDescription = stringResource(R.string.automation_copy_cd, useExitNodeTitle),
+                    onCopy = {
+                        copyValue(
+                            AutomationContract.ACTION_USE_EXIT_NODE,
+                            AutomationContract.ACTION_USE_EXIT_NODE,
+                        )
+                    },
+                )
             }
 
             Spacer(Modifier.height(20.dp))
 
-            // 5. Optional Extra
+            // 5. Optional Extras
             SettingsSectionLabel(stringResource(R.string.automation_section_optional_extra))
             GroupedSection(
                 containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
                 contentPadding = PaddingValues(0.dp),
             ) {
                 val targetNetworkTitle = stringResource(R.string.automation_extra_network_title)
+                val exitNodeTitle = stringResource(R.string.automation_extra_exit_node_title)
+                val allowLanAccessTitle = stringResource(R.string.automation_extra_allow_lan_access_title)
+
                 AutomationCopyRow(
                     title = targetNetworkTitle,
                     codeText = stringResource(R.string.automation_extra_network_value),
@@ -236,6 +256,33 @@ internal fun AutomationSettingsContent(
                     copied = recentlyCopiedKey == AutomationContract.EXTRA_NETWORK,
                     copyContentDescription = stringResource(R.string.automation_copy_cd, targetNetworkTitle),
                     onCopy = { copyValue(AutomationContract.EXTRA_NETWORK, AutomationContract.EXTRA_NETWORK) },
+                )
+                HorizontalDivider(
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                )
+                AutomationCopyRow(
+                    title = exitNodeTitle,
+                    codeText = stringResource(R.string.automation_extra_exit_node_value),
+                    helperText = stringResource(R.string.automation_extra_exit_node_hint),
+                    copied = recentlyCopiedKey == AutomationContract.EXTRA_EXIT_NODE,
+                    copyContentDescription = stringResource(R.string.automation_copy_cd, exitNodeTitle),
+                    onCopy = { copyValue(AutomationContract.EXTRA_EXIT_NODE, AutomationContract.EXTRA_EXIT_NODE) },
+                )
+                HorizontalDivider(
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                )
+                AutomationCopyRow(
+                    title = allowLanAccessTitle,
+                    codeText = stringResource(R.string.automation_extra_allow_lan_access_value),
+                    helperText = stringResource(R.string.automation_extra_allow_lan_access_hint),
+                    copied = recentlyCopiedKey == AutomationContract.EXTRA_ALLOW_LAN_ACCESS,
+                    copyContentDescription = stringResource(R.string.automation_copy_cd, allowLanAccessTitle),
+                    onCopy = {
+                        copyValue(
+                            AutomationContract.EXTRA_ALLOW_LAN_ACCESS,
+                            AutomationContract.EXTRA_ALLOW_LAN_ACCESS,
+                        )
+                    },
                 )
             }
 

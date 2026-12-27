@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.easytier.android.data.update.ReleaseInfo
 import com.easytier.android.util.DnsServers
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -101,6 +102,7 @@ internal interface SettingsSource {
 class SettingsRepository(
     private val context: Context,
     scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : SettingsSource {
     private val bootPrefs by lazy {
         context.applicationContext
@@ -216,7 +218,7 @@ class SettingsRepository(
                         }
                     }
                 }
-            }.flowOn(Dispatchers.IO)
+            }.flowOn(ioDispatcher)
             .shareIn(scope, SharingStarted.Eagerly, replay = 1)
 
     /**
@@ -282,7 +284,7 @@ class SettingsRepository(
                 cachedBootThemeMode = mode
             }
         }
-        withContext(Dispatchers.IO) {
+        withContext(ioDispatcher) {
             synchronized(bootCacheLock) {
                 if (!disableBootCacheSyncForTest) {
                     bootPrefs.edit().putString(BOOT_THEME_KEY, mode).apply()
