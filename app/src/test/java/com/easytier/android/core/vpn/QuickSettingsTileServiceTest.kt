@@ -42,7 +42,9 @@ import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
 import org.robolectric.shadow.api.Shadow
 import org.robolectric.shadows.ShadowLooper
+import org.robolectric.shadows.ShadowSystemClock
 import org.robolectric.shadows.ShadowToast
+import java.time.Duration
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -425,10 +427,10 @@ class QuickSettingsTileServiceTest {
             testController.startService(listOf(enabledNetwork))
             awaitCondition {
                 ShadowLooper.idleMainLooper()
-                service.qsTile.state == Tile.STATE_ACTIVE &&
+                service.qsTile.state == Tile.STATE_INACTIVE &&
                     service.qsTile.subtitle == app.getString(R.string.tile_subtitle_starting)
             }
-            assertEquals(Tile.STATE_ACTIVE, service.qsTile.state)
+            assertEquals(Tile.STATE_INACTIVE, service.qsTile.state)
             assertEquals(enabledNetwork.config.networkName, service.qsTile.label)
             assertEquals(app.getString(R.string.tile_subtitle_starting), service.qsTile.subtitle)
             assertEquals(
@@ -662,17 +664,17 @@ class QuickSettingsTileServiceTest {
                 assertFalse(coldApp.container.isVpnControllerInitialized)
                 assertFalse(coldApp.container.isEngineInitialized)
 
-                // Tapping while shade stays open initializes VpnController and transitions tile to ACTIVE
+                // Tapping while shade stays open initializes VpnController and transitions tile to STARTING (INACTIVE)
                 coldService.onClick()
                 awaitCondition {
                     ShadowLooper.idleMainLooper()
                     coldApp.container.isVpnControllerInitialized &&
                         testController.serviceRunning.value &&
-                        coldService.qsTile.state == Tile.STATE_ACTIVE &&
+                        coldService.qsTile.state == Tile.STATE_INACTIVE &&
                         coldService.qsTile.subtitle == app.getString(R.string.tile_subtitle_starting)
                 }
                 assertTrue(coldApp.container.isVpnControllerInitialized)
-                assertEquals(Tile.STATE_ACTIVE, coldService.qsTile.state)
+                assertEquals(Tile.STATE_INACTIVE, coldService.qsTile.state)
                 assertEquals(enabledNetwork.config.networkName, coldService.qsTile.label)
                 assertEquals(app.getString(R.string.tile_subtitle_starting), coldService.qsTile.subtitle)
             } finally {
@@ -703,11 +705,11 @@ class QuickSettingsTileServiceTest {
                 coldApp.container.vpnController.startService(listOf(enabledNetwork))
                 awaitCondition {
                     ShadowLooper.idleMainLooper()
-                    coldService.qsTile.state == Tile.STATE_ACTIVE &&
+                    coldService.qsTile.state == Tile.STATE_INACTIVE &&
                         coldService.qsTile.subtitle == app.getString(R.string.tile_subtitle_starting)
                 }
                 assertTrue(coldApp.container.isVpnControllerInitialized)
-                assertEquals(Tile.STATE_ACTIVE, coldService.qsTile.state)
+                assertEquals(Tile.STATE_INACTIVE, coldService.qsTile.state)
                 assertEquals(enabledNetwork.config.networkName, coldService.qsTile.label)
                 assertEquals(app.getString(R.string.tile_subtitle_starting), coldService.qsTile.subtitle)
             } finally {
@@ -955,9 +957,10 @@ class QuickSettingsTileServiceTest {
                     assertTrue(recovered)
                     awaitCondition {
                         ShadowLooper.idleMainLooper()
-                        service.qsTile.state == Tile.STATE_ACTIVE &&
+                        service.qsTile.state == Tile.STATE_INACTIVE &&
                             service.qsTile.subtitle == app.getString(R.string.tile_subtitle_offline)
                     }
+                    assertEquals(Tile.STATE_INACTIVE, service.qsTile.state)
                     assertEquals(enabledNetwork.config.networkName, service.qsTile.label)
                     assertEquals(
                         app.getString(
@@ -967,6 +970,17 @@ class QuickSettingsTileServiceTest {
                         ),
                         service.qsTile.contentDescription,
                     )
+
+                    // Tapping while Offline must still stop the service
+                    shadowTileService.setLocked(false)
+                    service.onClick()
+                    awaitCondition {
+                        ShadowLooper.idleMainLooper()
+                        !offlineController.serviceRunning.value &&
+                            service.qsTile.state == Tile.STATE_INACTIVE &&
+                            service.qsTile.subtitle == app.getString(R.string.tile_subtitle_inactive)
+                    }
+                    assertFalse(offlineController.serviceRunning.value)
                 } finally {
                     offlineController.shutdown()
                     offlineEngine.shutdown()
@@ -991,12 +1005,239 @@ class QuickSettingsTileServiceTest {
                     ),
                 savedNetworks = listOf(enabledNetwork),
             )
-        assertTrue(startingBeforeConfigs.active)
+        assertFalse(startingBeforeConfigs.active)
         assertEquals(QuickTileStatus.STARTING, startingBeforeConfigs.status)
         assertEquals(1, startingBeforeConfigs.networkCount)
         assertEquals(enabledNetwork.config.networkName, startingBeforeConfigs.singleNetworkName)
         assertNull(startingBeforeConfigs.exitNodeLabel)
     }
+
+    @Test
+    fun resolveQuickTileViewStateMapsSleepingAndOfflineAsInactive() {
+        val sleepingState =
+            resolveQuickTileViewState(
+                runtime =
+                    TileRuntimeContext(
+                        lifecycleState = ServiceLifecycleState.Running,
+                        isSleeping = true,
+                        activeNetworkNames = emptyList(),
+                        activeExitNodeLabel = "stale-exit",
+                    ),
+                savedNetworks = listOf(enabledNetwork),
+            )
+        assertFalse(sleepingState.active)
+        assertEquals(QuickTileStatus.SLEEPING, sleepingState.status)
+        assertEquals(1, sleepingState.networkCount)
+        assertEquals(enabledNetwork.config.networkName, sleepingState.singleNetworkName)
+        assertNull(sleepingState.exitNodeLabel)
+
+        val offlineState =
+            resolveQuickTileViewState(
+                runtime =
+                    TileRuntimeContext(
+                        lifecycleState = ServiceLifecycleState.Offline,
+                        activeNetworkNames = listOf(enabledNetwork.config.networkName),
+                        activeExitNodeLabel = "stale-exit",
+                    ),
+                savedNetworks = listOf(enabledNetwork),
+            )
+        assertFalse(offlineState.active)
+        assertEquals(QuickTileStatus.OFFLINE, offlineState.status)
+        assertEquals(1, offlineState.networkCount)
+        assertEquals(enabledNetwork.config.networkName, offlineState.singleNetworkName)
+        assertNull(offlineState.exitNodeLabel)
+    }
+
+    @Test
+    fun sleepingStateRendersInactiveWithSleepingSubtitleAndTapStopsService() =
+        runBlocking {
+            val localAddr = ClashRouteGenerator.parseIpv4("10.144.144.2")!!
+            val runningJson =
+                """
+                {
+                  "map": {
+                    "${enabledNetwork.id}": {
+                      "running": true,
+                      "my_node_info": {
+                        "virtual_ipv4": { "address": { "addr": $localAddr }, "network_length": 24 }
+                      },
+                      "routes": [],
+                      "peers": []
+                    }
+                  }
+                }
+                """.trimIndent()
+            var screenInteractive = true
+            val settingsFlow =
+                MutableStateFlow(
+                    AppSettings(
+                        enableVpn = false,
+                        idleSleepMinutes = 1,
+                    ),
+                )
+            val networksFlow = MutableStateFlow(listOf(enabledNetwork))
+            val sleepEngine =
+                EasyTierEngine(
+                    appContext = app,
+                    nativeBridge =
+                        object : NativeEngineBridge {
+                            override fun runNetworkInstance(config: String): Int = 0
+
+                            override fun retainNetworkInstance(instanceNames: Array<String>?): Int = 0
+
+                            override fun collectNetworkInfos(maxLength: Int): String = runningJson
+
+                            override fun getLastError(): String? = null
+                        },
+                    ioDispatcher = ioDispatcher,
+                )
+            val connectivityBridge =
+                object : NetworkConnectivityMonitor.SystemBridge {
+                    private val lock =
+                        object : NetworkConnectivityMonitor.MulticastLockHandle {
+                            override val isHeld: Boolean = false
+
+                            override fun acquire() = Unit
+
+                            override fun release() = Unit
+                        }
+
+                    override fun querySystemConnectivity() =
+                        NetworkConnectivityMonitor.ConnectivitySnapshot(
+                            hasPhysicalNetwork = true,
+                            hasValidatedInternet = true,
+                        )
+
+                    override fun registerNetworkCallback(callback: ConnectivityManager.NetworkCallback) = Unit
+
+                    override fun unregisterNetworkCallback(callback: ConnectivityManager.NetworkCallback) = Unit
+
+                    override fun isScreenInteractive(): Boolean = screenInteractive
+
+                    override fun createMulticastLock(): NetworkConnectivityMonitor.MulticastLockHandle = lock
+                }
+            val sleepMonitor =
+                object : ScreenSleepController {
+                    override var isStarted: Boolean = false
+                        private set
+                    override val screenInteractive: Boolean
+                        get() = screenInteractive
+
+                    override fun start() {
+                        isStarted = true
+                    }
+
+                    override fun stop() {
+                        isStarted = false
+                    }
+
+                    override fun currentSnapshot() =
+                        ScreenSleepSnapshot(
+                            screenInteractive = screenInteractive,
+                            isCharging = false,
+                            isWirelessDebugging = false,
+                        )
+
+                    override fun refresh() = currentSnapshot()
+                }
+            val serviceActions =
+                object : VpnServiceActions {
+                    override fun startVpn(
+                        context: Context,
+                        spec: TunSpec,
+                    ) = Unit
+
+                    override fun stopTun(context: Context) = Unit
+
+                    override fun startForeground(
+                        context: Context,
+                        text: String,
+                    ) = Unit
+
+                    override fun stopForeground(context: Context) = Unit
+                }
+            val sleepController =
+                VpnController(
+                    context = app,
+                    engine = sleepEngine,
+                    settingsFlow = settingsFlow,
+                    networksFlow = networksFlow,
+                    setServiceDesiredRunning = {},
+                    ioDispatcher = ioDispatcher,
+                    connectivityBridge = connectivityBridge,
+                    sleepMonitorFactory = { _, _ -> sleepMonitor },
+                    serviceActions = serviceActions,
+                )
+            replaceVpnController(app.container, sleepController)
+
+            try {
+                service.onStartListening()
+                sleepController.startService(listOf(enabledNetwork))
+                awaitCondition {
+                    ShadowLooper.idleMainLooper()
+                    service.qsTile.state == Tile.STATE_ACTIVE &&
+                        service.qsTile.subtitle == app.getString(R.string.tile_subtitle_active)
+                }
+
+                // Transition into idle sleep and verify tile becomes INACTIVE with Sleeping subtitle
+                screenInteractive = false
+                ShadowSystemClock.advanceBy(Duration.ofMinutes(2))
+                sleepController.enterSleep()
+                awaitCondition {
+                    ShadowLooper.idleMainLooper()
+                    sleepController.isSleeping.value &&
+                        service.qsTile.state == Tile.STATE_INACTIVE &&
+                        service.qsTile.subtitle == app.getString(R.string.tile_subtitle_sleeping)
+                }
+                assertTrue(sleepController.serviceRunning.value)
+                assertTrue(sleepController.isSleeping.value)
+                assertEquals(Tile.STATE_INACTIVE, service.qsTile.state)
+                assertEquals(enabledNetwork.config.networkName, service.qsTile.label)
+                assertEquals(app.getString(R.string.tile_subtitle_sleeping), service.qsTile.subtitle)
+                assertEquals(
+                    app.getString(
+                        R.string.tile_cd_network_summary,
+                        enabledNetwork.config.networkName,
+                        app.getString(R.string.tile_subtitle_sleeping),
+                    ),
+                    service.qsTile.contentDescription,
+                )
+
+                // Tapping while sleeping must stop the service
+                shadowTileService.setLocked(false)
+                service.onClick()
+                awaitCondition {
+                    ShadowLooper.idleMainLooper()
+                    !sleepController.serviceRunning.value &&
+                        !sleepController.isSleeping.value &&
+                        service.qsTile.state == Tile.STATE_INACTIVE &&
+                        service.qsTile.subtitle == app.getString(R.string.tile_subtitle_inactive)
+                }
+                assertFalse(sleepController.serviceRunning.value)
+                assertFalse(sleepController.isSleeping.value)
+            } finally {
+                service.onStopListening()
+                sleepController.shutdown()
+                sleepEngine.shutdown()
+                replaceVpnController(app.container, testController)
+            }
+        }
+
+    @Test
+    fun clickShowsImmediateStartingSubtitleWithoutActiveListening() =
+        runBlocking {
+            shadowTileService.setLocked(false)
+            service.onClick()
+
+            awaitCondition {
+                ShadowLooper.idleMainLooper()
+                service.qsTile.state == Tile.STATE_INACTIVE &&
+                    service.qsTile.subtitle == app.getString(R.string.tile_subtitle_starting)
+            }
+            assertEquals(Tile.STATE_INACTIVE, service.qsTile.state)
+            assertEquals(enabledNetwork.config.networkName, service.qsTile.label)
+            assertEquals(app.getString(R.string.tile_subtitle_starting), service.qsTile.subtitle)
+        }
 
     @Test
     @Config(sdk = [24], shadows = [ControllableShadowTileService::class])

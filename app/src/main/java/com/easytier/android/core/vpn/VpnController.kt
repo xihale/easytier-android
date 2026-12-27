@@ -68,11 +68,12 @@ enum class ServiceLifecycleState {
 }
 
 /**
- * 快捷设置磁贴所需的运行时上下文快照：封装服务生命周期状态、已排序的活跃网络显示名，
+ * 快捷设置磁贴所需的运行时上下文快照：封装服务生命周期状态、休眠状态、已排序的活跃网络显示名，
  * 以及当前生效的出口节点标签（若存在）。
  */
 data class TileRuntimeContext(
     val lifecycleState: ServiceLifecycleState = ServiceLifecycleState.Stopped,
+    val isSleeping: Boolean = false,
     val activeNetworkNames: List<String> = emptyList(),
     val activeExitNodeLabel: String? = null,
 ) {
@@ -556,9 +557,10 @@ class VpnController internal constructor(
             _tileRuntimeContext.value = TileRuntimeContext()
             return
         }
+        val sleeping = _isSleeping.value
         val activeNames = activeVpnNetworkNamesLocked()
         val exitNodeLabel =
-            if (vpnEnabled && activeTunOwner != null && !_isSleeping.value) {
+            if (vpnEnabled && activeTunOwner != null && !sleeping) {
                 resolveActiveExitNodeLabel(states)
             } else {
                 null
@@ -566,6 +568,7 @@ class VpnController internal constructor(
         _tileRuntimeContext.value =
             TileRuntimeContext(
                 lifecycleState = state,
+                isSleeping = sleeping,
                 activeNetworkNames = activeNames,
                 activeExitNodeLabel = exitNodeLabel,
             )

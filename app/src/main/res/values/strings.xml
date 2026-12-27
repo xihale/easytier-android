@@ -7,6 +7,7 @@
     <string name="tile_subtitle_active">运行中</string>
     <string name="tile_subtitle_starting">正在启动</string>
     <string name="tile_subtitle_offline">无网络</string>
+    <string name="tile_subtitle_sleeping">休眠中</string>
     <string name="tile_subtitle_exit_node">出口：%1$s</string>
     <string name="tile_subtitle_inactive">未运行</string>
     <string name="tile_subtitle_no_network">未勾选网络</string>
