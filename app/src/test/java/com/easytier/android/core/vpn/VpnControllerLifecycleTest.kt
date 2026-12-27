@@ -769,6 +769,74 @@ class VpnControllerLifecycleTest {
         }
 
     @Test
+    fun `recoverFromPackageReplaced restores service when desired running`() =
+        runBlocking {
+            val net = sampleNetwork("mesh-pkg-replaced")
+            val harness =
+                EngineHarness(
+                    initialOnline = true,
+                    initialSettings = AppSettings(serviceDesiredRunning = true, autoStartOnBoot = false),
+                    initialNetworks = listOf(net),
+                )
+            try {
+                val recovered = harness.controller.recoverFromPackageReplaced()
+                assertTrue(recovered)
+                harness.awaitState(ServiceLifecycleState.Running)
+                assertEquals(ServiceLifecycleState.Running, harness.controller.lifecycleState.value)
+                assertTrue(harness.controller.serviceRunning.value)
+                assertEquals(1, harness.startForegroundCount.get())
+            } finally {
+                harness.close()
+            }
+        }
+
+    @Test
+    fun `recoverFromPackageReplaced does not start manually stopped service even when autoStartOnBoot is true`() =
+        runBlocking {
+            val net = sampleNetwork("mesh-pkg-stopped")
+            val harness =
+                EngineHarness(
+                    initialOnline = true,
+                    initialSettings = AppSettings(serviceDesiredRunning = false, autoStartOnBoot = true),
+                    initialNetworks = listOf(net),
+                )
+            try {
+                val recovered = harness.controller.recoverFromPackageReplaced()
+                assertFalse(recovered)
+                assertEquals(ServiceLifecycleState.Stopped, harness.controller.lifecycleState.value)
+                assertFalse(harness.controller.serviceRunning.value)
+                assertEquals(0, harness.startForegroundCount.get())
+            } finally {
+                harness.close()
+            }
+        }
+
+    @Test
+    fun `recoverFromPackageReplaced is idempotent when service is already running`() =
+        runBlocking {
+            val net = sampleNetwork("mesh-pkg-already-running")
+            val harness =
+                EngineHarness(
+                    initialOnline = true,
+                    initialSettings = AppSettings(serviceDesiredRunning = true),
+                    initialNetworks = listOf(net),
+                )
+            try {
+                assertTrue(harness.controller.startService(listOf(net)).isSuccess)
+                harness.awaitState(ServiceLifecycleState.Running)
+                val startCountBefore = harness.startForegroundCount.get()
+
+                val recovered = harness.controller.recoverFromPackageReplaced()
+                assertTrue(recovered)
+                assertEquals(ServiceLifecycleState.Running, harness.controller.lifecycleState.value)
+                assertTrue(harness.controller.serviceRunning.value)
+                assertEquals(startCountBefore, harness.startForegroundCount.get())
+            } finally {
+                harness.close()
+            }
+        }
+
+    @Test
     fun `startNetwork uses atomic restartEngineInstance when alreadyRunning and configChanged and keeps lifecycle active`() =
         runBlocking {
             val net = sampleNetwork("mesh-atomic")
