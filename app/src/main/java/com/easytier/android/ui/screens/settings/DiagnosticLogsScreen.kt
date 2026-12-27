@@ -1,6 +1,9 @@
 package com.easytier.android.ui.screens.settings
 
+import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -36,6 +39,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -81,6 +85,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.easytier.android.AppContainer
 import com.easytier.android.R
 import com.easytier.android.core.diagnostics.DefaultProcessLogcatReader
+import com.easytier.android.core.diagnostics.DiagnosticExportScope
 import com.easytier.android.core.diagnostics.DiagnosticLogEntry
 import com.easytier.android.core.diagnostics.DiagnosticLogExporter
 import com.easytier.android.core.diagnostics.DiagnosticLogLevel
@@ -112,6 +117,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -121,6 +127,31 @@ private val LOG_ROW_TIME_FORMATTER: ThreadLocal<SimpleDateFormat> =
         override fun initialValue(): SimpleDateFormat = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
     }
 
+enum class LogcatFailureReason {
+    PERMISSION_DENIED,
+    IO_ERROR,
+    UNKNOWN,
+}
+
+@Immutable
+sealed interface LogcatCaptureState {
+    data object Idle : LogcatCaptureState
+
+    data object Connecting : LogcatCaptureState
+
+    data object Streaming : LogcatCaptureState
+
+    data class Failed(
+        val reason: LogcatFailureReason = LogcatFailureReason.UNKNOWN,
+    ) : LogcatCaptureState
+}
+
+internal data class PendingLogSaveRequest(
+    val entries: List<DiagnosticLogEntry>,
+    val scope: DiagnosticExportScope,
+    val defaultFileName: String,
+)
+
 @Immutable
 data class DiagnosticLogsUiState(
     val sourceTab: LogSourceTab = LogSourceTab.APP_EVENTS,
@@ -128,7 +159,7 @@ data class DiagnosticLogsUiState(
     val visibleEntries: List<DiagnosticLogEntry> = emptyList(),
     val severityFilter: LogSeverityFilter = LogSeverityFilter.ALL,
     val searchQuery: String = "",
-    val logcatError: String? = null,
+    val logcatCaptureState: LogcatCaptureState = LogcatCaptureState.Idle,
 )
 
 /**
@@ -152,9 +183,11 @@ open class DiagnosticLogsViewModel(
 
     private val logcatBuffer = ProcessLogcatBuffer(maxEntries = logcatMaxLines)
     private val logcatEntries = MutableStateFlow<List<DiagnosticLogEntry>>(emptyList())
-    private val logcatError = MutableStateFlow<String?>(null)
+    private val logcatCaptureState = MutableStateFlow<LogcatCaptureState>(LogcatCaptureState.Idle)
+    private var logcatCaptureGeneration: Long = 0L
     private var logcatJob: Job? = null
     private var isScreenActive: Boolean = true
+    private var pendingSaveRequest: PendingLogSaveRequest? = null
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val uiState: StateFlow<DiagnosticLogsUiState> =
@@ -168,15 +201,20 @@ open class DiagnosticLogsViewModel(
             },
             _severityFilter,
             _searchQuery,
-            logcatError,
-        ) { tab, entries, filter, query, currentLogcatError ->
+            logcatCaptureState,
+        ) { tab, entries, filter, query, currentLogcatCaptureState ->
             DiagnosticLogsUiState(
                 sourceTab = tab,
                 totalCount = entries.size,
                 visibleEntries = DiagnosticLogStore.filterEntries(entries, filter, query),
                 severityFilter = filter,
                 searchQuery = query,
-                logcatError = if (tab == LogSourceTab.SYSTEM_LOGCAT) currentLogcatError else null,
+                logcatCaptureState =
+                    if (tab == LogSourceTab.SYSTEM_LOGCAT) {
+                        currentLogcatCaptureState
+                    } else {
+                        LogcatCaptureState.Idle
+                    },
             )
         }.flowOn(filterDispatcher)
             .stateIn(
@@ -202,13 +240,20 @@ open class DiagnosticLogsViewModel(
         syncLogcatCapture()
     }
 
+    fun retryLogcatCapture() {
+        if (!isScreenActive || _sourceTab.value != LogSourceTab.SYSTEM_LOGCAT) return
+        stopLogcatCapture()
+        syncLogcatCapture()
+    }
+
     private fun syncLogcatCapture() {
         val shouldCapture = isScreenActive && _sourceTab.value == LogSourceTab.SYSTEM_LOGCAT
         if (shouldCapture) {
             if (logcatJob?.isActive == true) return
+            val generation = ++logcatCaptureGeneration
             logcatBuffer.clear()
             logcatEntries.value = emptyList()
-            logcatError.value = null
+            logcatCaptureState.value = LogcatCaptureState.Connecting
             logcatJob =
                 viewModelScope.launch {
                     try {
@@ -216,13 +261,31 @@ open class DiagnosticLogsViewModel(
                             buffer = logcatBuffer,
                             knownSecretsProvider = logStore::currentKnownSecrets,
                             onEntriesUpdated = { snapshot ->
-                                logcatEntries.value = snapshot
+                                if (logcatCaptureGeneration == generation) {
+                                    if (logcatCaptureState.value == LogcatCaptureState.Connecting) {
+                                        logcatCaptureState.value = LogcatCaptureState.Streaming
+                                    }
+                                    logcatEntries.value = snapshot
+                                }
+                            },
+                            onStreamReady = {
+                                if (logcatCaptureGeneration == generation) {
+                                    logcatCaptureState.value = LogcatCaptureState.Streaming
+                                }
                             },
                         )
+                        if (
+                            logcatCaptureGeneration == generation &&
+                            logcatCaptureState.value == LogcatCaptureState.Connecting
+                        ) {
+                            logcatCaptureState.value = LogcatCaptureState.Streaming
+                        }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        logcatError.value = e.message ?: e.javaClass.simpleName
+                        if (logcatCaptureGeneration == generation) {
+                            logcatCaptureState.value = LogcatCaptureState.Failed(mapLogcatFailureReason(e))
+                        }
                     }
                 }
         } else {
@@ -231,8 +294,10 @@ open class DiagnosticLogsViewModel(
     }
 
     fun stopLogcatCapture() {
+        logcatCaptureGeneration++
         logcatJob?.cancel()
         logcatJob = null
+        logcatCaptureState.value = LogcatCaptureState.Idle
     }
 
     override fun onCleared() {
@@ -268,7 +333,75 @@ open class DiagnosticLogsViewModel(
         )
 
     fun knownSecretsSnapshot(): Set<String> = logStore.currentKnownSecrets()
+
+    internal fun prepareSaveRequest(
+        entries: List<DiagnosticLogEntry>,
+        sourceTab: LogSourceTab,
+        severityFilter: LogSeverityFilter,
+        searchActive: Boolean,
+        defaultFileName: String = DiagnosticLogExporter.buildExportFileName(),
+    ): PendingLogSaveRequest {
+        val request =
+            PendingLogSaveRequest(
+                entries = entries,
+                scope =
+                    DiagnosticExportScope(
+                        sourceTab = sourceTab,
+                        severityFilter = severityFilter,
+                        searchActive = searchActive,
+                    ),
+                defaultFileName = defaultFileName,
+            )
+        pendingSaveRequest = request
+        return request
+    }
+
+    internal fun consumePendingSaveRequest(): PendingLogSaveRequest? {
+        val request = pendingSaveRequest
+        pendingSaveRequest = null
+        return request
+    }
+
+    internal fun clearPendingSaveRequest() {
+        pendingSaveRequest = null
+    }
 }
+
+internal fun mapLogcatFailureReason(error: Throwable): LogcatFailureReason =
+    when (error) {
+        is SecurityException -> LogcatFailureReason.PERMISSION_DENIED
+        is IOException -> LogcatFailureReason.IO_ERROR
+        else -> LogcatFailureReason.UNKNOWN
+    }
+
+internal suspend fun resolveSavedDisplayName(
+    context: Context,
+    uri: Uri,
+    fallbackFileName: String,
+    dispatcher: CoroutineDispatcher = Dispatchers.IO,
+): String =
+    withContext(dispatcher) {
+        val queriedName =
+            try {
+                context.contentResolver
+                    .query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                    ?.use { cursor ->
+                        if (cursor.moveToFirst()) {
+                            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                            if (idx >= 0) cursor.getString(idx) else null
+                        } else {
+                            null
+                        }
+                    }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+        queriedName?.takeIf { it.isNotBlank() }
+            ?: uri.lastPathSegment?.takeIf { it.isNotBlank() }
+            ?: fallbackFileName
+    }
 
 /** 诊断日志查看与导出页。 */
 @Composable
@@ -298,7 +431,6 @@ internal fun DiagnosticLogsScreen(
 
     val shareSubject = stringResource(R.string.logs_share_subject)
     val shareChooserTitle = stringResource(R.string.logs_share_chooser)
-    var pendingSaveRequest by remember { mutableStateOf<Pair<List<DiagnosticLogEntry>, String>?>(null) }
 
     DisposableEffect(vm, lifecycleOwner) {
         vm.setScreenActive(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
@@ -327,11 +459,16 @@ internal fun DiagnosticLogsScreen(
         rememberLauncherForActivityResult(
             ActivityResultContracts.CreateDocument("text/plain"),
         ) { uri ->
-            val request = pendingSaveRequest
-            pendingSaveRequest = null
+            val request = vm.consumePendingSaveRequest()
             if (uri == null) return@rememberLauncherForActivityResult
-            val entriesToSave = request?.first ?: uiState.visibleEntries
-            val fileName = request?.second ?: DiagnosticLogExporter.buildExportFileName()
+            val entriesToSave = request?.entries ?: uiState.visibleEntries
+            val exportScope =
+                request?.scope ?: DiagnosticExportScope(
+                    sourceTab = uiState.sourceTab,
+                    severityFilter = uiState.severityFilter,
+                    searchActive = uiState.searchQuery.isNotBlank(),
+                )
+            val defaultFileName = request?.defaultFileName ?: DiagnosticLogExporter.buildExportFileName()
             val writeFailedMessage = resources.getString(R.string.logs_write_failed)
             scope.launch {
                 DiagnosticLogExporter
@@ -339,11 +476,18 @@ internal fun DiagnosticLogsScreen(
                         entries = entriesToSave,
                         knownSecrets = vm.knownSecretsSnapshot(),
                         nullStreamErrorMessage = writeFailedMessage,
+                        exportScope = exportScope,
                     ) {
                         context.contentResolver.openOutputStream(uri)
                     }.fold(
                         onSuccess = {
-                            snackbar.showSnackbar(resources.getString(R.string.logs_saved, fileName))
+                            val displayName =
+                                resolveSavedDisplayName(
+                                    context = context,
+                                    uri = uri,
+                                    fallbackFileName = defaultFileName,
+                                )
+                            snackbar.showSnackbar(resources.getString(R.string.logs_saved, displayName))
                         },
                         onFailure = { err ->
                             snackbar.showSnackbar(
@@ -362,6 +506,7 @@ internal fun DiagnosticLogsScreen(
         snackbarHostState = snackbar,
         onBack = onBack,
         onSelectSourceTab = vm::selectSourceTab,
+        onRetryLogcat = vm::retryLogcatCapture,
         onSelectSeverity = vm::setSeverityFilter,
         onSearchQueryChange = vm::setSearchQuery,
         onSaveFile = {
@@ -371,15 +516,20 @@ internal fun DiagnosticLogsScreen(
                     snackbar.showSnackbar(resources.getString(R.string.logs_nothing_to_export))
                 }
             } else {
-                val fileName = DiagnosticLogExporter.buildExportFileName()
-                pendingSaveRequest = entries to fileName
+                val request =
+                    vm.prepareSaveRequest(
+                        entries = entries,
+                        sourceTab = uiState.sourceTab,
+                        severityFilter = uiState.severityFilter,
+                        searchActive = uiState.searchQuery.isNotBlank(),
+                    )
                 try {
-                    saveFileLauncher.launch(fileName)
+                    saveFileLauncher.launch(request.defaultFileName)
                 } catch (e: CancellationException) {
-                    pendingSaveRequest = null
+                    vm.clearPendingSaveRequest()
                     throw e
                 } catch (err: Exception) {
-                    pendingSaveRequest = null
+                    vm.clearPendingSaveRequest()
                     scope.launch {
                         snackbar.showSnackbar(
                             resources.getString(
@@ -424,9 +574,15 @@ internal fun DiagnosticLogsScreen(
         },
         onClear = {
             if (uiState.totalCount > 0) {
+                val clearedTab = uiState.sourceTab
                 vm.clearLogs()
+                val clearedMessageRes =
+                    when (clearedTab) {
+                        LogSourceTab.APP_EVENTS -> R.string.logs_cleared
+                        LogSourceTab.SYSTEM_LOGCAT -> R.string.logs_logcat_cleared
+                    }
                 scope.launch {
-                    snackbar.showSnackbar(resources.getString(R.string.logs_cleared))
+                    snackbar.showSnackbar(resources.getString(clearedMessageRes))
                 }
             }
         },
@@ -437,6 +593,12 @@ internal fun DiagnosticLogsScreen(
                     snackbar.showSnackbar(resources.getString(R.string.logs_nothing_to_export))
                 }
             } else {
+                val exportScope =
+                    DiagnosticExportScope(
+                        sourceTab = uiState.sourceTab,
+                        severityFilter = uiState.severityFilter,
+                        searchActive = uiState.searchQuery.isNotBlank(),
+                    )
                 scope.launch {
                     val shareIntentResult =
                         withContext(Dispatchers.IO) {
@@ -446,6 +608,7 @@ internal fun DiagnosticLogsScreen(
                                         cacheDir = context.cacheDir,
                                         entries = entries,
                                         knownSecrets = vm.knownSecretsSnapshot(),
+                                        exportScope = exportScope,
                                     )
                                 Result.success(
                                     DiagnosticLogExporter.createShareIntent(
@@ -494,6 +657,7 @@ internal fun DiagnosticLogsContent(
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
     onBack: () -> Unit = {},
     onSelectSourceTab: (LogSourceTab) -> Unit = {},
+    onRetryLogcat: () -> Unit = {},
     onSelectSeverity: (LogSeverityFilter) -> Unit = {},
     onSearchQueryChange: (String) -> Unit = {},
     onSaveFile: () -> Unit = {},
@@ -565,11 +729,27 @@ internal fun DiagnosticLogsContent(
     }
 
     if (showClearConfirm && hasAnyEntries) {
+        val isAppEvents = uiState.sourceTab == LogSourceTab.APP_EVENTS
         ConfirmDialog(
-            title = stringResource(R.string.logs_clear_confirm_title),
-            text = stringResource(R.string.logs_clear_confirm_message, uiState.totalCount),
+            title =
+                stringResource(
+                    if (isAppEvents) {
+                        R.string.logs_clear_confirm_title
+                    } else {
+                        R.string.logs_clear_logcat_confirm_title
+                    },
+                ),
+            text =
+                stringResource(
+                    if (isAppEvents) {
+                        R.string.logs_clear_confirm_message
+                    } else {
+                        R.string.logs_clear_logcat_confirm_message
+                    },
+                    uiState.totalCount,
+                ),
             confirmText = stringResource(R.string.common_clear),
-            destructive = true,
+            destructive = isAppEvents,
             onConfirm = {
                 showClearConfirm = false
                 onClear()
@@ -794,20 +974,60 @@ internal fun DiagnosticLogsContent(
     ) { padding ->
         if (uiState.visibleEntries.isEmpty()) {
             val isFilteredEmpty = uiState.totalCount > 0
-            val isLogcatError = uiState.sourceTab == LogSourceTab.SYSTEM_LOGCAT && !uiState.logcatError.isNullOrBlank()
+            val isSystemLogcat = uiState.sourceTab == LogSourceTab.SYSTEM_LOGCAT
+            val isLogcatConnecting =
+                isSystemLogcat && !isFilteredEmpty && uiState.logcatCaptureState is LogcatCaptureState.Connecting
+            val logcatFailure =
+                if (isSystemLogcat && !isFilteredEmpty) {
+                    uiState.logcatCaptureState as? LogcatCaptureState.Failed
+                } else {
+                    null
+                }
             val emptyTitle =
                 when {
                     isFilteredEmpty -> stringResource(R.string.logs_filter_empty_title)
-                    isLogcatError -> stringResource(R.string.logs_logcat_error_title)
-                    uiState.sourceTab == LogSourceTab.SYSTEM_LOGCAT -> stringResource(R.string.logs_logcat_empty_title)
+                    isLogcatConnecting -> stringResource(R.string.logs_logcat_connecting_title)
+                    logcatFailure != null -> stringResource(R.string.logs_logcat_error_title)
+                    isSystemLogcat -> stringResource(R.string.logs_logcat_empty_title)
                     else -> stringResource(R.string.logs_empty_title)
                 }
             val emptyHint =
                 when {
-                    isFilteredEmpty -> stringResource(R.string.logs_filter_empty_hint)
-                    isLogcatError -> uiState.logcatError
-                    uiState.sourceTab == LogSourceTab.SYSTEM_LOGCAT -> stringResource(R.string.logs_logcat_empty_hint)
-                    else -> stringResource(R.string.logs_empty_hint)
+                    isFilteredEmpty -> {
+                        stringResource(R.string.logs_filter_empty_hint)
+                    }
+
+                    isLogcatConnecting -> {
+                        stringResource(R.string.logs_logcat_connecting_hint)
+                    }
+
+                    logcatFailure != null -> {
+                        stringResource(
+                            when (logcatFailure.reason) {
+                                LogcatFailureReason.PERMISSION_DENIED -> R.string.logs_logcat_error_permission_hint
+                                LogcatFailureReason.IO_ERROR -> R.string.logs_logcat_error_io_hint
+                                LogcatFailureReason.UNKNOWN -> R.string.logs_logcat_error_unknown_hint
+                            },
+                        )
+                    }
+
+                    isSystemLogcat -> {
+                        stringResource(R.string.logs_logcat_empty_hint)
+                    }
+
+                    else -> {
+                        stringResource(R.string.logs_empty_hint)
+                    }
+                }
+            val retryAction: (@Composable () -> Unit)? =
+                if (logcatFailure != null) {
+                    {
+                        FilledTonalButton(onClick = onRetryLogcat) {
+                            Text(stringResource(R.string.logs_logcat_retry))
+                        }
+                    }
+                } else {
+                    null
                 }
             Box(
                 modifier =
@@ -820,6 +1040,8 @@ internal fun DiagnosticLogsContent(
                     icon = if (isFilteredEmpty) Icons.Filled.Search else AppIcons.Terminal,
                     title = emptyTitle,
                     hint = emptyHint,
+                    isLoading = isLogcatConnecting,
+                    action = retryAction,
                 )
             }
         } else {

@@ -20,6 +20,28 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+/** 诊断日志导出范围元数据（不记录原始搜索关键字，避免泄露敏感词或主机名）。 */
+data class DiagnosticExportScope(
+    val sourceTab: LogSourceTab = LogSourceTab.APP_EVENTS,
+    val severityFilter: LogSeverityFilter = LogSeverityFilter.ALL,
+    val searchActive: Boolean = false,
+) {
+    val sourceHeaderValue: String
+        get() =
+            when (sourceTab) {
+                LogSourceTab.APP_EVENTS -> "App events"
+                LogSourceTab.SYSTEM_LOGCAT -> "System logcat"
+            }
+
+    val severityHeaderValue: String
+        get() =
+            when (severityFilter) {
+                LogSeverityFilter.ALL -> "All"
+                LogSeverityFilter.WARNING -> "Warning+"
+                LogSeverityFilter.ERROR -> "Error"
+            }
+}
+
 /**
  * 诊断日志导出器：将脱敏后的 UTF-8 文本日志写入应用私有 `cacheDir/diagnostics/` 目录，
  * 清理超过 24 小时的历史临时导出文件，并通过 [FileProvider] 与 `Intent.ACTION_SEND` 调起系统分享，
@@ -48,6 +70,7 @@ object DiagnosticLogExporter {
         appVersion: String = BuildConfig.VERSION_NAME,
         coreVersion: String = BuildConfig.EASYTIER_CORE_VERSION,
         androidSdk: Int = Build.VERSION.SDK_INT,
+        exportScope: DiagnosticExportScope = DiagnosticExportScope(),
     ): File {
         val dir = File(cacheDir, DIAGNOSTICS_DIR_NAME)
         if (!dir.exists()) {
@@ -64,6 +87,7 @@ object DiagnosticLogExporter {
                 appVersion = appVersion,
                 coreVersion = coreVersion,
                 androidSdk = androidSdk,
+                exportScope = exportScope,
             )
         targetFile.writeText(content, StandardCharsets.UTF_8)
         return targetFile
@@ -82,6 +106,7 @@ object DiagnosticLogExporter {
         androidSdk: Int = Build.VERSION.SDK_INT,
         dispatcher: CoroutineDispatcher = Dispatchers.IO,
         nullStreamErrorMessage: String = "Unable to open output stream",
+        exportScope: DiagnosticExportScope = DiagnosticExportScope(),
         openOutputStream: () -> OutputStream?,
     ): Result<Unit> =
         withContext(dispatcher) {
@@ -93,6 +118,7 @@ object DiagnosticLogExporter {
                         nowMs = nowMs,
                         appVersion = appVersion,
                         androidSdk = androidSdk,
+                        exportScope = exportScope,
                     )
                 val output = openOutputStream() ?: throw IOException(nullStreamErrorMessage)
                 output.use { stream ->
@@ -128,15 +154,19 @@ object DiagnosticLogExporter {
         appVersion: String = BuildConfig.VERSION_NAME,
         coreVersion: String = BuildConfig.EASYTIER_CORE_VERSION,
         androidSdk: Int = Build.VERSION.SDK_INT,
+        exportScope: DiagnosticExportScope = DiagnosticExportScope(),
     ): String {
         val exportedAt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss z", Locale.US).format(Date(nowMs))
         val body = DiagnosticLogStore.formatEntries(entries, additionalSecrets = knownSecrets)
-        return buildString(body.length + 192) {
+        return buildString(body.length + 256) {
             appendLine("# EasyTier Android Diagnostic Logs")
             appendLine("# App Version: $appVersion")
             appendLine("# Core Version: $coreVersion")
             appendLine("# Android SDK: $androidSdk")
             appendLine("# Exported At: $exportedAt")
+            appendLine("# Source: ${exportScope.sourceHeaderValue}")
+            appendLine("# Severity Filter: ${exportScope.severityHeaderValue}")
+            appendLine("# Search Active: ${if (exportScope.searchActive) "Yes" else "No"}")
             appendLine("# Entries: ${entries.size}")
             appendLine()
             if (body.isNotEmpty()) {
@@ -192,6 +222,7 @@ object DiagnosticLogExporter {
         knownSecrets: Collection<String> = emptyList(),
         dispatcher: CoroutineDispatcher = Dispatchers.IO,
         uriProvider: (Context, String, File) -> Uri = FileProvider::getUriForFile,
+        exportScope: DiagnosticExportScope = DiagnosticExportScope(),
     ): Result<Intent> =
         withContext(dispatcher) {
             try {
@@ -200,6 +231,7 @@ object DiagnosticLogExporter {
                         cacheDir = context.cacheDir,
                         entries = entries,
                         knownSecrets = knownSecrets,
+                        exportScope = exportScope,
                     )
                 Result.success(
                     createShareIntent(

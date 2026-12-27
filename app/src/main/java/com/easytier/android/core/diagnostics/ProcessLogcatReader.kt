@@ -403,6 +403,7 @@ interface ProcessLogcatReader {
         buffer: ProcessLogcatBuffer,
         knownSecretsProvider: () -> Set<String>,
         onEntriesUpdated: (List<DiagnosticLogEntry>) -> Unit,
+        onStreamReady: () -> Unit = {},
     )
 }
 
@@ -433,6 +434,7 @@ class DefaultProcessLogcatReader(
         buffer: ProcessLogcatBuffer,
         knownSecretsProvider: () -> Set<String>,
         onEntriesUpdated: (List<DiagnosticLogEntry>) -> Unit,
+        onStreamReady: () -> Unit,
     ) {
         withContext(ioDispatcher) {
             val pid = pidProvider()
@@ -466,6 +468,7 @@ class DefaultProcessLogcatReader(
                         process = process,
                         knownSecretsProvider = knownSecretsProvider,
                         channel = channel,
+                        onStreamReady = onStreamReady,
                     )
                     flusher.join()
                 } catch (e: CancellationException) {
@@ -483,10 +486,13 @@ class DefaultProcessLogcatReader(
         process: java.lang.Process,
         knownSecretsProvider: () -> Set<String>,
         channel: Channel<DiagnosticLogEntry>,
+        onStreamReady: () -> Unit,
     ) {
         var failure: Throwable? = null
         try {
             BufferedReader(InputStreamReader(process.inputStream, StandardCharsets.UTF_8)).use { reader ->
+                currentCoroutineContext().ensureActive()
+                onStreamReady()
                 var cachedSecretSet: Set<String> = knownSecretsProvider()
                 var cachedSortedSecrets: List<String> = LogRedactor.prepareSecrets(cachedSecretSet)
 

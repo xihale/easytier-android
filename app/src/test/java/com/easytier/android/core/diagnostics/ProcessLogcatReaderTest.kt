@@ -872,6 +872,80 @@ class ProcessLogcatReaderTest {
         }
     }
 
+    @Test
+    fun `stream invokes onStreamReady after process starts before any log line arrives`() =
+        runBlocking {
+            val harness = createPipeProcessHarness()
+            val dispatcher = newSingleThreadTestDispatcher("logcat-ready-test")
+            val streamReady = CompletableDeferred<Unit>()
+            val readyCalls = AtomicInteger(0)
+            val entriesCalls = AtomicInteger(0)
+            try {
+                val reader =
+                    DefaultProcessLogcatReader(
+                        pidProvider = { 4242 },
+                        processStarter = { harness.process },
+                        ioDispatcher = dispatcher,
+                    )
+                val buffer = ProcessLogcatBuffer(maxEntries = 10)
+
+                val job =
+                    launch {
+                        reader.stream(
+                            buffer = buffer,
+                            knownSecretsProvider = { emptySet() },
+                            onEntriesUpdated = { entriesCalls.incrementAndGet() },
+                            onStreamReady = {
+                                readyCalls.incrementAndGet()
+                                streamReady.complete(Unit)
+                            },
+                        )
+                    }
+
+                withTimeout(5_000L) { streamReady.await() }
+                assertEquals(1, readyCalls.get())
+                assertEquals(0, entriesCalls.get())
+
+                job.cancel(CancellationException("done"))
+                job.join()
+                assertTrue(harness.destroyed.get())
+            } finally {
+                harness.close()
+                dispatcher.close()
+            }
+        }
+
+    @Test
+    fun `stream does not invoke onStreamReady when process startup fails`() =
+        runBlocking {
+            val dispatcher = newSingleThreadTestDispatcher("logcat-ready-fail-test")
+            val readyCalls = AtomicInteger(0)
+            try {
+                val reader =
+                    DefaultProcessLogcatReader(
+                        pidProvider = { 4242 },
+                        processStarter = { throw java.io.IOException("logcat binary missing") },
+                        ioDispatcher = dispatcher,
+                    )
+                val buffer = ProcessLogcatBuffer(maxEntries = 10)
+                var caught: Throwable? = null
+                try {
+                    reader.stream(
+                        buffer = buffer,
+                        knownSecretsProvider = { emptySet() },
+                        onEntriesUpdated = {},
+                        onStreamReady = { readyCalls.incrementAndGet() },
+                    )
+                } catch (e: java.io.IOException) {
+                    caught = e
+                }
+                assertNotNull(caught)
+                assertEquals(0, readyCalls.get())
+            } finally {
+                dispatcher.close()
+            }
+        }
+
     private fun newSingleThreadTestDispatcher(name: String) =
         Executors
             .newSingleThreadExecutor { runnable ->

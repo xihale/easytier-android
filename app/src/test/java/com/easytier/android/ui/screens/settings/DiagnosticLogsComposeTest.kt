@@ -2,8 +2,14 @@ package com.easytier.android.ui.screens.settings
 
 import android.content.ClipDescription
 import android.content.ClipboardManager
+import android.content.ContentProvider
+import android.content.ContentValues
 import android.content.Context
+import android.database.Cursor
+import android.database.MatrixCursor
+import android.net.Uri
 import android.os.Looper
+import android.provider.OpenableColumns
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -32,6 +38,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.easytier.android.core.diagnostics.DiagnosticLogEntry
 import com.easytier.android.core.diagnostics.DiagnosticLogLevel
 import com.easytier.android.core.diagnostics.DiagnosticLogStore
+import com.easytier.android.core.diagnostics.LogSeverityFilter
 import com.easytier.android.core.diagnostics.LogSourceTab
 import com.easytier.android.core.diagnostics.ProcessLogcatBuffer
 import com.easytier.android.core.diagnostics.ProcessLogcatReader
@@ -39,19 +46,26 @@ import com.easytier.android.ui.screens.status.StatusScreenContent
 import com.easytier.android.ui.screens.status.StatusUiState
 import com.easytier.android.ui.theme.EasyTierTheme
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowContentResolver
+import java.io.IOException
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
@@ -466,8 +480,10 @@ class DiagnosticLogsComposeTest {
                     buffer: ProcessLogcatBuffer,
                     knownSecretsProvider: () -> Set<String>,
                     onEntriesUpdated: (List<DiagnosticLogEntry>) -> Unit,
+                    onStreamReady: () -> Unit,
                 ) {
                     startedCount.incrementAndGet()
+                    onStreamReady()
                     buffer.append(
                         DiagnosticLogEntry(
                             id = 101L,
@@ -570,8 +586,10 @@ class DiagnosticLogsComposeTest {
                     buffer: ProcessLogcatBuffer,
                     knownSecretsProvider: () -> Set<String>,
                     onEntriesUpdated: (List<DiagnosticLogEntry>) -> Unit,
+                    onStreamReady: () -> Unit,
                 ) {
                     startedCount.incrementAndGet()
+                    onStreamReady()
                     try {
                         awaitCancellation()
                     } catch (e: CancellationException) {
@@ -618,6 +636,7 @@ class DiagnosticLogsComposeTest {
                     buffer: ProcessLogcatBuffer,
                     knownSecretsProvider: () -> Set<String>,
                     onEntriesUpdated: (List<DiagnosticLogEntry>) -> Unit,
+                    onStreamReady: () -> Unit,
                 ) {
                     startedCount.incrementAndGet()
                     try {
@@ -675,6 +694,7 @@ class DiagnosticLogsComposeTest {
                     buffer: ProcessLogcatBuffer,
                     knownSecretsProvider: () -> Set<String>,
                     onEntriesUpdated: (List<DiagnosticLogEntry>) -> Unit,
+                    onStreamReady: () -> Unit,
                 ) {
                     startedCount.incrementAndGet()
                     try {
@@ -728,6 +748,7 @@ class DiagnosticLogsComposeTest {
                     buffer: ProcessLogcatBuffer,
                     knownSecretsProvider: () -> Set<String>,
                     onEntriesUpdated: (List<DiagnosticLogEntry>) -> Unit,
+                    onStreamReady: () -> Unit,
                 ) {
                     startedCount.incrementAndGet()
                     try {
@@ -774,4 +795,328 @@ class DiagnosticLogsComposeTest {
         override val lifecycle: Lifecycle
             get() = registry
     }
+
+    @Test
+    fun `system logcat shows connecting loading state until onStreamReady without flashing empty`() {
+        val store = DiagnosticLogStore()
+        val allowReady = CompletableDeferred<Unit>()
+        val fakeReader =
+            object : ProcessLogcatReader {
+                override suspend fun stream(
+                    buffer: ProcessLogcatBuffer,
+                    knownSecretsProvider: () -> Set<String>,
+                    onEntriesUpdated: (List<DiagnosticLogEntry>) -> Unit,
+                    onStreamReady: () -> Unit,
+                ) {
+                    allowReady.await()
+                    onStreamReady()
+                    awaitCancellation()
+                }
+            }
+        val vm =
+            DiagnosticLogsViewModel(
+                logStore = store,
+                filterDispatcher = Dispatchers.Unconfined,
+                logcatReader = fakeReader,
+            )
+
+        composeRule.setContent {
+            EasyTierTheme {
+                DiagnosticLogsScreen(vm = vm, onBack = {})
+            }
+        }
+
+        composeRule.onNodeWithText("System logcat").performClick()
+        composeRule.waitForIdle()
+
+        // While connecting, show connecting title and NOT empty state title
+        assertEquals(LogcatCaptureState.Connecting, vm.uiState.value.logcatCaptureState)
+        composeRule.onNodeWithText("Connecting to system logcat…").assertIsDisplayed()
+        composeRule.onNodeWithText("No process logcat entries yet").assertDoesNotExist()
+
+        // Once stream signals readiness, transition to Streaming and show empty logcat hint
+        allowReady.complete(Unit)
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            vm.uiState.value.logcatCaptureState == LogcatCaptureState.Streaming
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Connecting to system logcat…").assertDoesNotExist()
+        composeRule.onNodeWithText("No process logcat entries yet").assertIsDisplayed()
+    }
+
+    @Test
+    fun `system logcat failure renders localized guidance and retry button restarts capture`() {
+        val store = DiagnosticLogStore()
+        val attempt = AtomicInteger(0)
+        val fakeReader =
+            object : ProcessLogcatReader {
+                override suspend fun stream(
+                    buffer: ProcessLogcatBuffer,
+                    knownSecretsProvider: () -> Set<String>,
+                    onEntriesUpdated: (List<DiagnosticLogEntry>) -> Unit,
+                    onStreamReady: () -> Unit,
+                ) {
+                    val currentAttempt = attempt.incrementAndGet()
+                    if (currentAttempt == 1) {
+                        throw IOException("raw-internal-exception-text")
+                    }
+                    onStreamReady()
+                    buffer.append(
+                        DiagnosticLogEntry(
+                            id = 201L,
+                            timestampMs = 1_700_000_000_000L,
+                            level = DiagnosticLogLevel.INFO,
+                            tag = "easytier_core",
+                            message = "Recovered logcat line",
+                        ),
+                    )
+                    onEntriesUpdated(buffer.snapshot())
+                    awaitCancellation()
+                }
+            }
+        val vm =
+            DiagnosticLogsViewModel(
+                logStore = store,
+                filterDispatcher = Dispatchers.Unconfined,
+                logcatReader = fakeReader,
+            )
+
+        composeRule.setContent {
+            EasyTierTheme {
+                DiagnosticLogsScreen(vm = vm, onBack = {})
+            }
+        }
+
+        composeRule.onNodeWithText("System logcat").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            vm.uiState.value.logcatCaptureState is LogcatCaptureState.Failed
+        }
+        composeRule.waitForIdle()
+
+        // Localized error guidance shown, raw exception text NOT exposed
+        composeRule.onNodeWithText("Unable to read system logcat").assertIsDisplayed()
+        composeRule
+            .onNodeWithText("Could not start or read from the system logcat process. Tap Retry to try again.")
+            .assertIsDisplayed()
+        composeRule.onNodeWithText("raw-internal-exception-text").assertDoesNotExist()
+
+        // Tapping Retry invokes retryLogcatCapture and recovers
+        composeRule.onNodeWithText("Retry").assertIsDisplayed().performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000) { attempt.get() == 2 }
+        composeRule.waitForIdle()
+        assertEquals(LogcatCaptureState.Streaming, vm.uiState.value.logcatCaptureState)
+        composeRule.onNodeWithText("Recovered logcat line").assertIsDisplayed()
+    }
+
+    @Test
+    fun `selectSourceTab is idempotent during active system logcat capture`() {
+        val store = DiagnosticLogStore()
+        val startCount = AtomicInteger(0)
+        val fakeReader =
+            object : ProcessLogcatReader {
+                override suspend fun stream(
+                    buffer: ProcessLogcatBuffer,
+                    knownSecretsProvider: () -> Set<String>,
+                    onEntriesUpdated: (List<DiagnosticLogEntry>) -> Unit,
+                    onStreamReady: () -> Unit,
+                ) {
+                    startCount.incrementAndGet()
+                    onStreamReady()
+                    awaitCancellation()
+                }
+            }
+        val vm =
+            DiagnosticLogsViewModel(
+                logStore = store,
+                filterDispatcher = Dispatchers.Unconfined,
+                logcatReader = fakeReader,
+            )
+
+        vm.selectSourceTab(LogSourceTab.SYSTEM_LOGCAT)
+        composeRule.waitUntil(timeoutMillis = 5_000) { startCount.get() == 1 }
+        vm.selectSourceTab(LogSourceTab.SYSTEM_LOGCAT)
+        assertEquals(1, startCount.get())
+        vm.stopLogcatCapture()
+    }
+
+    @Test
+    fun `clearing system logcat shows local view buffer dialog and snackbar copy`() {
+        val store = DiagnosticLogStore()
+        val fakeReader =
+            object : ProcessLogcatReader {
+                override suspend fun stream(
+                    buffer: ProcessLogcatBuffer,
+                    knownSecretsProvider: () -> Set<String>,
+                    onEntriesUpdated: (List<DiagnosticLogEntry>) -> Unit,
+                    onStreamReady: () -> Unit,
+                ) {
+                    onStreamReady()
+                    buffer.append(
+                        DiagnosticLogEntry(
+                            id = 301L,
+                            timestampMs = 1_700_000_000_000L,
+                            level = DiagnosticLogLevel.INFO,
+                            tag = "easytier_core",
+                            message = "System logcat entry",
+                        ),
+                    )
+                    onEntriesUpdated(buffer.snapshot())
+                    awaitCancellation()
+                }
+            }
+        val vm =
+            DiagnosticLogsViewModel(
+                logStore = store,
+                filterDispatcher = Dispatchers.Unconfined,
+                logcatReader = fakeReader,
+            )
+
+        composeRule.setContent {
+            EasyTierTheme {
+                DiagnosticLogsScreen(vm = vm, onBack = {})
+            }
+        }
+
+        composeRule.onNodeWithText("System logcat").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000) { vm.uiState.value.totalCount == 1 }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithContentDescription("More options").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Clear logs").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Clear logcat view buffer?").assertIsDisplayed()
+        composeRule
+            .onNodeWithText(
+                "This only clears 1 cached logcat entries from this view and does not erase Android system logcat history.",
+            ).assertIsDisplayed()
+        composeRule.onNodeWithText("Clear diagnostic logs?").assertDoesNotExist()
+
+        composeRule.onNodeWithText("Clear").performClick()
+        composeRule.waitForIdle()
+        assertEquals(0, vm.uiState.value.totalCount)
+        composeRule.onNodeWithText("Logcat view buffer cleared").assertIsDisplayed()
+    }
+
+    @Test
+    fun `viewmodel owns pendingSaveRequest and preserves export scope metadata`() {
+        val store = DiagnosticLogStore()
+        val entry = store.append(DiagnosticLogLevel.ERROR, "VpnController", "Tunnel error")
+        val vm = DiagnosticLogsViewModel(store, filterDispatcher = Dispatchers.Unconfined)
+
+        val prepared =
+            vm.prepareSaveRequest(
+                entries = listOf(entry),
+                sourceTab = LogSourceTab.SYSTEM_LOGCAT,
+                severityFilter = LogSeverityFilter.ERROR,
+                searchActive = true,
+                defaultFileName = "easytier-logs-20261226-120000.txt",
+            )
+        assertEquals(1, prepared.entries.size)
+        assertEquals(LogSourceTab.SYSTEM_LOGCAT, prepared.scope.sourceTab)
+        assertEquals(LogSeverityFilter.ERROR, prepared.scope.severityFilter)
+        assertTrue(prepared.scope.searchActive)
+        assertEquals("easytier-logs-20261226-120000.txt", prepared.defaultFileName)
+
+        val consumed = vm.consumePendingSaveRequest()
+        assertEquals(prepared, consumed)
+        assertNull(vm.consumePendingSaveRequest())
+    }
+
+    @Test
+    fun `resolveSavedDisplayName queries DISPLAY_NAME off main thread and falls back cleanly`() =
+        runBlocking {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val authority = "com.easytier.android.test.safdisplayname"
+            val queryThread = AtomicReference<Thread?>()
+
+            val provider =
+                object : ContentProvider() {
+                    override fun onCreate(): Boolean = true
+
+                    override fun query(
+                        uri: Uri,
+                        projection: Array<out String>?,
+                        selection: String?,
+                        selectionArgs: Array<out String>?,
+                        sortOrder: String?,
+                    ): Cursor? {
+                        queryThread.set(Thread.currentThread())
+                        return when (uri.lastPathSegment) {
+                            "named" -> {
+                                MatrixCursor(arrayOf(OpenableColumns.DISPLAY_NAME)).apply {
+                                    addRow(arrayOf("custom-bug-report.txt"))
+                                }
+                            }
+
+                            "empty-cursor" -> {
+                                MatrixCursor(arrayOf(OpenableColumns.DISPLAY_NAME))
+                            }
+
+                            else -> {
+                                null
+                            }
+                        }
+                    }
+
+                    override fun getType(uri: Uri): String? = "text/plain"
+
+                    override fun insert(
+                        uri: Uri,
+                        values: ContentValues?,
+                    ): Uri? = null
+
+                    override fun delete(
+                        uri: Uri,
+                        selection: String?,
+                        selectionArgs: Array<out String>?,
+                    ): Int = 0
+
+                    override fun update(
+                        uri: Uri,
+                        values: ContentValues?,
+                        selection: String?,
+                        selectionArgs: Array<out String>?,
+                    ): Int = 0
+                }
+            ShadowContentResolver.registerProviderInternal(authority, provider)
+
+            val dispatcher =
+                Executors
+                    .newSingleThreadExecutor { runnable ->
+                        Thread(runnable, "saf-display-name-worker").apply { isDaemon = true }
+                    }.asCoroutineDispatcher()
+            try {
+                val resolvedFromDisplayName =
+                    resolveSavedDisplayName(
+                        context = context,
+                        uri = Uri.parse("content://$authority/named"),
+                        fallbackFileName = "default-logs.txt",
+                        dispatcher = dispatcher,
+                    )
+                assertEquals("custom-bug-report.txt", resolvedFromDisplayName)
+                assertNotEquals(Looper.getMainLooper().thread, queryThread.get())
+
+                val resolvedFromLastPathSegment =
+                    resolveSavedDisplayName(
+                        context = context,
+                        uri = Uri.parse("content://$authority/empty-cursor"),
+                        fallbackFileName = "default-logs.txt",
+                        dispatcher = dispatcher,
+                    )
+                assertEquals("empty-cursor", resolvedFromLastPathSegment)
+
+                val resolvedFromFallback =
+                    resolveSavedDisplayName(
+                        context = context,
+                        uri = Uri.parse("content://$authority"),
+                        fallbackFileName = "default-logs.txt",
+                        dispatcher = dispatcher,
+                    )
+                assertEquals("default-logs.txt", resolvedFromFallback)
+            } finally {
+                dispatcher.close()
+            }
+        }
 }
