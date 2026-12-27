@@ -51,6 +51,7 @@ class EasyTierVpnService : VpnService() {
     private var appliedSpec: TunSpec? = null
     private var appliedActiveNetworkNames: List<String> = emptyList()
     private var appliedExitNodeLabel: String? = null
+    private var notificationMetadataVersion: Long = 0L
     private val fdLock = Any()
     private val networkCallbackLock = Any()
     private var defaultNetworkCallback: ConnectivityManager.NetworkCallback? = null
@@ -58,6 +59,8 @@ class EasyTierVpnService : VpnService() {
     private var appliedUnderlyingState: AppliedUnderlyingState = AppliedUnderlyingState.Unset
     private var underlyingStateEpoch: Long = 0L
     private val tunMutex = Mutex()
+
+    @Volatile
     private var applyJob: Job? = null
     private var recoveryJob: Job? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -104,6 +107,45 @@ class EasyTierVpnService : VpnService() {
             stopVpn()
             stopSelf()
             return START_NOT_STICKY
+        }
+
+        if (intent?.action == ACTION_UPDATE_NOTIFICATION) {
+            val activeNetworkNamesRaw = intent.getStringArrayListExtra(EXTRA_ACTIVE_NETWORK_NAMES).orEmpty()
+            val exitNodeLabel = normalizeExitNodeLabel(intent.getStringExtra(EXTRA_EXIT_NODE_LABEL))
+            val rawDisplayName = intent.getStringExtra(EXTRA_DISPLAY_NAME)?.takeIf { it.isNotBlank() }
+            var resolvedDisplayName = rawDisplayName.orEmpty()
+            var targetActiveNetworkNames = emptyList<String>()
+            val hasActiveTunOrApply =
+                synchronized(fdLock) {
+                    if (resolvedDisplayName.isEmpty()) {
+                        resolvedDisplayName = appliedSpec?.displayName.orEmpty()
+                    }
+                    targetActiveNetworkNames =
+                        normalizeActiveNetworkNames(
+                            activeNetworkNames = activeNetworkNamesRaw,
+                            fallbackInstanceName = resolvedDisplayName,
+                        )
+                    val active = !stopped && (vpnInterface != null || applyJob?.isActive == true)
+                    if (active) {
+                        appliedActiveNetworkNames = targetActiveNetworkNames
+                        appliedExitNodeLabel = exitNodeLabel
+                        notificationMetadataVersion++
+                    }
+                    active
+                }
+            if (!hasActiveTunOrApply) {
+                enterForeground(getString(R.string.vpn_state_stopping))
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            enterForeground(
+                formatRunningNotificationText(
+                    activeNetworkNames = targetActiveNetworkNames,
+                    fallbackInstanceName = resolvedDisplayName,
+                    exitNodeLabel = exitNodeLabel,
+                ),
+            )
+            return START_STICKY
         }
 
         val name = intent?.getStringExtra(EXTRA_INSTANCE_NAME)
@@ -247,6 +289,11 @@ class EasyTierVpnService : VpnService() {
             ),
         )
 
+        val metadataVersionAtLaunch =
+            synchronized(fdLock) {
+                notificationMetadataVersion++
+                notificationMetadataVersion
+            }
         applyJob?.cancel()
         applyJob =
             scope.launch {
@@ -255,8 +302,10 @@ class EasyTierVpnService : VpnService() {
                     val alreadyApplied =
                         synchronized(fdLock) {
                             if (vpnInterface != null && appliedSpec == targetSpec) {
-                                appliedActiveNetworkNames = targetActiveNetworkNames
-                                appliedExitNodeLabel = exitNodeLabel
+                                if (notificationMetadataVersion == metadataVersionAtLaunch) {
+                                    appliedActiveNetworkNames = targetActiveNetworkNames
+                                    appliedExitNodeLabel = exitNodeLabel
+                                }
                                 true
                             } else {
                                 false
@@ -265,11 +314,17 @@ class EasyTierVpnService : VpnService() {
                     if (alreadyApplied) {
                         return@withLock
                     }
-                    runCatching { establish(targetSpec, targetActiveNetworkNames, exitNodeLabel) }
-                        .onFailure { err ->
-                            if (err is CancellationException || stopped || !isActive) return@onFailure
-                            handleEstablishFailure(err)
-                        }
+                    runCatching {
+                        establish(
+                            spec = targetSpec,
+                            activeNetworkNames = targetActiveNetworkNames,
+                            exitNodeLabel = exitNodeLabel,
+                            metadataVersionAtLaunch = metadataVersionAtLaunch,
+                        )
+                    }.onFailure { err ->
+                        if (err is CancellationException || stopped || !isActive) return@onFailure
+                        handleEstablishFailure(err)
+                    }
                 }
             }
         return START_STICKY
@@ -309,6 +364,7 @@ class EasyTierVpnService : VpnService() {
         spec: TunSpec,
         activeNetworkNames: List<String>,
         exitNodeLabel: String?,
+        metadataVersionAtLaunch: Long,
     ) {
         if (stopped || !currentCoroutineContext().isActive) return
         val (ip, prefix) = splitCidr(spec.ipv4Cidr, 24)
@@ -422,8 +478,10 @@ class EasyTierVpnService : VpnService() {
                     val prev = vpnInterface
                     vpnInterface = newTun
                     appliedSpec = spec
-                    appliedActiveNetworkNames = activeNetworkNames
-                    appliedExitNodeLabel = exitNodeLabel
+                    if (notificationMetadataVersion == metadataVersionAtLaunch) {
+                        appliedActiveNetworkNames = activeNetworkNames
+                        appliedExitNodeLabel = exitNodeLabel
+                    }
                     prev
                 }
             }
@@ -796,6 +854,7 @@ class EasyTierVpnService : VpnService() {
         const val ACTION_STOP = "com.easytier.android.STOP_VPN"
         const val ACTION_STOP_TUN = "com.easytier.android.STOP_VPN_TUN"
         const val ACTION_RECOVER = "com.easytier.android.RECOVER_VPN"
+        const val ACTION_UPDATE_NOTIFICATION = "com.easytier.android.UPDATE_VPN_NOTIFICATION"
         private const val RECOVER_ALARM_REQUEST_CODE = 1001
 
         private val startGate = ForegroundStartGate()
@@ -868,6 +927,30 @@ class EasyTierVpnService : VpnService() {
                     .putExtra(EXTRA_PACKED_ROUTES, packRoutes(spec.routes))
             startGate.startForegroundService(context, intent) {
                 Log.e(TAG, "启动 EasyTierVpnService 失败: ${it.message}", it)
+            }
+        }
+
+        /** 仅刷新正在运行的前台 VPN 通知文案，不打包路由表与分应用列表。 */
+        internal fun updateNotification(
+            context: Context,
+            displayName: String,
+            activeNetworkNames: List<String>,
+            exitNodeLabel: String? = null,
+        ) {
+            val normalizedActiveNames =
+                normalizeActiveNetworkNames(
+                    activeNetworkNames = activeNetworkNames,
+                    fallbackInstanceName = displayName,
+                )
+            val normalizedExitNodeLabel = normalizeExitNodeLabel(exitNodeLabel)
+            val intent =
+                Intent(context, EasyTierVpnService::class.java)
+                    .setAction(ACTION_UPDATE_NOTIFICATION)
+                    .putExtra(EXTRA_DISPLAY_NAME, displayName)
+                    .putStringArrayListExtra(EXTRA_ACTIVE_NETWORK_NAMES, ArrayList(normalizedActiveNames))
+                    .putExtra(EXTRA_EXIT_NODE_LABEL, normalizedExitNodeLabel)
+            startGate.startForegroundService(context, intent) {
+                Log.e(TAG, "刷新 EasyTierVpnService 通知失败: ${it.message}", it)
             }
         }
 
