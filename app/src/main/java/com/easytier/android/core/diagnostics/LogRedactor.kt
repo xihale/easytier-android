@@ -99,31 +99,56 @@ object LogRedactor {
             }
         }
 
-        result =
-            QUOTED_SECRET_REGEX.replace(result) { match ->
-                val quote = match.groupValues[2].first()
-                "${match.groupValues[1]}$quote$REDACTED$quote"
+        if (hasKeyValueSeparator(result) && hasSecretKeyStem(result)) {
+            if (hasQuote(result)) {
+                result =
+                    QUOTED_SECRET_REGEX.replace(result) { match ->
+                        val quote = match.groupValues[2].first()
+                        "${match.groupValues[1]}$quote$REDACTED$quote"
+                    }
             }
-        result =
-            UNQUOTED_SECRET_REGEX.replace(result) { match ->
-                val rawValue = match.groupValues[2]
-                if (rawValue == REDACTED) match.value else "${match.groupValues[1]}$REDACTED"
-            }
-        result =
-            CLI_SECRET_REGEX.replace(result) { match ->
-                val rawValue = match.groupValues[2]
-                if (rawValue == REDACTED) match.value else "${match.groupValues[1]}$REDACTED"
-            }
-        result =
-            BEARER_REGEX.replace(result) { match ->
-                "${match.groupValues[1]}$REDACTED"
-            }
-        result =
-            URL_CREDENTIALS_REGEX.replace(result) { match ->
-                "${match.groupValues[1]}$REDACTED${match.groupValues[3]}"
-            }
+            result =
+                UNQUOTED_SECRET_REGEX.replace(result) { match ->
+                    val rawValue = match.groupValues[2]
+                    if (rawValue == REDACTED) match.value else "${match.groupValues[1]}$REDACTED"
+                }
+        }
+        if (result.contains("--") && hasSecretKeyStem(result)) {
+            result =
+                CLI_SECRET_REGEX.replace(result) { match ->
+                    val rawValue = match.groupValues[2]
+                    if (rawValue == REDACTED) match.value else "${match.groupValues[1]}$REDACTED"
+                }
+        }
+        if (result.contains("bearer", ignoreCase = true)) {
+            result =
+                BEARER_REGEX.replace(result) { match ->
+                    "${match.groupValues[1]}$REDACTED"
+                }
+        }
+        if (hasUrlCredentialsMarker(result)) {
+            result =
+                URL_CREDENTIALS_REGEX.replace(result) { match ->
+                    "${match.groupValues[1]}$REDACTED${match.groupValues[3]}"
+                }
+        }
 
         return if (maxLength > 0) truncate(result, maxLength) else result
+    }
+
+    private fun hasKeyValueSeparator(text: String): Boolean = text.indexOf(':') >= 0 || text.indexOf('=') >= 0
+
+    private fun hasQuote(text: String): Boolean = text.indexOf('"') >= 0 || text.indexOf('\'') >= 0
+
+    private fun hasSecretKeyStem(text: String): Boolean =
+        text.contains("secret", ignoreCase = true) ||
+            text.contains("passw", ignoreCase = true) ||
+            text.contains("token", ignoreCase = true) ||
+            text.contains("key", ignoreCase = true)
+
+    private fun hasUrlCredentialsMarker(text: String): Boolean {
+        val schemeIndex = text.indexOf("://")
+        return schemeIndex >= 0 && text.indexOf('@', startIndex = schemeIndex + 3) >= 0
     }
 
     /** 将单条日志消息截断至 [maxLength] 字符以内（含省略号）。 */
