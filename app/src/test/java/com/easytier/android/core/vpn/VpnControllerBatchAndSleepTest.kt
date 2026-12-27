@@ -27,6 +27,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -1233,6 +1234,7 @@ class VpnControllerBatchAndSleepTest {
             val platform = FakePlatformBridge(elapsedMs)
             val connectivity = FakeConnectivityMonitor()
             val sleepMonitor = FakeScreenSleepMonitor(initialInteractive = true)
+            val allowStartMonitorFinish = CompletableDeferred<Unit>()
 
             val controller =
                 VpnController(
@@ -1256,11 +1258,10 @@ class VpnControllerBatchAndSleepTest {
                 blockNextRun.set(true)
                 controller.startNetwork(network("sched-2"))
                 withTimeout(2_000L) { runEntered.await() }
-                assertFalse("startMutex must be released before single-network JNI start", controller.isStartMutexLocked())
+                awaitStartMutexUnlocked(controller, "startMutex must be released before single-network JNI start")
 
                 // Pause startServiceAsync before evaluateScreenSleepState() via unlocked connectivityMonitor.start().
                 val startMonitorEntered = CompletableDeferred<Unit>()
-                val allowStartMonitorFinish = CompletableDeferred<Unit>()
                 val blockNextStartMonitor = AtomicBoolean(true)
                 connectivity.onStart = {
                     if (blockNextStartMonitor.compareAndSet(true, false)) {
@@ -1273,9 +1274,9 @@ class VpnControllerBatchAndSleepTest {
                 assertTrue(controller.startService(networks).isSuccess)
                 assertEquals(0L to null, controller.sleepScheduleSnapshot())
                 withTimeout(2_000L) { startMonitorEntered.await() }
-                assertFalse(
+                awaitStartMutexUnlocked(
+                    controller,
                     "startMutex must be released during startServiceAsync connectivityMonitor.start()",
-                    controller.isStartMutexLocked(),
                 )
 
                 // Release blocked I/O and verify the restarted service schedules a fresh boundary.
@@ -1287,6 +1288,7 @@ class VpnControllerBatchAndSleepTest {
                 }
             } finally {
                 connectivity.onStart = null
+                if (!allowStartMonitorFinish.isCompleted) allowStartMonitorFinish.complete(Unit)
                 if (!allowRunFinish.isCompleted) allowRunFinish.complete(Unit)
                 controller.shutdown()
                 engine.shutdown()
@@ -3226,9 +3228,9 @@ class VpnControllerBatchAndSleepTest {
                 blockNextCancelIdle.set(true)
                 val enterJob = async(Dispatchers.IO) { controller.enterSleep() }
                 withTimeout(2_000L) { cancelIdleEntered.await() }
-                assertFalse(
+                awaitStartMutexUnlocked(
+                    controller,
                     "startMutex must be released before cancelIdleSleepAlarm() in enterSleep()",
-                    controller.isStartMutexLocked(),
                 )
                 assertTrue(controller.isSleeping.value)
 
@@ -3240,9 +3242,9 @@ class VpnControllerBatchAndSleepTest {
                 blockNextConnStart.set(true)
                 val exitJob = async(Dispatchers.IO) { controller.exitSleep() }
                 withTimeout(2_000L) { connStartEntered.await() }
-                assertFalse(
+                awaitStartMutexUnlocked(
+                    controller,
                     "startMutex must be released before connectivityMonitor.start() in exitSleep()",
-                    controller.isStartMutexLocked(),
                 )
                 assertFalse(controller.isSleeping.value)
 
@@ -3257,4 +3259,19 @@ class VpnControllerBatchAndSleepTest {
                 engine.shutdown()
             }
         }
+
+    private suspend fun awaitStartMutexUnlocked(
+        controller: VpnController,
+        message: String,
+        timeoutMs: Long = 2_000L,
+    ) {
+        val unlocked =
+            withTimeoutOrNull(timeoutMs) {
+                while (controller.isStartMutexLocked()) {
+                    delay(5L)
+                }
+                true
+            } ?: false
+        assertTrue(message, unlocked)
+    }
 }

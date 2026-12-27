@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -1545,7 +1546,7 @@ class VpnControllerLifecycleTest {
                 blockNextBatch.set(true)
                 assertTrue(controller.startService(listOf(netA)).isSuccess)
                 withTimeout(2_000L) { batchEntered.await() }
-                assertFalse("startMutex must be released before startEngineBatch()", controller.isStartMutexLocked())
+                awaitStartMutexUnlocked(controller, "startMutex must be released before startEngineBatch()")
 
                 withTimeout(2_000L) { controller.stopServiceAndAwait() }
                 assertFalse(controller.serviceRunning.value)
@@ -1568,7 +1569,7 @@ class VpnControllerLifecycleTest {
                 blockNextSingle.set(true)
                 controller.startNetwork(netB)
                 withTimeout(2_000L) { singleEntered.await() }
-                assertFalse("startMutex must be released before startEngineInstance()", controller.isStartMutexLocked())
+                awaitStartMutexUnlocked(controller, "startMutex must be released before startEngineInstance()")
 
                 withTimeout(2_000L) { controller.stopServiceAndAwait() }
                 assertFalse(controller.serviceRunning.value)
@@ -1740,7 +1741,7 @@ class VpnControllerLifecycleTest {
                 assertTrue(controller.startServiceAndAwait(listOf(netA)).isSuccess)
                 controller.startNetwork(netB)
                 withTimeout(2_000L) { singleEntered.await() }
-                assertFalse(controller.isStartMutexLocked())
+                awaitStartMutexUnlocked(controller, "startMutex must be released before startEngineInstance()")
 
                 // Stop netB while its slow startNetwork is still in flight.
                 controller.stopNetwork(netB)
@@ -1765,4 +1766,19 @@ class VpnControllerLifecycleTest {
                 engine.shutdown()
             }
         }
+
+    private suspend fun awaitStartMutexUnlocked(
+        controller: VpnController,
+        message: String,
+        timeoutMs: Long = 2_000L,
+    ) {
+        val unlocked =
+            withTimeoutOrNull(timeoutMs) {
+                while (controller.isStartMutexLocked()) {
+                    delay(5L)
+                }
+                true
+            } ?: false
+        assertTrue(message, unlocked)
+    }
 }
