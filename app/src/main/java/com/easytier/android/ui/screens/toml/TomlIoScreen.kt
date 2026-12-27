@@ -56,7 +56,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -119,6 +118,7 @@ import com.easytier.android.core.toml.TomlZipCodec
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.isSafeExternalImportUri
+import com.easytier.android.ui.components.SkeletonCodeLines
 import com.easytier.android.ui.components.rememberHaptics
 import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.ui.screens.networks.DirectImportReviewReason
@@ -1566,15 +1566,13 @@ private fun ExportContent(
             } else if (isZipScope || payload == null) {
                 val exportLoadingDesc = stringResource(R.string.toml_export_loading)
                 Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center,
+                    modifier =
+                        Modifier
+                            .fillMaxSize()
+                            .padding(16.dp)
+                            .semantics { contentDescription = exportLoadingDesc },
                 ) {
-                    CircularProgressIndicator(
-                        modifier =
-                            Modifier
-                                .size(32.dp)
-                                .semantics { contentDescription = exportLoadingDesc },
-                    )
+                    SkeletonCodeLines(lineCount = 11)
                 }
             } else if (previewToml.isBlank()) {
                 Box(
@@ -2281,12 +2279,13 @@ internal fun ImportContent(
                 shadowElevation = 0.dp,
             ) {
                 Column(
-                    modifier = Modifier.fillMaxSize(),
-                    verticalArrangement = Arrangement.Center,
-                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier =
+                        Modifier
+                            .fillMaxSize()
+                            .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
-                    CircularProgressIndicator(modifier = Modifier.size(32.dp))
-                    Spacer(Modifier.height(12.dp))
+                    SkeletonCodeLines(lineCount = 9)
                     Text(
                         text = stringResource(R.string.toml_import_loading),
                         style = MaterialTheme.typography.bodyMedium.copy(letterSpacing = 0.sp),

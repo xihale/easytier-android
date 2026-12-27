@@ -127,9 +127,11 @@ import com.easytier.android.ui.components.GroupedListItemSurface
 import com.easytier.android.ui.components.PillBadge
 import com.easytier.android.ui.components.SectionHeader
 import com.easytier.android.ui.components.ServiceHeroCard
+import com.easytier.android.ui.components.SkeletonBox
 import com.easytier.android.ui.components.appSecondaryIconTint
 import com.easytier.android.ui.components.rememberFirstStartNotificationRequester
 import com.easytier.android.ui.components.rememberHaptics
+import com.easytier.android.ui.components.rememberSkeletonPulseColor
 import com.easytier.android.ui.components.rememberWithVpnPermission
 import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.ui.screens.status.ExitNodeEffectiveStatus
@@ -1342,7 +1344,7 @@ private fun NetworksSelectionTopBar(
 
 @Composable
 private fun NetworksHeroSkeleton() {
-    val placeholderColor = MaterialTheme.colorScheme.surfaceContainerHigh
+    val placeholderColor = rememberSkeletonPulseColor()
     Surface(
         modifier =
             Modifier
@@ -1366,29 +1368,27 @@ private fun NetworksHeroSkeleton() {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Box(
-                    modifier =
-                        Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(placeholderColor),
+                SkeletonBox(
+                    modifier = Modifier.size(8.dp),
+                    shape = CircleShape,
+                    color = placeholderColor,
                 )
-                Box(
+                SkeletonBox(
                     modifier =
                         Modifier
                             .width(136.dp)
-                            .height(14.dp)
-                            .clip(RoundedCornerShape(7.dp))
-                            .background(placeholderColor),
+                            .height(14.dp),
+                    shape = RoundedCornerShape(7.dp),
+                    color = placeholderColor,
                 )
             }
-            Box(
+            SkeletonBox(
                 modifier =
                     Modifier
                         .width(48.dp)
-                        .height(28.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(placeholderColor),
+                        .height(28.dp),
+                shape = RoundedCornerShape(14.dp),
+                color = placeholderColor,
             )
         }
     }
@@ -1396,7 +1396,7 @@ private fun NetworksHeroSkeleton() {
 
 @Composable
 private fun NetworkRowSkeleton() {
-    val placeholderColor = MaterialTheme.colorScheme.surfaceContainerHigh
+    val placeholderColor = rememberSkeletonPulseColor()
     Row(
         modifier =
             Modifier
@@ -1410,12 +1410,10 @@ private fun NetworkRowSkeleton() {
             modifier = Modifier.size(48.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Box(
-                modifier =
-                    Modifier
-                        .size(22.dp)
-                        .clip(CircleShape)
-                        .background(placeholderColor),
+            SkeletonBox(
+                modifier = Modifier.size(22.dp),
+                shape = CircleShape,
+                color = placeholderColor,
             )
         }
         Column(
@@ -1425,29 +1423,27 @@ private fun NetworkRowSkeleton() {
                     .padding(start = 6.dp, end = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Box(
+            SkeletonBox(
                 modifier =
                     Modifier
                         .width(140.dp)
-                        .height(15.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(placeholderColor),
+                        .height(15.dp),
+                shape = RoundedCornerShape(6.dp),
+                color = placeholderColor,
             )
-            Box(
+            SkeletonBox(
                 modifier =
                     Modifier
                         .width(92.dp)
-                        .height(11.dp)
-                        .clip(RoundedCornerShape(5.dp))
-                        .background(placeholderColor),
+                        .height(11.dp),
+                shape = RoundedCornerShape(5.dp),
+                color = placeholderColor,
             )
         }
-        Box(
-            modifier =
-                Modifier
-                    .size(20.dp)
-                    .clip(CircleShape)
-                    .background(placeholderColor),
+        SkeletonBox(
+            modifier = Modifier.size(20.dp),
+            shape = CircleShape,
+            color = placeholderColor,
         )
     }
 }

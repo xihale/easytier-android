@@ -29,7 +29,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -64,6 +63,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.easytier.android.R
 import com.easytier.android.core.toml.TomlQrCodec
 import com.easytier.android.ui.components.AppModalBottomSheet
+import com.easytier.android.ui.components.SkeletonQrPlaceholder
 import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.util.SecureWindowEffect
 import kotlinx.coroutines.CancellationException
@@ -310,7 +310,7 @@ internal fun TomlQrExportSheet(
                                 .height(200.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        CircularProgressIndicator(modifier = Modifier.size(32.dp))
+                        SkeletonQrPlaceholder()
                     }
                 }
 
