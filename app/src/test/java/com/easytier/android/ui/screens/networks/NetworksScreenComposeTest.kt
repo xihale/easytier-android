@@ -197,6 +197,12 @@ class NetworksScreenComposeTest {
                     context.getString(R.string.networks_add_import_file),
                 ).assertIsDisplayed()
                 .getBoundsInRoot()
+        val importUrlBounds =
+            composeRule
+                .onNodeWithText(
+                    context.getString(R.string.networks_add_import_url),
+                ).assertIsDisplayed()
+                .getBoundsInRoot()
         val createManualBounds =
             composeRule
                 .onNodeWithText(
@@ -210,7 +216,8 @@ class NetworksScreenComposeTest {
                 ).assertIsDisplayed()
                 .getBoundsInRoot()
         assertTrue(scanQrBounds.top < importFileBounds.top)
-        assertTrue(importFileBounds.top < createManualBounds.top)
+        assertTrue(importFileBounds.top < importUrlBounds.top)
+        assertTrue(importUrlBounds.top < createManualBounds.top)
         assertTrue(createManualBounds.top < pasteTomlBounds.top)
     }
 
@@ -287,6 +294,7 @@ class NetworksScreenComposeTest {
         var showSheet by mutableStateOf(false)
         var scanQrClicks = 0
         var importFileClicks = 0
+        var importUrlClicks = 0
         var createManualClicks = 0
         var pasteTomlClicks = 0
         val snackbar = SnackbarHostState()
@@ -315,6 +323,7 @@ class NetworksScreenComposeTest {
                         onDismiss = { showSheet = false },
                         onScanQr = { scanQrClicks++ },
                         onImportFile = { importFileClicks++ },
+                        onImportUrl = { importUrlClicks++ },
                         onCreateManual = { createManualClicks++ },
                         onPasteToml = { pasteTomlClicks++ },
                     )
@@ -334,6 +343,10 @@ class NetworksScreenComposeTest {
             .assertHeightIsAtLeast(48.dp)
         composeRule
             .onNodeWithText(context.getString(R.string.networks_add_import_file))
+            .assertIsDisplayed()
+            .assertHeightIsAtLeast(48.dp)
+        composeRule
+            .onNodeWithText(context.getString(R.string.networks_add_import_url))
             .assertIsDisplayed()
             .assertHeightIsAtLeast(48.dp)
         composeRule
@@ -364,6 +377,14 @@ class NetworksScreenComposeTest {
         fab.performClick()
         composeRule.waitForIdle()
         composeRule
+            .onNodeWithText(context.getString(R.string.networks_add_import_url))
+            .performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+        assertEquals(1, importUrlClicks)
+
+        fab.performClick()
+        composeRule.waitForIdle()
+        composeRule
             .onNodeWithText(context.getString(R.string.networks_add_create_manual))
             .performSemanticsAction(SemanticsActions.OnClick)
         composeRule.waitForIdle()
@@ -382,6 +403,7 @@ class NetworksScreenComposeTest {
     fun `AddNetworkSheetContent dispatches all four pointer clicks`() {
         var scanQrClicks = 0
         var importFileClicks = 0
+        var importUrlClicks = 0
         var createManualClicks = 0
         var pasteTomlClicks = 0
 
@@ -390,6 +412,7 @@ class NetworksScreenComposeTest {
                 AddNetworkSheetContent(
                     onScanQr = { scanQrClicks++ },
                     onImportFile = { importFileClicks++ },
+                    onImportUrl = { importUrlClicks++ },
                     onCreateManual = { createManualClicks++ },
                     onPasteToml = { pasteTomlClicks++ },
                 )
@@ -398,11 +421,13 @@ class NetworksScreenComposeTest {
 
         composeRule.onNodeWithText(context.getString(R.string.networks_add_scan_qr)).performClick()
         composeRule.onNodeWithText(context.getString(R.string.networks_add_import_file)).performClick()
+        composeRule.onNodeWithText(context.getString(R.string.networks_add_import_url)).performClick()
         composeRule.onNodeWithText(context.getString(R.string.networks_add_create_manual)).performClick()
         composeRule.onNodeWithText(context.getString(R.string.networks_add_paste_toml)).performClick()
 
         assertEquals(1, scanQrClicks)
         assertEquals(1, importFileClicks)
+        assertEquals(1, importUrlClicks)
         assertEquals(1, createManualClicks)
         assertEquals(1, pasteTomlClicks)
     }

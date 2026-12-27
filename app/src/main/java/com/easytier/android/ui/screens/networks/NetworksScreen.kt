@@ -515,6 +515,7 @@ fun NetworksScreen(
     var pendingDelete by remember { mutableStateOf<SavedNetwork?>(null) }
     var pendingBulkDelete by remember { mutableStateOf<List<SavedNetwork>?>(null) }
     var showAddSheet by remember { mutableStateOf(false) }
+    var showUrlImportDialog by remember { mutableStateOf(false) }
     var showQrScanner by remember { mutableStateOf(false) }
     val selectedIdsSaver =
         remember {
@@ -864,8 +865,19 @@ fun NetworksScreen(
                     ),
                 )
             },
+            onImportUrl = { showUrlImportDialog = true },
             onCreateManual = onCreateNetwork,
             onPasteToml = openTomlIoOrFallback,
+        )
+    }
+
+    if (showUrlImportDialog) {
+        UrlImportDialog(
+            onDismiss = { showUrlImportDialog = false },
+            onFetched = { tomlText ->
+                showUrlImportDialog = false
+                onOpenTomlIo?.invoke(tomlText, null)
+            },
         )
     }
 

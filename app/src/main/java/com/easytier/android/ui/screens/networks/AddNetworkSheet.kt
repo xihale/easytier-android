@@ -34,7 +34,7 @@ import com.easytier.android.ui.components.AppModalBottomSheet
 import com.easytier.android.ui.icons.AppIcons
 
 /**
- * 统一添加网络底部弹窗：扫码、导入文件、手动创建与粘贴 TOML 四个清晰入口。
+ * 统一添加网络底部弹窗：扫码、导入文件、从 URL 导入、手动创建与粘贴 TOML 五个清晰入口。
  * 遵循 Calm Instrument 规范：纯净 surface、圆角顶部、零水平分割线。
  */
 @Composable
@@ -42,6 +42,7 @@ internal fun AddNetworkSheet(
     onDismiss: () -> Unit,
     onScanQr: () -> Unit,
     onImportFile: () -> Unit,
+    onImportUrl: () -> Unit = {},
     onCreateManual: () -> Unit,
     onPasteToml: () -> Unit,
 ) {
@@ -56,6 +57,10 @@ internal fun AddNetworkSheet(
             onImportFile = {
                 onDismiss()
                 onImportFile()
+            },
+            onImportUrl = {
+                onDismiss()
+                onImportUrl()
             },
             onCreateManual = {
                 onDismiss()
@@ -73,6 +78,7 @@ internal fun AddNetworkSheet(
 internal fun AddNetworkSheetContent(
     onScanQr: () -> Unit,
     onImportFile: () -> Unit,
+    onImportUrl: () -> Unit = {},
     onCreateManual: () -> Unit,
     onPasteToml: () -> Unit,
     modifier: Modifier = Modifier,
@@ -109,6 +115,12 @@ internal fun AddNetworkSheetContent(
                 title = stringResource(R.string.networks_add_import_file),
                 subtitle = stringResource(R.string.networks_add_import_file_subtitle),
                 onClick = onImportFile,
+            )
+            AddNetworkActionRow(
+                icon = AppIcons.Link,
+                title = stringResource(R.string.networks_add_import_url),
+                subtitle = stringResource(R.string.networks_add_import_url_subtitle),
+                onClick = onImportUrl,
             )
             AddNetworkActionRow(
                 icon = AppIcons.AddCircleOutline,
