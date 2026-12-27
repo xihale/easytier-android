@@ -4,8 +4,8 @@ import com.easytier.android.data.model.SavedNetwork
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
-import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
 import java.text.SimpleDateFormat
@@ -205,8 +205,15 @@ object TomlZipCodec {
             val manifestEnabledByFile = HashMap<String, Boolean>()
             val tomlContents = ArrayList<Pair<String, String>>()
 
+            val bufferedInputStream =
+                if (inputStream is BufferedInputStream) {
+                    inputStream
+                } else {
+                    BufferedInputStream(inputStream)
+                }
+
             try {
-                ZipInputStream(inputStream).use { zis ->
+                ZipInputStream(bufferedInputStream).use { zis ->
                     while (true) {
                         val entry = zis.nextEntry ?: break
                         try {
@@ -321,13 +328,29 @@ object TomlZipCodec {
         if (rawName.contains("..") || rawName.contains("\\") || rawName.contains('\u0000')) {
             throw ZipSecurityException("Unsafe ZIP entry path rejected: $rawName")
         }
-        val virtualRoot = File("/easytier-zip-root").canonicalFile
-        val resolved = File(virtualRoot, rawName).canonicalFile
-        val rootPrefix = virtualRoot.path + File.separator
-        if (resolved.path != virtualRoot.path && !resolved.path.startsWith(rootPrefix)) {
-            throw ZipSecurityException("ZIP entry resolves outside archive root: $rawName")
+        var depth = 0
+        for (segment in rawName.split('/')) {
+            if (segment.isEmpty() || segment == ".") {
+                continue
+            }
+            if (segment == "..") {
+                depth--
+                if (depth < 0) {
+                    throw ZipSecurityException("ZIP entry resolves outside archive root: $rawName")
+                }
+                continue
+            }
+            if (isWindowsDrivePrefix(segment)) {
+                throw ZipSecurityException("ZIP entry path must be relative: $rawName")
+            }
+            depth++
         }
     }
+
+    private fun isWindowsDrivePrefix(segment: String): Boolean =
+        segment.length >= 2 &&
+            segment[1] == ':' &&
+            (segment[0] in 'A'..'Z' || segment[0] in 'a'..'z')
 
     private fun isMacOsMetadata(rawName: String): Boolean {
         if (rawName.startsWith("__MACOSX/")) return true

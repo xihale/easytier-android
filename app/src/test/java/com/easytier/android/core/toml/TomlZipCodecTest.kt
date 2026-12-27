@@ -10,6 +10,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.io.PushbackInputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -293,5 +295,97 @@ class TomlZipCodecTest {
                 ),
             )
         assertTrue(TomlZipCodec.encode(mixedNetworks).hasSecret)
+    }
+
+    @Test
+    fun `decode rejects Windows drive prefixes, null bytes, and blank entry names`() {
+        val payload = "[network_identity]\nnetwork_name = \"evil\"\n".toByteArray(Charsets.UTF_8)
+        val unsafePaths =
+            listOf(
+                "",
+                "   ",
+                "C:evil.toml",
+                "c:/evil.toml",
+                "./C:evil.toml",
+                "D:nested/config.toml",
+                "evil\u0000.toml",
+            )
+
+        for (unsafePath in unsafePaths) {
+            val zip = buildRawZip(listOf(unsafePath to payload))
+            val result = TomlZipCodec.decode(ByteArrayInputStream(zip))
+            assertTrue("Expected failure for unsafe path '$unsafePath'", result.isFailure)
+            assertTrue(
+                "Expected ZipSecurityException for '$unsafePath', got ${result.exceptionOrNull()}",
+                result.exceptionOrNull() is TomlZipCodec.ZipSecurityException,
+            )
+        }
+    }
+
+    @Test
+    fun `decode accepts valid nested paths and benign dot segments`() {
+        val tomlA = "[network_identity]\nnetwork_name = \"dot-root\"\n"
+        val tomlB = "[network_identity]\nnetwork_name = \"nested-dot\"\n"
+        val rawZip =
+            buildRawZip(
+                listOf(
+                    "./" to ByteArray(0),
+                    "./config.toml" to tomlA.toByteArray(Charsets.UTF_8),
+                    "configs/./nested/net.toml" to tomlB.toByteArray(Charsets.UTF_8),
+                    "configs/sub/" to ByteArray(0),
+                ),
+            )
+
+        val decoded = TomlZipCodec.decode(ByteArrayInputStream(rawZip)).getOrThrow()
+        assertEquals(2, decoded.entries.size)
+        assertEquals(listOf("./config.toml", "configs/./nested/net.toml"), decoded.entries.map { it.entryName })
+        assertEquals(
+            listOf("dot-root", "nested-dot"),
+            decoded.entries.map {
+                it.parseResult
+                    .getOrThrow()
+                    .config.networkName
+            },
+        )
+    }
+
+    @Test
+    fun `decode buffers reads from underlying stream on 100-entry archive`() {
+        val networks =
+            (1 until TomlZipCodec.MAX_ENTRIES).map { idx ->
+                makeNetwork(id = "id-$idx", name = "net-$idx", enabled = idx % 2 == 0)
+            }
+        val archive = TomlZipCodec.encode(networks)
+        assertEquals(TomlZipCodec.MAX_ENTRIES, archive.entries.size)
+
+        var readCalls = 0
+        val countingStream =
+            object : InputStream() {
+                private val delegate = ByteArrayInputStream(archive.zipBytes)
+
+                override fun read(): Int {
+                    readCalls++
+                    return delegate.read()
+                }
+
+                override fun read(
+                    b: ByteArray,
+                    off: Int,
+                    len: Int,
+                ): Int {
+                    readCalls++
+                    return delegate.read(b, off, len)
+                }
+            }
+
+        val decoded = TomlZipCodec.decode(PushbackInputStream(countingStream, 4)).getOrThrow()
+
+        assertTrue(decoded.hasManifest)
+        assertEquals(TomlZipCodec.MAX_ENTRIES - 1, decoded.entries.size)
+        val maxExpectedReads = (archive.zipBytes.size / DEFAULT_BUFFER_SIZE) + 4
+        assertTrue(
+            "Expected buffered chunk reads (<= $maxExpectedReads), but observed $readCalls read calls",
+            readCalls <= maxExpectedReads,
+        )
     }
 }
