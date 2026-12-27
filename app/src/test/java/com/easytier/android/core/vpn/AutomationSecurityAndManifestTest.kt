@@ -85,6 +85,7 @@ class AutomationSecurityAndManifestTest {
                 AutomationContract.ACTION_CONNECT,
                 AutomationContract.ACTION_DISCONNECT,
                 AutomationContract.ACTION_TOGGLE,
+                AutomationContract.ACTION_USE_EXIT_NODE,
             ),
             intentFilterActions(receiver),
         )
@@ -105,6 +106,7 @@ class AutomationSecurityAndManifestTest {
                 AutomationContract.ACTION_CONNECT,
                 AutomationContract.ACTION_DISCONNECT,
                 AutomationContract.ACTION_TOGGLE,
+                AutomationContract.ACTION_USE_EXIT_NODE,
             ),
             intentFilterActions(activity),
         )
