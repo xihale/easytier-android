@@ -22,6 +22,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -120,8 +121,13 @@ class AppContainer(
     private fun ensureSecretRedactionCollectorStarted() {
         if (!secretRedactionStarted.compareAndSet(false, true)) return
         containerScope.launch {
-            networksRepository.networks.collect { networks ->
-                diagnosticLogStore.updateKnownSecrets(networks.map { it.config.networkSecret })
+            combine(
+                networksRepository.networks,
+                settingsRepository.settings,
+            ) { networks, settings ->
+                networks.map { it.config.networkSecret } + settings.trustedWifiSsids
+            }.collect { secrets ->
+                diagnosticLogStore.updateKnownSecrets(secrets)
             }
         }
     }

@@ -73,6 +73,7 @@ import com.easytier.android.ui.nav.TopDestination
 import com.easytier.android.ui.screens.editor.NetworkEditorScreen
 import com.easytier.android.ui.screens.networks.DirectImportReviewReason
 import com.easytier.android.ui.screens.networks.NetworksScreen
+import com.easytier.android.ui.screens.settings.AutoTunnelSettingsScreen
 import com.easytier.android.ui.screens.settings.AutomationSettingsScreen
 import com.easytier.android.ui.screens.settings.ClashHelpScreen
 import com.easytier.android.ui.screens.settings.DiagnosticLogsScreen
@@ -504,6 +505,7 @@ private fun EasyTierAppNavHost(
             }
             composable("settings") {
                 SettingsScreen(
+                    onOpenAutoTunnel = { navController.navigate("settings/auto_tunnel") },
                     onOpenSplitTunnel = { navController.navigate("settings/split_tunnel") },
                     onOpenDns = { navController.navigate("settings/dns") },
                     onOpenClashHelp = { navController.navigate("settings/clash") },
@@ -518,6 +520,9 @@ private fun EasyTierAppNavHost(
                     },
                     onOpenLogs = { navController.navigate("settings/logs") },
                 )
+            }
+            composable("settings/auto_tunnel") {
+                AutoTunnelSettingsScreen(onBack = { navController.popBackStack() })
             }
             composable("settings/split_tunnel") {
                 SplitTunnelSettingsScreen(onBack = { navController.popBackStack() })

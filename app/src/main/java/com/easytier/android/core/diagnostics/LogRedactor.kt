@@ -17,7 +17,8 @@ object LogRedactor {
         Regex(
             pattern =
                 """(?i)(["']?(?:network[_-]?secret|password|passwd|secret|token|api[_-]?key|""" +
-                    """private[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret)["']?\s*[:=]\s*)""" +
+                    """private[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|""" +
+                    """wifi[_-]?ssid|bssid|ssid)["']?\s*[:=]\s*)""" +
                     """("(?:\\.|[^"\\\r\n])*+"|'(?:\\.|[^'\\\r\n])*+')""",
         )
 
@@ -25,7 +26,8 @@ object LogRedactor {
         Regex(
             pattern =
                 """(?i)((?:network[_-]?secret|password|passwd|secret|token|api[_-]?key|""" +
-                    """private[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret)\s*[:=]\s*)""" +
+                    """private[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|""" +
+                    """wifi[_-]?ssid|bssid|ssid)\s*[:=]\s*)""" +
                     """([^\s,;}\]'"`]+)""",
         )
 
@@ -144,7 +146,8 @@ object LogRedactor {
         text.contains("secret", ignoreCase = true) ||
             text.contains("passw", ignoreCase = true) ||
             text.contains("token", ignoreCase = true) ||
-            text.contains("key", ignoreCase = true)
+            text.contains("key", ignoreCase = true) ||
+            text.contains("ssid", ignoreCase = true)
 
     private fun hasUrlCredentialsMarker(text: String): Boolean {
         val schemeIndex = text.indexOf("://")

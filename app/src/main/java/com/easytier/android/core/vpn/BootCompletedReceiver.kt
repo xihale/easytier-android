@@ -25,6 +25,9 @@ class BootCompletedReceiver : BroadcastReceiver() {
                     val settings =
                         app.container.settingsRepository.settings
                             .first()
+                    if (settings.autoTunnelEnabled) {
+                        AutoTunnelService.start(app)
+                    }
                     if (!settings.autoStartOnBoot) return@withTimeoutOrNull
                     // 服务与网络解耦：开机自启 = 启动服务（引擎 + 勾选网络）
                     val all =
@@ -40,6 +43,15 @@ class BootCompletedReceiver : BroadcastReceiver() {
 
     companion object {
         private const val BOOT_START_TIMEOUT_MS = 8_000L
+
+        /** 按开机自启或自动隧道任一开启状态同步组件启用状态。 */
+        fun syncEnabled(
+            context: Context,
+            autoStartOnBoot: Boolean,
+            autoTunnelEnabled: Boolean,
+        ) {
+            setEnabled(context, autoStartOnBoot || autoTunnelEnabled)
+        }
 
         /** 设置开机自启组件启用状态。 */
         fun setEnabled(

@@ -101,6 +101,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.easytier.android.BuildConfig
 import com.easytier.android.EasyTierApp
 import com.easytier.android.R
+import com.easytier.android.core.vpn.AutoTunnelService
 import com.easytier.android.core.vpn.AutomationComponents
 import com.easytier.android.core.vpn.BootCompletedReceiver
 import com.easytier.android.core.vpn.QuickSettingsTileService
@@ -210,10 +211,48 @@ class SettingsViewModel internal constructor(
         val appContext = context.applicationContext
         launchIO {
             repo.setAutoStart(enabled)
-            // 同步启用/禁用开机广播接收器组件，否则开关只是存了个数字
-            BootCompletedReceiver.setEnabled(appContext, enabled)
+            // 同步启用/禁用开机广播接收器组件（开机自启与自动隧道任一开启均需保留）
+            BootCompletedReceiver.syncEnabled(
+                context = appContext,
+                autoStartOnBoot = enabled,
+                autoTunnelEnabled = settings.value.autoTunnelEnabled,
+            )
         }
     }
+
+    fun setAutoTunnelEnabled(
+        context: Context,
+        enabled: Boolean,
+    ) {
+        val appContext = context.applicationContext
+        launchIO {
+            repo.setAutoTunnelEnabled(enabled)
+            BootCompletedReceiver.syncEnabled(
+                context = appContext,
+                autoStartOnBoot = settings.value.autoStartOnBoot,
+                autoTunnelEnabled = enabled,
+            )
+            AutoTunnelService.syncServiceState(appContext, enabled)
+        }
+    }
+
+    fun addTrustedWifiSsid(ssid: String) = launchIO { repo.addTrustedWifiSsid(ssid) }
+
+    fun removeTrustedWifiSsid(ssid: String) = launchIO { repo.removeTrustedWifiSsid(ssid) }
+
+    fun setAutoTunnelOnUntrustedWifi(enabled: Boolean) = launchIO { repo.setAutoTunnelOnUntrustedWifi(enabled) }
+
+    fun setAutoTunnelOnMobileData(enabled: Boolean) = launchIO { repo.setAutoTunnelOnMobileData(enabled) }
+
+    fun setAutoTunnelOnEthernet(enabled: Boolean) = launchIO { repo.setAutoTunnelOnEthernet(enabled) }
+
+    fun setAutoTunnelStopOnNoInternet(enabled: Boolean) = launchIO { repo.setAutoTunnelStopOnNoInternet(enabled) }
+
+    fun setAutoTunnelPauseOnCaptivePortal(enabled: Boolean) = launchIO { repo.setAutoTunnelPauseOnCaptivePortal(enabled) }
+
+    fun setAutoTunnelWifiStopDelaySec(seconds: Int) = launchIO { repo.setAutoTunnelWifiStopDelaySec(seconds) }
+
+    fun setAutoTunnelTileAdded(added: Boolean) = launchIO { repo.setAutoTunnelTileAdded(added) }
 
     fun setAllowAutomationIntents(
         context: Context,
@@ -377,6 +416,7 @@ internal enum class AppSettingSection(
 
 internal enum class AppSettingId {
     VpnMode,
+    AutoTunnel,
     SplitTunnel,
     Socks5Toggle,
     Socks5Port,
@@ -419,6 +459,12 @@ internal val APP_SETTINGS_META =
             AppSettingSection.Connection,
             R.string.settings_vpn_mode,
             R.string.settings_keywords_vpn_mode,
+        ),
+        AppSettingMeta(
+            AppSettingId.AutoTunnel,
+            AppSettingSection.Connection,
+            R.string.settings_auto_tunnel,
+            R.string.settings_keywords_auto_tunnel,
         ),
         AppSettingMeta(
             AppSettingId.SplitTunnel,
@@ -632,6 +678,7 @@ internal fun filterAppSettings(
 
 @Composable
 fun SettingsScreen(
+    onOpenAutoTunnel: () -> Unit = {},
     onOpenSplitTunnel: () -> Unit = {},
     onOpenDns: () -> Unit = {},
     onOpenClashHelp: () -> Unit = {},
@@ -900,6 +947,20 @@ fun SettingsScreen(
                 R.string.settings_automation_summary_off
             },
         )
+    val autoTunnelSubtitle =
+        when {
+            !s.autoTunnelEnabled -> {
+                stringResource(R.string.settings_auto_tunnel_summary_off)
+            }
+
+            s.trustedWifiSsids.isNotEmpty() -> {
+                stringResource(R.string.settings_auto_tunnel_summary_on, s.trustedWifiSsids.size)
+            }
+
+            else -> {
+                stringResource(R.string.settings_auto_tunnel_summary_on_no_wifi)
+            }
+        }
     val permissionsSubtitle =
         permissionsStatus?.let { status ->
             stringResource(
@@ -924,6 +985,7 @@ fun SettingsScreen(
             s.socks5Port,
             s.dnsServers,
             vpnSubtitle,
+            autoTunnelSubtitle,
             splitTunnelSubtitle,
             socksSubtitle,
             dnsSummary,
@@ -949,6 +1011,7 @@ fun SettingsScreen(
                     dynamicExtras =
                         mapOf(
                             AppSettingId.VpnMode to vpnSubtitle,
+                            AppSettingId.AutoTunnel to autoTunnelSubtitle,
                             AppSettingId.SplitTunnel to splitTunnelSubtitle,
                             AppSettingId.Socks5Toggle to socksSubtitle,
                             AppSettingId.Socks5Port to s.socks5Port.toString(),
@@ -1045,6 +1108,16 @@ fun SettingsScreen(
                                     }
                             }
                         },
+                    )
+                }
+
+                AppSettingId.AutoTunnel -> {
+                    SettingRow(
+                        title = stringResource(R.string.settings_auto_tunnel),
+                        subtitle = autoTunnelSubtitle,
+                        icon = AppIcons.WifiLock,
+                        onClick = onOpenAutoTunnel,
+                        trailing = { Chevron() },
                     )
                 }
 
@@ -1351,6 +1424,7 @@ fun SettingsScreen(
                     )
                     GroupedSection {
                         RenderSettingRow(AppSettingId.VpnMode)
+                        RenderSettingRow(AppSettingId.AutoTunnel)
                         RenderSettingRow(AppSettingId.SplitTunnel)
                         RenderSettingRow(AppSettingId.Socks5Toggle)
                         AnimatedVisibility(
