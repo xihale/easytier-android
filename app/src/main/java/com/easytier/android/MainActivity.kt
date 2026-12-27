@@ -155,6 +155,7 @@ internal data class PendingExternalImport(
 
 internal class ExportDraftHolderViewModel : ViewModel() {
     private var pendingDraft: SavedNetwork? = null
+    private var pendingExportNetworkIds: List<String>? = null
     private var pendingImportText: String? = null
     private var pendingImportReviewReason: DirectImportReviewReason? = null
     private var pendingBatchImport: PendingBatchImport? = null
@@ -163,6 +164,7 @@ internal class ExportDraftHolderViewModel : ViewModel() {
     private var nextExternalImportRequestId: Long = 0L
 
     fun setPendingDraft(draft: SavedNetwork) {
+        pendingExportNetworkIds = null
         pendingDraft = draft
     }
 
@@ -178,6 +180,21 @@ internal class ExportDraftHolderViewModel : ViewModel() {
 
     fun clearPendingDraft() {
         pendingDraft = null
+    }
+
+    fun setPendingExportNetworkIds(ids: List<String>) {
+        pendingDraft = null
+        pendingExportNetworkIds = ids.takeIf { it.isNotEmpty() }
+    }
+
+    fun consumePendingExportNetworkIds(): List<String>? {
+        val ids = pendingExportNetworkIds
+        pendingExportNetworkIds = null
+        return ids
+    }
+
+    fun clearPendingExportNetworkIds() {
+        pendingExportNetworkIds = null
     }
 
     fun setPendingImportText(
@@ -251,6 +268,7 @@ internal class ExportDraftHolderViewModel : ViewModel() {
 
 internal class TomlExportDraftViewModel(
     val draft: SavedNetwork?,
+    val initialExportNetworkIds: List<String>? = null,
     val initialImportText: String = "",
     val initialImportReviewReason: DirectImportReviewReason? = null,
     val initialBatchArchive: TomlZipCodec.ImportArchive? = null,
@@ -396,6 +414,16 @@ private fun EasyTierAppNavHost(
                         exportDraftHolder.setPendingBatchImport(archive, archiveName)
                         navController.navigate("toml_io?mode=import&locked=true")
                     },
+                    onExportNetworks = { selectedIds ->
+                        if (selectedIds.size == 1) {
+                            exportDraftHolder.clearPendingDraft()
+                            exportDraftHolder.clearPendingExportNetworkIds()
+                            navController.navigate("toml_io?mode=export&networkId=${selectedIds.first()}&locked=true")
+                        } else if (selectedIds.size > 1) {
+                            exportDraftHolder.setPendingExportNetworkIds(selectedIds)
+                            navController.navigate("toml_io?mode=export&locked=true")
+                        }
+                    },
                     onOpenClashHelp = { navController.navigate("settings/clash") },
                     onRequestNotificationPermission = requestNotificationPermission,
                     pendingDeferredSaveNetworkId = pendingDeferredSaveNetworkId,
@@ -418,6 +446,8 @@ private fun EasyTierAppNavHost(
                     onOpenAutomation = { navController.navigate("settings/automation") },
                     onOpenSleep = { navController.navigate("settings/sleep") },
                     onOpenTomlIo = {
+                        exportDraftHolder.clearPendingDraft()
+                        exportDraftHolder.clearPendingExportNetworkIds()
                         exportDraftHolder.clearPendingImportText()
                         exportDraftHolder.clearPendingBatchImport()
                         navController.navigate("toml_io?mode=import")
@@ -480,6 +510,12 @@ private fun EasyTierAppNavHost(
                             } else {
                                 null
                             }
+                        val exportNetworkIds =
+                            if (modeArg == "export") {
+                                exportDraftHolder.consumePendingExportNetworkIds()
+                            } else {
+                                null
+                            }
                         val importText =
                             if (modeArg != "export") {
                                 exportDraftHolder.consumePendingImportText().orEmpty()
@@ -500,6 +536,7 @@ private fun EasyTierAppNavHost(
                             }
                         TomlExportDraftViewModel(
                             draft = draft,
+                            initialExportNetworkIds = exportNetworkIds,
                             initialImportText = importText,
                             initialImportReviewReason = importReviewReason,
                             initialBatchArchive = pendingBatch?.archive,
@@ -516,6 +553,7 @@ private fun EasyTierAppNavHost(
                     networks = networks,
                     initialMode = if (modeArg == "export") TomlIoMode.Export else TomlIoMode.Import,
                     initialNetworkId = networkIdArg,
+                    selectedExportNetworkIds = entryDraftVm.initialExportNetworkIds,
                     initialImportText = entryDraftVm.initialImportText,
                     initialReviewReason = entryDraftVm.initialImportReviewReason,
                     initialBatchArchive = entryDraftVm.initialBatchArchive,
@@ -529,6 +567,7 @@ private fun EasyTierAppNavHost(
                     draftNetwork = entryDraftVm.draft,
                     onBack = {
                         exportDraftHolder.clearPendingDraft()
+                        exportDraftHolder.clearPendingExportNetworkIds()
                         exportDraftHolder.clearPendingImportText()
                         exportDraftHolder.clearPendingBatchImport()
                         exportDraftHolder.clearPendingExternalImport()

@@ -517,4 +517,66 @@ class NetworksRepositoryTest {
                 repoScope.cancel()
             }
         }
+
+    @Test
+    fun `deleteAll removes multiple networks in one atomic DataStore transaction and evicts cache`() =
+        runBlocking {
+            val updateCalls = AtomicInteger(0)
+            val delegate = InMemoryPreferencesDataStore()
+            val countingStore =
+                object : DataStore<Preferences> by delegate {
+                    override suspend fun updateData(transform: suspend (t: Preferences) -> Preferences): Preferences {
+                        updateCalls.incrementAndGet()
+                        return delegate.updateData(transform)
+                    }
+                }
+
+            val decodeCount = AtomicInteger(0)
+            val repoScope = CoroutineScope(SupervisorJob())
+            try {
+                val repo =
+                    NetworksRepository(
+                        dataStore = countingStore,
+                        scope = repoScope,
+                        decodeNetwork = { raw ->
+                            decodeCount.incrementAndGet()
+                            json.decodeFromString(raw)
+                        },
+                    )
+
+                val batch =
+                    listOf(
+                        sampleNetwork(1, createdAt = 100L),
+                        sampleNetwork(2, createdAt = 200L),
+                        sampleNetwork(3, createdAt = 300L),
+                        sampleNetwork(4, createdAt = 400L),
+                    )
+                repo.saveAll(batch)
+                assertEquals(1, updateCalls.get())
+
+                // Empty deleteAll must be a no-op with 0 DataStore writes
+                repo.deleteAll(emptyList())
+                assertEquals(1, updateCalls.get())
+
+                // Deleting 3 networks must execute in exactly 1 DataStore transaction
+                repo.deleteAll(listOf("net-1", "net-3", "net-4"))
+                assertEquals("deleteAll must commit in a single DataStore transaction", 2, updateCalls.get())
+
+                val remaining = repo.getAll()
+                assertEquals(listOf(batch[1]), remaining)
+                assertNull(repo.get("net-1"))
+                assertNull(repo.get("net-3"))
+                assertNull(repo.get("net-4"))
+
+                // Re-inserting a deleted key externally must trigger a fresh decode (proving cache eviction)
+                val beforeReinsertDecodes = decodeCount.get()
+                delegate.edit { prefs ->
+                    prefs[stringPreferencesKey(batch[0].id)] = json.encodeToString(batch[0])
+                }
+                assertEquals(batch[0], repo.get("net-1"))
+                assertEquals(beforeReinsertDecodes + 1, decodeCount.get())
+            } finally {
+                repoScope.cancel()
+            }
+        }
 }
