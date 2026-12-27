@@ -1,8 +1,8 @@
 diff --git a/easytier-core/src/peers/public_ipv6/mod.rs b/easytier-core/src/peers/public_ipv6/mod.rs
-index 7e9883f..eee8bf6 100644
+index 7e9883f..3b95476 100644
 --- a/easytier-core/src/peers/public_ipv6/mod.rs
 +++ b/easytier-core/src/peers/public_ipv6/mod.rs
-@@ -735,4 +735,96 @@ mod tests {
+@@ -735,4 +735,274 @@ mod tests {
                  if message.contains("detected prefix")
          ));
      }
@@ -98,12 +98,219 @@ index 7e9883f..eee8bf6 100644
 +        let _ = task.await;
 +        crate::wasi::time::clear_domain(domain);
 +    }
++
++    #[test]
++    fn retry_backoff_doubles_from_5s_to_300s_cap() {
++        use std::time::Duration;
++
++        let mut prev = None;
++        let seq: Vec<u64> = (0..8)
++            .map(|_| {
++                let next = super::service::next_retry_backoff(
++                    prev,
++                    super::service::PUBLIC_IPV6_RETRY_INITIAL_BACKOFF,
++                    super::service::PUBLIC_IPV6_RETRY_MAX_BACKOFF,
++                );
++                prev = Some(next);
++                next.as_secs()
++            })
++            .collect();
++        assert_eq!(seq, vec![5, 10, 20, 40, 80, 160, 300, 300]);
++        assert_eq!(
++            super::service::next_retry_backoff(
++                None,
++                super::service::PUBLIC_IPV6_RETRY_INITIAL_BACKOFF,
++                super::service::PUBLIC_IPV6_RETRY_MAX_BACKOFF,
++            ),
++            Duration::from_secs(5)
++        );
++    }
++
++    #[tokio::test(flavor = "current_thread")]
++    async fn client_routine_backs_off_retries_and_resets_on_route_change_and_lease() {
++        use std::sync::atomic::{AtomicUsize, Ordering};
++        use std::time::{Duration, SystemTime};
++
++        struct CountingRouteControl {
++            my_peer_id: PeerId,
++            peers: Mutex<Vec<PublicIpv6PeerRouteInfo>>,
++            snapshot_calls: AtomicUsize,
++            snapshot_notify: tokio::sync::Notify,
++        }
++
++        impl PublicIpv6RouteControl for CountingRouteControl {
++            fn my_peer_id(&self) -> PeerId {
++                self.my_peer_id
++            }
++
++            fn peer_route_snapshot(&self) -> Vec<PublicIpv6PeerRouteInfo> {
++                self.snapshot_calls.fetch_add(1, Ordering::AcqRel);
++                self.snapshot_notify.notify_one();
++                self.peers.lock().unwrap().clone()
++            }
++
++            fn publish_self_public_ipv6_lease(&self, _lease: Option<Ipv6Inet>) -> bool {
++                false
++            }
++        }
++
++        async fn wait_for_sync_cycle(
++            route_control: &CountingRouteControl,
++            prev_calls: usize,
++        ) -> usize {
++            // Each client_routine iteration calls peer_route_snapshot twice: once in
++            // sync_client_state() and once in next_client_sync_delay().
++            let target = prev_calls + 2;
++            let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
++            while route_control.snapshot_calls.load(Ordering::Acquire) < target {
++                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
++                assert!(!remaining.is_zero(), "timed out waiting for client_routine sync cycle");
++                let _ = tokio::time::timeout(remaining, route_control.snapshot_notify.notified())
++                    .await;
++            }
++            for _ in 0..8 {
++                tokio::task::yield_now().await;
++            }
++            route_control.snapshot_calls.load(Ordering::Acquire)
++        }
++
++        let domain = 9_200_002;
++        crate::wasi::time::clear_domain(domain);
++        let _guard = crate::wasi::time::enter_domain(domain);
++
++        let provider_inst = uuid::Uuid::from_u128(2);
++        let prefix: Ipv6Cidr = "2001:db8::/64".parse().unwrap();
++        let runtime = Arc::new(TestRuntime::new(true));
++        let route_control = Arc::new(CountingRouteControl {
++            my_peer_id: 1,
++            peers: Mutex::new(vec![PublicIpv6PeerRouteInfo {
++                peer_id: 2,
++                inst_id: Some(provider_inst),
++                is_provider: true,
++                prefix: Some(prefix),
++                lease: None,
++                reachable: true,
++            }]),
++            snapshot_calls: AtomicUsize::new(0),
++            snapshot_notify: tokio::sync::Notify::new(),
++        });
++        let service = Arc::new(PublicIpv6Service::new(
++            runtime,
++            std::sync::Weak::<PeerRpcManager>::new(),
++            route_control.clone(),
++            Arc::new(TestSyncTrigger),
++        ));
++
++        let task = tokio::spawn(
++            service
++                .clone()
++                .client_routine_with_backoff(Duration::from_millis(30), Duration::from_millis(120)),
++        );
++
++        // Consecutive failed retries double from 30ms -> 60ms -> 120ms -> 120ms (cap).
++        let mut calls = 0;
++        for expected_ms in [30u64, 60, 120, 120] {
++            calls = wait_for_sync_cycle(&route_control, calls).await;
++            let deadline = crate::wasi::time::next_deadline_millis(domain)
++                .expect("client_routine should schedule a retry timer");
++            assert!(
++                (expected_ms.saturating_sub(15)..=expected_ms + 15).contains(&deadline),
++                "expected ~{expected_ms}ms retry deadline, got {deadline}ms"
++            );
++        }
++
++        // Route notification while backed off at 120ms wakes immediately and resets backoff to 30ms.
++        service.handle_route_change();
++        // handle_route_change() itself calls peer_route_snapshot() once before notifying.
++        calls += 1;
++        calls = wait_for_sync_cycle(&route_control, calls).await;
++        let after_route_change = crate::wasi::time::next_deadline_millis(domain)
++            .expect("route notification should reschedule initial retry");
++        assert!(
++            (15..=45).contains(&after_route_change),
++            "expected reset ~30ms retry deadline after route change, got {after_route_change}ms"
++        );
++
++        // Let the retry fail once more to reach 60ms backoff, then install a valid lease whose
++        // renewal window is 80ms away (without calling handle_route_change).
++        calls = wait_for_sync_cycle(&route_control, calls).await;
++        let second_retry = crate::wasi::time::next_deadline_millis(domain)
++            .expect("second consecutive retry should schedule 60ms");
++        assert!(
++            (45..=75).contains(&second_retry),
++            "expected ~60ms second retry deadline, got {second_retry}ms"
++        );
++
++        let provider = super::service::PublicIpv6Provider {
++            peer_id: 2,
++            inst_id: provider_inst,
++            prefix,
++        };
++        service.set_client_lease_for_test(
++            provider,
++            "2001:db8::1/128".parse().unwrap(),
++            SystemTime::now()
++                + super::service::PUBLIC_IPV6_RENEW_INTERVAL
++                + Duration::from_millis(140),
++        );
++        // Timer-driven wake after ~60ms sees the valid lease, resets retry_backoff, and schedules
++        // RenewAfter (~80ms).
++        calls = wait_for_sync_cycle(&route_control, calls).await;
++        let renew_deadline = crate::wasi::time::next_deadline_millis(domain)
++            .expect("valid lease should schedule exact renewal deadline");
++        assert!(
++            (50..=110).contains(&renew_deadline),
++            "expected ~80ms renewal deadline, got {renew_deadline}ms"
++        );
++
++        // Once the renewal timer fires and renewal fails (peer_rpc is absent), retry starts at 30ms.
++        let _ = wait_for_sync_cycle(&route_control, calls).await;
++        let after_lease_reset = crate::wasi::time::next_deadline_millis(domain)
++            .expect("failed renewal after valid lease should schedule initial retry");
++        assert!(
++            (15..=45).contains(&after_lease_reset),
++            "expected reset ~30ms retry deadline after valid lease, got {after_lease_reset}ms"
++        );
++
++        task.abort();
++        let _ = task.await;
++        crate::wasi::time::clear_domain(domain);
++    }
  }
 diff --git a/easytier-core/src/peers/public_ipv6/service.rs b/easytier-core/src/peers/public_ipv6/service.rs
-index 37cacb2..ee0abd4 100644
+index 37cacb2..a1f2089 100644
 --- a/easytier-core/src/peers/public_ipv6/service.rs
 +++ b/easytier-core/src/peers/public_ipv6/service.rs
-@@ -76,6 +76,7 @@ pub(crate) struct PublicIpv6Service {
+@@ -35,7 +35,27 @@ use super::{
+ // Use a longer lease with an early renew window to reduce steady-state RPC
+ // churn while preserving enough margin for transient provider failures.
+ static PUBLIC_IPV6_LEASE_TTL: Duration = Duration::from_secs(120);
+-static PUBLIC_IPV6_RENEW_INTERVAL: Duration = Duration::from_secs(40);
++pub(super) static PUBLIC_IPV6_RENEW_INTERVAL: Duration = Duration::from_secs(40);
++pub(super) const PUBLIC_IPV6_RETRY_INITIAL_BACKOFF: Duration = Duration::from_secs(5);
++pub(super) const PUBLIC_IPV6_RETRY_MAX_BACKOFF: Duration = Duration::from_secs(300);
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++enum ClientSyncSchedule {
++    Park,
++    RenewAfter(Duration),
++    Retry,
++}
++
++pub(super) fn next_retry_backoff(
++    prev: Option<Duration>,
++    initial: Duration,
++    max: Duration,
++) -> Duration {
++    match prev {
++        None => initial,
++        Some(prev) => prev.saturating_mul(2).min(max),
++    }
++}
+ 
+ #[derive(Debug, Clone, PartialEq, Eq)]
+ pub(crate) struct PublicIpv6Provider {
+@@ -76,6 +96,7 @@ pub(crate) struct PublicIpv6Service {
      client_state: std::sync::Mutex<Option<PublicIpv6ClientState>>,
      route_cache: std::sync::Mutex<BTreeSet<Ipv6Inet>>,
      pub(super) my_addr_cache: std::sync::Mutex<Option<Ipv6Inet>>,
@@ -111,7 +318,7 @@ index 37cacb2..ee0abd4 100644
  }
  
  impl PublicIpv6Service {
-@@ -94,6 +95,7 @@ impl PublicIpv6Service {
+@@ -94,6 +115,7 @@ impl PublicIpv6Service {
              client_state: std::sync::Mutex::new(None),
              route_cache: std::sync::Mutex::new(BTreeSet::new()),
              my_addr_cache: std::sync::Mutex::new(None),
@@ -119,7 +326,7 @@ index 37cacb2..ee0abd4 100644
          }
      }
  
-@@ -255,6 +257,7 @@ impl PublicIpv6Service {
+@@ -255,6 +277,7 @@ impl PublicIpv6Service {
          } else {
              self.reconcile_runtime_from_snapshot(&peers);
          }
@@ -127,17 +334,19 @@ index 37cacb2..ee0abd4 100644
          peer_info_changed
      }
  
-@@ -591,15 +594,77 @@ impl PublicIpv6Service {
+@@ -591,15 +614,109 @@ impl PublicIpv6Service {
          }
      }
  
-+    fn next_client_sync_delay(&self) -> Option<Duration> {
++    fn next_client_sync_delay(&self) -> ClientSyncSchedule {
 +        if !self.runtime.ipv6_public_addr_auto() {
-+            return None;
++            return ClientSyncSchedule::Park;
 +        }
-+        let provider = self.selected_provider()?;
++        let Some(provider) = self.selected_provider() else {
++            return ClientSyncSchedule::Park;
++        };
 +        if provider.peer_id == self.my_peer_id() {
-+            return None;
++            return ClientSyncSchedule::Park;
 +        }
 +
 +        if let Some(state) = self
@@ -152,15 +361,28 @@ index 37cacb2..ee0abd4 100644
 +                if let Ok(delay) = renew_at.duration_since(SystemTime::now())
 +                    && !delay.is_zero()
 +                {
-+                    return Some(delay);
++                    return ClientSyncSchedule::RenewAfter(delay);
 +                }
 +            }
 +        }
 +
-+        Some(Duration::from_secs(5))
++        ClientSyncSchedule::Retry
 +    }
 +
      pub async fn client_routine(self: Arc<Self>) {
++        self.client_routine_with_backoff(
++            PUBLIC_IPV6_RETRY_INITIAL_BACKOFF,
++            PUBLIC_IPV6_RETRY_MAX_BACKOFF,
++        )
++        .await;
++    }
++
++    pub(super) async fn client_routine_with_backoff(
++        self: Arc<Self>,
++        retry_initial_backoff: Duration,
++        retry_max_backoff: Duration,
++    ) {
++        let mut retry_backoff: Option<Duration> = None;
          loop {
 +            let notified = self.client_notify.notified();
 +            tokio::pin!(notified);
@@ -172,10 +394,27 @@ index 37cacb2..ee0abd4 100644
 -            crate::foundation::time::sleep(Duration::from_secs(5)).await;
 +
 +            match self.next_client_sync_delay() {
-+                None => notified.await,
-+                Some(delay) => {
++                ClientSyncSchedule::Park => {
++                    retry_backoff = None;
++                    notified.await;
++                }
++                ClientSyncSchedule::RenewAfter(delay) => {
++                    retry_backoff = None;
 +                    tokio::select! {
++                        biased;
 +                        _ = notified => {}
++                        _ = crate::foundation::time::sleep(delay) => {}
++                    }
++                }
++                ClientSyncSchedule::Retry => {
++                    let delay =
++                        next_retry_backoff(retry_backoff, retry_initial_backoff, retry_max_backoff);
++                    retry_backoff = Some(delay);
++                    tokio::select! {
++                        biased;
++                        _ = notified => {
++                            retry_backoff = None;
++                        }
 +                        _ = crate::foundation::time::sleep(delay) => {}
 +                    }
 +                }
