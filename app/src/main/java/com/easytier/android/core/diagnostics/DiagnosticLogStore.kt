@@ -383,16 +383,15 @@ class DiagnosticLogStore(
                 if (trimmed.isEmpty()) {
                     emptyList()
                 } else {
-                    trimmed.lowercase(Locale.ROOT).split(WHITESPACE_REGEX).filter { it.isNotEmpty() }
+                    trimmed.split(WHITESPACE_REGEX).filter { it.isNotEmpty() }
                 }
             return entries.filter { entry ->
                 if (!severityFilter.matches(entry.level)) return@filter false
                 if (tokens.isEmpty()) return@filter true
-                val tagLower = entry.tag.lowercase(Locale.ROOT)
-                val msgLower = entry.message.lowercase(Locale.ROOT)
-                val levelLower = entry.level.name.lowercase(Locale.ROOT)
                 tokens.all { token ->
-                    tagLower.contains(token) || msgLower.contains(token) || levelLower.contains(token)
+                    entry.tag.contains(token, ignoreCase = true) ||
+                        entry.message.contains(token, ignoreCase = true) ||
+                        entry.level.name.contains(token, ignoreCase = true)
                 }
             }
         }
