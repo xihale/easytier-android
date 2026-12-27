@@ -15,6 +15,7 @@ import com.easytier.android.data.store.NetworksRepository
 import com.easytier.android.data.store.SettingsRepository
 import com.easytier.android.ui.screens.status.applyExitNodeSelection
 import kotlinx.coroutines.flow.first
+import java.util.Locale
 
 internal enum class AutomationAction {
     Connect,
@@ -290,11 +291,12 @@ class AutomationIntentHandler internal constructor(
             if (intent.hasExtra(AutomationContract.EXTRA_ALLOW_LAN_ACCESS)) {
                 @Suppress("DEPRECATION")
                 val rawAllowLan = intent.extras?.get(AutomationContract.EXTRA_ALLOW_LAN_ACCESS)
-                if (rawAllowLan !is Boolean) {
-                    warnLog("Rejecting automation USE_EXIT_NODE due to non-boolean allow_lan_access extra")
+                val parsedAllowLan = parseBooleanExtra(rawAllowLan)
+                if (parsedAllowLan == null) {
+                    warnLog("Rejecting automation USE_EXIT_NODE due to invalid allow_lan_access extra")
                     return AutomationOutcome.RejectedInvalidAllowLanAccess
                 }
-                rawAllowLan
+                parsedAllowLan
             } else {
                 null
             }
@@ -332,6 +334,33 @@ class AutomationIntentHandler internal constructor(
         private const val CHANNEL_ALERT_ID = "easytier_vpn_alert"
         private const val CONSENT_NOTIFICATION_ID = 3
         private const val CONSENT_PENDING_INTENT_REQUEST_CODE = 1003
+
+        /**
+         * 解析布尔附加参数，兼容原生 Boolean 及去除首尾空白后的大小写无关 "true"/"false" 字符串，
+         * 拒绝含 ISO 控制字符或其他类型的无效值。
+         */
+        internal fun parseBooleanExtra(raw: Any?): Boolean? =
+            when (raw) {
+                is Boolean -> {
+                    raw
+                }
+
+                is String -> {
+                    if (raw.any { it.isISOControl() }) {
+                        null
+                    } else {
+                        when (raw.trim().lowercase(Locale.ROOT)) {
+                            "true" -> true
+                            "false" -> false
+                            else -> null
+                        }
+                    }
+                }
+
+                else -> {
+                    null
+                }
+            }
 
         /**
          * 严格按精确网络名匹配已保存网络，拒绝 null、空白、超长、含控制字符或未匹配名称。

@@ -468,7 +468,52 @@ class AutomationIntentHandlerTest {
         }
 
     @Test
-    fun `use exit node rejects non-boolean allowLanAccess extra without altering state`() =
+    fun `use exit node accepts trimmed case-insensitive boolean strings for allowLanAccess`() =
+        runTest {
+            val harness =
+                Harness(
+                    settings = AppSettings(allowAutomationIntents = true, allowLanAccess = false),
+                    networks = listOf(officeNetwork),
+                    serviceRunning = true,
+                    runningNetworkNames = setOf("office-mesh"),
+                )
+
+            val trueOutcome =
+                harness.handler.handleIntent(
+                    intent =
+                        Intent(AutomationContract.ACTION_USE_EXIT_NODE)
+                            .putExtra(AutomationContract.EXTRA_EXIT_NODE, "10.126.126.1")
+                            .putExtra(AutomationContract.EXTRA_ALLOW_LAN_ACCESS, "true"),
+                    fromActivity = false,
+                )
+            assertEquals(AutomationOutcome.UpdatedExitNode, trueOutcome)
+            assertTrue(harness.settings.allowLanAccess)
+
+            val falseUpperOutcome =
+                harness.handler.handleIntent(
+                    intent =
+                        Intent(AutomationContract.ACTION_USE_EXIT_NODE)
+                            .putExtra(AutomationContract.EXTRA_ALLOW_LAN_ACCESS, "FALSE"),
+                    fromActivity = false,
+                )
+            assertEquals(AutomationOutcome.ClearedExitNode, falseUpperOutcome)
+            assertEquals(false, harness.settings.allowLanAccess)
+
+            val trimmedTrueOutcome =
+                harness.handler.handleIntent(
+                    intent =
+                        Intent(AutomationContract.ACTION_USE_EXIT_NODE)
+                            .putExtra(AutomationContract.EXTRA_EXIT_NODE, "10.126.126.2")
+                            .putExtra(AutomationContract.EXTRA_ALLOW_LAN_ACCESS, " true "),
+                    fromActivity = false,
+                )
+            assertEquals(AutomationOutcome.UpdatedExitNode, trimmedTrueOutcome)
+            assertTrue(harness.settings.allowLanAccess)
+            assertEquals(listOf(true, false, true), harness.allowLanAccessUpdates)
+        }
+
+    @Test
+    fun `use exit node rejects invalid allowLanAccess extra without altering state`() =
         runTest {
             val harness =
                 Harness(
@@ -477,20 +522,43 @@ class AutomationIntentHandlerTest {
                     runningNetworkNames = setOf("office-mesh"),
                 )
 
-            val outcome =
-                harness.handler.handleIntent(
-                    intent =
-                        Intent(AutomationContract.ACTION_USE_EXIT_NODE)
-                            .putExtra(AutomationContract.EXTRA_EXIT_NODE, "10.126.126.1")
-                            .putExtra(AutomationContract.EXTRA_ALLOW_LAN_ACCESS, "true"),
-                    fromActivity = false,
+            val badIntents =
+                listOf(
+                    Intent(AutomationContract.ACTION_USE_EXIT_NODE)
+                        .putExtra(AutomationContract.EXTRA_EXIT_NODE, "10.126.126.1")
+                        .putExtra(AutomationContract.EXTRA_ALLOW_LAN_ACCESS, "yes"),
+                    Intent(AutomationContract.ACTION_USE_EXIT_NODE)
+                        .putExtra(AutomationContract.EXTRA_EXIT_NODE, "10.126.126.1")
+                        .putExtra(AutomationContract.EXTRA_ALLOW_LAN_ACCESS, "1"),
+                    Intent(AutomationContract.ACTION_USE_EXIT_NODE)
+                        .putExtra(AutomationContract.EXTRA_EXIT_NODE, "10.126.126.1")
+                        .putExtra(AutomationContract.EXTRA_ALLOW_LAN_ACCESS, ""),
+                    Intent(AutomationContract.ACTION_USE_EXIT_NODE)
+                        .putExtra(AutomationContract.EXTRA_EXIT_NODE, "10.126.126.1")
+                        .putExtra(AutomationContract.EXTRA_ALLOW_LAN_ACCESS, "   "),
+                    Intent(AutomationContract.ACTION_USE_EXIT_NODE)
+                        .putExtra(AutomationContract.EXTRA_EXIT_NODE, "10.126.126.1")
+                        .putExtra(AutomationContract.EXTRA_ALLOW_LAN_ACCESS, "true\n"),
+                    Intent(AutomationContract.ACTION_USE_EXIT_NODE)
+                        .putExtra(AutomationContract.EXTRA_EXIT_NODE, "10.126.126.1")
+                        .putExtra(AutomationContract.EXTRA_ALLOW_LAN_ACCESS, "false\t"),
+                    Intent(AutomationContract.ACTION_USE_EXIT_NODE)
+                        .putExtra(AutomationContract.EXTRA_EXIT_NODE, "10.126.126.1")
+                        .putExtra(AutomationContract.EXTRA_ALLOW_LAN_ACCESS, 1),
+                    Intent(AutomationContract.ACTION_USE_EXIT_NODE)
+                        .putExtra(AutomationContract.EXTRA_EXIT_NODE, "10.126.126.1")
+                        .putExtra(AutomationContract.EXTRA_ALLOW_LAN_ACCESS, null as String?),
                 )
 
-            assertEquals(AutomationOutcome.RejectedInvalidAllowLanAccess, outcome)
+            for (intent in badIntents) {
+                val outcome = harness.handler.handleIntent(intent, fromActivity = false)
+                assertEquals(AutomationOutcome.RejectedInvalidAllowLanAccess, outcome)
+            }
+
             assertTrue(harness.savedNetworks.isEmpty())
             assertTrue(harness.reloadedNetworks.isEmpty())
             assertTrue(harness.allowLanAccessUpdates.isEmpty())
-            assertTrue(harness.warnings.isNotEmpty())
+            assertEquals(badIntents.size, harness.warnings.size)
         }
 
     @Test
