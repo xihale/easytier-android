@@ -1836,4 +1836,120 @@ class StatusProjectionTest {
             assertEquals(listOf("10.144.0.5"), bothEnabled.config.exitNodes)
             assertEquals(3, reloaded.size)
         }
+
+    @Test
+    fun `peerPinKey derives stable network-scoped keys from hostname or IPv4 and returns null when both are missing`() {
+        assertEquals("mesh|host|home-nas", peerPinKey("mesh", "  Home-NAS  ", "10.126.126.2"))
+        assertEquals("mesh|ip|10.126.126.2", peerPinKey("mesh", "   ", "10.126.126.2"))
+        assertNull(peerPinKey("mesh", "", null))
+        assertNull(peerPinKey("mesh", "   ", "0.0.0.0"))
+        assertNull(peerPinKey("   ", "home-nas", "10.126.126.2"))
+        assertNotEquals(
+            peerPinKey("net-a", "nas", "10.0.0.2"),
+            peerPinKey("net-b", "nas", "10.0.0.2"),
+        )
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `projectStatusUiStateFlow combines pinnedPeers, survives peerId restart changes, and preserves filters`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val nasKey = peerPinKey("mesh", "home-nas", "10.126.126.2")!!
+            val offlineKey = peerPinKey("mesh", "offline-node", "10.126.126.99")!!
+
+            val infoBeforeRestart =
+                NetworkInstanceRunningInfo(
+                    routes =
+                        listOf(
+                            makeRoute(peerId = 101L, ipAddr = 0x0A7E7E02L, hostname = "Home-NAS", cost = 1L),
+                            makeRoute(peerId = 102L, ipAddr = 0x0A7E7E09L, hostname = "office-pi", cost = 2L, nextHopPeerId = 101L),
+                            makeRoute(peerId = 103L, ipAddr = null, hostname = "", cost = 2L, nextHopPeerId = 101L),
+                        ),
+                    peers = listOf(makePeer(peerId = 101L, latencyUs = 12_000L)),
+                    running = true,
+                )
+            val statesFlow = MutableStateFlow<Map<String, InstanceState>>(mapOf("mesh" to InstanceState.Running(infoBeforeRestart)))
+            val pinnedFlow = MutableStateFlow(setOf(nasKey, offlineKey))
+            val searchFlow = MutableStateFlow("")
+            val filterFlow = MutableStateFlow(PeerFilterType.ALL)
+
+            val baseFlow =
+                projectStatusUiStateFlow(
+                    states = statesFlow,
+                    pinnedPeers = pinnedFlow,
+                    scope = backgroundScope,
+                    dispatcher = dispatcher,
+                )
+            val filteredFlow =
+                filterStatusUiStateFlow(
+                    baseState = baseFlow,
+                    searchQuery = searchFlow,
+                    filterType = filterFlow,
+                    scope = backgroundScope,
+                    dispatcher = dispatcher,
+                )
+            val collectJob = launch(dispatcher) { filteredFlow.collect {} }
+            runCurrent()
+
+            val initial = filteredFlow.value
+            assertEquals(3, initial.peers.size)
+            val nasRow = initial.peers.first { it.hostname == "Home-NAS" }
+            val officeRow = initial.peers.first { it.hostname == "office-pi" }
+            val anonymousRow = initial.peers.first { it.peerId == 103L }
+            assertTrue(nasRow.isPinned)
+            assertEquals(nasKey, nasRow.pinKey)
+            assertFalse(officeRow.isPinned)
+            assertNull(anonymousRow.pinKey)
+            assertFalse(anonymousRow.isPinned)
+            assertTrue(offlineKey in initial.pinnedPeers)
+
+            // Search and filter preserve pin flags.
+            filterFlow.value = PeerFilterType.P2P
+            runCurrent()
+            assertEquals(listOf("Home-NAS"), filteredFlow.value.filteredPeers.map { it.hostname })
+            assertTrue(
+                filteredFlow.value.filteredPeers
+                    .single()
+                    .isPinned,
+            )
+
+            filterFlow.value = PeerFilterType.RELAY
+            runCurrent()
+            assertEquals(listOf("office-pi", "peer-103"), filteredFlow.value.filteredPeers.map { it.hostname })
+            assertTrue(filteredFlow.value.filteredPeers.none { it.isPinned })
+
+            filterFlow.value = PeerFilterType.ALL
+            searchFlow.value = "home"
+            runCurrent()
+            assertEquals(listOf("Home-NAS"), filteredFlow.value.filteredPeers.map { it.hostname })
+            assertTrue(
+                filteredFlow.value.filteredPeers
+                    .single()
+                    .isPinned,
+            )
+
+            // Simulate restart where peerId changes from 101L to 999L and offline-node reconnects.
+            searchFlow.value = ""
+            val infoAfterRestart =
+                NetworkInstanceRunningInfo(
+                    routes =
+                        listOf(
+                            makeRoute(peerId = 999L, ipAddr = 0x0A7E7E02L, hostname = "home-nas", cost = 1L),
+                            makeRoute(peerId = 888L, ipAddr = 0x0A7E7E63L, hostname = "offline-node", cost = 1L),
+                        ),
+                    peers = listOf(makePeer(peerId = 999L), makePeer(peerId = 888L)),
+                    running = true,
+                )
+            statesFlow.value = mapOf("mesh" to InstanceState.Running(infoAfterRestart))
+            runCurrent()
+
+            assertTrue(filteredFlow.value.peers.all { it.isPinned })
+            val detail = resolvePeerDetail(filteredFlow.value.running, "mesh", 999L, pinnedPeers = filteredFlow.value.pinnedPeers)
+            assertNotNull(detail)
+            assertEquals(nasKey, detail!!.pinKey)
+            assertTrue(detail.isPinned)
+
+            collectJob.cancel()
+        }
 }

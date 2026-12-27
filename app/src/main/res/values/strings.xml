@@ -154,6 +154,10 @@
     <string name="status_peers_filter_public_server">公共服务器</string>
     <string name="status_peers_filter_empty">没有匹配的对等节点</string>
     <string name="status_peers_filter_reset">重置筛选</string>
+    <string name="status_peers_pinned_header">已置顶</string>
+    <string name="status_peers_other_header">其他节点</string>
+    <string name="status_peer_pin">置顶 %1$s</string>
+    <string name="status_peer_unpin">取消置顶 %1$s</string>
     <string name="status_local_node">本机节点</string>
     <string name="status_traffic">流量</string>
     <string name="status_downlink">下行</string>

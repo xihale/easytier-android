@@ -153,6 +153,10 @@
     <string name="status_peers_filter_public_server">Public Server</string>
     <string name="status_peers_filter_empty">No matching peers</string>
     <string name="status_peers_filter_reset">Reset filters</string>
+    <string name="status_peers_pinned_header">Pinned</string>
+    <string name="status_peers_other_header">Other peers</string>
+    <string name="status_peer_pin">Pin %1$s</string>
+    <string name="status_peer_unpin">Unpin %1$s</string>
     <string name="status_local_node">This node</string>
     <string name="status_traffic">Traffic</string>
     <string name="status_downlink">Down</string>
