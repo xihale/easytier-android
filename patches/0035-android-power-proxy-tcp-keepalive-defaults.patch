@@ -1,0 +1,235 @@
+diff --git a/easytier-core/src/gateway/dataplane/tests.rs b/easytier-core/src/gateway/dataplane/tests.rs
+index 83b2c39..6012cf2 100644
+--- a/easytier-core/src/gateway/dataplane/tests.rs
++++ b/easytier-core/src/gateway/dataplane/tests.rs
+@@ -32,6 +32,7 @@ fn test_gateway() -> Arc<DataPlaneRuntime<TestHost>> {
+         host: host.clone(),
+         socket_context: SocketContext::default(),
+         runtime_tasks: Arc::new(std::sync::Mutex::new(JoinSet::new())),
++        runtime_tasks_reaper: JoinSetReaper::new(),
+         packet_sender,
+         packet_recv: Arc::new(Mutex::new(packet_recv)),
+         net: Arc::new(Mutex::new(None)),
+diff --git a/easytier-core/src/gateway/smoltcp/tokio_smoltcp/socket_allocator.rs b/easytier-core/src/gateway/smoltcp/tokio_smoltcp/socket_allocator.rs
+index 4236224..199a030 100644
+--- a/easytier-core/src/gateway/smoltcp/tokio_smoltcp/socket_allocator.rs
++++ b/easytier-core/src/gateway/smoltcp/tokio_smoltcp/socket_allocator.rs
+@@ -12,6 +12,14 @@ use std::{
+ 
+ pub(super) const TCP_TIMEOUT: Duration = Duration::from_secs(60);
+ pub(super) const TCP_LISTENER_TIMEOUT: Duration = Duration::from_secs(5);
++#[cfg(any(target_os = "android", test))]
++const ANDROID_TCP_KEEP_ALIVE: Duration = Duration::from_secs(60);
++#[cfg(any(not(target_os = "android"), test))]
++const DEFAULT_TCP_KEEP_ALIVE: Duration = Duration::from_secs(10);
++#[cfg(target_os = "android")]
++const TCP_KEEP_ALIVE: Duration = ANDROID_TCP_KEEP_ALIVE;
++#[cfg(not(target_os = "android"))]
++const TCP_KEEP_ALIVE: Duration = DEFAULT_TCP_KEEP_ALIVE;
+ 
+ /// `BufferSize` is used to configure the size of the socket buffer.
+ #[derive(Debug, Clone, Copy)]
+@@ -81,7 +89,7 @@ impl SocketAlloctor {
+         let tx_buffer = tcp::SocketBuffer::new(vec![0; self.buffer_size.tcp_tx_size]);
+         let mut tcp = tcp::Socket::new(rx_buffer, tx_buffer);
+         tcp.set_nagle_enabled(false);
+-        tcp.set_keep_alive(Some(Duration::from_secs(10)));
++        tcp.set_keep_alive(Some(TCP_KEEP_ALIVE));
+         tcp.set_timeout(Some(TCP_TIMEOUT));
+ 
+         tcp
+@@ -135,3 +143,43 @@ impl DerefMut for SocketHandle {
+         &mut self.0
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use smoltcp::wire::IpAddress;
++
++    use super::*;
++
++    #[test]
++    fn smoltcp_tcp_keepalive_and_timeout_constants_match_platform_defaults() {
++        assert_eq!(ANDROID_TCP_KEEP_ALIVE, Duration::from_secs(60));
++        assert_eq!(DEFAULT_TCP_KEEP_ALIVE, Duration::from_secs(10));
++        assert_eq!(TCP_TIMEOUT, Duration::from_secs(60));
++        assert_eq!(TCP_LISTENER_TIMEOUT, Duration::from_secs(5));
++
++        if cfg!(target_os = "android") {
++            assert_eq!(TCP_KEEP_ALIVE, ANDROID_TCP_KEEP_ALIVE);
++        } else {
++            assert_eq!(TCP_KEEP_ALIVE, DEFAULT_TCP_KEEP_ALIVE);
++        }
++    }
++
++    #[test]
++    fn alloc_tcp_socket_and_listener_preserve_keepalive_and_timeout_guards() {
++        let allocator = SocketAlloctor::new(BufferSize::default());
++
++        let socket = allocator.alloc_tcp_socket();
++        assert_eq!(socket.keep_alive(), Some(TCP_KEEP_ALIVE));
++        assert_eq!(socket.timeout(), Some(TCP_TIMEOUT));
++        assert!(!socket.nagle_enabled());
++
++        let mut sockets = SocketSet::new(Vec::new());
++        let endpoint = IpEndpoint::new(IpAddress::v4(127, 0, 0, 1), 8080);
++        let handle = allocator
++            .add_tcp_listener_socket(&mut sockets, endpoint)
++            .unwrap();
++        let listener_socket = sockets.get::<tcp::Socket>(handle);
++        assert_eq!(listener_socket.keep_alive(), Some(TCP_KEEP_ALIVE));
++        assert_eq!(listener_socket.timeout(), Some(TCP_LISTENER_TIMEOUT));
++    }
++}
+diff --git a/easytier/src/socket/tcp.rs b/easytier/src/socket/tcp.rs
+index db9709d..56b849a 100644
+--- a/easytier/src/socket/tcp.rs
++++ b/easytier/src/socket/tcp.rs
+@@ -344,18 +344,42 @@ fn prepare_connected_tcp_socket(stream: &TcpStream, purpose: TcpSocketPurpose) -
+     }
+ }
+ 
+-pub(crate) fn prepare_proxy_tcp_socket(stream: &TcpStream) -> io::Result<()> {
+-    const TCP_KEEPALIVE_TIME: std::time::Duration = std::time::Duration::from_secs(5);
+-    const TCP_KEEPALIVE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
+-    #[cfg(not(target_os = "windows"))]
+-    const TCP_KEEPALIVE_RETRIES: u32 = 2;
++#[cfg(any(target_os = "android", test))]
++const ANDROID_PROXY_TCP_KEEPALIVE_TIME: Duration = Duration::from_secs(60);
++#[cfg(any(target_os = "android", test))]
++const ANDROID_PROXY_TCP_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(10);
++#[cfg(any(target_os = "android", test))]
++const ANDROID_PROXY_TCP_KEEPALIVE_RETRIES: u32 = 3;
++
++#[cfg(any(not(target_os = "android"), test))]
++const DEFAULT_PROXY_TCP_KEEPALIVE_TIME: Duration = Duration::from_secs(5);
++#[cfg(any(not(target_os = "android"), test))]
++const DEFAULT_PROXY_TCP_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(2);
++#[cfg(any(all(not(target_os = "android"), not(target_os = "windows")), test))]
++const DEFAULT_PROXY_TCP_KEEPALIVE_RETRIES: u32 = 2;
++
++#[cfg(target_os = "android")]
++const PROXY_TCP_KEEPALIVE_TIME: Duration = ANDROID_PROXY_TCP_KEEPALIVE_TIME;
++#[cfg(not(target_os = "android"))]
++const PROXY_TCP_KEEPALIVE_TIME: Duration = DEFAULT_PROXY_TCP_KEEPALIVE_TIME;
++
++#[cfg(target_os = "android")]
++const PROXY_TCP_KEEPALIVE_INTERVAL: Duration = ANDROID_PROXY_TCP_KEEPALIVE_INTERVAL;
++#[cfg(not(target_os = "android"))]
++const PROXY_TCP_KEEPALIVE_INTERVAL: Duration = DEFAULT_PROXY_TCP_KEEPALIVE_INTERVAL;
++
++#[cfg(target_os = "android")]
++const PROXY_TCP_KEEPALIVE_RETRIES: u32 = ANDROID_PROXY_TCP_KEEPALIVE_RETRIES;
++#[cfg(all(not(target_os = "android"), not(target_os = "windows")))]
++const PROXY_TCP_KEEPALIVE_RETRIES: u32 = DEFAULT_PROXY_TCP_KEEPALIVE_RETRIES;
+ 
++pub(crate) fn prepare_proxy_tcp_socket(stream: &TcpStream) -> io::Result<()> {
+     let keepalive = TcpKeepalive::new()
+-        .with_time(TCP_KEEPALIVE_TIME)
+-        .with_interval(TCP_KEEPALIVE_INTERVAL);
++        .with_time(PROXY_TCP_KEEPALIVE_TIME)
++        .with_interval(PROXY_TCP_KEEPALIVE_INTERVAL);
+ 
+     #[cfg(not(target_os = "windows"))]
+-    let keepalive = keepalive.with_retries(TCP_KEEPALIVE_RETRIES);
++    let keepalive = keepalive.with_retries(PROXY_TCP_KEEPALIVE_RETRIES);
+ 
+     let socket = SockRef::from(stream);
+     socket.set_tcp_keepalive(&keepalive)?;
+@@ -372,6 +396,95 @@ mod tests {
+ 
+     use super::*;
+ 
++    #[test]
++    fn proxy_tcp_keepalive_constants_match_platform_defaults() {
++        assert_eq!(ANDROID_PROXY_TCP_KEEPALIVE_TIME, Duration::from_secs(60));
++        assert_eq!(
++            ANDROID_PROXY_TCP_KEEPALIVE_INTERVAL,
++            Duration::from_secs(10)
++        );
++        assert_eq!(ANDROID_PROXY_TCP_KEEPALIVE_RETRIES, 3);
++
++        assert_eq!(DEFAULT_PROXY_TCP_KEEPALIVE_TIME, Duration::from_secs(5));
++        assert_eq!(DEFAULT_PROXY_TCP_KEEPALIVE_INTERVAL, Duration::from_secs(2));
++        assert_eq!(DEFAULT_PROXY_TCP_KEEPALIVE_RETRIES, 2);
++
++        if cfg!(target_os = "android") {
++            assert_eq!(PROXY_TCP_KEEPALIVE_TIME, ANDROID_PROXY_TCP_KEEPALIVE_TIME);
++            assert_eq!(
++                PROXY_TCP_KEEPALIVE_INTERVAL,
++                ANDROID_PROXY_TCP_KEEPALIVE_INTERVAL
++            );
++            #[cfg(not(target_os = "windows"))]
++            assert_eq!(
++                PROXY_TCP_KEEPALIVE_RETRIES,
++                ANDROID_PROXY_TCP_KEEPALIVE_RETRIES
++            );
++        } else {
++            assert_eq!(PROXY_TCP_KEEPALIVE_TIME, DEFAULT_PROXY_TCP_KEEPALIVE_TIME);
++            assert_eq!(
++                PROXY_TCP_KEEPALIVE_INTERVAL,
++                DEFAULT_PROXY_TCP_KEEPALIVE_INTERVAL
++            );
++            #[cfg(not(target_os = "windows"))]
++            assert_eq!(
++                PROXY_TCP_KEEPALIVE_RETRIES,
++                DEFAULT_PROXY_TCP_KEEPALIVE_RETRIES
++            );
++        }
++    }
++
++    #[tokio::test]
++    async fn proxy_nat_listener_and_outbound_socket_apply_keepalive_defaults() {
++        let listener =
++            bind_tcp_listener(TcpListenOptions::proxy_nat("127.0.0.1:0".parse().unwrap())).unwrap();
++        let addr = listener.local_addr().unwrap();
++
++        let (outbound, accepted) = tokio::join!(
++            connect_tcp(TcpConnectOptions::proxy_nat(addr)),
++            listener.accept()
++        );
++        let outbound = outbound.unwrap();
++        let (accepted, _) = accepted.unwrap();
++
++        for socket in [&outbound, &accepted] {
++            let RuntimeTcpSocketInner::Tcp(stream) = &socket.inner else {
++                panic!("expected native TcpStream");
++            };
++            let sock_ref = SockRef::from(stream);
++            assert!(sock_ref.keepalive().unwrap());
++            assert!(sock_ref.nodelay().unwrap());
++            #[cfg(any(target_os = "linux", target_os = "android"))]
++            {
++                assert_eq!(
++                    sock_ref.keepalive_time().unwrap(),
++                    PROXY_TCP_KEEPALIVE_TIME
++                );
++                assert_eq!(
++                    sock_ref.keepalive_interval().unwrap(),
++                    PROXY_TCP_KEEPALIVE_INTERVAL
++                );
++                assert_eq!(
++                    sock_ref.keepalive_retries().unwrap(),
++                    PROXY_TCP_KEEPALIVE_RETRIES
++                );
++            }
++        }
++
++        let non_proxy_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
++        let non_proxy_addr = non_proxy_listener.local_addr().unwrap();
++        let (non_proxy_client, non_proxy_accepted) = tokio::join!(
++            connect_tcp(TcpConnectOptions::direct_connect(non_proxy_addr)),
++            non_proxy_listener.accept()
++        );
++        let non_proxy_client = non_proxy_client.unwrap();
++        let _ = non_proxy_accepted.unwrap();
++        let RuntimeTcpSocketInner::Tcp(stream) = &non_proxy_client.inner else {
++            panic!("expected native TcpStream");
++        };
++        assert!(!SockRef::from(stream).keepalive().unwrap());
++    }
++
+     #[tokio::test]
+     async fn runtime_tcp_owned_split_preserves_full_duplex_and_shutdown() {
+         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
