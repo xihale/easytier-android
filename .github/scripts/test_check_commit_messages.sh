@@ -31,6 +31,23 @@ make_commit() {
   git -C "$repo_dir" rev-parse HEAD
 }
 
+make_commit_as() {
+  local repo_dir="$1"
+  local author_name="$2"
+  local author_email="$3"
+  local file_name="$4"
+  local content="$5"
+  local message="$6"
+  printf '%s\n' "$content" > "$repo_dir/$file_name"
+  git -C "$repo_dir" add "$file_name"
+  GIT_AUTHOR_NAME="$author_name" \
+    GIT_AUTHOR_EMAIL="$author_email" \
+    GIT_COMMITTER_NAME="$author_name" \
+    GIT_COMMITTER_EMAIL="$author_email" \
+    git -C "$repo_dir" commit --no-verify -q -m "$message"
+  git -C "$repo_dir" rev-parse HEAD
+}
+
 run_check() {
   local repo_dir="$1"
   shift
@@ -332,5 +349,127 @@ if [ "$RC" -eq 0 ] || ! grep -q "$B7_PROSE_BAD" "$TMP_ROOT/c7b.log" || ! grep -q
   exit 1
 fi
 echo "PASS [body_prose_too_long]: rejected plain prose body line over 100 chars without URL (exit=$RC)"
+
+# Case 8a: pull_request with verified dependabot[bot] 71-char bump subject (PR #154 exact subject) must pass
+DEPENDABOT_NAME="dependabot[bot]"
+DEPENDABOT_EMAIL="49699333+dependabot[bot]@users.noreply.github.com"
+PR154_SUBJECT="build(deps): bump the gradle-minor-and-patch group across 1 directory with 3 updates"
+
+REPO8="$TMP_ROOT/repo_dependabot_long_subject"
+init_repo "$REPO8"
+B8_BASE="$(make_commit "$REPO8" "README.md" "base" "chore: initial commit")"
+git -C "$REPO8" checkout -q -b dependabot/gradle/gradle-minor-and-patch
+B8_BOT_OK="$(make_commit_as "$REPO8" "$DEPENDABOT_NAME" "$DEPENDABOT_EMAIL" "libs.versions.toml" "v2" "$PR154_SUBJECT")"
+
+run_check "$REPO8" \
+  EVENT_NAME="pull_request" \
+  PR_BASE_SHA="$B8_BASE" \
+  PR_HEAD_SHA="$B8_BOT_OK" \
+  >"$TMP_ROOT/c8a.log" 2>&1
+if ! grep -q "$B8_BOT_OK" "$TMP_ROOT/c8a.log"; then
+  echo "FAIL [dependabot_long_bump_ok]: expected verified dependabot[bot] 71-char bump subject to pass"
+  cat "$TMP_ROOT/c8a.log"
+  exit 1
+fi
+echo "PASS [dependabot_long_bump_ok]: allowed verified dependabot[bot] 71-char bump subject"
+
+# Case 8b: pull_request with dependabot[bot] commit using an invalid Conventional Commits prefix must still fail
+B8_BOT_BAD_PREFIX="$(make_commit_as "$REPO8" "$DEPENDABOT_NAME" "$DEPENDABOT_EMAIL" "invalid.txt" "bad" "deps: bump the gradle-minor-and-patch group across 1 directory with 3 updates")"
+
+set +e
+run_check "$REPO8" \
+  EVENT_NAME="pull_request" \
+  PR_BASE_SHA="$B8_BOT_OK" \
+  PR_HEAD_SHA="$B8_BOT_BAD_PREFIX" \
+  >"$TMP_ROOT/c8b.log" 2>&1
+RC=$?
+set -e
+if [ "$RC" -eq 0 ] || ! grep -q "$B8_BOT_BAD_PREFIX" "$TMP_ROOT/c8b.log" || ! grep -q "Commit message rejected" "$TMP_ROOT/c8b.log" || ! grep -q "Invalid Conventional Commits prefix" "$TMP_ROOT/c8b.log"; then
+  echo "FAIL [dependabot_invalid_prefix]: expected non-zero exit rejecting dependabot[bot] commit with invalid prefix"
+  cat "$TMP_ROOT/c8b.log"
+  exit 1
+fi
+echo "PASS [dependabot_invalid_prefix]: rejected dependabot[bot] commit with invalid prefix (exit=$RC)"
+
+# Case 8c: pull_request with a human 71-char bump subject pushed on a Dependabot branch must still fail
+git -C "$REPO8" checkout -q "$B8_BOT_OK"
+git -C "$REPO8" checkout -q -b dependabot/human-followup
+B8_HUMAN_LONG="$(make_commit "$REPO8" "human.txt" "human" "$PR154_SUBJECT")"
+
+set +e
+run_check "$REPO8" \
+  EVENT_NAME="pull_request" \
+  PR_BASE_SHA="$B8_BASE" \
+  PR_HEAD_SHA="$B8_HUMAN_LONG" \
+  >"$TMP_ROOT/c8c.log" 2>&1
+RC=$?
+set -e
+if [ "$RC" -eq 0 ] || ! grep -q "$B8_HUMAN_LONG" "$TMP_ROOT/c8c.log" || ! grep -q "Commit message rejected" "$TMP_ROOT/c8c.log" || ! grep -q "must be 70 characters or fewer" "$TMP_ROOT/c8c.log"; then
+  echo "FAIL [human_long_subject]: expected non-zero exit rejecting human 71-char bump subject"
+  cat "$TMP_ROOT/c8c.log"
+  exit 1
+fi
+echo "PASS [human_long_subject]: rejected human 71-char bump subject on Dependabot branch (exit=$RC)"
+
+# Case 8d: pull_request with dependabot[bot] commit over 70 chars not starting with 'bump ' must still fail
+git -C "$REPO8" checkout -q "$B8_BASE"
+git -C "$REPO8" checkout -q -b dependabot/non-bump
+B8_BOT_NON_BUMP="$(make_commit_as "$REPO8" "$DEPENDABOT_NAME" "$DEPENDABOT_EMAIL" "nonbump.txt" "x" "build(deps): update the gradle-minor-and-patch group across 1 directory with 3 updates")"
+
+set +e
+run_check "$REPO8" \
+  EVENT_NAME="pull_request" \
+  PR_BASE_SHA="$B8_BASE" \
+  PR_HEAD_SHA="$B8_BOT_NON_BUMP" \
+  >"$TMP_ROOT/c8d.log" 2>&1
+RC=$?
+set -e
+if [ "$RC" -eq 0 ] || ! grep -q "$B8_BOT_NON_BUMP" "$TMP_ROOT/c8d.log" || ! grep -q "must be 70 characters or fewer" "$TMP_ROOT/c8d.log"; then
+  echo "FAIL [dependabot_long_non_bump]: expected non-zero exit rejecting dependabot[bot] non-bump subject over 70 chars"
+  cat "$TMP_ROOT/c8d.log"
+  exit 1
+fi
+echo "PASS [dependabot_long_non_bump]: rejected dependabot[bot] non-bump subject over 70 chars (exit=$RC)"
+
+# Case 8e: pull_request with dependabot[bot] long bump subject and non-URL body line over 100 chars must still fail
+BOT_LONG_BODY_MSG="$(cat <<'EOF'
+build(deps): bump the gradle-minor-and-patch group across 1 directory with 3 updates
+
+This plain prose body line intentionally exceeds one hundred characters without containing any link or address so the hook rejects it.
+EOF
+)"
+B8_BOT_BAD_BODY="$(make_commit_as "$REPO8" "$DEPENDABOT_NAME" "$DEPENDABOT_EMAIL" "body.txt" "y" "$BOT_LONG_BODY_MSG")"
+
+set +e
+run_check "$REPO8" \
+  EVENT_NAME="pull_request" \
+  PR_BASE_SHA="$B8_BOT_NON_BUMP" \
+  PR_HEAD_SHA="$B8_BOT_BAD_BODY" \
+  >"$TMP_ROOT/c8e.log" 2>&1
+RC=$?
+set -e
+if [ "$RC" -eq 0 ] || ! grep -q "$B8_BOT_BAD_BODY" "$TMP_ROOT/c8e.log" || ! grep -q "must be 100 characters or fewer" "$TMP_ROOT/c8e.log"; then
+  echo "FAIL [dependabot_long_body]: expected non-zero exit rejecting dependabot[bot] non-URL body line over 100 chars"
+  cat "$TMP_ROOT/c8e.log"
+  exit 1
+fi
+echo "PASS [dependabot_long_body]: rejected dependabot[bot] non-URL body line over 100 chars (exit=$RC)"
+
+# Case 8f: human 71-char bump subject must still fail even if ALLOW_DEPENDABOT_LONG_SUBJECT=1 is set externally
+set +e
+run_check "$REPO8" \
+  ALLOW_DEPENDABOT_LONG_SUBJECT="1" \
+  EVENT_NAME="pull_request" \
+  PR_BASE_SHA="$B8_BOT_OK" \
+  PR_HEAD_SHA="$B8_HUMAN_LONG" \
+  >"$TMP_ROOT/c8f.log" 2>&1
+RC=$?
+set -e
+if [ "$RC" -eq 0 ] || ! grep -q "$B8_HUMAN_LONG" "$TMP_ROOT/c8f.log" || ! grep -q "must be 70 characters or fewer" "$TMP_ROOT/c8f.log"; then
+  echo "FAIL [human_env_leak]: expected non-zero exit for human commit even with leaked ALLOW_DEPENDABOT_LONG_SUBJECT=1"
+  cat "$TMP_ROOT/c8f.log"
+  exit 1
+fi
+echo "PASS [human_env_leak]: ignored leaked ALLOW_DEPENDABOT_LONG_SUBJECT=1 for human commit (exit=$RC)"
 
 echo "ALL check_commit_messages VERIFICATION CHECKS PASSED"

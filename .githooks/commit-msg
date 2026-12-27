@@ -91,7 +91,15 @@ while IFS= read -r raw_line || [ -n "$raw_line" ]; do
                 fail "Commit subject must not end with a trailing period."
                 ;;
         esac
-        if [ "${#subject}" -gt 70 ]; then
+        skip_subject_len_check=0
+        if [ "${ALLOW_DEPENDABOT_LONG_SUBJECT:-0}" = "1" ]; then
+            case "$subject" in
+                "bump "*)
+                    skip_subject_len_check=1
+                    ;;
+            esac
+        fi
+        if [ "$skip_subject_len_check" -eq 0 ] && [ "${#subject}" -gt 70 ]; then
             fail "Commit subject is ${#subject} characters (must be 70 characters or fewer)."
         fi
     else
