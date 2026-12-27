@@ -134,8 +134,8 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun handleExternalImportIntent(incomingIntent: Intent?) {
-        val uri = extractExternalImportUri(incomingIntent) ?: return
-        exportDraftHolder.enqueueExternalImport(uri)
+        val payload = extractExternalImportPayload(incomingIntent) ?: return
+        exportDraftHolder.enqueueExternalImport(payload)
         clearConsumedExternalImportIntent(incomingIntent)
     }
 }
@@ -150,7 +150,7 @@ internal data class PendingBatchImport(
 
 internal data class PendingExternalImport(
     val requestId: Long,
-    val uri: Uri,
+    val payload: ExternalImportPayload,
 )
 
 internal class ExportDraftHolderViewModel : ViewModel() {
@@ -244,21 +244,23 @@ internal class ExportDraftHolderViewModel : ViewModel() {
         pendingBatchImport = null
     }
 
-    fun enqueueExternalImport(uri: Uri): Long {
+    fun enqueueExternalImport(payload: ExternalImportPayload): Long {
         pendingDraft = null
         pendingImportText = null
         pendingImportReviewReason = null
         pendingBatchImport = null
         val requestId = ++nextExternalImportRequestId
-        _pendingExternalImport.value = PendingExternalImport(requestId = requestId, uri = uri)
+        _pendingExternalImport.value = PendingExternalImport(requestId = requestId, payload = payload)
         return requestId
     }
 
-    fun consumeExternalImport(requestId: Long): Uri? {
+    fun enqueueExternalImport(uri: Uri): Long = enqueueExternalImport(ExternalImportPayload.UriPayload(uri))
+
+    fun consumeExternalImport(requestId: Long): ExternalImportPayload? {
         val current = _pendingExternalImport.value ?: return null
         if (current.requestId != requestId) return null
         _pendingExternalImport.value = null
-        return current.uri
+        return current.payload
     }
 
     fun clearPendingExternalImport() {
@@ -558,7 +560,8 @@ private fun EasyTierAppNavHost(
                     initialReviewReason = entryDraftVm.initialImportReviewReason,
                     initialBatchArchive = entryDraftVm.initialBatchArchive,
                     initialBatchArchiveName = entryDraftVm.initialBatchArchiveName,
-                    externalImportUri = externalImportForEntry?.uri,
+                    externalImportUri = (externalImportForEntry?.payload as? ExternalImportPayload.UriPayload)?.uri,
+                    externalImportText = (externalImportForEntry?.payload as? ExternalImportPayload.TextPayload)?.text,
                     externalImportRequestId = externalImportForEntry?.requestId ?: 0L,
                     onConsumeExternalImport = { requestId ->
                         exportDraftHolder.consumeExternalImport(requestId)
