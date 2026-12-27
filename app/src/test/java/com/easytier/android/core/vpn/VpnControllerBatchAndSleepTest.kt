@@ -69,15 +69,20 @@ class VpnControllerBatchAndSleepTest {
         val cancelDiscoveryBurstCalls = AtomicInteger(0)
         val startCalls = AtomicInteger(0)
         val stopCalls = AtomicInteger(0)
+        var onStart: (() -> Unit)? = null
+        var onQuerySnapshot: (() -> Unit)? = null
 
-        override fun querySnapshot(): NetworkConnectivityMonitor.ConnectivitySnapshot =
-            NetworkConnectivityMonitor.ConnectivitySnapshot(
+        override fun querySnapshot(): NetworkConnectivityMonitor.ConnectivitySnapshot {
+            onQuerySnapshot?.invoke()
+            return NetworkConnectivityMonitor.ConnectivitySnapshot(
                 hasPhysicalNetwork = _hasPhysicalNetwork.value,
                 hasValidatedInternet = _hasPhysicalNetwork.value,
             )
+        }
 
         override fun start() {
             startCalls.incrementAndGet()
+            onStart?.invoke()
         }
 
         override fun stop() {
@@ -1247,24 +1252,41 @@ class VpnControllerBatchAndSleepTest {
                 assertTrue("Expected positive sleep schedule deadline", initialDeadline > 0L)
                 assertEquals(23 * 60 to 7 * 60, initialKey)
 
-                // Hold startMutex via an in-flight single-network start so startServiceAsync's
-                // coroutine cannot immediately run evaluateScreenSleepState().
+                // Single-network JNI start must run outside startMutex.
                 blockNextRun.set(true)
                 controller.startNetwork(network("sched-2"))
                 withTimeout(2_000L) { runEntered.await() }
-                assertTrue(controller.isStartMutexLocked())
+                assertFalse("startMutex must be released before single-network JNI start", controller.isStartMutexLocked())
+
+                // Pause startServiceAsync before evaluateScreenSleepState() via unlocked connectivityMonitor.start().
+                val startMonitorEntered = CompletableDeferred<Unit>()
+                val allowStartMonitorFinish = CompletableDeferred<Unit>()
+                val blockNextStartMonitor = AtomicBoolean(true)
+                connectivity.onStart = {
+                    if (blockNextStartMonitor.compareAndSet(true, false)) {
+                        startMonitorEntered.complete(Unit)
+                        runBlocking { allowStartMonitorFinish.await() }
+                    }
+                }
 
                 // Restarting the service must immediately clear sleepScheduleDeadlineMs and sleepScheduleKey.
                 assertTrue(controller.startService(networks).isSuccess)
                 assertEquals(0L to null, controller.sleepScheduleSnapshot())
+                withTimeout(2_000L) { startMonitorEntered.await() }
+                assertFalse(
+                    "startMutex must be released during startServiceAsync connectivityMonitor.start()",
+                    controller.isStartMutexLocked(),
+                )
 
-                // Release startMutex and verify the restarted service schedules a fresh boundary.
+                // Release blocked I/O and verify the restarted service schedules a fresh boundary.
+                allowStartMonitorFinish.complete(Unit)
                 allowRunFinish.complete(Unit)
                 awaitCondition {
                     val (deadline, key) = controller.sleepScheduleSnapshot()
                     deadline > 0L && key == (23 * 60 to 7 * 60)
                 }
             } finally {
+                connectivity.onStart = null
                 if (!allowRunFinish.isCompleted) allowRunFinish.complete(Unit)
                 controller.shutdown()
                 engine.shutdown()
@@ -3126,6 +3148,113 @@ class VpnControllerBatchAndSleepTest {
                 controller.shutdown()
                 engine.shutdown()
                 runCurrent()
+            }
+        }
+
+    @Test
+    fun `enterSleep and exitSleep release startMutex before cancelIdleSleepAlarm and connectivityMonitor start`() =
+        runBlocking {
+            val bridge = CountingNativeBridge()
+            val elapsedMs = AtomicLong(1_000L)
+            val engine =
+                EasyTierEngine(
+                    appContext = null,
+                    nativeBridge = bridge,
+                    ioDispatcher = Dispatchers.IO,
+                    clockMs = { elapsedMs.get() },
+                )
+            val settingsSource =
+                FakeSettingsSource(
+                    AppSettings(
+                        enableVpn = false,
+                        idleSleepMinutes = 1,
+                        keepAwakeWhileCharging = false,
+                        keepAwakeOnWirelessDebugging = false,
+                    ),
+                )
+            val net = network("sleep-unlocked")
+            val networksSource = FakeNetworksSource(listOf(net))
+            val platform = FakePlatformBridge(elapsedMs = elapsedMs)
+            val connectivity = FakeConnectivityMonitor()
+            lateinit var sleepMonitor: FakeScreenSleepMonitor
+
+            val cancelIdleEntered = CompletableDeferred<Unit>()
+            val allowCancelIdleFinish = CompletableDeferred<Unit>()
+            val blockNextCancelIdle = AtomicBoolean(false)
+            platform.onCancelIdleAlarm = {
+                if (blockNextCancelIdle.compareAndSet(true, false)) {
+                    cancelIdleEntered.complete(Unit)
+                    runBlocking { allowCancelIdleFinish.await() }
+                }
+            }
+
+            val connStartEntered = CompletableDeferred<Unit>()
+            val allowConnStartFinish = CompletableDeferred<Unit>()
+            val blockNextConnStart = AtomicBoolean(false)
+            connectivity.onStart = {
+                if (blockNextConnStart.compareAndSet(true, false)) {
+                    connStartEntered.complete(Unit)
+                    runBlocking { allowConnStartFinish.await() }
+                }
+            }
+
+            val controller =
+                VpnController(
+                    engine = engine,
+                    settingsSource = settingsSource,
+                    networksSource = networksSource,
+                    platform = platform,
+                    connectivityMonitorFactory = { _, _ -> connectivity },
+                    screenSleepMonitorFactory = { onChanged ->
+                        FakeScreenSleepMonitor(
+                            initialInteractive = true,
+                            onStateChanged = onChanged,
+                        ).also { sleepMonitor = it }
+                    },
+                    dispatcher = Dispatchers.IO,
+                )
+            try {
+                delay(50L)
+                assertTrue(controller.startServiceWithNetworksAndAwait(listOf(net)).isSuccess)
+
+                // Turn screen off so idle alarm becomes armed on the platform.
+                sleepMonitor.emitScreenOff()
+                awaitCondition { platform.idleAlarmScheduleCalls.get() >= 1 }
+
+                // Advance past idleSleepMinutes and block cancelIdleSleepAlarm during enterSleep().
+                elapsedMs.addAndGet(90_000L)
+                blockNextCancelIdle.set(true)
+                val enterJob = async(Dispatchers.IO) { controller.enterSleep() }
+                withTimeout(2_000L) { cancelIdleEntered.await() }
+                assertFalse(
+                    "startMutex must be released before cancelIdleSleepAlarm() in enterSleep()",
+                    controller.isStartMutexLocked(),
+                )
+                assertTrue(controller.isSleeping.value)
+
+                allowCancelIdleFinish.complete(Unit)
+                withTimeout(2_000L) { enterJob.await() }
+                assertTrue(controller.isSleeping.value)
+
+                // Block connectivityMonitor.start() during exitSleep() and verify startMutex is unlocked.
+                blockNextConnStart.set(true)
+                val exitJob = async(Dispatchers.IO) { controller.exitSleep() }
+                withTimeout(2_000L) { connStartEntered.await() }
+                assertFalse(
+                    "startMutex must be released before connectivityMonitor.start() in exitSleep()",
+                    controller.isStartMutexLocked(),
+                )
+                assertFalse(controller.isSleeping.value)
+
+                allowConnStartFinish.complete(Unit)
+                withTimeout(2_000L) { exitJob.await() }
+                assertFalse(controller.isSleeping.value)
+                assertEquals(setOf("sleep-unlocked"), controller.runningConfigsSnapshot().keys)
+            } finally {
+                if (!allowCancelIdleFinish.isCompleted) allowCancelIdleFinish.complete(Unit)
+                if (!allowConnStartFinish.isCompleted) allowConnStartFinish.complete(Unit)
+                controller.shutdown()
+                engine.shutdown()
             }
         }
 }

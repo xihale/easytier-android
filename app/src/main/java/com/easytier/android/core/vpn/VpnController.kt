@@ -672,6 +672,26 @@ class VpnController internal constructor(
     /** 串行化启动与 TUN 建立：避免并发读到彼此注册前的旧快照。 */
     private val startMutex = Mutex()
 
+    /** 单调递增的单网络操作序号（仅在 [startMutex] 内更新），防止旧的慢速启动覆盖更新的停止或配置变更。 */
+    private var networkOpSequence = 0L
+    private val networkOpGenerations = ConcurrentHashMap<String, Long>()
+    private val inFlightStartGenerations = HashMap<String, Long>()
+    private val inFlightPlannedConfigs = HashMap<String, NetworkConfig>()
+
+    private fun nextNetworkOpGenerationLocked(networkId: String): Long {
+        val next = ++networkOpSequence
+        networkOpGenerations[networkId] = next
+        return next
+    }
+
+    private fun occupiedConfigsForPortAvoidanceLocked(): Map<String, NetworkConfig> {
+        if (inFlightPlannedConfigs.isEmpty()) return runningConfigs
+        return LinkedHashMap<String, NetworkConfig>(runningConfigs.size + inFlightPlannedConfigs.size).apply {
+            putAll(runningConfigs)
+            putAll(inFlightPlannedConfigs)
+        }
+    }
+
     /** 设置页「启动 VPN」开关缓存：关闭时不建立/保持 TUN，仅跑引擎。 */
     @Volatile
     private var vpnEnabled = true
@@ -861,19 +881,24 @@ class VpnController internal constructor(
                         scope.launch {
                             delay(globalNetReloadDebounceMs)
                             if (!_serviceRunning.value || _isSleeping.value) return@launch
-                            startMutex.withLock {
-                                if (!_serviceRunning.value || _isSleeping.value || runningNetworks.isEmpty()) return@withLock
-                                val latestSettings = settingsSource.settings.first()
-                                val snapshot = runningNetworks.values.toList()
-                                val startedCount =
-                                    syncNetworksBatchLocked(
-                                        targetNetworks = snapshot,
-                                        stopDeselected = false,
-                                        settings = latestSettings,
-                                    )
-                                if (!vpnEnabled && _serviceRunning.value && startedCount > 0) {
-                                    platform.startForegroundService(noTunText(runningDisplayNames()))
-                                }
+                            val latestSettings = settingsSource.settings.first()
+                            val reloadPlan =
+                                startMutex.withLock {
+                                    if (!isServiceActive() || _isSleeping.value || runningNetworks.isEmpty()) {
+                                        return@withLock null
+                                    }
+                                    lifecycleEpoch.get() to runningNetworks.values.toList()
+                                } ?: return@launch
+                            val (reloadEpoch, snapshot) = reloadPlan
+                            val startedCount =
+                                syncNetworksBatch(
+                                    targetNetworks = snapshot,
+                                    stopDeselected = false,
+                                    settings = latestSettings,
+                                    expectedEpoch = reloadEpoch,
+                                )
+                            if (!vpnEnabled && isServiceActive() && lifecycleEpoch.get() == reloadEpoch && startedCount > 0) {
+                                platform.startForegroundService(noTunText(runningDisplayNames()))
                             }
                         }
                 }
@@ -1321,112 +1346,229 @@ class VpnController internal constructor(
      * 应用层设置（全局 SOCKS5 / DNS）在此统一注入生成的 TOML。
      */
     fun startNetwork(network: SavedNetwork) {
+        val startEpoch = lifecycleEpoch.get()
         scope.launch {
-            startMutex.withLock {
-                if (requiresPhysicalNetworkConfigs(listOf(network.config)) &&
-                    !connectivityMonitor.querySnapshot().hasPhysicalNetwork
-                ) {
-                    val msg = platform.getString(R.string.error_no_network)
+            if (lifecycleEpoch.get() != startEpoch) return@launch
+            if (requiresPhysicalNetworkConfigs(listOf(network.config)) &&
+                !connectivityMonitor.querySnapshot().hasPhysicalNetwork
+            ) {
+                if (lifecycleEpoch.get() != startEpoch) return@launch
+                val msg = platform.getString(R.string.error_no_network)
+                startMutex.withLock {
+                    if (lifecycleEpoch.get() != startEpoch) return@withLock
                     displayNames[network.id] = network.config.networkName
                     engine.updateDisplayName(network.id, network.config.networkName)
                     engine.failInstance(network.id, msg)
                     emitServiceError(msg)
-                    return@withLock
                 }
-                startNetworkLocked(network)
+                return@launch
             }
+            startNetworkUnlocked(
+                network = network,
+                expectedEpoch = startEpoch,
+                requireServiceActive = false,
+            )
         }
     }
 
-    /** 单网络启动逻辑，调用方需持有 [startMutex]（供勾选单个网络与单实例恢复使用）。 */
-    private suspend fun startNetworkLocked(
+    private data class SingleNetworkStartPlan(
+        val epoch: Long,
+        val opGen: Long,
+        val network: SavedNetwork,
+        val effective: SavedNetwork,
+        val finalConfig: NetworkConfig,
+        val alreadyRunning: Boolean,
+        val resetIdleClock: Boolean,
+        val enableFastBootstrap: Boolean,
+        val toml: String,
+    )
+
+    private data class SingleNetworkCommitAction(
+        val stopOrphanId: String? = null,
+        val startForegroundText: String? = null,
+        val triggerDiscovery: Boolean = false,
+    )
+
+    /**
+     * 单网络启动逻辑：在释放 [startMutex] 的前提下读取设置并执行原生引擎启停，
+     * 通过 [lifecycleEpoch] 与单网络操作代际 [networkOpGenerations] 保护提交、回滚与孤儿实例回收。
+     */
+    private suspend fun startNetworkUnlocked(
         network: SavedNetwork,
         isBackgroundRecovery: Boolean = false,
+        expectedEpoch: Long? = null,
+        requireServiceActive: Boolean = false,
     ) {
+        if (requireServiceActive && !isServiceActive()) return
+        if (expectedEpoch != null && lifecycleEpoch.get() != expectedEpoch) return
         val settings = settingsSource.settings.first()
-        val resolved =
-            resolveNetworkConfig(
-                network = network,
-                settings = settings,
-                occupiedConfigsById = runningConfigs,
-            )
-        val effective = resolved.effective
-        val finalConfig = resolved.finalConfig
+        if (requireServiceActive && !isServiceActive()) return
+        if (expectedEpoch != null && lifecycleEpoch.get() != expectedEpoch) return
+
         val id = network.id
-        val prevConfig = runningConfigs[id]
-        val prevNetwork = runningNetworks[id]
-        val configChanged = prevConfig != null && prevConfig != finalConfig
-        val splitTunnelChanged =
-            prevNetwork != null &&
-                prevNetwork.splitTunnelOverride != network.splitTunnelOverride
-        val alreadyRunning = engine.states.value[id] is InstanceState.Running
-        if (alreadyRunning && configChanged && isTunOnlyConfigChange(prevConfig, finalConfig)) {
-            runningNetworks[id] = network
-            runningConfigs[id] = finalConfig
-            displayNames[id] = network.config.networkName
-            engine.updateDisplayName(id, network.config.networkName)
-            lastTunPlanInputs.remove(id)
-            (engine.states.value[id] as? InstanceState.Running)?.info?.let { info ->
-                reconcileTunLocked(id, info)
-            }
-            return
-        }
-        runningNetworks[id] = network
-        displayNames[id] = network.config.networkName
-        engine.updateDisplayName(id, network.config.networkName)
-        if (!alreadyRunning || configChanged) {
-            val resetIdleClock = !isBackgroundRecovery
-            val enableFastBootstrap = !isBackgroundRecovery || screenSleepMonitor.screenInteractive
-            val toml = TomlGenerator.generate(finalConfig, instanceName = id)
-            val result =
-                if (alreadyRunning) {
-                    restartEngineInstance(effective, toml)
+        val plan =
+            startMutex.withLock {
+                if (requireServiceActive && !isServiceActive()) return@withLock null
+                val epoch = expectedEpoch ?: lifecycleEpoch.get()
+                if (lifecycleEpoch.get() != epoch) return@withLock null
+                val resolved =
+                    resolveNetworkConfig(
+                        network = network,
+                        settings = settings,
+                        occupiedConfigsById = occupiedConfigsForPortAvoidanceLocked(),
+                    )
+                val effective = resolved.effective
+                val finalConfig = resolved.finalConfig
+                val prevConfig = runningConfigs[id]
+                val prevNetwork = runningNetworks[id]
+                val configChanged = prevConfig != null && prevConfig != finalConfig
+                val splitTunnelChanged =
+                    prevNetwork != null &&
+                        prevNetwork.splitTunnelOverride != network.splitTunnelOverride
+                val alreadyRunning = engine.states.value[id] is InstanceState.Running
+                if (alreadyRunning && configChanged && isTunOnlyConfigChange(prevConfig, finalConfig)) {
+                    nextNetworkOpGenerationLocked(id)
+                    runningNetworks[id] = network
+                    runningConfigs[id] = finalConfig
+                    displayNames[id] = network.config.networkName
+                    engine.updateDisplayName(id, network.config.networkName)
+                    lastTunPlanInputs.remove(id)
+                    (engine.states.value[id] as? InstanceState.Running)?.info?.let { info ->
+                        reconcileTunLocked(id, info)
+                    }
+                    return@withLock null
+                }
+                if (!alreadyRunning || configChanged) {
+                    val opGen = nextNetworkOpGenerationLocked(id)
+                    inFlightStartGenerations[id] = opGen
+                    inFlightPlannedConfigs[id] = finalConfig
+                    displayNames[id] = network.config.networkName
+                    engine.updateDisplayName(id, network.config.networkName)
+                    val resetIdleClock = !isBackgroundRecovery
+                    val enableFastBootstrap = !isBackgroundRecovery || screenSleepMonitor.screenInteractive
+                    val toml = TomlGenerator.generate(finalConfig, instanceName = id)
+                    SingleNetworkStartPlan(
+                        epoch = epoch,
+                        opGen = opGen,
+                        network = network,
+                        effective = effective,
+                        finalConfig = finalConfig,
+                        alreadyRunning = alreadyRunning,
+                        resetIdleClock = resetIdleClock,
+                        enableFastBootstrap = enableFastBootstrap,
+                        toml = toml,
+                    )
+                } else {
+                    nextNetworkOpGenerationLocked(id)
+                    runningNetworks[id] = network
+                    displayNames[id] = network.config.networkName
+                    engine.updateDisplayName(id, network.config.networkName)
+                    if (splitTunnelChanged) {
+                        lastTunPlanInputs.remove(id)
+                        if (vpnEnabled && !_isSleeping.value && _serviceRunning.value) {
+                            (engine.states.value[id] as? InstanceState.Running)?.info?.let { info ->
+                                reconcileTunLocked(id, info)
+                            }
+                        }
+                    }
+                    null
+                }
+            } ?: return
+
+        val result =
+            try {
+                if (plan.alreadyRunning) {
+                    restartEngineInstance(plan.effective, plan.toml)
                 } else {
                     startEngineInstance(
-                        effective,
-                        toml,
-                        resetIdleClock,
-                        enableFastBootstrap,
+                        plan.effective,
+                        plan.toml,
+                        plan.resetIdleClock,
+                        plan.enableFastBootstrap,
                     )
                 }
-            result.onFailure { err ->
-                runningNetworks.remove(id)
-                if (alreadyRunning) {
-                    runningConfigs.remove(id)
-                    establishedTunSpecs.remove(id)
-                    lastTunPlanInputs.remove(id)
-                    if (activeTunOwner == id) {
-                        activeTunOwner = null
-                        lastNotifiedExitNodeLabel = null
+            } catch (t: Throwable) {
+                startMutex.withLock {
+                    if (inFlightStartGenerations[id] == plan.opGen) {
+                        inFlightStartGenerations.remove(id)
+                        inFlightPlannedConfigs.remove(id)
                     }
                 }
-                reportInstanceStartFailure(network.config.networkName, err)
-                if (alreadyRunning) {
-                    reconcileLifecycleStateLocked()
-                }
-                return
+                throw t
             }
-            runningConfigs[id] = finalConfig
-            establishedTunSpecs.remove(id)
-            lastTunPlanInputs.remove(id)
-            scheduleConnectWatchdog(id, finalConfig)
+
+        val action =
+            startMutex.withLock {
+                if (inFlightStartGenerations[id] == plan.opGen) {
+                    inFlightStartGenerations.remove(id)
+                    inFlightPlannedConfigs.remove(id)
+                }
+                val epochValid =
+                    lifecycleEpoch.get() == plan.epoch &&
+                        (!requireServiceActive || isServiceActive())
+                val genValid = networkOpGenerations[id] == plan.opGen
+                if (!epochValid || !genValid) {
+                    val shouldStopOrphan =
+                        result.isSuccess &&
+                            !runningConfigs.containsKey(id) &&
+                            !inFlightStartGenerations.containsKey(id)
+                    return@withLock SingleNetworkCommitAction(
+                        stopOrphanId = if (shouldStopOrphan) id else null,
+                    )
+                }
+                if (result.isFailure) {
+                    val err = result.exceptionOrNull()
+                    runningNetworks.remove(id)
+                    if (plan.alreadyRunning) {
+                        runningConfigs.remove(id)
+                        establishedTunSpecs.remove(id)
+                        lastTunPlanInputs.remove(id)
+                        if (activeTunOwner == id) {
+                            activeTunOwner = null
+                            lastNotifiedExitNodeLabel = null
+                        }
+                    }
+                    reportInstanceStartFailure(plan.network.config.networkName, err)
+                    if (plan.alreadyRunning) {
+                        reconcileLifecycleStateLocked()
+                    }
+                    return@withLock SingleNetworkCommitAction()
+                }
+                runningNetworks[id] = plan.network
+                runningConfigs[id] = plan.finalConfig
+                displayNames[id] = plan.network.config.networkName
+                establishedTunSpecs.remove(id)
+                lastTunPlanInputs.remove(id)
+                scheduleConnectWatchdog(id, plan.finalConfig)
+                val fgText =
+                    if (!vpnEnabled && isServiceActive()) {
+                        noTunText(runningDisplayNames())
+                    } else {
+                        if (plan.alreadyRunning && vpnEnabled && !_isSleeping.value && isServiceActive()) {
+                            (engine.states.value[id] as? InstanceState.Running)?.info?.let { info ->
+                                reconcileTunLocked(id, info)
+                            } ?: refreshVpnNotificationLocked()
+                        } else {
+                            refreshVpnNotificationLocked()
+                        }
+                        null
+                    }
+                reconcileLifecycleStateLocked()
+                SingleNetworkCommitAction(
+                    startForegroundText = fgText,
+                    triggerDiscovery = true,
+                )
+            }
+
+        action.stopOrphanId?.let { orphanId ->
+            stopEngineInstance(orphanId)
+        }
+        if (action.triggerDiscovery && lifecycleEpoch.get() == plan.epoch) {
             connectivityMonitor.triggerDiscoveryBurst()
-            if (!vpnEnabled && isServiceActive()) {
-                platform.startForegroundService(noTunText(runningDisplayNames()))
-            } else if (alreadyRunning && vpnEnabled && !_isSleeping.value && isServiceActive()) {
-                (engine.states.value[id] as? InstanceState.Running)?.info?.let { info ->
-                    reconcileTunLocked(id, info)
-                } ?: refreshVpnNotificationLocked()
-            } else {
-                refreshVpnNotificationLocked()
-            }
-            reconcileLifecycleStateLocked()
-        } else if (splitTunnelChanged) {
-            lastTunPlanInputs.remove(id)
-            if (vpnEnabled && !_isSleeping.value && _serviceRunning.value) {
-                (engine.states.value[id] as? InstanceState.Running)?.info?.let { info ->
-                    reconcileTunLocked(id, info)
-                }
+        }
+        action.startForegroundText?.let { text ->
+            if (isServiceActive() && lifecycleEpoch.get() == plan.epoch) {
+                platform.startForegroundService(text)
             }
         }
     }
@@ -1494,131 +1636,219 @@ class VpnController internal constructor(
         val effective: SavedNetwork,
         val finalConfig: NetworkConfig,
         val toml: String,
+        val opGen: Long = 0L,
+    )
+
+    private data class BatchSyncPlan(
+        val epoch: Long,
+        val allToStop: List<String>,
+        val entriesToStart: List<PlannedNetworkStart>,
+        val splitTunnelChangedIds: List<String>,
+    )
+
+    private data class BatchSyncCommitResult(
+        val startedCount: Int,
+        val orphanedIds: List<String>,
+        val triggerDiscovery: Boolean,
     )
 
     /**
-     * 批量同步目标网络集合（调用方需持有 [startMutex]）：
-     * 1. 若 [stopDeselected] 为 true，收集并清理所有已取消勾选的运行实例；
-     * 2. 基于内存暂存表按序执行 [PortAvoidance.resolve]，保证同批次多实例端口不冲突；
-     * 3. 合并已取消勾选与配置发生变更的实例，通过单次 [EasyTierEngine.stopMany] 批量停止；
-     * 4. 通过单次 [EasyTierEngine.startBatch] 批量启动新增/变更实例，并逐项维护状态、看门狗与错误上报；
-     * 5. 若至少启动 1 个实例，仅触发一次 [ConnectivityMonitorPort.triggerDiscoveryBurst]。
+     * 批量同步目标网络集合（短锁规划 -> 无锁 JNI 启停 -> 短锁提交 -> 无锁孤儿回收）：
+     * 1. 在 [startMutex] 内清理已取消勾选及配置变更实例，基于内存暂存表按序执行 [PortAvoidance.resolve]；
+     * 2. 释放 [startMutex] 后通过单次 [EasyTierEngine.stopMany] 批量停止，并通过单次 [EasyTierEngine.startBatch] 批量启动；
+     * 3. 重新获取 [startMutex] 按 [lifecycleEpoch] 与单网络操作代际提交状态、看门狗与错误上报，若已过期则收集孤儿实例；
+     * 4. 释放 [startMutex] 后停止孤儿实例，并在至少启动 1 个实例时触发一次 [ConnectivityMonitorPort.triggerDiscoveryBurst]。
      *
      * 返回本批次实际成功启动的实例数量；调用方按需在无 TUN 模式下统一刷新一次前台服务通知。
      */
-    private suspend fun syncNetworksBatchLocked(
+    private suspend fun syncNetworksBatch(
         targetNetworks: List<SavedNetwork>,
         stopDeselected: Boolean,
         settings: AppSettings,
+        expectedEpoch: Long,
     ): Int {
-        val deselectedIds =
-            if (stopDeselected) {
-                val targetIds = targetNetworks.map { it.id }.toSet()
-                runningConfigs.keys.filter { it !in targetIds }.also { ids ->
-                    ids.forEach { clearInstanceLocked(it) }
-                }
-            } else {
-                emptyList()
-            }
+        val plan =
+            startMutex.withLock {
+                if (!isServiceActive() || lifecycleEpoch.get() != expectedEpoch) return@withLock null
+                val deselectedIds =
+                    if (stopDeselected) {
+                        val targetIds = targetNetworks.map { it.id }.toSet()
+                        runningConfigs.keys.filter { it !in targetIds }.also { ids ->
+                            ids.forEach { clearInstanceLocked(it) }
+                        }
+                    } else {
+                        emptyList()
+                    }
 
-        val stagedConfigs = LinkedHashMap<String, NetworkConfig>(runningConfigs)
-        val changedIds = ArrayList<String>()
-        val splitTunnelChangedIds = ArrayList<String>()
-        val entriesToStart = ArrayList<PlannedNetworkStart>(targetNetworks.size)
+                val stagedConfigs = LinkedHashMap<String, NetworkConfig>(occupiedConfigsForPortAvoidanceLocked())
+                val changedIds = ArrayList<String>()
+                val splitTunnelChangedIds = ArrayList<String>()
+                val pendingStarts = ArrayList<PlannedNetworkStart>(targetNetworks.size)
 
-        for (network in targetNetworks) {
-            val resolved =
-                resolveNetworkConfig(
-                    network = network,
-                    settings = settings,
-                    occupiedConfigsById = stagedConfigs,
-                )
-            val effective = resolved.effective
-            val finalConfig = resolved.finalConfig
-            val id = network.id
-            stagedConfigs[id] = finalConfig
-            displayNames[id] = network.config.networkName
-            engine.updateDisplayName(id, network.config.networkName)
-
-            val prevConfig = runningConfigs[id]
-            val engineRunning = engine.states.value[id] is InstanceState.Running
-            val alreadyRunning = prevConfig != null && engineRunning
-            val configChanged = prevConfig != null && prevConfig != finalConfig
-            val tunOnlyChanged = alreadyRunning && configChanged && isTunOnlyConfigChange(prevConfig, finalConfig)
-            if (tunOnlyChanged) {
-                runningNetworks[id] = network
-                runningConfigs[id] = finalConfig
-                lastTunPlanInputs.remove(id)
-                (engine.states.value[id] as? InstanceState.Running)?.info?.let { info ->
-                    reconcileTunLocked(id, info)
-                }
-            } else {
-                if (engineRunning && (!alreadyRunning || configChanged)) {
-                    changedIds.add(id)
-                }
-                if (!alreadyRunning || configChanged) {
-                    entriesToStart.add(
-                        PlannedNetworkStart(
+                for (network in targetNetworks) {
+                    val resolved =
+                        resolveNetworkConfig(
                             network = network,
-                            effective = effective,
-                            finalConfig = finalConfig,
-                            toml = TomlGenerator.generate(finalConfig, instanceName = id),
-                        ),
-                    )
-                } else {
-                    val prevNetwork = runningNetworks[id]
-                    runningNetworks[id] = network
-                    if (prevNetwork != null && prevNetwork.splitTunnelOverride != network.splitTunnelOverride) {
+                            settings = settings,
+                            occupiedConfigsById = stagedConfigs,
+                        )
+                    val effective = resolved.effective
+                    val finalConfig = resolved.finalConfig
+                    val id = network.id
+                    stagedConfigs[id] = finalConfig
+                    displayNames[id] = network.config.networkName
+                    engine.updateDisplayName(id, network.config.networkName)
+
+                    val prevConfig = runningConfigs[id]
+                    val engineRunning = engine.states.value[id] is InstanceState.Running
+                    val alreadyRunning = prevConfig != null && engineRunning
+                    val configChanged = prevConfig != null && prevConfig != finalConfig
+                    val tunOnlyChanged = alreadyRunning && configChanged && isTunOnlyConfigChange(prevConfig, finalConfig)
+                    if (tunOnlyChanged) {
+                        nextNetworkOpGenerationLocked(id)
+                        runningNetworks[id] = network
+                        runningConfigs[id] = finalConfig
                         lastTunPlanInputs.remove(id)
-                        splitTunnelChangedIds.add(id)
+                        (engine.states.value[id] as? InstanceState.Running)?.info?.let { info ->
+                            reconcileTunLocked(id, info)
+                        }
+                    } else {
+                        if (engineRunning && (!alreadyRunning || configChanged)) {
+                            changedIds.add(id)
+                        }
+                        if (!alreadyRunning || configChanged) {
+                            pendingStarts.add(
+                                PlannedNetworkStart(
+                                    network = network,
+                                    effective = effective,
+                                    finalConfig = finalConfig,
+                                    toml = TomlGenerator.generate(finalConfig, instanceName = id),
+                                ),
+                            )
+                        } else {
+                            val prevNetwork = runningNetworks[id]
+                            runningNetworks[id] = network
+                            if (prevNetwork != null && prevNetwork.splitTunnelOverride != network.splitTunnelOverride) {
+                                lastTunPlanInputs.remove(id)
+                                splitTunnelChangedIds.add(id)
+                            }
+                        }
                     }
                 }
-            }
-        }
 
-        changedIds.forEach { clearInstanceLocked(it) }
-        val allToStop = deselectedIds + changedIds
-        if (allToStop.isNotEmpty()) {
-            stopManyEngineInstances(allToStop)
-        }
+                changedIds.forEach { clearInstanceLocked(it) }
+                val entriesToStart =
+                    pendingStarts.map { pending ->
+                        val id = pending.network.id
+                        val opGen = nextNetworkOpGenerationLocked(id)
+                        inFlightStartGenerations[id] = opGen
+                        inFlightPlannedConfigs[id] = pending.finalConfig
+                        pending.copy(opGen = opGen)
+                    }
+                BatchSyncPlan(
+                    epoch = expectedEpoch,
+                    allToStop = deselectedIds + changedIds,
+                    entriesToStart = entriesToStart,
+                    splitTunnelChangedIds = splitTunnelChangedIds,
+                )
+            } ?: return 0
 
-        var startedCount = 0
-        if (entriesToStart.isNotEmpty()) {
-            val results = startEngineBatch(entriesToStart.map { it.effective to it.toml })
-            for (planned in entriesToStart) {
-                val id = planned.network.id
-                val result = results[id]
-                if (result != null && result.isSuccess) {
-                    runningNetworks[id] = planned.network
-                    runningConfigs[id] = planned.finalConfig
-                    displayNames[id] = planned.network.config.networkName
-                    establishedTunSpecs.remove(id)
-                    lastTunPlanInputs.remove(id)
-                    scheduleConnectWatchdog(id, planned.finalConfig)
-                    startedCount++
+        val results: Map<String, Result<Unit>> =
+            try {
+                if (plan.allToStop.isNotEmpty()) {
+                    stopManyEngineInstances(plan.allToStop)
+                }
+                if (plan.entriesToStart.isNotEmpty() &&
+                    isServiceActive() &&
+                    lifecycleEpoch.get() == plan.epoch
+                ) {
+                    startEngineBatch(plan.entriesToStart.map { it.effective to it.toml })
                 } else {
-                    runningNetworks.remove(id)
-                    runningConfigs.remove(id)
-                    reportInstanceStartFailure(planned.network.config.networkName, result?.exceptionOrNull())
+                    emptyMap()
                 }
-            }
-        }
-
-        if (splitTunnelChangedIds.isNotEmpty() && vpnEnabled && !_isSleeping.value && _serviceRunning.value) {
-            for (id in splitTunnelChangedIds) {
-                (engine.states.value[id] as? InstanceState.Running)?.info?.let { info ->
-                    reconcileTunLocked(id, info)
+            } catch (t: Throwable) {
+                startMutex.withLock {
+                    for (planned in plan.entriesToStart) {
+                        val id = planned.network.id
+                        if (inFlightStartGenerations[id] == planned.opGen) {
+                            inFlightStartGenerations.remove(id)
+                            inFlightPlannedConfigs.remove(id)
+                        }
+                    }
                 }
+                throw t
             }
-        }
 
-        if (startedCount > 0) {
+        val commitResult =
+            startMutex.withLock {
+                for (planned in plan.entriesToStart) {
+                    val id = planned.network.id
+                    if (inFlightStartGenerations[id] == planned.opGen) {
+                        inFlightStartGenerations.remove(id)
+                        inFlightPlannedConfigs.remove(id)
+                    }
+                }
+                val epochValid = isServiceActive() && lifecycleEpoch.get() == plan.epoch
+                val orphanedIds = ArrayList<String>()
+                var startedCount = 0
+                if (results.isNotEmpty() || epochValid) {
+                    for (planned in plan.entriesToStart) {
+                        val id = planned.network.id
+                        val result = results[id]
+                        val isCurrent = epochValid && networkOpGenerations[id] == planned.opGen
+                        if (!isCurrent) {
+                            if (result != null &&
+                                result.isSuccess &&
+                                !runningConfigs.containsKey(id) &&
+                                !inFlightStartGenerations.containsKey(id)
+                            ) {
+                                orphanedIds.add(id)
+                            }
+                            continue
+                        }
+                        if (result != null && result.isSuccess) {
+                            runningNetworks[id] = planned.network
+                            runningConfigs[id] = planned.finalConfig
+                            displayNames[id] = planned.network.config.networkName
+                            establishedTunSpecs.remove(id)
+                            lastTunPlanInputs.remove(id)
+                            scheduleConnectWatchdog(id, planned.finalConfig)
+                            startedCount++
+                        } else {
+                            runningNetworks.remove(id)
+                            runningConfigs.remove(id)
+                            reportInstanceStartFailure(planned.network.config.networkName, result?.exceptionOrNull())
+                        }
+                    }
+                }
+
+                if (epochValid) {
+                    if (plan.splitTunnelChangedIds.isNotEmpty() && vpnEnabled && !_isSleeping.value && _serviceRunning.value) {
+                        for (id in plan.splitTunnelChangedIds) {
+                            (engine.states.value[id] as? InstanceState.Running)?.info?.let { info ->
+                                reconcileTunLocked(id, info)
+                            }
+                        }
+                    }
+                    if (startedCount > 0 || plan.allToStop.isNotEmpty()) {
+                        refreshVpnNotificationLocked()
+                    }
+                }
+
+                BatchSyncCommitResult(
+                    startedCount = startedCount,
+                    orphanedIds = orphanedIds,
+                    triggerDiscovery = epochValid && startedCount > 0,
+                )
+            }
+
+        if (commitResult.orphanedIds.isNotEmpty()) {
+            stopManyEngineInstances(commitResult.orphanedIds)
+        }
+        if (commitResult.triggerDiscovery && isServiceActive() && lifecycleEpoch.get() == plan.epoch) {
             connectivityMonitor.triggerDiscoveryBurst()
         }
-        if (startedCount > 0 || allToStop.isNotEmpty()) {
-            refreshVpnNotificationLocked()
-        }
-        return startedCount
+        return commitResult.startedCount
     }
 
     private fun scheduleConnectWatchdog(
@@ -1627,18 +1857,21 @@ class VpnController internal constructor(
     ) {
         connectWatchdogJobs.remove(networkId)?.cancel()
         if (!needsConnectionWatchdog(config)) return
+        val watchdogEpoch = lifecycleEpoch.get()
         connectWatchdogJobs[networkId] =
             scope.launch {
                 delay(CONNECT_WATCHDOG_TIMEOUT_MS)
+                if (!_serviceRunning.value || lifecycleEpoch.get() != watchdogEpoch) return@launch
+                if (runningConfigs[networkId] == null) return@launch
+                val snap = connectivityMonitor.querySnapshot()
                 val teardownPlan =
                     startMutex.withLock {
                         connectWatchdogJobs.remove(networkId)
-                        if (!_serviceRunning.value) return@withLock null
+                        if (!_serviceRunning.value || lifecycleEpoch.get() != watchdogEpoch) return@withLock null
                         val currentConfig = runningConfigs[networkId] ?: return@withLock null
                         val state = engine.states.value[networkId] as? InstanceState.Running ?: return@withLock null
                         if (hasConnectedPeers(state.info)) return@withLock null
 
-                        val snap = connectivityMonitor.querySnapshot()
                         val failureReason =
                             evaluateUnconnectedFailure(
                                 config = currentConfig,
@@ -1674,27 +1907,65 @@ class VpnController internal constructor(
             }
     }
 
+    private data class StopNetworkPlan(
+        val networkId: String,
+        val epoch: Long,
+        val opGen: Long,
+        val teardownPlan: ServiceTeardownPlan?,
+        val startForegroundText: String?,
+    )
+
     /** 停止单个网络实例；若已无运行中或恢复中的网络，则同步停止服务并拆除 TUN。 */
     fun stopNetwork(network: SavedNetwork) {
         scope.launch {
-            val teardownPlan = startMutex.withLock { stopNetworkLocked(network) }
-            teardownPlan?.let { executeServiceTeardownUnlocked(it) }
+            val plan = startMutex.withLock { stopNetworkLocked(network) }
+            val shouldStopEngine =
+                if (plan.teardownPlan != null) {
+                    lifecycleEpoch.get() == plan.teardownPlan.epoch
+                } else {
+                    lifecycleEpoch.get() == plan.epoch && networkOpGenerations[plan.networkId] == plan.opGen
+                }
+            if (shouldStopEngine) {
+                stopEngineInstance(plan.networkId)
+            }
+            plan.teardownPlan?.let { executeServiceTeardownUnlocked(it) }
+            plan.startForegroundText?.let { text ->
+                if (isServiceActive() && lifecycleEpoch.get() == plan.epoch) {
+                    platform.startForegroundService(text)
+                }
+            }
         }
     }
 
-    private suspend fun stopNetworkLocked(network: SavedNetwork): ServiceTeardownPlan? {
+    private fun stopNetworkLocked(network: SavedNetwork): StopNetworkPlan {
         val id = network.id
         val wasActiveTunOwner = activeTunOwner == id
-        clearInstanceLocked(id)
+        val opGen = clearInstanceLocked(id)
         sleepingNetworks.remove(id)
-        stopEngineInstance(id)
-        if (!isServiceActive()) return null
+        val epoch = lifecycleEpoch.get()
+        if (!isServiceActive()) {
+            return StopNetworkPlan(
+                networkId = id,
+                epoch = epoch,
+                opGen = opGen,
+                teardownPlan = null,
+                startForegroundText = null,
+            )
+        }
+        val hasOtherInFlightStarts = inFlightStartGenerations.keys.any { it != id }
         if (runningConfigs.isEmpty() &&
             recoveryJobs.isEmpty() &&
             offlineWaitJob?.isActive != true &&
-            sleepingNetworks.isEmpty()
+            sleepingNetworks.isEmpty() &&
+            !hasOtherInFlightStarts
         ) {
-            return prepareTeardownServiceResourcesLocked(clearDesiredRunning = true)
+            return StopNetworkPlan(
+                networkId = id,
+                epoch = epoch,
+                opGen = opGen,
+                teardownPlan = prepareTeardownServiceResourcesLocked(clearDesiredRunning = true),
+                startForegroundText = null,
+            )
         }
         if (wasActiveTunOwner && vpnEnabled && !_isSleeping.value && runningConfigs.isNotEmpty()) {
             val states = engine.states.value
@@ -1707,19 +1978,30 @@ class VpnController internal constructor(
                 }
             }
         }
-        if (!vpnEnabled && runningConfigs.isNotEmpty()) {
-            platform.startForegroundService(noTunText(runningDisplayNames()))
-        } else if (!wasActiveTunOwner && runningConfigs.isNotEmpty()) {
-            refreshVpnNotificationLocked()
-        }
+        val startForegroundText =
+            if (!vpnEnabled && runningConfigs.isNotEmpty()) {
+                noTunText(runningDisplayNames())
+            } else {
+                if (!wasActiveTunOwner && runningConfigs.isNotEmpty()) {
+                    refreshVpnNotificationLocked()
+                }
+                null
+            }
         reconcileLifecycleStateLocked()
-        return null
+        return StopNetworkPlan(
+            networkId = id,
+            epoch = epoch,
+            opGen = opGen,
+            teardownPlan = null,
+            startForegroundText = startForegroundText,
+        )
     }
 
     private fun clearInstanceLocked(
         name: String,
         keepRecoveryState: Boolean = false,
-    ) {
+    ): Long {
+        val opGen = nextNetworkOpGenerationLocked(name)
         connectWatchdogJobs.remove(name)?.cancel()
         if (!keepRecoveryState) {
             recoveryJobs.remove(name)?.cancel()
@@ -1733,6 +2015,7 @@ class VpnController internal constructor(
             lastNotifiedExitNodeLabel = null
         }
         lastTunPlanInputs.remove(name)
+        return opGen
     }
 
     /**
@@ -1791,83 +2074,112 @@ class VpnController internal constructor(
         engine.markTrafficActiveNow()
         return scope.launch {
             reconcilePendingAlarmCancelsOnIo(pendingAlarmCancels)
-            val teardownPlan =
-                startMutex.withLock {
-                    if (!isServiceActive() || lifecycleEpoch.get() != epoch) return@withLock null
-                    val requiresPhysical = requiresPhysicalNetwork(enabledNetworks)
-                    val snapshot = if (requiresPhysical) connectivityMonitor.querySnapshot() else null
-                    if (!persistentMode && snapshot != null && !snapshot.hasPhysicalNetwork) {
+            if (!isServiceActive() || lifecycleEpoch.get() != epoch) return@launch
+
+            val requiresPhysical = requiresPhysicalNetwork(enabledNetworks)
+            val snapshot = if (requiresPhysical) connectivityMonitor.querySnapshot() else null
+            if (!isServiceActive() || lifecycleEpoch.get() != epoch) return@launch
+
+            if (!persistentMode && snapshot != null && !snapshot.hasPhysicalNetwork) {
+                val teardownPlan =
+                    startMutex.withLock {
+                        if (!isServiceActive() || lifecycleEpoch.get() != epoch) return@withLock null
                         emitServiceError(platform.getString(R.string.error_no_network))
-                        return@withLock prepareTeardownServiceResourcesLocked(clearDesiredRunning = true)
+                        prepareTeardownServiceResourcesLocked(clearDesiredRunning = true)
                     }
-                    runCatching { settingsSource.setServiceDesiredRunning(true) }
-                    screenSleepMonitor.start()
-                    engine.setScreenInteractive(screenSleepMonitor.screenInteractive)
-                    connectivityMonitor.start()
-                    evaluateScreenSleepState()
-                    if (persistentMode && snapshot != null && !snapshot.hasPhysicalNetwork) {
-                        if (vpnEnabled) {
-                            platform.startForegroundService(
-                                platform.getString(R.string.vpn_state_starting),
-                            )
-                        } else {
-                            platform.startForegroundService(
-                                noTunText(enabledNetworks.map { it.config.networkName }),
-                            )
-                        }
-                        setLifecycleState(ServiceLifecycleState.Offline)
-                        scheduleOfflineStartLocked(enabledNetworks, epoch)
-                        return@withLock null
+                teardownPlan?.let { executeServiceTeardownUnlocked(it) }
+                return@launch
+            }
+
+            runCatching { settingsSource.setServiceDesiredRunning(true) }
+            if (!isServiceActive() || lifecycleEpoch.get() != epoch) return@launch
+
+            screenSleepMonitor.start()
+            if (!isServiceActive() || lifecycleEpoch.get() != epoch) return@launch
+
+            engine.setScreenInteractive(screenSleepMonitor.screenInteractive)
+            connectivityMonitor.start()
+            if (!isServiceActive() || lifecycleEpoch.get() != epoch) return@launch
+
+            evaluateScreenSleepState()
+            if (!isServiceActive() || lifecycleEpoch.get() != epoch) return@launch
+
+            if (persistentMode && snapshot != null && !snapshot.hasPhysicalNetwork) {
+                val fgText =
+                    if (vpnEnabled) {
+                        platform.getString(R.string.vpn_state_starting)
+                    } else {
+                        noTunText(enabledNetworks.map { it.config.networkName })
                     }
-                    startEnabledNetworksLocked(enabledNetworks, persistentMode, epoch)
+                platform.startForegroundService(fgText)
+                startMutex.withLock {
+                    if (!isServiceActive() || lifecycleEpoch.get() != epoch) return@withLock
+                    setLifecycleState(ServiceLifecycleState.Offline)
+                    scheduleOfflineStartLocked(enabledNetworks, epoch)
                 }
-            teardownPlan?.let { executeServiceTeardownUnlocked(it) }
+                return@launch
+            }
+
+            startEnabledNetworks(enabledNetworks, persistentMode, epoch)
         }
     }
 
-    /** 调用方需持有 [startMutex]。 */
-    private suspend fun startEnabledNetworksLocked(
+    /** 释放 [startMutex] 执行设置读取与批量 JNI 启动，仅在规划与提交阶段短暂持锁并受 [lifecycleEpoch] 保护。 */
+    private suspend fun startEnabledNetworks(
         enabledNetworks: List<SavedNetwork>,
         persistentMode: Boolean,
         epoch: Long,
-    ): ServiceTeardownPlan? {
+    ) {
+        if (!isServiceActive() || lifecycleEpoch.get() != epoch) return
         val settings = settingsSource.settings.first()
-        syncNetworksBatchLocked(
+        if (!isServiceActive() || lifecycleEpoch.get() != epoch) return
+        syncNetworksBatch(
             targetNetworks = enabledNetworks,
             stopDeselected = true,
             settings = settings,
+            expectedEpoch = epoch,
         )
-        if (!isServiceActive() || lifecycleEpoch.get() != epoch) {
-            return null
-        }
-        if (persistentMode) {
-            enabledNetworks.forEach { network ->
-                if (runningConfigs[network.id] == null) {
-                    scheduleInstanceRecoveryLocked(network, stopEngineFirst = false)
+        if (!isServiceActive() || lifecycleEpoch.get() != epoch) return
+        var startForegroundText: String? = null
+        val teardownPlan =
+            startMutex.withLock {
+                if (!isServiceActive() || lifecycleEpoch.get() != epoch) {
+                    return@withLock null
                 }
+                if (persistentMode) {
+                    enabledNetworks.forEach { network ->
+                        if (runningConfigs[network.id] == null) {
+                            scheduleInstanceRecoveryLocked(network, stopEngineFirst = false)
+                        }
+                    }
+                }
+                if (runningConfigs.isEmpty() && !persistentMode) {
+                    return@withLock prepareTeardownServiceResourcesLocked(clearDesiredRunning = true)
+                }
+                if (!vpnEnabled) {
+                    startForegroundText = noTunText(enabledNetworks.map { it.config.networkName })
+                } else {
+                    // 已在跑且拿到 IP 的直接补 TUN；尚在等待 DHCP 分配虚拟 IP 期间先挂轻量前台保活，
+                    // 防止弱网/开机自启等待 IP 的数秒内被定制系统冻结进程（TUN 建立后会自动关闭）
+                    engine.states.value.forEach { (name, state) ->
+                        (state as? InstanceState.Running)?.info?.let { reconcileTunLocked(name, it) }
+                    }
+                    if (establishedTunSpecs.isEmpty() && (runningConfigs.isNotEmpty() || persistentMode)) {
+                        startForegroundText = platform.getString(R.string.vpn_state_starting)
+                    }
+                }
+                reconcileLifecycleStateLocked()
+                null
+            }
+        if (teardownPlan != null) {
+            executeServiceTeardownUnlocked(teardownPlan)
+            return
+        }
+        startForegroundText?.let { text ->
+            if (isServiceActive() && lifecycleEpoch.get() == epoch) {
+                platform.startForegroundService(text)
             }
         }
-        if (runningConfigs.isEmpty() && !persistentMode) {
-            return prepareTeardownServiceResourcesLocked(clearDesiredRunning = true)
-        }
-        if (!vpnEnabled) {
-            platform.startForegroundService(
-                noTunText(enabledNetworks.map { it.config.networkName }),
-            )
-        } else {
-            // 已在跑且拿到 IP 的直接补 TUN；尚在等待 DHCP 分配虚拟 IP 期间先挂轻量前台保活，
-            // 防止弱网/开机自启等待 IP 的数秒内被定制系统冻结进程（TUN 建立后会自动关闭）
-            engine.states.value.forEach { (name, state) ->
-                (state as? InstanceState.Running)?.info?.let { reconcileTunLocked(name, it) }
-            }
-            if (establishedTunSpecs.isEmpty() && (runningConfigs.isNotEmpty() || persistentMode)) {
-                platform.startForegroundService(
-                    platform.getString(R.string.vpn_state_starting),
-                )
-            }
-        }
-        reconcileLifecycleStateLocked()
-        return null
     }
 
     /** 断网开机/恢复时等待物理网络就绪后再拉起实例。调用方需持有 [startMutex]。 */
@@ -1879,21 +2191,29 @@ class VpnController internal constructor(
         offlineWaitJob =
             scope.launch {
                 connectivityMonitor.hasPhysicalNetwork.first { it }
+                if (!isServiceActive() || !autoRecoverMode || lifecycleEpoch.get() != epoch) return@launch
+                val latestEnabled =
+                    runCatching {
+                        networksSource.networks.first().filter { it.enabled }
+                    }.getOrDefault(enabledNetworks)
+                if (!isServiceActive() || !autoRecoverMode || lifecycleEpoch.get() != epoch) return@launch
+                var shouldStart = false
                 val teardownPlan =
                     startMutex.withLock {
                         if (!isServiceActive() || !autoRecoverMode || lifecycleEpoch.get() != epoch) return@withLock null
                         offlineWaitJob = null
-                        val latestEnabled =
-                            runCatching {
-                                networksSource.networks.first().filter { it.enabled }
-                            }.getOrDefault(enabledNetworks)
                         if (latestEnabled.isEmpty()) {
                             return@withLock prepareTeardownServiceResourcesLocked(clearDesiredRunning = true)
                         }
                         setLifecycleState(ServiceLifecycleState.Starting)
-                        startEnabledNetworksLocked(latestEnabled, persistentMode = true, epoch = epoch)
+                        shouldStart = true
+                        null
                     }
-                teardownPlan?.let { executeServiceTeardownUnlocked(it) }
+                if (teardownPlan != null) {
+                    executeServiceTeardownUnlocked(teardownPlan)
+                } else if (shouldStart) {
+                    startEnabledNetworks(latestEnabled, persistentMode = true, epoch = epoch)
+                }
             }
     }
 
@@ -1908,29 +2228,52 @@ class VpnController internal constructor(
         recoveryAttempts[id] = attempt + 1
         val screenInteractive = screenSleepMonitor.screenInteractive
         val delayMs = nextRecoveryBackoffMs(attempt, screenInteractive = screenInteractive)
+        val recoveryEpoch = lifecycleEpoch.get()
         recoveryJobs[id] =
             scope.launch {
                 delay(delayMs)
-                if (!_serviceRunning.value || !autoRecoverMode) return@launch
+                if (!_serviceRunning.value || !autoRecoverMode || lifecycleEpoch.get() != recoveryEpoch) return@launch
                 if (requiresPhysicalNetworkConfigs(listOf(network.config)) &&
                     !connectivityMonitor.querySnapshot().hasPhysicalNetwork
                 ) {
                     connectivityMonitor.hasPhysicalNetwork.first { it }
                 }
-                if (!_serviceRunning.value || !autoRecoverMode) return@launch
+                if (!_serviceRunning.value || !autoRecoverMode || lifecycleEpoch.get() != recoveryEpoch) return@launch
                 val latest =
                     runCatching {
                         networksSource.networks.first().firstOrNull { it.id == network.id && it.enabled }
                     }.getOrNull() ?: return@launch
+                val stopOpGen =
+                    startMutex.withLock {
+                        if (!_serviceRunning.value || !autoRecoverMode || lifecycleEpoch.get() != recoveryEpoch) {
+                            return@withLock null
+                        }
+                        recoveryJobs.remove(id)
+                        if (stopEngineFirst) {
+                            clearInstanceLocked(id, keepRecoveryState = true)
+                        } else {
+                            0L
+                        }
+                    } ?: return@launch
+                if (stopEngineFirst &&
+                    lifecycleEpoch.get() == recoveryEpoch &&
+                    networkOpGenerations[id] == stopOpGen
+                ) {
+                    stopEngineInstance(id)
+                }
+                startNetworkUnlocked(
+                    network = latest,
+                    isBackgroundRecovery = true,
+                    expectedEpoch = recoveryEpoch,
+                    requireServiceActive = true,
+                )
                 startMutex.withLock {
-                    if (!_serviceRunning.value || !autoRecoverMode) return@withLock
-                    recoveryJobs.remove(id)
-                    if (stopEngineFirst) {
-                        clearInstanceLocked(id, keepRecoveryState = true)
-                        stopEngineInstance(id)
-                    }
-                    startNetworkLocked(latest, isBackgroundRecovery = true)
-                    if (runningConfigs[id] == null) {
+                    if (_serviceRunning.value &&
+                        autoRecoverMode &&
+                        lifecycleEpoch.get() == recoveryEpoch &&
+                        runningConfigs[id] == null &&
+                        !inFlightStartGenerations.containsKey(id)
+                    ) {
                         scheduleInstanceRecoveryLocked(latest, stopEngineFirst = false)
                     }
                 }
@@ -2425,12 +2768,25 @@ class VpnController internal constructor(
         }
     }
 
+    private data class EnterSleepPlan(
+        val epoch: Long,
+        val cancelIdleAlarm: Boolean,
+    )
+
+    private data class ExitSleepPlan(
+        val epoch: Long,
+        val cancelIdleAlarm: Boolean,
+        val fallback: List<SavedNetwork>,
+        val persistent: Boolean,
+    )
+
     internal suspend fun enterSleep() {
-        val sleepEpoch =
+        if (!_serviceRunning.value || _isSleeping.value) return
+        val state = currentScreenSleepSnapshot()
+        val plan =
             startMutex.withLock {
                 if (!_serviceRunning.value || _isSleeping.value) return@withLock null
                 val opts = sleepOptions
-                val state = currentScreenSleepSnapshot()
                 val heldByConnection = isKeepAwakeHeld(opts, state)
                 if (opts.idleSleepMinutes <= 0 || state.isUserEngaged) return@withLock null
                 if (heldByConnection) {
@@ -2459,65 +2815,102 @@ class VpnController internal constructor(
                 sleepingNetworks.clear()
                 sleepingNetworks.putAll(runningNetworks)
                 _isSleeping.value = true
-                cancelIdleSleepAlarm()
+                val cancelIdleAlarm = synchronized(sleepAlarmLock) { clearIdleSleepAlarmStateLocked() }
                 offlineAlertJob?.cancel()
                 offlineAlertJob = null
                 offlineWaitJob?.cancel()
                 offlineWaitJob = null
                 clearAllInstancesLocked()
-                lifecycleEpoch.incrementAndGet()
+                EnterSleepPlan(
+                    epoch = lifecycleEpoch.incrementAndGet(),
+                    cancelIdleAlarm = cancelIdleAlarm,
+                )
             } ?: return
 
-        if (lifecycleEpoch.get() != sleepEpoch) return
+        if (lifecycleEpoch.get() != plan.epoch) return
+        if (plan.cancelIdleAlarm) {
+            reconcileIdleSleepAlarmOnIo()
+        }
+        if (lifecycleEpoch.get() != plan.epoch) return
         connectivityMonitor.stop()
-        if (lifecycleEpoch.get() != sleepEpoch) return
+        if (lifecycleEpoch.get() != plan.epoch) return
         platform.stopVpnTun()
-        if (lifecycleEpoch.get() != sleepEpoch) return
+        if (lifecycleEpoch.get() != plan.epoch) return
         platform.startForegroundService(platform.getString(currentSleepNotificationTextRes()))
-        if (lifecycleEpoch.get() != sleepEpoch) return
-        stopAllEngineInstances { lifecycleEpoch.get() == sleepEpoch }
+        if (lifecycleEpoch.get() != plan.epoch) return
+        stopAllEngineInstances { lifecycleEpoch.get() == plan.epoch }
     }
 
     internal suspend fun exitSleep() {
-        val teardownPlan =
+        val plan =
             startMutex.withLock {
                 if (!isServiceActive() || !_isSleeping.value) return@withLock null
                 platform.logI(TAG, "退出无流量休眠：恢复网络监听与核心实例")
                 val wakeEpoch = lifecycleEpoch.incrementAndGet()
                 _isSleeping.value = false
-                cancelIdleSleepAlarm()
+                val cancelIdleAlarm = synchronized(sleepAlarmLock) { clearIdleSleepAlarmStateLocked() }
                 engine.markTrafficActiveNow()
                 val fallback = sleepingNetworks.values.toList()
                 sleepingNetworks.clear()
-                connectivityMonitor.start()
-                val latestEnabled =
-                    runCatching {
-                        networksSource.networks.first().filter { it.enabled }
-                    }.getOrDefault(fallback).ifEmpty { fallback }
-                if (latestEnabled.isEmpty()) {
-                    return@withLock prepareTeardownServiceResourcesLocked(clearDesiredRunning = true)
+                ExitSleepPlan(
+                    epoch = wakeEpoch,
+                    cancelIdleAlarm = cancelIdleAlarm,
+                    fallback = fallback,
+                    persistent = autoRecoverMode,
+                )
+            } ?: return
+
+        if (!isServiceActive() || lifecycleEpoch.get() != plan.epoch) return
+        if (plan.cancelIdleAlarm) {
+            reconcileIdleSleepAlarmOnIo()
+        }
+        if (!isServiceActive() || lifecycleEpoch.get() != plan.epoch) return
+        connectivityMonitor.start()
+        if (!isServiceActive() || lifecycleEpoch.get() != plan.epoch) return
+        val latestEnabled =
+            runCatching {
+                networksSource.networks.first().filter { it.enabled }
+            }.getOrDefault(plan.fallback).ifEmpty { plan.fallback }
+        if (!isServiceActive() || lifecycleEpoch.get() != plan.epoch) return
+        if (latestEnabled.isEmpty()) {
+            val teardownPlan =
+                startMutex.withLock {
+                    if (!isServiceActive() || lifecycleEpoch.get() != plan.epoch) return@withLock null
+                    prepareTeardownServiceResourcesLocked(clearDesiredRunning = true)
                 }
-                if (requiresPhysicalNetwork(latestEnabled) &&
-                    !connectivityMonitor.querySnapshot().hasPhysicalNetwork
-                ) {
-                    platform.startForegroundService(
-                        if (vpnEnabled) {
-                            platform.getString(R.string.vpn_state_starting)
-                        } else {
-                            noTunText(latestEnabled.map { it.config.networkName })
-                        },
-                    )
-                    setLifecycleState(ServiceLifecycleState.Offline)
-                    scheduleOfflineStartLocked(latestEnabled, wakeEpoch)
-                    return@withLock null
+            teardownPlan?.let { executeServiceTeardownUnlocked(it) }
+            return
+        }
+        val requiresPhysical = requiresPhysicalNetwork(latestEnabled)
+        val snapshot = if (requiresPhysical) connectivityMonitor.querySnapshot() else null
+        if (!isServiceActive() || lifecycleEpoch.get() != plan.epoch) return
+        if (snapshot != null && !snapshot.hasPhysicalNetwork) {
+            val fgText =
+                if (vpnEnabled) {
+                    platform.getString(R.string.vpn_state_starting)
+                } else {
+                    noTunText(latestEnabled.map { it.config.networkName })
                 }
-                setLifecycleState(ServiceLifecycleState.Starting)
-                startEnabledNetworksLocked(latestEnabled, persistentMode = autoRecoverMode, epoch = wakeEpoch)
+            platform.startForegroundService(fgText)
+            startMutex.withLock {
+                if (!isServiceActive() || lifecycleEpoch.get() != plan.epoch) return@withLock
+                setLifecycleState(ServiceLifecycleState.Offline)
+                scheduleOfflineStartLocked(latestEnabled, plan.epoch)
             }
-        teardownPlan?.let { executeServiceTeardownUnlocked(it) }
+            return
+        }
+        val shouldStart =
+            startMutex.withLock {
+                if (!isServiceActive() || lifecycleEpoch.get() != plan.epoch) return@withLock false
+                setLifecycleState(ServiceLifecycleState.Starting)
+                true
+            }
+        if (!shouldStart) return
+        startEnabledNetworks(latestEnabled, persistentMode = plan.persistent, epoch = plan.epoch)
     }
 
     private fun clearAllInstancesLocked() {
+        networkOpGenerations.clear()
         connectWatchdogJobs.values.forEach { it.cancel() }
         connectWatchdogJobs.clear()
         recoveryJobs.values.forEach { it.cancel() }
