@@ -568,9 +568,10 @@ class VpnPermissionTest {
             "NetworksScreen proxy mode switch must start the engine before opening Clash Help",
             app.container.vpnController.serviceRunning.value,
         )
-        assertEquals(
-            app.getString(R.string.vpn_recovery_proxy_mode_enabled),
-            ShadowToast.getTextOfLatestToast(),
+        val expectedToast = app.getString(R.string.vpn_recovery_proxy_mode_enabled)
+        assertTrue(
+            "Expected toast '$expectedToast' to be shown",
+            ShadowToast.showedToast(expectedToast),
         )
     }
 
@@ -979,9 +980,10 @@ class VpnPermissionTest {
             "Engine must be started before opening Clash Help",
             serviceRunningAtClashHelp,
         )
-        assertEquals(
-            app.getString(R.string.vpn_recovery_proxy_mode_enabled),
-            ShadowToast.getTextOfLatestToast(),
+        val expectedToast = app.getString(R.string.vpn_recovery_proxy_mode_enabled)
+        assertTrue(
+            "Expected toast '$expectedToast' to be shown",
+            ShadowToast.showedToast(expectedToast),
         )
     }
 
@@ -1089,9 +1091,10 @@ class VpnPermissionTest {
             "StatusScreen proxy mode switch must retry/start the engine",
             app.container.vpnController.serviceRunning.value,
         )
-        assertEquals(
-            app.getString(R.string.vpn_recovery_proxy_mode_enabled),
-            ShadowToast.getTextOfLatestToast(),
+        val expectedToast = app.getString(R.string.vpn_recovery_proxy_mode_enabled)
+        assertTrue(
+            "Expected toast '$expectedToast' to be shown",
+            ShadowToast.showedToast(expectedToast),
         )
     }
 

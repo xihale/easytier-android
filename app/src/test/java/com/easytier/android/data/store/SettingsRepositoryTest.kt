@@ -174,7 +174,7 @@ class SettingsRepositoryTest {
                     assertEquals(0, callerThreadPrefsCalls.get())
 
                     // Simulate EasyTierApp.onCreate() IO preload
-                    SettingsRepository.preloadBootTheme(baseContext)
+                    SettingsRepository.preloadBootThemeForTest(baseContext)
                     assertEquals("dark", coldRepo.initialSettings().themeMode)
                     assertEquals(0, callerThreadPrefsCalls.get())
                 } finally {

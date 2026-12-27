@@ -199,11 +199,17 @@ class SettingsRepository(
             }.distinctUntilChanged()
             .onEach { snapshot ->
                 latestSnapshot = snapshot
-                if (!disableBootCacheSyncForTest) {
-                    cachedBootThemeMode = snapshot.themeMode
-                    if (bootPrefs.getString(BOOT_THEME_KEY, DEFAULT_THEME_MODE) != snapshot.themeMode) {
-                        bootPrefs.edit().putString(BOOT_THEME_KEY, snapshot.themeMode).apply()
+                val shouldSyncPrefs =
+                    synchronized(bootCacheLock) {
+                        if (disableBootCacheSyncForTest) {
+                            false
+                        } else {
+                            cachedBootThemeMode = snapshot.themeMode
+                            true
+                        }
                     }
+                if (shouldSyncPrefs && bootPrefs.getString(BOOT_THEME_KEY, DEFAULT_THEME_MODE) != snapshot.themeMode) {
+                    bootPrefs.edit().putString(BOOT_THEME_KEY, snapshot.themeMode).apply()
                 }
             }.flowOn(Dispatchers.IO)
             .shareIn(scope, SharingStarted.Eagerly, replay = 1)
@@ -266,7 +272,11 @@ class SettingsRepository(
     suspend fun setAllowLanAccess(enabled: Boolean) = context.settingsDataStore.edit { it[Keys.ALLOW_LAN_ACCESS] = enabled }
 
     suspend fun setThemeMode(mode: String) {
-        cachedBootThemeMode = mode
+        synchronized(bootCacheLock) {
+            if (!disableBootCacheSyncForTest) {
+                cachedBootThemeMode = mode
+            }
+        }
         withContext(Dispatchers.IO) {
             bootPrefs.edit().putString(BOOT_THEME_KEY, mode).apply()
         }
@@ -376,6 +386,8 @@ class SettingsRepository(
         internal const val BOOT_THEME_KEY = "theme_mode"
         private const val DEFAULT_THEME_MODE = "system"
 
+        private val bootCacheLock = Any()
+
         @Volatile
         private var cachedBootThemeMode: String? = null
 
@@ -386,17 +398,35 @@ class SettingsRepository(
          * 在 IO 线程预热主题模式缓存，避免主线程首帧读取 SharedPreferences 触发磁盘 I/O。
          */
         fun preloadBootTheme(context: Context) {
-            val prefs =
-                context.applicationContext
-                    .getSharedPreferences(BOOT_PREFS_NAME, Context.MODE_PRIVATE)
-            val theme = prefs.getString(BOOT_THEME_KEY, DEFAULT_THEME_MODE) ?: DEFAULT_THEME_MODE
-            if (cachedBootThemeMode == null) {
-                cachedBootThemeMode = theme
+            if (disableBootCacheSyncForTest) return
+            val theme = readBootTheme(context)
+            synchronized(bootCacheLock) {
+                if (!disableBootCacheSyncForTest && cachedBootThemeMode == null) {
+                    cachedBootThemeMode = theme
+                }
             }
         }
 
+        internal fun preloadBootThemeForTest(context: Context) {
+            val theme = readBootTheme(context)
+            synchronized(bootCacheLock) {
+                if (cachedBootThemeMode == null) {
+                    cachedBootThemeMode = theme
+                }
+            }
+        }
+
+        private fun readBootTheme(context: Context): String {
+            val prefs =
+                context.applicationContext
+                    .getSharedPreferences(BOOT_PREFS_NAME, Context.MODE_PRIVATE)
+            return prefs.getString(BOOT_THEME_KEY, DEFAULT_THEME_MODE) ?: DEFAULT_THEME_MODE
+        }
+
         internal fun clearBootThemeCacheForTest() {
-            cachedBootThemeMode = null
+            synchronized(bootCacheLock) {
+                cachedBootThemeMode = null
+            }
         }
     }
 }
