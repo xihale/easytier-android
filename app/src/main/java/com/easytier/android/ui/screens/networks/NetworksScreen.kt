@@ -520,9 +520,9 @@ fun NetworksScreen(
     val haptics = rememberHaptics()
     var pendingDelete by remember { mutableStateOf<SavedNetwork?>(null) }
     var pendingBulkDelete by remember { mutableStateOf<List<SavedNetwork>?>(null) }
-    var showAddSheet by remember { mutableStateOf(false) }
-    var showUrlImportDialog by remember { mutableStateOf(false) }
-    var showQrScanner by remember { mutableStateOf(false) }
+    var showAddSheet by rememberSaveable { mutableStateOf(false) }
+    var showUrlImportDialog by rememberSaveable { mutableStateOf(false) }
+    var showQrScanner by rememberSaveable { mutableStateOf(false) }
     val selectedIdsSaver =
         remember {
             listSaver<Set<String>, String>(

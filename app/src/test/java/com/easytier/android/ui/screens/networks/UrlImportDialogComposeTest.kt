@@ -11,6 +11,7 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -44,7 +45,7 @@ class UrlImportDialogComposeTest {
         get() = ApplicationProvider.getApplicationContext()
 
     @Test
-    fun `dialog opens with focused URL input and disables submit for non-https URL`() {
+    fun `dialog defers validation while typing and validates non-https URL on submit`() {
         var fetchCalls = 0
 
         composeRule.setContent {
@@ -68,11 +69,54 @@ class UrlImportDialogComposeTest {
         composeRule.onNodeWithTag("url_import_input").performTextInput("http://example.com/net.toml")
         composeRule.waitForIdle()
 
+        composeRule.onNodeWithTag("url_import_error").assertDoesNotExist()
+        composeRule.onNodeWithTag("url_import_submit").assertIsEnabled()
+
+        composeRule.onNodeWithTag("url_import_submit").performClick()
+        composeRule.waitForIdle()
+
         composeRule
             .onNodeWithText(context.getString(R.string.url_import_error_https_required))
             .assertIsDisplayed()
-        composeRule.onNodeWithTag("url_import_submit").assertIsNotEnabled()
         assertEquals(0, fetchCalls)
+
+        composeRule.onNodeWithTag("url_import_input").performTextInput("x")
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("url_import_error").assertDoesNotExist()
+    }
+
+    @Test
+    fun `paste button shows validation error immediately for invalid URL and clears on edit`() {
+        val clipboardManager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboardManager.setPrimaryClip(
+            ClipData.newPlainText("url", "http://insecure.example.com/net.toml"),
+        )
+
+        composeRule.setContent {
+            EasyTierTheme {
+                UrlImportDialog(
+                    onDismiss = {},
+                    onFetched = {},
+                    fetchToml = { RemoteTomlFetchResult.Success("") },
+                )
+            }
+        }
+
+        composeRule.onNodeWithContentDescription(context.getString(R.string.url_import_paste_cd)).performClick()
+        composeRule.waitForIdle()
+
+        composeRule
+            .onNodeWithTag("url_import_input")
+            .assertTextContains("http://insecure.example.com/net.toml")
+        composeRule
+            .onNodeWithText(context.getString(R.string.url_import_error_https_required))
+            .assertIsDisplayed()
+
+        composeRule.onNodeWithTag("url_import_input").performTextInput("s")
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("url_import_error").assertDoesNotExist()
     }
 
     @Test
@@ -176,7 +220,7 @@ class UrlImportDialogComposeTest {
     }
 
     @Test
-    fun `canceling dialog mid-request cancels coroutine and does not invoke onFetched`() {
+    fun `canceling mid-request cancels coroutine, keeps dialog and URL, and second cancel dismisses`() {
         val gate = CompletableDeferred<RemoteTomlFetchResult>()
         var cancelled = false
         var receivedToml: String? = null
@@ -214,8 +258,95 @@ class UrlImportDialogComposeTest {
         gate.complete(RemoteTomlFetchResult.Success("network_name = \"late\""))
         composeRule.waitForIdle()
 
-        assertFalse(showDialog)
+        assertTrue(showDialog)
         assertTrue(cancelled)
         assertNull(receivedToml)
+        composeRule.onNodeWithTag("url_import_loading").assertDoesNotExist()
+        composeRule
+            .onNodeWithTag("url_import_input")
+            .assertIsEnabled()
+            .assertTextContains("https://config.example.com/slow.toml")
+        composeRule.onNodeWithTag("url_import_submit").assertIsEnabled()
+
+        composeRule.onNodeWithText(context.getString(R.string.common_cancel)).performClick()
+        composeRule.waitForIdle()
+
+        assertFalse(showDialog)
+    }
+
+    @Test
+    fun `state restoration preserves typed URL, validation error, and retryable fetch error`() {
+        val restorationTester = StateRestorationTester(composeRule)
+
+        restorationTester.setContent {
+            EasyTierTheme {
+                UrlImportDialog(
+                    onDismiss = {},
+                    onFetched = {},
+                    fetchToml = { RemoteTomlFetchResult.Failure(RemoteTomlFetchError.HttpError(503)) },
+                )
+            }
+        }
+
+        composeRule
+            .onNodeWithTag("url_import_input")
+            .performTextInput("https://config.example.com/restore.toml")
+        composeRule.onNodeWithTag("url_import_submit").performClick()
+        composeRule.waitForIdle()
+
+        composeRule
+            .onNodeWithText(context.getString(R.string.url_import_error_http, 503))
+            .assertIsDisplayed()
+        composeRule
+            .onNodeWithText(context.getString(R.string.url_import_action_retry))
+            .assertIsDisplayed()
+
+        restorationTester.emulateSavedInstanceStateRestore()
+        composeRule.waitForIdle()
+
+        composeRule
+            .onNodeWithTag("url_import_input")
+            .assertTextContains("https://config.example.com/restore.toml")
+        composeRule
+            .onNodeWithText(context.getString(R.string.url_import_error_http, 503))
+            .assertIsDisplayed()
+        composeRule
+            .onNodeWithText(context.getString(R.string.url_import_action_retry))
+            .assertIsDisplayed()
+    }
+
+    @Test
+    fun `state restoration preserves validation error after invalid submit`() {
+        val restorationTester = StateRestorationTester(composeRule)
+
+        restorationTester.setContent {
+            EasyTierTheme {
+                UrlImportDialog(
+                    onDismiss = {},
+                    onFetched = {},
+                    fetchToml = { RemoteTomlFetchResult.Success("") },
+                )
+            }
+        }
+
+        composeRule
+            .onNodeWithTag("url_import_input")
+            .performTextInput("http://config.example.com/restore.toml")
+        composeRule.onNodeWithTag("url_import_submit").performClick()
+        composeRule.waitForIdle()
+
+        composeRule
+            .onNodeWithText(context.getString(R.string.url_import_error_https_required))
+            .assertIsDisplayed()
+
+        restorationTester.emulateSavedInstanceStateRestore()
+        composeRule.waitForIdle()
+
+        composeRule
+            .onNodeWithTag("url_import_input")
+            .assertTextContains("http://config.example.com/restore.toml")
+        composeRule
+            .onNodeWithText(context.getString(R.string.url_import_error_https_required))
+            .assertIsDisplayed()
     }
 }

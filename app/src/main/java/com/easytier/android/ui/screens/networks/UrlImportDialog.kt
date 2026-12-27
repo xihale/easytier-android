@@ -30,6 +30,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,7 +60,7 @@ import com.easytier.android.data.network.RemoteTomlUrlValidationResult
 import com.easytier.android.data.network.validateRemoteTomlUrl
 import com.easytier.android.ui.components.rememberHaptics
 import com.easytier.android.ui.icons.AppIcons
-import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
@@ -69,8 +70,8 @@ import kotlinx.coroutines.launch
  * 从 HTTPS URL 拉取远程 `.toml` 配置的居中对话框。
  *
  * - 打开时自动聚焦 URL 输入框；
- * - 提交前实时执行严格 HTTPS 校验，拦截非 HTTPS 或畸形链接；
- * - 拉取过程中展示内联进度，取消或关闭对话框时立即取消协程并断开连接；
+ * - 提交或粘贴时执行严格 HTTPS 校验，拦截非 HTTPS 或畸形链接；
+ * - 拉取过程中展示内联进度，点击取消时中止拉取并保留输入，关闭对话框时立即取消协程并断开连接；
  * - 拉取成功后通过 [onFetched] 交由 `TomlIoScreen` 人工复核，不静默落库。
  */
 @Composable
@@ -85,10 +86,11 @@ internal fun UrlImportDialog(
     val scope = rememberCoroutineScope()
     val focusRequester = remember { FocusRequester() }
 
-    var urlText by remember { mutableStateOf("") }
+    var urlText by rememberSaveable { mutableStateOf("") }
     var isFetching by remember { mutableStateOf(false) }
-    var fetchError by remember { mutableStateOf<String?>(null) }
-    var canRetry by remember { mutableStateOf(false) }
+    var fetchError by rememberSaveable { mutableStateOf<String?>(null) }
+    var canRetry by rememberSaveable { mutableStateOf(false) }
+    var showValidationError by rememberSaveable { mutableStateOf(false) }
 
     val lifecycleHolder =
         remember {
@@ -111,10 +113,8 @@ internal fun UrlImportDialog(
     }
 
     val validationResult = remember(urlText) { validateRemoteTomlUrl(urlText) }
-    val inlineValidationError =
-        if (urlText.isBlank()) {
-            null
-        } else {
+    val validationError =
+        if (showValidationError && urlText.isNotBlank()) {
             when (validationResult) {
                 is RemoteTomlUrlValidationResult.Valid -> {
                     null
@@ -124,40 +124,55 @@ internal fun UrlImportDialog(
                     validationErrorMessage(resources, validationResult.error)
                 }
             }
+        } else {
+            null
         }
 
-    val displayError = inlineValidationError ?: fetchError
-    val canSubmit = !isFetching && urlText.isNotBlank() && validationResult is RemoteTomlUrlValidationResult.Valid
+    val displayError = validationError ?: fetchError
+    val canSubmit = !isFetching && urlText.isNotBlank()
+
+    fun cancelFetch() {
+        lifecycleHolder.fetchJob?.cancel()
+        lifecycleHolder.fetchJob = null
+        isFetching = false
+    }
 
     fun cancelAndDismiss() {
         lifecycleHolder.dismissed = true
-        lifecycleHolder.fetchJob?.cancel()
-        lifecycleHolder.fetchJob = null
+        cancelFetch()
         onDismiss()
     }
 
     fun startFetch() {
         if (isFetching) return
         val trimmed = urlText.trim()
-        when (val validated = validateRemoteTomlUrl(trimmed)) {
+        when (validateRemoteTomlUrl(trimmed)) {
             is RemoteTomlUrlValidationResult.Invalid -> {
-                fetchError = validationErrorMessage(resources, validated.error)
+                showValidationError = true
+                fetchError = null
                 canRetry = false
                 haptics.reject()
                 return
             }
 
-            is RemoteTomlUrlValidationResult.Valid -> {}
+            is RemoteTomlUrlValidationResult.Valid -> {
+                showValidationError = false
+            }
         }
         fetchError = null
         canRetry = false
         isFetching = true
         lifecycleHolder.fetchJob?.cancel()
-        lifecycleHolder.fetchJob =
-            scope.launch {
+        val job =
+            scope.launch(start = CoroutineStart.LAZY) {
+                val self = currentCoroutineContext()[Job]
                 try {
                     val result = fetchToml(trimmed)
-                    if (lifecycleHolder.dismissed || !currentCoroutineContext().isActive) {
+                    if (
+                        lifecycleHolder.dismissed ||
+                        !currentCoroutineContext().isActive ||
+                        lifecycleHolder.fetchJob !== self
+                    ) {
                         return@launch
                     }
                     when (result) {
@@ -174,11 +189,15 @@ internal fun UrlImportDialog(
                             haptics.reject()
                         }
                     }
-                } catch (e: CancellationException) {
-                    isFetching = false
-                    throw e
+                } finally {
+                    if (lifecycleHolder.fetchJob === self) {
+                        lifecycleHolder.fetchJob = null
+                        isFetching = false
+                    }
                 }
             }
+        lifecycleHolder.fetchJob = job
+        job.start()
     }
 
     Dialog(
@@ -220,6 +239,7 @@ internal fun UrlImportDialog(
                     value = urlText,
                     onValueChange = { next ->
                         urlText = next
+                        showValidationError = false
                         fetchError = null
                         canRetry = false
                     },
@@ -269,12 +289,19 @@ internal fun UrlImportDialog(
                                         }
                                     if (pasted.isNullOrEmpty()) {
                                         fetchError = resources.getString(R.string.url_import_clipboard_empty)
+                                        showValidationError = false
                                         canRetry = false
                                         haptics.reject()
                                     } else {
                                         urlText = pasted
                                         fetchError = null
                                         canRetry = false
+                                        val isInvalidPasted =
+                                            validateRemoteTomlUrl(pasted) is RemoteTomlUrlValidationResult.Invalid
+                                        showValidationError = isInvalidPasted
+                                        if (isInvalidPasted) {
+                                            haptics.reject()
+                                        }
                                     }
                                 }
                             },
@@ -359,7 +386,13 @@ internal fun UrlImportDialog(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     TextButton(
-                        onClick = ::cancelAndDismiss,
+                        onClick = {
+                            if (isFetching) {
+                                cancelFetch()
+                            } else {
+                                cancelAndDismiss()
+                            }
+                        },
                         shape = MaterialTheme.shapes.medium,
                     ) {
                         Text(
