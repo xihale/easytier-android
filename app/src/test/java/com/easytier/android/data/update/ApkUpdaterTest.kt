@@ -267,6 +267,34 @@ class ApkUpdaterTest {
     }
 
     @Test
+    fun `rapid main-thread polling across probe completion never triggers duplicate disk probe`() {
+        val apkFile = createCachedApkFile("0.2.6", ByteArray(512) { 4 })
+
+        repeat(50) { iteration ->
+            val probeCount = AtomicInteger(0)
+            val updater =
+                ApkUpdater(
+                    cacheDirProvider = { tempDir.root },
+                    scope = testScope,
+                    apkVerifier = { _, _ -> },
+                    isMainThreadCheck = { true },
+                    ioDispatcher = Dispatchers.IO,
+                    onDiskProbe = { probeCount.incrementAndGet() },
+                )
+
+            assertNull(updater.cachedApk("0.2.6", apkFile.length()))
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
+            while (updater.cachedApk("0.2.6", apkFile.length()) != apkFile) {
+                if (System.nanoTime() >= deadline) {
+                    throw AssertionError("Probe did not populate cache on iteration $iteration")
+                }
+                Thread.yield()
+            }
+            assertEquals("Unexpected duplicate probe on iteration $iteration", 1, probeCount.get())
+        }
+    }
+
+    @Test
     fun `startDownload reuses cached apk on disk and transitions to Ready`() =
         runBlocking {
             val probeCount = AtomicInteger(0)

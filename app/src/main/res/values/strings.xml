@@ -174,6 +174,9 @@
     <string name="status_exit_node_allow_lan">允许局域网访问</string>
     <string name="status_exit_node_allow_lan_subtitle">使用出口节点时保持本地 Wi-Fi 路由器、打印机与 NAS 可访问</string>
     <string name="status_exit_node_lan_allowed_badge">允许局域网</string>
+    <string name="status_exit_node_action_disable">关闭</string>
+    <string name="status_exit_node_action_enable">启用</string>
+    <string name="status_exit_node_last_used">上次使用：%1$s</string>
     <string name="status_a11y_pick_exit_node">切换出口节点</string>
     <string name="status_subnet_routes">子网路由</string>
     <string name="status_subnet_routes_off">已关闭</string>

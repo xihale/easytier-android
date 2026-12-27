@@ -2116,6 +2116,127 @@ class StatusScreenComposeTest {
             ApplicationProvider.getApplicationContext<Context>().getString(R.string.status_exit_node_status_waiting)
         composeRule.onNodeWithText(waitingBadge).assertIsDisplayed()
     }
+
+    @Test
+    fun `ExitNodeSummaryCard inline toggle disables, resumes online and offline nodes, keeps picker tap, and hides under manual routes`() {
+        val rxHistory = MutableStateFlow(emptyList<Long>())
+        val txHistory = MutableStateFlow(emptyList<Long>())
+        val info =
+            NetworkInstanceRunningInfo(
+                myNodeInfo =
+                    MyNodeInfo(
+                        virtualIpv4 = Ipv4Inet(address = Ipv4Addr(0x0A9000FFL), networkLength = 24),
+                        hostname = "local-android",
+                        peerId = 1L,
+                    ),
+                routes =
+                    listOf(
+                        Route(
+                            peerId = 5L,
+                            ipv4Addr = Ipv4Inet(address = Ipv4Addr(0x0A900005L), networkLength = 24),
+                            nextHopPeerId = 5L,
+                            cost = 1L,
+                            pathLatency = 18L,
+                            hostname = "tokyo-gw-01",
+                            proxyCidrs = listOf("0.0.0.0/0"),
+                        ),
+                    ),
+                peers = listOf(PeerInfo(peerId = 5L)),
+                running = true,
+            )
+        val states = mapOf("n1" to InstanceState.Running(info))
+        val savedActive =
+            SavedNetwork(
+                id = "n1",
+                config = NetworkConfig(networkName = "mesh", exitNodes = listOf("10.144.0.5")),
+                lastUsedExitNode = "10.144.0.5",
+            )
+        val savedPausedOnline =
+            savedActive.copy(
+                config = savedActive.config.copy(exitNodes = null),
+                lastUsedExitNode = "10.144.0.5",
+            )
+        val savedPausedOffline =
+            savedActive.copy(
+                config = savedActive.config.copy(exitNodes = null),
+                lastUsedExitNode = "10.144.0.99",
+            )
+        val savedManualRoutes =
+            savedActive.copy(
+                config =
+                    savedActive.config.copy(
+                        enableManualRoutes = true,
+                        routes = listOf("192.168.1.0/24"),
+                    ),
+            )
+
+        var uiState by mutableStateOf(projectStatusUiState(states, listOf(savedActive)))
+        val selections = mutableListOf<Pair<String, String?>>()
+
+        composeRule.setContent {
+            EasyTierTheme {
+                androidx.compose.foundation.layout.Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    StatusScreenContent(
+                        uiState = uiState,
+                        serviceRunning = true,
+                        isNetworkAvailable = true,
+                        rxRateHistory = rxHistory,
+                        txRateHistory = txHistory,
+                        onSelectExitNode = { net, ip -> selections.add(net to ip) },
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val disableLabel = ctx.getString(R.string.status_exit_node_action_disable)
+        val enableLabel = ctx.getString(R.string.status_exit_node_action_enable)
+        val pickerTitle = ctx.getString(R.string.status_exit_node_picker_title)
+        val exitNodeTitle = ctx.getString(R.string.status_exit_node)
+
+        // 1. Active state shows Disable button; clicking it clears exit node without opening picker
+        composeRule.onNodeWithText(disableLabel).assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf("mesh" to null), selections)
+        composeRule.onNodeWithText(pickerTitle).assertDoesNotExist()
+
+        // 2. Paused state with online remembered peer shows "Last used: tokyo-gw-01" and Enable button
+        uiState = projectStatusUiState(states, listOf(savedPausedOnline))
+        composeRule.waitForIdle()
+        composeRule
+            .onNodeWithText(ctx.getString(R.string.status_exit_node_last_used, "tokyo-gw-01"))
+            .assertIsDisplayed()
+        composeRule.onNodeWithText(enableLabel).assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf("mesh" to null, "mesh" to "10.144.0.5"), selections)
+        composeRule.onNodeWithText(pickerTitle).assertDoesNotExist()
+
+        // 3. Paused state with offline remembered peer shows saved IP and Enable button resumes it
+        uiState = projectStatusUiState(states, listOf(savedPausedOffline))
+        composeRule.waitForIdle()
+        composeRule
+            .onNodeWithText(ctx.getString(R.string.status_exit_node_last_used, "10.144.0.99"))
+            .assertIsDisplayed()
+        composeRule.onNodeWithText(enableLabel).assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf("mesh" to null, "mesh" to "10.144.0.5", "mesh" to "10.144.0.99"), selections)
+
+        // 4. Card body tap still opens ExitNodePickerSheet
+        composeRule.onNodeWithText(exitNodeTitle).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(pickerTitle).assertIsDisplayed()
+        composeRule
+            .onNodeWithContentDescription(ctx.getString(R.string.common_close))
+            .performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+
+        // 5. Manual routes active hides inline toggle button
+        uiState = projectStatusUiState(states, listOf(savedManualRoutes))
+        composeRule.waitForIdle()
+        composeRule.onAllNodesWithText(disableLabel).assertCountEquals(0)
+        composeRule.onAllNodesWithText(enableLabel).assertCountEquals(0)
+    }
 }
 
 /** Reproduces pre-fix eager GroupedSection + unstable PeerRoutePair rendering for benchmark comparison. */

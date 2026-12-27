@@ -2,8 +2,10 @@ package com.easytier.android.ui.screens.networks
 
 import androidx.compose.runtime.Immutable
 import com.easytier.android.core.engine.InstanceState
+import com.easytier.android.core.vpn.TunRoutePlanner
 import com.easytier.android.data.model.NetworkingMethod
 import com.easytier.android.data.model.SavedNetwork
+import com.easytier.android.ui.screens.status.ExitNodeEffectiveStatus
 
 /**
  * 首页网络列表加载状态：在 DataStore 首次发射前保持 [Loading]，避免冷启动闪现空态。
@@ -54,6 +56,20 @@ sealed interface NetworkRowStatus {
         val message: String,
     ) : NetworkRowStatus
 }
+
+/**
+ * 首页运行中网络的活跃出口节点横幅快照。
+ * 刻意排除流量计数与延迟字段，使 2 秒前景轮询在稳态下不触发横幅重组。
+ */
+@Immutable
+data class ActiveExitNodeBanner(
+    val savedNetworkId: String?,
+    val networkName: String,
+    val peerHostname: String?,
+    val peerIp: String,
+    val status: ExitNodeEffectiveStatus,
+    val showNetworkName: Boolean = false,
+)
 
 /**
  * 单次遍历计算 Hero 汇总指标，保留本机节点 `seen.size + 1` 去重口径。
@@ -175,6 +191,73 @@ fun projectNetworkRowStatuses(
                 state = states[network.id],
                 networkingMethod = network.config.networkingMethod,
             )
+    }
+    return result
+}
+
+/**
+ * 投影当前运行中且启用了出口节点的网络横幅列表：
+ * - 仅包含运行中的网络；
+ * - 跳过手动路由覆盖（manualRoutesActive）与未配置 exitNodes 的网络；
+ * - 不读取连接流量与延迟字段，确保前景轮询稳态下结构相等。
+ */
+fun projectActiveExitNodeBanners(
+    networks: List<SavedNetwork>,
+    states: Map<String, InstanceState>,
+): List<ActiveExitNodeBanner> {
+    if (networks.isEmpty() || states.isEmpty()) return emptyList()
+    val runningCount = networks.count { states[it.id] is InstanceState.Running }
+    val showNetworkName = runningCount > 1
+    val result = ArrayList<ActiveExitNodeBanner>()
+    for (network in networks) {
+        val running = states[network.id] as? InstanceState.Running ?: continue
+        val config = network.config
+        val manualRoutesActive = config.enableManualRoutes == true && !config.routes.isNullOrEmpty()
+        if (manualRoutesActive) continue
+        val configuredExitNodes =
+            config.exitNodes
+                .orEmpty()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+        if (configuredExitNodes.isEmpty()) continue
+
+        val exitNodeIndex = TunRoutePlanner.ExitNodeIndex.from(configuredExitNodes)
+        var matchedHostname: String? = null
+        var matchedIp: String? = null
+        var isExitCapable = false
+        for (route in running.info.routes) {
+            val peerIpv4Addr = route.ipv4Addr?.address?.addr ?: continue
+            if ((peerIpv4Addr and 0xFFFFFFFFL) == 0L) continue
+            if (!TunRoutePlanner.matchesExitNode(route, exitNodeIndex)) continue
+            val peerIp = route.ipv4Addr.toIpString() ?: continue
+            val routeExitCapable =
+                route.proxyCidrs.any { proxy ->
+                    val parsed = TunRoutePlanner.parseTargetCidr(proxy)
+                    parsed != null && TunRoutePlanner.isDefaultRouteCidr(parsed)
+                }
+            if (matchedIp == null || (routeExitCapable && !isExitCapable)) {
+                matchedHostname = route.hostname.takeIf { it.isNotBlank() } ?: "peer-${route.peerId}"
+                matchedIp = peerIp
+                isExitCapable = routeExitCapable
+                if (isExitCapable) break
+            }
+        }
+        val status =
+            when {
+                matchedIp == null -> ExitNodeEffectiveStatus.OFFLINE
+                isExitCapable -> ExitNodeEffectiveStatus.ACTIVE
+                else -> ExitNodeEffectiveStatus.WAITING_ADVERTISE
+            }
+        result.add(
+            ActiveExitNodeBanner(
+                savedNetworkId = network.id,
+                networkName = config.networkName,
+                peerHostname = matchedHostname,
+                peerIp = matchedIp ?: configuredExitNodes.first(),
+                status = status,
+                showNetworkName = showNetworkName,
+            ),
+        )
     }
     return result
 }

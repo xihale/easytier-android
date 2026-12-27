@@ -1553,4 +1553,154 @@ class StatusProjectionTest {
         assertEquals("2.2.0", nodeB.version)
         assertTrue(nodeB.listenerLabels.isEmpty())
     }
+
+    @Test
+    fun `applyExitNodeSelection remembers lastUsedExitNode on select, preserves on clear, and captures legacy exit node`() =
+        runBlocking {
+            var stored =
+                SavedNetwork(
+                    id = "net-1",
+                    config = NetworkConfig(networkName = "mesh"),
+                )
+            val reloaded = mutableListOf<SavedNetwork>()
+
+            // Selecting an exit node saves it into both exitNodes and lastUsedExitNode.
+            assertTrue(
+                applyExitNodeSelection(
+                    networkName = "mesh",
+                    peerIp = "10.144.144.5",
+                    savedNetworkId = "net-1",
+                    loadSavedNetworks = { listOf(stored) },
+                    saveNetwork = { stored = it },
+                    reloadNetwork = { reloaded.add(it) },
+                ),
+            )
+            assertEquals(listOf("10.144.144.5"), stored.config.exitNodes)
+            assertEquals("10.144.144.5", stored.lastUsedExitNode)
+
+            // Clearing (peerIp = null) clears exitNodes while keeping lastUsedExitNode intact.
+            assertTrue(
+                applyExitNodeSelection(
+                    networkName = "mesh",
+                    peerIp = null,
+                    savedNetworkId = "net-1",
+                    loadSavedNetworks = { listOf(stored) },
+                    saveNetwork = { stored = it },
+                    reloadNetwork = { reloaded.add(it) },
+                ),
+            )
+            assertNull(stored.config.exitNodes)
+            assertEquals("10.144.144.5", stored.lastUsedExitNode)
+
+            // Resuming with lastUsedExitNode restores exitNodes and reloads.
+            assertTrue(
+                applyExitNodeSelection(
+                    networkName = "mesh",
+                    peerIp = stored.lastUsedExitNode,
+                    savedNetworkId = "net-1",
+                    loadSavedNetworks = { listOf(stored) },
+                    saveNetwork = { stored = it },
+                    reloadNetwork = { reloaded.add(it) },
+                ),
+            )
+            assertEquals(listOf("10.144.144.5"), stored.config.exitNodes)
+            assertEquals("10.144.144.5", stored.lastUsedExitNode)
+            assertEquals(3, reloaded.size)
+
+            // Legacy saved network with exitNodes configured but lastUsedExitNode == null captures it on clear.
+            var legacy =
+                SavedNetwork(
+                    id = "legacy-1",
+                    config = NetworkConfig(networkName = "legacy", exitNodes = listOf("10.144.144.9")),
+                    lastUsedExitNode = null,
+                )
+            assertTrue(
+                applyExitNodeSelection(
+                    networkName = "legacy",
+                    peerIp = null,
+                    savedNetworkId = "legacy-1",
+                    loadSavedNetworks = { listOf(legacy) },
+                    saveNetwork = { legacy = it },
+                    reloadNetwork = { reloaded.add(it) },
+                ),
+            )
+            assertNull(legacy.config.exitNodes)
+            assertEquals("10.144.144.9", legacy.lastUsedExitNode)
+        }
+
+    @Test
+    fun `projectStatusUiState projects lastUsedExitNode hostname for online peer, null for offline peer, and manualRoutesActive`() {
+        val info =
+            NetworkInstanceRunningInfo(
+                routes =
+                    listOf(
+                        makeRoute(
+                            peerId = 5L,
+                            ipAddr = 0x0A909005L, // 10.144.144.5
+                            hostname = "tokyo-gw-01",
+                            proxyCidrs = listOf("0.0.0.0/0"),
+                        ),
+                    ),
+                peers = listOf(makePeer(peerId = 5L)),
+                running = true,
+            )
+        val states = mapOf("id-1" to InstanceState.Running(info))
+
+        // Online remembered peer -> resolves hostname
+        val onlineRemembered =
+            projectStatusUiState(
+                states = states,
+                savedNetworks =
+                    listOf(
+                        SavedNetwork(
+                            id = "id-1",
+                            config = NetworkConfig(networkName = "mesh", exitNodes = null),
+                            lastUsedExitNode = "10.144.144.5",
+                        ),
+                    ),
+            ).exitNodeSummaries.items.single()
+        assertEquals(ExitNodeEffectiveStatus.NONE, onlineRemembered.status)
+        assertEquals("10.144.144.5", onlineRemembered.lastUsedExitNode)
+        assertEquals("tokyo-gw-01", onlineRemembered.lastUsedExitNodeHostname)
+        assertFalse(onlineRemembered.manualRoutesActive)
+
+        // Offline remembered peer -> keeps saved IP and leaves hostname null
+        val offlineRemembered =
+            projectStatusUiState(
+                states = states,
+                savedNetworks =
+                    listOf(
+                        SavedNetwork(
+                            id = "id-1",
+                            config = NetworkConfig(networkName = "mesh", exitNodes = null),
+                            lastUsedExitNode = "10.144.144.99",
+                        ),
+                    ),
+            ).exitNodeSummaries.items.single()
+        assertEquals("10.144.144.99", offlineRemembered.lastUsedExitNode)
+        assertNull(offlineRemembered.lastUsedExitNodeHostname)
+        assertFalse(offlineRemembered.manualRoutesActive)
+
+        // Manual routes active -> exposed on summary so UI hides toggle
+        val manualRoutes =
+            projectStatusUiState(
+                states = states,
+                savedNetworks =
+                    listOf(
+                        SavedNetwork(
+                            id = "id-1",
+                            config =
+                                NetworkConfig(
+                                    networkName = "mesh",
+                                    exitNodes = listOf("10.144.144.5"),
+                                    enableManualRoutes = true,
+                                    routes = listOf("192.168.1.0/24"),
+                                ),
+                            lastUsedExitNode = "10.144.144.5",
+                        ),
+                    ),
+            ).exitNodeSummaries.items.single()
+        assertTrue(manualRoutes.manualRoutesActive)
+        assertEquals(ExitNodeEffectiveStatus.OVERRIDDEN_BY_MANUAL_ROUTES, manualRoutes.status)
+    }
 }
