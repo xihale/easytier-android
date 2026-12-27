@@ -166,9 +166,10 @@ class SettingsRepositoryTest {
                         }
                     }
 
-                val coldScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher())
+                val testDispatcher = StandardTestDispatcher()
+                val coldScope = CoroutineScope(SupervisorJob() + testDispatcher)
                 try {
-                    val coldRepo = SettingsRepository(trackingContext, scope = coldScope)
+                    val coldRepo = SettingsRepository(trackingContext, scope = coldScope, ioDispatcher = testDispatcher)
                     // Before preload completes, initialSettings() returns default without reading SharedPreferences
                     assertEquals("system", coldRepo.initialSettings().themeMode)
                     assertEquals(0, callerThreadPrefsCalls.get())
