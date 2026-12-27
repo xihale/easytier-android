@@ -110,6 +110,8 @@
     <string name="networks_hero_nodes">%1$d 个节点</string>
     <string name="networks_delete_title">删除网络</string>
     <string name="networks_delete_message">确定删除「%1$s」吗？</string>
+    <string name="networks_delete_active_message">「%1$s」正在运行或连接中，删除将立即断开其 VPN 连接。确定停止并删除吗？</string>
+    <string name="networks_delete_confirm_stop_and_delete">停止并删除</string>
     <string name="networks_deleted">已删除 %1$s</string>
     <string name="networks_import_dup">已存在同名网络「%1$s」，请先修改其名称或删除</string>
     <string name="networks_imported">已导入网络「%1$s」，点击卡片可编辑</string>
@@ -119,9 +121,13 @@
     <string name="state_starting">正在启动…</string>
     <string name="state_connecting">正在连接…</string>
     <string name="networks_a11y_edit">编辑网络</string>
+    <string name="networks_a11y_duplicate">复制网络</string>
+    <string name="networks_a11y_export">导出网络</string>
+    <string name="networks_a11y_select">选择网络</string>
     <string name="networks_a11y_delete">删除网络</string>
     <string name="networks_a11y_swipe_delete">左滑删除</string>
     <string name="networks_row_more_actions">更多操作：%1$s</string>
+    <string name="networks_row_select">选择</string>
     <string name="networks_selection_count">已选 %1$d 项</string>
     <string name="networks_selection_close">退出多选</string>
     <string name="networks_selection_select_all">全选</string>
@@ -129,6 +135,7 @@
     <string name="networks_selection_duplicate">复制网络</string>
     <string name="networks_delete_bulk_title">删除所选网络</string>
     <string name="networks_delete_bulk_message">确定删除选中的 %1$d 个网络吗？</string>
+    <string name="networks_delete_bulk_active_message">确定删除选中的 %1$d 个网络吗？其中 %2$d 个处于活跃状态，删除将立即断开对应的 VPN 连接。</string>
     <string name="networks_deleted_bulk">已删除 %1$d 个网络</string>
     <string name="networks_duplicated">已复制为「%1$s」</string>
 
