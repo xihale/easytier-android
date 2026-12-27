@@ -71,7 +71,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -289,6 +292,7 @@ internal fun DiagnosticLogsScreen(
     val context = LocalContext.current
     val resources = LocalResources.current
     val clipboard = LocalClipboard.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
 
@@ -296,9 +300,25 @@ internal fun DiagnosticLogsScreen(
     val shareChooserTitle = stringResource(R.string.logs_share_chooser)
     var pendingSaveRequest by remember { mutableStateOf<Pair<List<DiagnosticLogEntry>, String>?>(null) }
 
-    DisposableEffect(vm) {
-        vm.setScreenActive(true)
+    DisposableEffect(vm, lifecycleOwner) {
+        vm.setScreenActive(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+        val observer =
+            LifecycleEventObserver { _, event ->
+                when (event) {
+                    Lifecycle.Event.ON_START -> {
+                        vm.setScreenActive(true)
+                    }
+
+                    Lifecycle.Event.ON_STOP -> {
+                        vm.setScreenActive(false)
+                    }
+
+                    else -> {}
+                }
+            }
+        lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
             vm.setScreenActive(false)
         }
     }

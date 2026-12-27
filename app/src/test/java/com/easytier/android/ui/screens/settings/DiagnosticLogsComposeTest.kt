@@ -24,6 +24,10 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeUp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.core.app.ApplicationProvider
 import com.easytier.android.core.diagnostics.DiagnosticLogEntry
 import com.easytier.android.core.diagnostics.DiagnosticLogLevel
@@ -595,5 +599,173 @@ class DiagnosticLogsComposeTest {
         showScreen.value = false
         composeRule.waitUntil(timeoutMillis = 5_000) { cancelledCount.get() == 1 }
         assertEquals(1, cancelledCount.get())
+    }
+
+    @Test
+    fun `on stop cancels active system logcat stream while composed and on start restarts capture`() {
+        val store = DiagnosticLogStore()
+        val startedCount = AtomicInteger(0)
+        val cancelledCount = AtomicInteger(0)
+        val fakeReader =
+            object : ProcessLogcatReader {
+                override suspend fun stream(
+                    buffer: ProcessLogcatBuffer,
+                    knownSecretsProvider: () -> Set<String>,
+                    onEntriesUpdated: (List<DiagnosticLogEntry>) -> Unit,
+                ) {
+                    startedCount.incrementAndGet()
+                    try {
+                        awaitCancellation()
+                    } catch (e: CancellationException) {
+                        cancelledCount.incrementAndGet()
+                        throw e
+                    }
+                }
+            }
+        val vm =
+            DiagnosticLogsViewModel(
+                logStore = store,
+                filterDispatcher = Dispatchers.Unconfined,
+                logcatReader = fakeReader,
+            )
+        val lifecycleOwner = FakeLifecycleOwner(Lifecycle.State.RESUMED)
+
+        composeRule.setContent {
+            EasyTierTheme {
+                CompositionLocalProvider(LocalLifecycleOwner provides lifecycleOwner) {
+                    DiagnosticLogsScreen(vm = vm, onBack = {})
+                }
+            }
+        }
+
+        composeRule.onNodeWithText("System logcat").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000) { startedCount.get() == 1 }
+        assertEquals(0, cancelledCount.get())
+
+        // Moving to CREATED (ON_STOP) cancels the active stream while the screen stays composed
+        composeRule.runOnIdle {
+            lifecycleOwner.registry.currentState = Lifecycle.State.CREATED
+        }
+        composeRule.waitUntil(timeoutMillis = 5_000) { cancelledCount.get() == 1 }
+        assertEquals(1, startedCount.get())
+        composeRule.onNodeWithText("System logcat").assertIsSelected()
+
+        // Returning to STARTED (ON_START) restarts capture on the System logcat tab
+        composeRule.runOnIdle {
+            lifecycleOwner.registry.currentState = Lifecycle.State.STARTED
+        }
+        composeRule.waitUntil(timeoutMillis = 5_000) { startedCount.get() == 2 }
+        assertEquals(1, cancelledCount.get())
+    }
+
+    @Test
+    fun `on start does not start system logcat capture when app events tab is selected`() {
+        val store = DiagnosticLogStore()
+        val startedCount = AtomicInteger(0)
+        val cancelledCount = AtomicInteger(0)
+        val fakeReader =
+            object : ProcessLogcatReader {
+                override suspend fun stream(
+                    buffer: ProcessLogcatBuffer,
+                    knownSecretsProvider: () -> Set<String>,
+                    onEntriesUpdated: (List<DiagnosticLogEntry>) -> Unit,
+                ) {
+                    startedCount.incrementAndGet()
+                    try {
+                        awaitCancellation()
+                    } catch (e: CancellationException) {
+                        cancelledCount.incrementAndGet()
+                        throw e
+                    }
+                }
+            }
+        val vm =
+            DiagnosticLogsViewModel(
+                logStore = store,
+                filterDispatcher = Dispatchers.Unconfined,
+                logcatReader = fakeReader,
+            )
+        val lifecycleOwner = FakeLifecycleOwner(Lifecycle.State.RESUMED)
+
+        composeRule.setContent {
+            EasyTierTheme {
+                CompositionLocalProvider(LocalLifecycleOwner provides lifecycleOwner) {
+                    DiagnosticLogsScreen(vm = vm, onBack = {})
+                }
+            }
+        }
+
+        composeRule.onNodeWithText("App events").assertIsSelected()
+        assertEquals(0, startedCount.get())
+
+        composeRule.runOnIdle {
+            lifecycleOwner.registry.currentState = Lifecycle.State.CREATED
+        }
+        composeRule.waitForIdle()
+        composeRule.runOnIdle {
+            lifecycleOwner.registry.currentState = Lifecycle.State.STARTED
+        }
+        composeRule.waitForIdle()
+
+        assertEquals(0, startedCount.get())
+        assertEquals(0, cancelledCount.get())
+    }
+
+    @Test
+    fun `composing in created state prevents system logcat capture until on start`() {
+        val store = DiagnosticLogStore()
+        val startedCount = AtomicInteger(0)
+        val cancelledCount = AtomicInteger(0)
+        val fakeReader =
+            object : ProcessLogcatReader {
+                override suspend fun stream(
+                    buffer: ProcessLogcatBuffer,
+                    knownSecretsProvider: () -> Set<String>,
+                    onEntriesUpdated: (List<DiagnosticLogEntry>) -> Unit,
+                ) {
+                    startedCount.incrementAndGet()
+                    try {
+                        awaitCancellation()
+                    } catch (e: CancellationException) {
+                        cancelledCount.incrementAndGet()
+                        throw e
+                    }
+                }
+            }
+        val vm =
+            DiagnosticLogsViewModel(
+                logStore = store,
+                filterDispatcher = Dispatchers.Unconfined,
+                logcatReader = fakeReader,
+            )
+        val lifecycleOwner = FakeLifecycleOwner(Lifecycle.State.CREATED)
+
+        composeRule.setContent {
+            EasyTierTheme {
+                CompositionLocalProvider(LocalLifecycleOwner provides lifecycleOwner) {
+                    DiagnosticLogsScreen(vm = vm, onBack = {})
+                }
+            }
+        }
+
+        composeRule.onNodeWithText("System logcat").performClick()
+        composeRule.waitForIdle()
+        assertEquals(0, startedCount.get())
+        assertEquals(0, cancelledCount.get())
+
+        composeRule.runOnIdle {
+            lifecycleOwner.registry.currentState = Lifecycle.State.STARTED
+        }
+        composeRule.waitUntil(timeoutMillis = 5_000) { startedCount.get() == 1 }
+        assertEquals(0, cancelledCount.get())
+    }
+
+    private class FakeLifecycleOwner(
+        initialState: Lifecycle.State = Lifecycle.State.RESUMED,
+    ) : LifecycleOwner {
+        val registry = LifecycleRegistry(this).apply { currentState = initialState }
+
+        override val lifecycle: Lifecycle
+            get() = registry
     }
 }
