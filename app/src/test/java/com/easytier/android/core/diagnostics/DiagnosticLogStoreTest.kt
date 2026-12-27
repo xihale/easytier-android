@@ -159,6 +159,71 @@ class DiagnosticLogStoreTest {
     }
 
     @Test
+    fun `filterEntries matches mixed-case queries across tag message and level name`() {
+        val store = DiagnosticLogStore()
+        val debugEntry = store.append(DiagnosticLogLevel.DEBUG, "VpnController", "Sleep Timer Scheduled")
+        val infoEntry = store.append(DiagnosticLogLevel.INFO, "EasyTierVpnService", "TUN Ready on 10.144.144.1/24")
+        val warnEntry = store.append(DiagnosticLogLevel.WARN, "EasyTierVpnService", "Skipped Reserved Route 169.254.0.0/16")
+        val errorEntry = store.append(DiagnosticLogLevel.ERROR, "EasyTierEngine", "Peer Handshake Timeout")
+        val all = store.snapshot()
+
+        // Mixed-case tag match preserves order
+        assertEquals(
+            listOf(infoEntry, warnEntry),
+            DiagnosticLogStore.filterEntries(all, LogSeverityFilter.ALL, "eAsYtIeRvPnSeRvIcE"),
+        )
+
+        // Mixed-case message match
+        assertEquals(
+            listOf(debugEntry),
+            DiagnosticLogStore.filterEntries(all, LogSeverityFilter.ALL, "sLeEp TiMeR"),
+        )
+
+        // Mixed-case level name match
+        assertEquals(
+            listOf(warnEntry),
+            DiagnosticLogStore.filterEntries(all, LogSeverityFilter.ALL, "wArN"),
+        )
+        assertEquals(
+            listOf(errorEntry),
+            DiagnosticLogStore.filterEntries(all, LogSeverityFilter.ALL, "eRrOr"),
+        )
+
+        // Multi-token query with irregular whitespace spanning tag, message, and level name
+        assertEquals(
+            listOf(warnEntry),
+            DiagnosticLogStore.filterEntries(all, LogSeverityFilter.ALL, "  VPNSERVICE \t  rOuTe \n WaRn  "),
+        )
+
+        // Blank / whitespace-only queries behave identically to empty query
+        assertEquals(all, DiagnosticLogStore.filterEntries(all, LogSeverityFilter.ALL, "   \t\n  "))
+        assertEquals(
+            listOf(warnEntry, errorEntry),
+            DiagnosticLogStore.filterEntries(all, LogSeverityFilter.WARNING, "   \t  "),
+        )
+        assertEquals(
+            listOf(errorEntry),
+            DiagnosticLogStore.filterEntries(all, LogSeverityFilter.ERROR, " \n "),
+        )
+
+        // Fails severity filter even though query matches tag and message
+        assertTrue(
+            DiagnosticLogStore.filterEntries(all, LogSeverityFilter.WARNING, "VpnController Sleep").isEmpty(),
+        )
+        assertTrue(
+            DiagnosticLogStore.filterEntries(all, LogSeverityFilter.ERROR, "EasyTierVpnService Route").isEmpty(),
+        )
+
+        // Fails token match when one token matches and another does not
+        assertTrue(
+            DiagnosticLogStore.filterEntries(all, LogSeverityFilter.ALL, "EasyTierEngine NonExistent").isEmpty(),
+        )
+        assertTrue(
+            DiagnosticLogStore.filterEntries(all, LogSeverityFilter.ALL, "INFO ERROR").isEmpty(),
+        )
+    }
+
+    @Test
     fun `EasyTierEngine routes lifecycle and error events into DiagnosticLogStore`() =
         runTest {
             val dispatcher = StandardTestDispatcher(testScheduler)

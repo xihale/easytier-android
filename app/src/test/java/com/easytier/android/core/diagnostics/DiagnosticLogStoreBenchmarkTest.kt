@@ -117,4 +117,76 @@ class DiagnosticLogStoreBenchmarkTest {
                 "(${"%.3f".format(rawElapsedMs / formatIterations)}ms/call)",
         )
     }
+
+    @Test
+    fun `benchmark filterEntries on 4000 logcat entries`() {
+        val entryCount = ProcessLogcatBuffer.DEFAULT_MAX_LINES
+        val levels =
+            listOf(
+                DiagnosticLogLevel.DEBUG,
+                DiagnosticLogLevel.INFO,
+                DiagnosticLogLevel.WARN,
+                DiagnosticLogLevel.ERROR,
+            )
+        val tags =
+            listOf(
+                "VpnController",
+                "EasyTierVpnService",
+                "EasyTierEngine",
+                "NetworkMonitor",
+            )
+        val sampleMessages =
+            listOf(
+                "Sleep timer scheduled for background keepalive interval=30s",
+                "TUN route synced: 10.144.144.0/24 mtu=1380 activePeers=6",
+                "Peer 10.144.144.2 Handshake timeout after 1400ms via udp://relay.example.com:11010",
+                "Connectivity changed: transport=WIFI validated=true metered=false",
+            )
+        val entries =
+            List(entryCount) { i ->
+                val bucket = i % 4
+                DiagnosticLogEntry(
+                    id = i + 1L,
+                    timestampMs = 1_700_000_000_000L + i,
+                    level = levels[bucket],
+                    tag = tags[bucket],
+                    message = "${sampleMessages[bucket]} seq=$i",
+                )
+            }
+
+        val matchingQuery = "eAsYtIeR HaNdShAkE"
+        val nonMatchingQuery = "UnmatchedDiagnosticToken"
+        val warmupIterations = 50
+        val benchmarkIterations = 200
+
+        // Warmup
+        repeat(warmupIterations) {
+            DiagnosticLogStore.filterEntries(entries, LogSeverityFilter.ALL, matchingQuery)
+            DiagnosticLogStore.filterEntries(entries, LogSeverityFilter.ALL, nonMatchingQuery)
+        }
+
+        var matchCount = 0
+        val matchStartNs = System.nanoTime()
+        repeat(benchmarkIterations) {
+            matchCount = DiagnosticLogStore.filterEntries(entries, LogSeverityFilter.ALL, matchingQuery).size
+        }
+        val matchElapsedMs = (System.nanoTime() - matchStartNs) / 1_000_000.0
+
+        var missCount = -1
+        val missStartNs = System.nanoTime()
+        repeat(benchmarkIterations) {
+            missCount = DiagnosticLogStore.filterEntries(entries, LogSeverityFilter.ALL, nonMatchingQuery).size
+        }
+        val missElapsedMs = (System.nanoTime() - missStartNs) / 1_000_000.0
+
+        assertEquals(entryCount / 4, matchCount)
+        assertEquals(0, missCount)
+
+        println(
+            "BENCHMARK_RESULT: filterEntries_match_${entryCount}x$benchmarkIterations=" +
+                "${"%.2f".format(matchElapsedMs)}ms (${"%.3f".format(matchElapsedMs / benchmarkIterations)}ms/call), " +
+                "filterEntries_miss_${entryCount}x$benchmarkIterations=" +
+                "${"%.2f".format(missElapsedMs)}ms (${"%.3f".format(missElapsedMs / benchmarkIterations)}ms/call)",
+        )
+    }
 }
