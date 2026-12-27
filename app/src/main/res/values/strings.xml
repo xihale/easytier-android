@@ -503,11 +503,15 @@
     <string name="settings_permissions_notifications_desc">用于接收 VPN 异常提醒与前台服务状态通知</string>
     <string name="settings_permissions_battery_title">电池优化</string>
     <string name="settings_permissions_battery_desc">保持网状隧道与 SOCKS5 代理在后台持续运行</string>
+    <string name="settings_permissions_battery_desc_whitelisted">已加入电池优化白名单，可在后台稳定运行</string>
+    <string name="settings_permissions_battery_desc_custom_rom">此机型系统 API 无法自动检测无限制状态，请在应用信息中手动确认省电策略</string>
+    <string name="settings_permissions_status_checking">检查中</string>
     <string name="settings_permissions_status_granted">已开启</string>
     <string name="settings_permissions_status_off">已关闭</string>
     <string name="settings_permissions_status_unrestricted">无限制</string>
     <string name="settings_permissions_status_manual_check">需手动确认</string>
     <string name="settings_permissions_open_settings">打开设置</string>
+    <string name="settings_permissions_open_app_info">打开应用信息</string>
     <string name="settings_permissions_open_failed_snackbar">无法打开系统设置</string>
     <string name="settings_sleep_summary_off">关闭</string>
     <string name="settings_sleep_summary_always">已开启</string>

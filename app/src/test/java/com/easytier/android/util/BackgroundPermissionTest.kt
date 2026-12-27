@@ -245,6 +245,80 @@ class BackgroundPermissionTest {
     }
 
     @Test
+    fun `launchBatterySettingsForStatus routes NotWhitelisted through Doze intent with fallback`() {
+        registerResolvableIntent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+        registerResolvableIntent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+        val launched = mutableListOf<String?>()
+
+        val result =
+            BackgroundPermission.launchBatterySettingsForStatus(
+                context = context,
+                status = BatteryExemptionStatus.NotWhitelisted,
+            ) { intent ->
+                launched += intent.action
+            }
+
+        assertEquals(SettingsLaunchResult.LaunchedPrimary, result)
+        assertEquals(listOf(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS), launched)
+    }
+
+    @Test
+    fun `launchBatterySettingsForStatus routes CustomRomManualVerify directly to App Info`() {
+        registerResolvableIntent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+        registerResolvableIntent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+        val launched = mutableListOf<String?>()
+
+        val result =
+            BackgroundPermission.launchBatterySettingsForStatus(
+                context = context,
+                status = BatteryExemptionStatus.CustomRomManualVerify,
+            ) { intent ->
+                launched += intent.action
+            }
+
+        assertEquals(SettingsLaunchResult.LaunchedPrimary, result)
+        assertEquals(listOf(Settings.ACTION_APPLICATION_DETAILS_SETTINGS), launched)
+    }
+
+    @Test
+    fun `launchBatterySettingsForStatus routes Whitelisted directly to App Info`() {
+        registerResolvableIntent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+        registerResolvableIntent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+        val launched = mutableListOf<String?>()
+
+        val result =
+            BackgroundPermission.launchBatterySettingsForStatus(
+                context = context,
+                status = BatteryExemptionStatus.Whitelisted,
+            ) { intent ->
+                launched += intent.action
+            }
+
+        assertEquals(SettingsLaunchResult.LaunchedPrimary, result)
+        assertEquals(listOf(Settings.ACTION_APPLICATION_DETAILS_SETTINGS), launched)
+    }
+
+    @Test
+    fun `launchBatterySettingsForStatus returns Failed when App Info cannot be launched`() {
+        registerResolvableIntent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+
+        assertEquals(
+            SettingsLaunchResult.Failed,
+            BackgroundPermission.launchBatterySettingsForStatus(
+                context = context,
+                status = BatteryExemptionStatus.CustomRomManualVerify,
+            ) {},
+        )
+        assertEquals(
+            SettingsLaunchResult.Failed,
+            BackgroundPermission.launchBatterySettingsForStatus(
+                context = context,
+                status = BatteryExemptionStatus.Whitelisted,
+            ) {},
+        )
+    }
+
+    @Test
     fun `launchAppDetailsSettings checks resolution and catches launch exceptions`() {
         assertFalse(BackgroundPermission.launchAppDetailsSettings(context) {})
 

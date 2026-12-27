@@ -47,6 +47,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -650,7 +651,8 @@ fun SettingsScreen(
     var showSocks5Dialog by remember { mutableStateOf(false) }
     var showLicenseDialog by remember { mutableStateOf(false) }
     var showUpdateIntervalDialog by remember { mutableStateOf(false) }
-    var showPermissionsSheet by remember { mutableStateOf(false) }
+    var showPermissionsSheet by rememberSaveable { mutableStateOf(false) }
+    var permissionsSheetError by rememberSaveable { mutableStateOf<String?>(null) }
     var permissionsStatus by remember { mutableStateOf<PermissionsStatus?>(null) }
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
@@ -1149,7 +1151,10 @@ fun SettingsScreen(
                         title = stringResource(R.string.settings_permissions),
                         subtitle = permissionsSubtitle,
                         icon = AppIcons.GppMaybe,
-                        onClick = { showPermissionsSheet = true },
+                        onClick = {
+                            permissionsSheetError = null
+                            showPermissionsSheet = true
+                        },
                         trailing = { Chevron() },
                     )
                 }
@@ -1460,37 +1465,35 @@ fun SettingsScreen(
         OssLicensesDialog(onDismiss = { showLicenseDialog = false })
     }
     if (showPermissionsSheet) {
-        val currentStatus =
-            permissionsStatus ?: PermissionsStatus(
-                notificationsEnabled = true,
-                batteryStatus = BatteryExemptionStatus.NotWhitelisted,
-            )
         PermissionsBottomSheet(
-            notificationsEnabled = currentStatus.notificationsEnabled,
-            batteryStatus = currentStatus.batteryStatus,
+            status = permissionsStatus,
+            errorMessage = permissionsSheetError,
             onOpenNotificationSettings = {
+                if (permissionsStatus == null) return@PermissionsBottomSheet
+                permissionsSheetError = null
                 val result = BackgroundPermission.launchNotificationSettings(context)
                 if (result == SettingsLaunchResult.Failed) {
-                    scope.launch {
-                        snackbar.currentSnackbarData?.dismiss()
-                        snackbar.showSnackbar(
-                            resources.getString(R.string.settings_permissions_open_failed_snackbar),
-                        )
-                    }
+                    permissionsSheetError =
+                        resources.getString(R.string.settings_permissions_open_failed_snackbar)
                 }
             },
             onOpenBatterySettings = {
-                val result = BackgroundPermission.launchBatteryOptimizationSettings(context)
+                val currentStatus = permissionsStatus ?: return@PermissionsBottomSheet
+                permissionsSheetError = null
+                val result =
+                    BackgroundPermission.launchBatterySettingsForStatus(
+                        context = context,
+                        status = currentStatus.batteryStatus,
+                    )
                 if (result == SettingsLaunchResult.Failed) {
-                    scope.launch {
-                        snackbar.currentSnackbarData?.dismiss()
-                        snackbar.showSnackbar(
-                            resources.getString(R.string.settings_permissions_open_failed_snackbar),
-                        )
-                    }
+                    permissionsSheetError =
+                        resources.getString(R.string.settings_permissions_open_failed_snackbar)
                 }
             },
-            onDismiss = { showPermissionsSheet = false },
+            onDismiss = {
+                permissionsSheetError = null
+                showPermissionsSheet = false
+            },
         )
     }
     if (showBatteryDialog) {
@@ -2078,18 +2081,20 @@ internal fun permissionsSummarySubtitleRes(
 
 @Composable
 internal fun PermissionsBottomSheet(
-    notificationsEnabled: Boolean,
-    batteryStatus: BatteryExemptionStatus,
+    status: PermissionsStatus?,
+    errorMessage: String? = null,
     onOpenNotificationSettings: () -> Unit,
     onOpenBatterySettings: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val statusColors = LocalStatusColors.current
+    val isLoading = status == null
     AppModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier =
                 Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .navigationBarsPadding()
                     .padding(start = 24.dp, end = 24.dp, top = 4.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -2108,76 +2113,163 @@ internal fun PermissionsBottomSheet(
                 )
             }
 
+            if (!errorMessage.isNullOrBlank()) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    tonalElevation = 0.dp,
+                ) {
+                    Row(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Warning,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = errorMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                val notificationsEnabled = status?.notificationsEnabled
                 PermissionStatusCard(
                     icon = Icons.Filled.Notifications,
                     iconTint =
-                        if (notificationsEnabled) {
-                            statusColors.success
-                        } else {
-                            MaterialTheme.colorScheme.primary
+                        when (notificationsEnabled) {
+                            null -> MaterialTheme.colorScheme.onSurfaceVariant
+                            true -> statusColors.success
+                            false -> MaterialTheme.colorScheme.primary
                         },
                     title = stringResource(R.string.settings_permissions_notifications_title),
                     description = stringResource(R.string.settings_permissions_notifications_desc),
                     badgeText =
                         stringResource(
-                            if (notificationsEnabled) {
-                                R.string.settings_permissions_status_granted
-                            } else {
-                                R.string.settings_permissions_status_off
+                            when (notificationsEnabled) {
+                                null -> R.string.settings_permissions_status_checking
+                                true -> R.string.settings_permissions_status_granted
+                                false -> R.string.settings_permissions_status_off
                             },
                         ),
                     badgeContainerColor =
-                        if (notificationsEnabled) {
-                            statusColors.successContainer
-                        } else {
-                            MaterialTheme.colorScheme.errorContainer
+                        when (notificationsEnabled) {
+                            null -> MaterialTheme.colorScheme.surfaceContainerHigh
+                            true -> statusColors.successContainer
+                            false -> MaterialTheme.colorScheme.errorContainer
                         },
                     badgeLabelColor =
-                        if (notificationsEnabled) {
-                            statusColors.onSuccessContainer
-                        } else {
-                            MaterialTheme.colorScheme.onErrorContainer
+                        when (notificationsEnabled) {
+                            null -> MaterialTheme.colorScheme.onSurfaceVariant
+                            true -> statusColors.onSuccessContainer
+                            false -> MaterialTheme.colorScheme.onErrorContainer
                         },
                     actionLabel = stringResource(R.string.settings_permissions_open_settings),
+                    actionEnabled = !isLoading,
+                    isPrimaryAction = notificationsEnabled == false,
                     onActionClick = onOpenNotificationSettings,
                 )
 
+                val batteryStatus = status?.batteryStatus
                 val batteryBadgeText =
                     stringResource(
                         when (batteryStatus) {
-                            BatteryExemptionStatus.Whitelisted -> R.string.settings_permissions_status_unrestricted
-                            BatteryExemptionStatus.CustomRomManualVerify -> R.string.settings_permissions_status_manual_check
-                            BatteryExemptionStatus.NotWhitelisted -> R.string.settings_permissions_status_off
+                            null -> {
+                                R.string.settings_permissions_status_checking
+                            }
+
+                            BatteryExemptionStatus.Whitelisted -> {
+                                R.string.settings_permissions_status_unrestricted
+                            }
+
+                            BatteryExemptionStatus.CustomRomManualVerify -> {
+                                R.string.settings_permissions_status_manual_check
+                            }
+
+                            BatteryExemptionStatus.NotWhitelisted -> {
+                                R.string.settings_permissions_status_off
+                            }
                         },
                     )
                 val batteryBadgeContainer =
                     when (batteryStatus) {
+                        null -> MaterialTheme.colorScheme.surfaceContainerHigh
                         BatteryExemptionStatus.Whitelisted -> statusColors.successContainer
                         BatteryExemptionStatus.CustomRomManualVerify -> statusColors.warningContainer
                         BatteryExemptionStatus.NotWhitelisted -> MaterialTheme.colorScheme.errorContainer
                     }
                 val batteryBadgeLabel =
                     when (batteryStatus) {
+                        null -> MaterialTheme.colorScheme.onSurfaceVariant
                         BatteryExemptionStatus.Whitelisted -> statusColors.onSuccessContainer
                         BatteryExemptionStatus.CustomRomManualVerify -> statusColors.onWarningContainer
                         BatteryExemptionStatus.NotWhitelisted -> MaterialTheme.colorScheme.onErrorContainer
                     }
+                val batteryDescription =
+                    stringResource(
+                        when (batteryStatus) {
+                            null,
+                            BatteryExemptionStatus.NotWhitelisted,
+                            -> {
+                                R.string.settings_permissions_battery_desc
+                            }
+
+                            BatteryExemptionStatus.CustomRomManualVerify -> {
+                                R.string.settings_permissions_battery_desc_custom_rom
+                            }
+
+                            BatteryExemptionStatus.Whitelisted -> {
+                                R.string.settings_permissions_battery_desc_whitelisted
+                            }
+                        },
+                    )
+                val batteryActionLabel =
+                    stringResource(
+                        when (batteryStatus) {
+                            BatteryExemptionStatus.CustomRomManualVerify -> {
+                                R.string.settings_permissions_open_app_info
+                            }
+
+                            null,
+                            BatteryExemptionStatus.Whitelisted,
+                            BatteryExemptionStatus.NotWhitelisted,
+                            -> {
+                                R.string.settings_permissions_open_settings
+                            }
+                        },
+                    )
 
                 PermissionStatusCard(
                     icon = AppIcons.Shield,
                     iconTint =
                         when (batteryStatus) {
+                            null -> MaterialTheme.colorScheme.onSurfaceVariant
                             BatteryExemptionStatus.Whitelisted -> statusColors.success
                             BatteryExemptionStatus.CustomRomManualVerify -> statusColors.warning
                             BatteryExemptionStatus.NotWhitelisted -> MaterialTheme.colorScheme.primary
                         },
                     title = stringResource(R.string.settings_permissions_battery_title),
-                    description = stringResource(R.string.settings_permissions_battery_desc),
+                    description = batteryDescription,
                     badgeText = batteryBadgeText,
                     badgeContainerColor = batteryBadgeContainer,
                     badgeLabelColor = batteryBadgeLabel,
-                    actionLabel = stringResource(R.string.settings_permissions_open_settings),
+                    actionLabel = batteryActionLabel,
+                    actionEnabled = !isLoading,
+                    isPrimaryAction =
+                        batteryStatus == BatteryExemptionStatus.NotWhitelisted ||
+                            batteryStatus == BatteryExemptionStatus.CustomRomManualVerify,
                     onActionClick = onOpenBatterySettings,
                 )
             }
@@ -2195,6 +2287,8 @@ private fun PermissionStatusCard(
     badgeContainerColor: Color,
     badgeLabelColor: Color,
     actionLabel: String,
+    actionEnabled: Boolean = true,
+    isPrimaryAction: Boolean = true,
     onActionClick: () -> Unit,
 ) {
     Surface(
@@ -2267,12 +2361,20 @@ private fun PermissionStatusCard(
             ) {
                 FilledTonalButton(
                     onClick = onActionClick,
+                    enabled = actionEnabled,
                     shape = MaterialTheme.shapes.medium,
                     colors =
-                        ButtonDefaults.filledTonalButtonColors(
-                            containerColor = MaterialTheme.colorScheme.primaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        ),
+                        if (isPrimaryAction) {
+                            ButtonDefaults.filledTonalButtonColors(
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                        } else {
+                            ButtonDefaults.filledTonalButtonColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        },
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                     modifier = Modifier.defaultMinSize(minHeight = 40.dp),
                 ) {

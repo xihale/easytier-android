@@ -231,6 +231,33 @@ object BackgroundPermission {
         }
     }
 
+    /**
+     * 按当前电池豁免状态安全调起对应系统设置页：
+     * - [BatteryExemptionStatus.NotWhitelisted]：优先调起标准忽略电池优化确认页（失败时自动回退应用详情页）；
+     * - [BatteryExemptionStatus.CustomRomManualVerify] / [BatteryExemptionStatus.Whitelisted]：
+     *   直接打开系统应用详情页（自定义 ROM 需手动确认省电策略，已豁免时标准 Doze 请求会成为无操作）。
+     */
+    fun launchBatterySettingsForStatus(
+        context: Context,
+        status: BatteryExemptionStatus,
+        launch: (Intent) -> Unit = { context.startActivity(it) },
+    ): SettingsLaunchResult =
+        when (status) {
+            BatteryExemptionStatus.NotWhitelisted -> {
+                launchBatteryOptimizationSettings(context, launch)
+            }
+
+            BatteryExemptionStatus.CustomRomManualVerify,
+            BatteryExemptionStatus.Whitelisted,
+            -> {
+                if (launchAppDetailsSettings(context, launch)) {
+                    SettingsLaunchResult.LaunchedPrimary
+                } else {
+                    SettingsLaunchResult.Failed
+                }
+            }
+        }
+
     /** 安全调起系统应用详情页，检查 Activity 可解析性并捕获调起异常。 */
     fun launchAppDetailsSettings(
         context: Context,
