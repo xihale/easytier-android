@@ -14,6 +14,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
@@ -216,6 +217,7 @@ data class LocalNodeListUiModel(
 @Immutable
 data class ExitNodeSummaryUiModel(
     val network: String,
+    val savedNetworkId: String? = null,
     val activePeerHostname: String? = null,
     val activePeerIp: String? = null,
     val configuredExitNodes: List<String> = emptyList(),
@@ -223,6 +225,7 @@ data class ExitNodeSummaryUiModel(
     val lastUsedExitNode: String? = null,
     val lastUsedExitNodeHostname: String? = null,
     val manualRoutesActive: Boolean = false,
+    val isHostingExitNode: Boolean = false,
 )
 
 /** 出口节点摘要不可变列表包装，避免 Compose 对原始 List 退化为引用相等比较。 */
@@ -242,6 +245,7 @@ data class NetworkExitNodeUiModel(
     val manualRoutesActive: Boolean,
     val candidates: List<ExitNodeCandidateUiModel>,
     val status: ExitNodeEffectiveStatus = ExitNodeEffectiveStatus.NONE,
+    val isHostingExitNode: Boolean = false,
 )
 
 /** 单个远端对等节点通告的非默认子网路由条目。 */
@@ -341,10 +345,13 @@ private fun projectExitNodeSummaries(exitNodes: List<NetworkExitNodeUiModel>): E
             exitNodes.map { entry ->
                 ExitNodeSummaryUiModel(
                     network = entry.network,
+                    savedNetworkId = entry.savedNetworkId,
                     activePeerHostname = entry.activePeerHostname,
                     activePeerIp = entry.activePeerIp,
                     configuredExitNodes = entry.configuredExitNodes,
                     status = entry.status,
+                    manualRoutesActive = entry.manualRoutesActive,
+                    isHostingExitNode = entry.isHostingExitNode,
                 )
             },
         )
@@ -532,6 +539,7 @@ internal fun projectStatusUiState(
                 activeCandidate.isExitCapable -> ExitNodeEffectiveStatus.ACTIVE
                 else -> ExitNodeEffectiveStatus.WAITING_ADVERTISE
             }
+        val isHostingExitNode = config?.enableExitNode == true
         exitNodes.add(
             NetworkExitNodeUiModel(
                 network = network,
@@ -542,11 +550,13 @@ internal fun projectStatusUiState(
                 manualRoutesActive = manualRoutesActive,
                 candidates = rankedCandidates,
                 status = exitNodeStatus,
+                isHostingExitNode = isHostingExitNode,
             ),
         )
         exitNodeSummaries.add(
             ExitNodeSummaryUiModel(
                 network = network,
+                savedNetworkId = saved?.id,
                 activePeerHostname = activeCandidate?.hostname,
                 activePeerIp = activeCandidate?.ip,
                 configuredExitNodes = configuredExitNodes,
@@ -554,6 +564,7 @@ internal fun projectStatusUiState(
                 lastUsedExitNode = lastUsedExitNode,
                 lastUsedExitNodeHostname = lastUsedExitNodeHostname,
                 manualRoutesActive = manualRoutesActive,
+                isHostingExitNode = isHostingExitNode,
             ),
         )
     }
@@ -736,6 +747,40 @@ internal suspend fun applyExitNodeSelection(
         current.copy(
             config = current.config.copy(exitNodes = newExitNodes),
             lastUsedExitNode = rememberedExitNode,
+        )
+    saveNetwork(updated)
+    reloadNetwork(updated)
+    return true
+}
+
+/**
+ * 持久化并单实例重载「本机作为出口节点运行」开关（[NetworkConfig.enableExitNode]）：
+ * - 已配置远端出口节点时禁止新开启本机托管，但始终允许关闭（停止托管）；
+ * - 实际配置未变化时跳过保存与重载。
+ */
+internal suspend fun applyRunAsExitNode(
+    networkName: String,
+    enable: Boolean,
+    savedNetworkId: String? = null,
+    loadSavedNetworks: suspend () -> List<SavedNetwork>,
+    saveNetwork: suspend (SavedNetwork) -> Unit,
+    reloadNetwork: (SavedNetwork) -> Unit,
+): Boolean {
+    val current = findTargetSavedNetwork(loadSavedNetworks(), savedNetworkId, networkName) ?: return false
+    if (enable &&
+        current.config.exitNodes
+            .orEmpty()
+            .any { it.isNotBlank() }
+    ) {
+        return false
+    }
+    val currentlyEnabled = current.config.enableExitNode == true
+    if (currentlyEnabled == enable) {
+        return false
+    }
+    val updated =
+        current.copy(
+            config = current.config.copy(enableExitNode = enable),
         )
     saveNetwork(updated)
     reloadNetwork(updated)
@@ -1134,6 +1179,43 @@ class StatusViewModel(
         )
     }
 
+    /** 切换指定运行中网络的「本机作为出口节点运行」开关，持久化到 DataStore 后仅重载该单个实例。 */
+    fun setRunAsExitNode(
+        networkName: String,
+        enable: Boolean,
+        savedNetworkId: String? = null,
+        onFeedback: ((String) -> Unit)? = null,
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val applied =
+                applyRunAsExitNode(
+                    networkName = networkName,
+                    enable = enable,
+                    savedNetworkId = savedNetworkId,
+                    loadSavedNetworks = { container.networksRepository.networks.first() },
+                    saveNetwork = { updated -> container.networksRepository.save(updated) },
+                    reloadNetwork = { updated -> container.vpnController.startNetwork(updated) },
+                )
+            if (applied && onFeedback != null) {
+                val msg =
+                    if (enable) {
+                        container.appContext.getString(R.string.status_exit_node_toast_hosting_enabled)
+                    } else {
+                        container.appContext.getString(R.string.status_exit_node_toast_hosting_stopped)
+                    }
+                onFeedback(msg)
+            } else if (!applied && enable && onFeedback != null) {
+                val group =
+                    uiState.value.exitNodes.firstOrNull {
+                        if (savedNetworkId != null) it.savedNetworkId == savedNetworkId else it.network == networkName
+                    }
+                if (group?.configuredExitNodes?.isNotEmpty() == true) {
+                    onFeedback(container.appContext.getString(R.string.status_exit_node_toast_hosting_blocked_by_remote))
+                }
+            }
+        }
+    }
+
     /** 切换指定运行中网络的「接收对端子网路由」开关，持久化后仅热重建 TUN（不重启核心引擎）。 */
     fun setAcceptPeerSubnets(
         networkName: String,
@@ -1448,6 +1530,14 @@ fun StatusScreen(
                 }
             }
         },
+        onSetRunAsExitNode = { savedNetworkId, networkName, enable ->
+            vm.setRunAsExitNode(networkName, enable, savedNetworkId) { msg ->
+                scope.launch {
+                    snackbarHostState.currentSnackbarData?.dismiss()
+                    snackbarHostState.showSnackbar(msg)
+                }
+            }
+        },
         allowLanAccess = allowLanAccess,
         onToggleAllowLanAccess = vm::setAllowLanAccess,
         onToggleAcceptPeerSubnets = { savedNetworkId, networkName, accept ->
@@ -1494,6 +1584,7 @@ internal fun StatusScreenContent(
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
     onSelectExitNode: (networkName: String, peerIp: String?) -> Unit = { _, _ -> },
     onToggleExitNode: ((networkName: String) -> Unit)? = null,
+    onSetRunAsExitNode: (savedNetworkId: String?, networkName: String, enable: Boolean) -> Unit = { _, _, _ -> },
     allowLanAccess: Boolean = false,
     onToggleAllowLanAccess: (Boolean) -> Unit = {},
     onToggleAcceptPeerSubnets: (savedNetworkId: String?, networkName: String, accept: Boolean) -> Unit = { _, _, _ -> },
@@ -1742,6 +1833,9 @@ internal fun StatusScreenContent(
                                             }
                                         }
                                     },
+                                    onStopHosting = { entry ->
+                                        onSetRunAsExitNode(entry.savedNetworkId, entry.network, false)
+                                    },
                                 )
                             }
                         }
@@ -1941,6 +2035,7 @@ internal fun StatusScreenContent(
                 allowLanAccess = allowLanAccess,
                 onToggleAllowLanAccess = onToggleAllowLanAccess,
                 onSelect = handleSelectExitNode,
+                onToggleRunAsExitNode = onSetRunAsExitNode,
                 onDismiss = handleDismissExitNodePicker,
             )
         }
@@ -3011,21 +3106,96 @@ internal fun ExitNodeInlineToggleButton(
     }
 }
 
-/** 出口节点摘要卡：展示当前激活的出口节点主机名与 IPv4（或「无」），支持行内一键开关与点击打开底部选择器。 */
+@Composable
+internal fun ExitNodeStopHostingButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val statusColors = LocalStatusColors.current
+    Surface(
+        shape = CircleShape,
+        color = statusColors.warningContainer,
+        contentColor = statusColors.onWarningContainer,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        modifier =
+            modifier
+                .clip(CircleShape)
+                .clickable(role = Role.Button, onClick = onClick),
+    ) {
+        Text(
+            text = stringResource(R.string.status_exit_node_action_stop),
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+        )
+    }
+}
+
+@Composable
+private fun ExitNodeHostingNotice(
+    stopButtonTestTag: String,
+    onStopHosting: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val statusColors = LocalStatusColors.current
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = stringResource(R.string.status_exit_node_hosting_title),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f),
+            )
+            ExitNodeStopHostingButton(
+                onClick = onStopHosting,
+                modifier = Modifier.testTag(stopButtonTestTag),
+            )
+        }
+        Text(
+            text = stringResource(R.string.status_exit_node_hosting_caution),
+            style = MaterialTheme.typography.bodySmall,
+            color = statusColors.onWarningContainer,
+            modifier = Modifier.padding(top = 8.dp),
+        )
+    }
+}
+
+/** 出口节点摘要卡：展示当前激活的出口节点主机名与 IPv4（或「无」），并在本机托管出口节点时展示警示与一键停止按钮。 */
 @Composable
 private fun ExitNodeSummaryCard(
     exitNodes: ExitNodeSummaryListUiModel,
     allowLanAccess: Boolean = false,
     onClick: () -> Unit,
     onToggleExitNode: (ExitNodeSummaryUiModel) -> Unit = {},
+    onStopHosting: (ExitNodeSummaryUiModel) -> Unit = {},
 ) {
     LocalExitNodeSummaryCardCompositionObserver.current?.invoke()
+    val statusColors = LocalStatusColors.current
     val noneLabel = stringResource(R.string.status_exit_node_none)
     val pickLabel = stringResource(R.string.status_a11y_pick_exit_node)
+    val hostingBadgeLabel = stringResource(R.string.status_exit_node_hosting_badge)
     val single = exitNodes.items.singleOrNull()
+    val anyHosting = exitNodes.items.any { it.isHostingExitNode }
     val showLanAllowedBadge = allowLanAccess && exitNodes.items.any { it.status == ExitNodeEffectiveStatus.ACTIVE }
 
-    AppCard {
+    AppCard(
+        modifier =
+            if (anyHosting) {
+                Modifier.border(
+                    width = 1.dp,
+                    color = statusColors.warning.copy(alpha = 0.55f),
+                    shape = MaterialTheme.shapes.large,
+                )
+            } else {
+                Modifier
+            },
+    ) {
         Column(
             Modifier
                 .fillMaxWidth()
@@ -3044,14 +3214,14 @@ private fun ExitNodeSummaryCard(
                     Icon(
                         AppIcons.Language,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = if (anyHosting) statusColors.warning else MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(16.dp),
                     )
                     Text(
                         stringResource(R.string.status_exit_node),
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (anyHosting) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 Row(
@@ -3063,6 +3233,13 @@ private fun ExitNodeSummaryCard(
                             text = stringResource(R.string.status_exit_node_lan_allowed_badge),
                             containerColor = MaterialTheme.colorScheme.secondaryContainer,
                             labelColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                    }
+                    if (single != null && single.isHostingExitNode) {
+                        PillBadge(
+                            text = hostingBadgeLabel,
+                            containerColor = statusColors.warningContainer,
+                            labelColor = statusColors.onWarningContainer,
                         )
                     }
                     if (single != null) {
@@ -3080,93 +3257,111 @@ private fun ExitNodeSummaryCard(
             if (single != null) {
                 val hasActive = single.configuredExitNodes.isNotEmpty()
                 val canToggle = !single.manualRoutesActive && (hasActive || single.lastUsedExitNode != null)
-                Spacer(Modifier.height(10.dp))
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        when {
-                            single.activePeerHostname != null && single.activePeerIp != null -> {
-                                Text(
-                                    single.activePeerHostname,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    single.activePeerIp,
-                                    style =
-                                        MaterialTheme.typography.bodySmall.copy(
-                                            fontFamily = FontFamily.Monospace,
-                                            fontFeatureSettings = "tnum",
-                                        ),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    modifier = Modifier.padding(top = 2.dp),
-                                )
-                            }
-
-                            single.configuredExitNodes.isNotEmpty() -> {
-                                Text(
-                                    single.configuredExitNodes.joinToString(", "),
-                                    style =
-                                        MaterialTheme.typography.bodyMedium.copy(
-                                            fontFamily = FontFamily.Monospace,
-                                            fontFeatureSettings = "tnum",
-                                            fontWeight = FontWeight.Medium,
-                                        ),
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-
-                            else -> {
-                                Text(
-                                    noneLabel,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                val rememberedLabel = single.lastUsedExitNodeHostname ?: single.lastUsedExitNode
-                                if (!single.manualRoutesActive && rememberedLabel != null) {
+                if (single.isHostingExitNode && !hasActive) {
+                    ExitNodeHostingNotice(
+                        stopButtonTestTag = "status_exit_node_stop_hosting",
+                        onStopHosting = { onStopHosting(single) },
+                        modifier = Modifier.padding(top = 10.dp),
+                    )
+                } else {
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            when {
+                                single.activePeerHostname != null && single.activePeerIp != null -> {
                                     Text(
-                                        text = stringResource(R.string.status_exit_node_last_used, rememberedLabel),
+                                        single.activePeerHostname,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        single.activePeerIp,
                                         style =
                                             MaterialTheme.typography.bodySmall.copy(
-                                                fontFamily =
-                                                    if (single.lastUsedExitNodeHostname == null) {
-                                                        FontFamily.Monospace
-                                                    } else {
-                                                        FontFamily.Default
-                                                    },
-                                                fontFeatureSettings =
-                                                    if (single.lastUsedExitNodeHostname == null) "tnum" else null,
+                                                fontFamily = FontFamily.Monospace,
+                                                fontFeatureSettings = "tnum",
                                             ),
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.padding(top = 2.dp),
                                     )
                                 }
+
+                                single.configuredExitNodes.isNotEmpty() -> {
+                                    Text(
+                                        single.configuredExitNodes.joinToString(", "),
+                                        style =
+                                            MaterialTheme.typography.bodyMedium.copy(
+                                                fontFamily = FontFamily.Monospace,
+                                                fontFeatureSettings = "tnum",
+                                                fontWeight = FontWeight.Medium,
+                                            ),
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+
+                                else -> {
+                                    Text(
+                                        noneLabel,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    val rememberedLabel = single.lastUsedExitNodeHostname ?: single.lastUsedExitNode
+                                    if (!single.manualRoutesActive && rememberedLabel != null) {
+                                        Text(
+                                            text = stringResource(R.string.status_exit_node_last_used, rememberedLabel),
+                                            style =
+                                                MaterialTheme.typography.bodySmall.copy(
+                                                    fontFamily =
+                                                        if (single.lastUsedExitNodeHostname == null) {
+                                                            FontFamily.Monospace
+                                                        } else {
+                                                            FontFamily.Default
+                                                        },
+                                                    fontFeatureSettings =
+                                                        if (single.lastUsedExitNodeHostname == null) "tnum" else null,
+                                                ),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(top = 2.dp),
+                                        )
+                                    }
+                                }
                             }
                         }
+                        if (canToggle) {
+                            ExitNodeInlineToggleButton(
+                                isActive = hasActive,
+                                onClick = { onToggleExitNode(single) },
+                                modifier = Modifier.testTag("status_exit_node_toggle"),
+                            )
+                        }
                     }
-                    if (canToggle) {
-                        ExitNodeInlineToggleButton(
-                            isActive = hasActive,
-                            onClick = { onToggleExitNode(single) },
-                            modifier = Modifier.testTag("status_exit_node_toggle"),
+                    ExitNodeWarningHint(
+                        status = single.status,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                    if (single.isHostingExitNode) {
+                        HorizontalDivider(
+                            modifier = Modifier.padding(vertical = 10.dp),
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                        )
+                        ExitNodeHostingNotice(
+                            stopButtonTestTag = "status_exit_node_stop_hosting",
+                            onStopHosting = { onStopHosting(single) },
                         )
                     }
                 }
-                ExitNodeWarningHint(
-                    status = single.status,
-                    modifier = Modifier.padding(top = 8.dp),
-                )
             } else {
                 Column(
                     Modifier.padding(top = 10.dp),
@@ -3208,66 +3403,88 @@ private fun ExitNodeSummaryCard(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f),
                                 )
+                                if (entry.isHostingExitNode) {
+                                    PillBadge(
+                                        text = hostingBadgeLabel,
+                                        containerColor = statusColors.warningContainer,
+                                        labelColor = statusColors.onWarningContainer,
+                                    )
+                                }
                                 ExitNodeStatusBadge(status = entry.status)
                             }
-                            Row(
-                                Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(
-                                        summaryText,
-                                        style =
-                                            MaterialTheme.typography.bodyMedium.copy(
-                                                fontFamily = if (hasActive) FontFamily.Monospace else FontFamily.Default,
-                                                fontFeatureSettings = if (hasActive) "tnum" else null,
-                                                fontWeight = if (hasActive) FontWeight.Medium else FontWeight.Normal,
-                                            ),
-                                        color =
-                                            if (hasActive) {
-                                                MaterialTheme.colorScheme.onSurface
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurfaceVariant
-                                            },
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
-                                    val rememberedLabel = entry.lastUsedExitNodeHostname ?: entry.lastUsedExitNode
-                                    if (!hasActive && !entry.manualRoutesActive && rememberedLabel != null) {
+                            if (entry.isHostingExitNode && !hasActive) {
+                                ExitNodeHostingNotice(
+                                    stopButtonTestTag = "status_exit_node_stop_hosting_${entry.network}",
+                                    onStopHosting = { onStopHosting(entry) },
+                                    modifier = Modifier.padding(top = 4.dp),
+                                )
+                            } else {
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(Modifier.weight(1f)) {
                                         Text(
-                                            text = stringResource(R.string.status_exit_node_last_used, rememberedLabel),
+                                            summaryText,
                                             style =
-                                                MaterialTheme.typography.bodySmall.copy(
-                                                    fontFamily =
-                                                        if (entry.lastUsedExitNodeHostname == null) {
-                                                            FontFamily.Monospace
-                                                        } else {
-                                                            FontFamily.Default
-                                                        },
-                                                    fontFeatureSettings =
-                                                        if (entry.lastUsedExitNodeHostname == null) "tnum" else null,
+                                                MaterialTheme.typography.bodyMedium.copy(
+                                                    fontFamily = if (hasActive) FontFamily.Monospace else FontFamily.Default,
+                                                    fontFeatureSettings = if (hasActive) "tnum" else null,
+                                                    fontWeight = if (hasActive) FontWeight.Medium else FontWeight.Normal,
                                                 ),
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            color =
+                                                if (hasActive) {
+                                                    MaterialTheme.colorScheme.onSurface
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                },
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.padding(top = 2.dp),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                        val rememberedLabel = entry.lastUsedExitNodeHostname ?: entry.lastUsedExitNode
+                                        if (!hasActive && !entry.manualRoutesActive && rememberedLabel != null) {
+                                            Text(
+                                                text = stringResource(R.string.status_exit_node_last_used, rememberedLabel),
+                                                style =
+                                                    MaterialTheme.typography.bodySmall.copy(
+                                                        fontFamily =
+                                                            if (entry.lastUsedExitNodeHostname == null) {
+                                                                FontFamily.Monospace
+                                                            } else {
+                                                                FontFamily.Default
+                                                            },
+                                                        fontFeatureSettings =
+                                                            if (entry.lastUsedExitNodeHostname == null) "tnum" else null,
+                                                    ),
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.padding(top = 2.dp),
+                                            )
+                                        }
+                                    }
+                                    if (canToggle) {
+                                        ExitNodeInlineToggleButton(
+                                            isActive = entry.configuredExitNodes.isNotEmpty(),
+                                            onClick = { onToggleExitNode(entry) },
+                                            modifier = Modifier.testTag("status_exit_node_toggle_${entry.network}"),
                                         )
                                     }
                                 }
-                                if (canToggle) {
-                                    ExitNodeInlineToggleButton(
-                                        isActive = entry.configuredExitNodes.isNotEmpty(),
-                                        onClick = { onToggleExitNode(entry) },
-                                        modifier = Modifier.testTag("status_exit_node_toggle_${entry.network}"),
+                                ExitNodeWarningHint(
+                                    status = entry.status,
+                                    modifier = Modifier.padding(top = 2.dp),
+                                )
+                                if (entry.isHostingExitNode) {
+                                    ExitNodeHostingNotice(
+                                        stopButtonTestTag = "status_exit_node_stop_hosting_${entry.network}",
+                                        onStopHosting = { onStopHosting(entry) },
+                                        modifier = Modifier.padding(top = 6.dp),
                                     )
                                 }
                             }
-                            ExitNodeWarningHint(
-                                status = entry.status,
-                                modifier = Modifier.padding(top = 2.dp),
-                            )
                         }
                     }
                 }
@@ -3276,13 +3493,14 @@ private fun ExitNodeSummaryCard(
     }
 }
 
-/** 出口节点选择底部弹窗（ModalBottomSheet）：按运行网络分组，优先展示通告默认路由的节点，支持一键切换或清空。 */
+/** 出口节点选择底部弹窗（ModalBottomSheet）：按运行网络分组，优先展示通告默认路由的节点，支持一键切换、清空或将本机作为出口节点运行。 */
 @Composable
 internal fun ExitNodePickerSheet(
     exitNodes: List<NetworkExitNodeUiModel>,
     allowLanAccess: Boolean,
     onToggleAllowLanAccess: (Boolean) -> Unit,
     onSelect: (networkName: String, peerIp: String?) -> Unit,
+    onToggleRunAsExitNode: (savedNetworkId: String?, networkName: String, enable: Boolean) -> Unit = { _, _, _ -> },
     onDismiss: () -> Unit,
 ) {
     val statusColors = LocalStatusColors.current
@@ -3293,6 +3511,9 @@ internal fun ExitNodePickerSheet(
     val manualNotice = stringResource(R.string.status_exit_node_manual_routes_notice)
     val emptyPeersHint = stringResource(R.string.status_exit_node_empty_peers)
     val notAdvertisedLabel = stringResource(R.string.status_exit_node_not_advertised)
+    val runAsExitNodeTitle = stringResource(R.string.status_exit_node_run_as_exit_node)
+    val runAsExitNodeCaution = stringResource(R.string.status_exit_node_hosting_caution)
+    val runAsExitNodeDisabledSubtitle = stringResource(R.string.status_exit_node_run_as_exit_node_disabled_subtitle)
     val latencyFmt = stringResource(R.string.status_peer_latency)
 
     AppModalBottomSheet(
@@ -3369,6 +3590,47 @@ internal fun ExitNodePickerSheet(
                 if (multiNetwork) {
                     item(key = "group-title-${group.network}", contentType = "group_title") {
                         SheetSectionTitle(group.network)
+                    }
+                }
+
+                item(key = "run-as-exit-${group.network}", contentType = "run_as_exit") {
+                    val hasRemoteExitNode = group.configuredExitNodes.isNotEmpty()
+                    val runAsExitEnabled = group.isHostingExitNode || !hasRemoteExitNode
+                    Surface(
+                        color =
+                            if (group.isHostingExitNode) {
+                                statusColors.warningContainer.copy(alpha = 0.5f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerLow
+                            },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 12.dp),
+                    ) {
+                        SwitchRow(
+                            title = runAsExitNodeTitle,
+                            subtitle =
+                                if (!group.isHostingExitNode && hasRemoteExitNode) {
+                                    runAsExitNodeDisabledSubtitle
+                                } else {
+                                    runAsExitNodeCaution
+                                },
+                            checked = group.isHostingExitNode,
+                            enabled = runAsExitEnabled,
+                            onCheckedChange = { next ->
+                                onToggleRunAsExitNode(group.savedNetworkId, group.network, next)
+                            },
+                            modifier =
+                                Modifier.testTag(
+                                    if (multiNetwork) {
+                                        "exit_node_picker_run_as_exit_${group.network}"
+                                    } else {
+                                        "exit_node_picker_run_as_exit"
+                                    },
+                                ),
+                        )
                     }
                 }
 

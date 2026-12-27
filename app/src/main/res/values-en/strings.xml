@@ -190,7 +190,16 @@
     <string name="status_exit_node_lan_allowed_badge">LAN allowed</string>
     <string name="status_exit_node_action_disable">Disable</string>
     <string name="status_exit_node_action_enable">Enable</string>
+    <string name="status_exit_node_action_stop">Stop</string>
     <string name="status_exit_node_last_used">Last used: %1$s</string>
+    <string name="status_exit_node_hosting_badge">Running as exit node</string>
+    <string name="status_exit_node_hosting_title">This device is an exit node</string>
+    <string name="status_exit_node_hosting_caution">Other peers can route internet traffic through this device, which may increase battery and mobile data usage.</string>
+    <string name="status_exit_node_run_as_exit_node">Run as exit node</string>
+    <string name="status_exit_node_run_as_exit_node_disabled_subtitle">Disable the current exit node first</string>
+    <string name="status_exit_node_toast_hosting_enabled">Running as exit node; reloading network</string>
+    <string name="status_exit_node_toast_hosting_stopped">Stopped running as exit node; reloading network</string>
+    <string name="status_exit_node_toast_hosting_blocked_by_remote">Disable the current exit node before running this device as an exit node</string>
     <string name="status_a11y_pick_exit_node">Select exit node</string>
     <string name="status_subnet_routes">Subnet routes</string>
     <string name="status_subnet_routes_off">Off</string>
