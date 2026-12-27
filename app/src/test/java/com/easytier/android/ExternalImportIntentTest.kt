@@ -1,8 +1,12 @@
 package com.easytier.android
 
 import android.content.ClipData
+import android.content.Context
 import android.content.Intent
+import android.content.pm.ProviderInfo
 import android.net.Uri
+import android.os.Process
+import androidx.test.core.app.ApplicationProvider
 import com.easytier.android.core.toml.TomlZipCodec
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.SavedNetwork
@@ -12,20 +16,30 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.w3c.dom.Document
 import org.w3c.dom.Element
 import org.w3c.dom.Node
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.nio.file.Files
 import javax.xml.parsers.DocumentBuilderFactory
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class ExternalImportIntentTest {
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
+    private val context: Context
+        get() = ApplicationProvider.getApplicationContext()
+
     private fun loadManifest(): Document {
         val file =
             listOf(
@@ -147,13 +161,13 @@ class ExternalImportIntentTest {
         val contentUri = Uri.parse("content://com.example.files/shared/office.toml")
         val fileUri = Uri.parse("file:///storage/emulated/0/Download/backup.zip")
 
-        assertEquals(contentUri, extractExternalImportUri(Intent(Intent.ACTION_VIEW, contentUri)))
-        assertEquals(fileUri, extractExternalImportUri(Intent(Intent.ACTION_VIEW, fileUri)))
-        assertNull(extractExternalImportUri(Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com/a.toml"))))
-        assertNull(extractExternalImportUri(Intent(Intent.ACTION_VIEW, Uri.parse("easytier://import/abc"))))
-        assertNull(extractExternalImportUri(Intent(Intent.ACTION_VIEW)))
-        assertNull(extractExternalImportUri(Intent(Intent.ACTION_MAIN)))
-        assertNull(extractExternalImportUri(null))
+        assertEquals(contentUri, extractExternalImportUri(context, Intent(Intent.ACTION_VIEW, contentUri)))
+        assertEquals(fileUri, extractExternalImportUri(context, Intent(Intent.ACTION_VIEW, fileUri)))
+        assertNull(extractExternalImportUri(context, Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com/a.toml"))))
+        assertNull(extractExternalImportUri(context, Intent(Intent.ACTION_VIEW, Uri.parse("easytier://import/abc"))))
+        assertNull(extractExternalImportUri(context, Intent(Intent.ACTION_VIEW)))
+        assertNull(extractExternalImportUri(context, Intent(Intent.ACTION_MAIN)))
+        assertNull(extractExternalImportUri(context, null))
     }
 
     @Test
@@ -166,14 +180,14 @@ class ExternalImportIntentTest {
                 type = "application/toml"
                 putExtra(Intent.EXTRA_STREAM, streamUri)
             }
-        assertEquals(streamUri, extractExternalImportUri(streamIntent))
+        assertEquals(streamUri, extractExternalImportUri(context, streamIntent))
 
         val clipOnlyIntent =
             Intent(Intent.ACTION_SEND).apply {
                 type = "application/zip"
                 clipData = ClipData.newRawUri("backup", clipUri)
             }
-        assertEquals(clipUri, extractExternalImportUri(clipOnlyIntent))
+        assertEquals(clipUri, extractExternalImportUri(context, clipOnlyIntent))
 
         val mixedClipIntent =
             Intent(Intent.ACTION_SEND).apply {
@@ -183,7 +197,7 @@ class ExternalImportIntentTest {
                         addItem(ClipData.Item(clipUri))
                     }
             }
-        assertEquals(clipUri, extractExternalImportUri(mixedClipIntent))
+        assertEquals(clipUri, extractExternalImportUri(context, mixedClipIntent))
 
         val bothIntent =
             Intent(Intent.ACTION_SEND).apply {
@@ -191,14 +205,14 @@ class ExternalImportIntentTest {
                 putExtra(Intent.EXTRA_STREAM, streamUri)
                 clipData = ClipData.newRawUri("backup", clipUri)
             }
-        assertEquals(streamUri, extractExternalImportUri(bothIntent))
+        assertEquals(streamUri, extractExternalImportUri(context, bothIntent))
 
         val plainTextOnlyIntent =
             Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
                 putExtra(Intent.EXTRA_TEXT, "hello world")
             }
-        assertNull(extractExternalImportUri(plainTextOnlyIntent))
+        assertNull(extractExternalImportUri(context, plainTextOnlyIntent))
     }
 
     @Test
@@ -208,14 +222,14 @@ class ExternalImportIntentTest {
             Intent(Intent.ACTION_VIEW, uri).apply {
                 addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)
             }
-        assertNull(extractExternalImportUri(historyViewIntent))
+        assertNull(extractExternalImportUri(context, historyViewIntent))
 
         val historySendIntent =
             Intent(Intent.ACTION_SEND).apply {
                 putExtra(Intent.EXTRA_STREAM, uri)
                 addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)
             }
-        assertNull(extractExternalImportUri(historySendIntent))
+        assertNull(extractExternalImportUri(context, historySendIntent))
 
         val liveSendIntent =
             Intent(Intent.ACTION_SEND).apply {
@@ -223,12 +237,171 @@ class ExternalImportIntentTest {
                 putExtra(Intent.EXTRA_STREAM, uri)
                 clipData = ClipData.newRawUri("mesh", uri)
             }
-        assertEquals(uri, extractExternalImportUri(liveSendIntent))
+        assertEquals(uri, extractExternalImportUri(context, liveSendIntent))
         clearConsumedExternalImportIntent(liveSendIntent)
-        assertNull(extractExternalImportUri(liveSendIntent))
+        assertNull(extractExternalImportUri(context, liveSendIntent))
         assertNull(liveSendIntent.action)
         assertNull(liveSendIntent.data)
         assertNull(liveSendIntent.clipData)
+    }
+
+    @Test
+    fun `extractExternalImportUri rejects app-private file URIs across ACTION_VIEW, EXTRA_STREAM, and clipData`() {
+        val privateRoots =
+            listOfNotNull(
+                context.dataDir,
+                context.filesDir,
+                context.cacheDir,
+                context.codeCacheDir,
+                context.noBackupFilesDir,
+                context.getDatabasePath("networks.db").parentFile,
+            )
+        assertTrue("Expected at least one app-private directory", privateRoots.isNotEmpty())
+
+        for (root in privateRoots) {
+            val target = File(root, "canary_private_file.toml")
+            val uri = Uri.fromFile(target)
+            assertFalse("Direct private URI must be rejected: $uri", isSafeExternalImportUri(context, uri))
+            assertNull(extractExternalImportUri(context, Intent(Intent.ACTION_VIEW, uri).setType("application/toml")))
+            assertNull(
+                extractExternalImportUri(
+                    context,
+                    Intent(Intent.ACTION_SEND)
+                        .setType("text/plain")
+                        .putExtra(Intent.EXTRA_STREAM, uri),
+                ),
+            )
+            assertNull(
+                extractExternalImportUri(
+                    context,
+                    Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        clipData = ClipData.newRawUri("private", uri)
+                    },
+                ),
+            )
+        }
+
+        // Sibling directory sharing the same path prefix must not be false-positively blocked
+        val siblingFile = File("${context.dataDir.path}2", "shared.toml")
+        val siblingUri = Uri.fromFile(siblingFile)
+        assertTrue(isSafeExternalImportUri(context, siblingUri))
+        assertEquals(siblingUri, extractExternalImportUri(context, Intent(Intent.ACTION_VIEW, siblingUri)))
+    }
+
+    @Test
+    fun `extractExternalImportUri rejects traversal, symlink, and proc self file URIs`() {
+        val datastoreDir = File(context.filesDir, "datastore").apply { mkdirs() }
+        val canaryFile = File(datastoreDir, "canary_private_file.txt").apply { writeText("secret") }
+
+        val traversalUri =
+            Uri.parse("file://${context.dataDir.absolutePath}/files/sub/../datastore/canary_private_file.txt")
+        assertFalse(isSafeExternalImportUri(context, traversalUri))
+        assertNull(extractExternalImportUri(context, Intent(Intent.ACTION_VIEW, traversalUri)))
+        assertNull(
+            extractExternalImportUri(
+                context,
+                Intent(Intent.ACTION_SEND)
+                    .setType("text/plain")
+                    .putExtra(Intent.EXTRA_STREAM, traversalUri),
+            ),
+        )
+        assertNull(
+            extractExternalImportUri(
+                context,
+                Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    clipData = ClipData.newRawUri("traversal", traversalUri)
+                },
+            ),
+        )
+
+        val externalDir = tempFolder.newFolder("external")
+        val symlinkPath = File(externalDir, "innocent.toml").toPath()
+        Files.createSymbolicLink(symlinkPath, canaryFile.toPath())
+        val symlinkUri = Uri.fromFile(symlinkPath.toFile())
+        assertFalse(isSafeExternalImportUri(context, symlinkUri))
+        assertNull(extractExternalImportUri(context, Intent(Intent.ACTION_VIEW, symlinkUri)))
+        assertNull(
+            extractExternalImportUri(
+                context,
+                Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, symlinkUri),
+            ),
+        )
+        assertNull(
+            extractExternalImportUri(
+                context,
+                Intent(Intent.ACTION_SEND).apply {
+                    clipData = ClipData.newRawUri("symlink", symlinkUri)
+                },
+            ),
+        )
+
+        val procUris =
+            buildList {
+                add(Uri.parse("file:///proc/self/cmdline"))
+                add(Uri.parse("file:///proc/self/fd/3"))
+                add(Uri.parse("file:///proc/thread-self/status"))
+                val pid = Process.myPid()
+                if (pid > 0) {
+                    add(Uri.parse("file:///proc/$pid/environ"))
+                }
+            }
+        for (procUri in procUris) {
+            assertFalse("Expected /proc URI to be blocked: $procUri", isSafeExternalImportUri(context, procUri))
+            assertNull(extractExternalImportUri(context, Intent(Intent.ACTION_VIEW, procUri)))
+        }
+    }
+
+    @Test
+    fun `extractExternalImportUri rejects self FileProvider and package-owned content URIs`() {
+        val pkg = context.packageName
+        val customAuthority = "$pkg.custom.internal.provider"
+        val shadowPm = Shadows.shadowOf(context.packageManager)
+        val customProvider =
+            ProviderInfo().apply {
+                packageName = pkg
+                name = "$pkg.CustomInternalProvider"
+                authority = customAuthority
+            }
+        shadowPm.addOrUpdateProvider(customProvider)
+
+        val blockedContentUris =
+            listOf(
+                Uri.parse("content://$pkg.fileprovider/zip_exports/canary_export.zip"),
+                Uri.parse("content://${pkg.uppercase()}.FILEPROVIDER/diagnostics/logs.txt"),
+                Uri.parse("content://0@$pkg.fileprovider/zip_exports/canary_export.zip"),
+                Uri.parse("content://10@$pkg.fileprovider/zip_exports/canary_export.zip"),
+                Uri.parse("content://0%40$pkg.fileprovider/zip_exports/canary_export.zip"),
+                Uri.parse("content://$customAuthority/secrets/config.toml"),
+                Uri.parse("content://0@$customAuthority/secrets/config.toml"),
+            )
+
+        for (blockedUri in blockedContentUris) {
+            assertFalse("Expected self provider URI to be blocked: $blockedUri", isSafeExternalImportUri(context, blockedUri))
+            assertNull(extractExternalImportUri(context, Intent(Intent.ACTION_VIEW, blockedUri)))
+            assertNull(
+                extractExternalImportUri(
+                    context,
+                    Intent(Intent.ACTION_SEND)
+                        .setType("application/zip")
+                        .putExtra(Intent.EXTRA_STREAM, blockedUri),
+                ),
+            )
+            assertNull(
+                extractExternalImportUri(
+                    context,
+                    Intent(Intent.ACTION_SEND).apply {
+                        type = "application/zip"
+                        clipData = ClipData.newRawUri("self-provider", blockedUri)
+                    },
+                ),
+            )
+        }
+
+        val validExternalUri = Uri.parse("content://com.example.files/shared/normal.toml")
+        assertTrue(isSafeExternalImportUri(context, validExternalUri))
+        assertEquals(validExternalUri, extractExternalImportUri(context, Intent(Intent.ACTION_VIEW, validExternalUri)))
     }
 
     @Test

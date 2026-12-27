@@ -272,4 +272,61 @@ class TomlIoScreenExternalImportTest {
         assertEquals(1, consumeCount.get())
         composeRule.onNodeWithText("edited-net", substring = true).assertIsDisplayed()
     }
+
+    @Test
+    fun `private file and self FileProvider URIs are blocked in importFromUri with localized toast`() {
+        ShadowToast.reset()
+        val canarySecret = "super-secret-canary-token-98765"
+        val privateDir = File(context.filesDir, "datastore").apply { mkdirs() }
+        val privateFile =
+            File(privateDir, "canary_private_file.toml").apply {
+                writeText("[network_identity]\nnetwork_name = \"$canarySecret\"\n")
+            }
+        var pendingUri by mutableStateOf<Uri?>(Uri.fromFile(privateFile))
+        var pendingRequestId by mutableLongStateOf(5L)
+        val imported = AtomicInteger(0)
+
+        composeRule.setContent {
+            EasyTierTheme {
+                Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    TomlIoScreen(
+                        networks = emptyList(),
+                        initialMode = TomlIoMode.Import,
+                        lockMode = true,
+                        externalImportUri = pendingUri,
+                        externalImportRequestId = pendingRequestId,
+                        onConsumeExternalImport = {
+                            pendingUri = null
+                            pendingRequestId = 0L
+                        },
+                        onBack = {},
+                        onImported = { imported.incrementAndGet() },
+                    )
+                }
+            }
+        }
+
+        val expectedToast = context.getString(R.string.toml_import_uri_blocked)
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            ShadowLooper.idleMainLooper()
+            ShadowToast.getTextOfLatestToast() == expectedToast
+        }
+        composeRule.waitForIdle()
+
+        assertTrue(
+            "Private file contents must never be displayed in import editor",
+            composeRule.onAllNodesWithText(canarySecret, substring = true).fetchSemanticsNodes().isEmpty(),
+        )
+        assertEquals(0, imported.get())
+
+        // Also verify self-FileProvider content:// URI is blocked
+        ShadowToast.reset()
+        pendingUri = Uri.parse("content://${context.packageName}.fileprovider/zip_exports/canary.zip")
+        pendingRequestId = 6L
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            ShadowLooper.idleMainLooper()
+            ShadowToast.getTextOfLatestToast() == expectedToast
+        }
+        assertEquals(0, imported.get())
+    }
 }

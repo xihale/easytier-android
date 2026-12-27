@@ -118,6 +118,7 @@ import com.easytier.android.core.toml.TomlParseOutput
 import com.easytier.android.core.toml.TomlZipCodec
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.SavedNetwork
+import com.easytier.android.isSafeExternalImportUri
 import com.easytier.android.ui.components.rememberHaptics
 import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.ui.screens.networks.DirectImportReviewReason
@@ -804,6 +805,11 @@ fun TomlIoScreen(
         }
 
     fun importFromUri(uri: Uri) {
+        if (!isSafeExternalImportUri(context, uri)) {
+            haptics.reject()
+            toast(resources.getString(R.string.toml_import_uri_blocked))
+            return
+        }
         importJobHolder.job?.cancel()
         val requestId = ++importJobHolder.requestId
         isImportingFile = true
