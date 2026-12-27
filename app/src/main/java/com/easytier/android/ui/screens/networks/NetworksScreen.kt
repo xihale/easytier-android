@@ -72,6 +72,8 @@ import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -508,6 +510,9 @@ fun NetworksScreen(
     onRequestNotificationPermission: (() -> Unit)? = null,
     pendingDeferredSaveNetworkId: String? = null,
     onConsumeDeferredSaveNotice: () -> Unit = {},
+    externalImportUrl: String? = null,
+    externalImportUrlRequestId: Long = 0L,
+    onConsumeExternalImportUrl: (Long) -> Unit = {},
 ) {
     val vm: NetworksViewModel = viewModel { NetworksViewModel(container) }
     val networksState by vm.networksState.collectAsStateWithLifecycle()
@@ -521,8 +526,23 @@ fun NetworksScreen(
     var pendingDelete by remember { mutableStateOf<SavedNetwork?>(null) }
     var pendingBulkDelete by remember { mutableStateOf<List<SavedNetwork>?>(null) }
     var showAddSheet by remember { mutableStateOf(false) }
-    var showUrlImportDialog by remember { mutableStateOf(false) }
+    var showUrlImportDialog by rememberSaveable { mutableStateOf(false) }
+    var urlImportInitialUrl by rememberSaveable { mutableStateOf("") }
+    var urlImportDialogKey by rememberSaveable { mutableLongStateOf(0L) }
+    var lastConsumedExternalUrlRequestId by rememberSaveable { mutableLongStateOf(0L) }
     var showQrScanner by remember { mutableStateOf(false) }
+
+    LaunchedEffect(externalImportUrlRequestId, externalImportUrl) {
+        if (externalImportUrlRequestId == 0L || externalImportUrl.isNullOrBlank()) return@LaunchedEffect
+        if (externalImportUrlRequestId == lastConsumedExternalUrlRequestId) return@LaunchedEffect
+        lastConsumedExternalUrlRequestId = externalImportUrlRequestId
+        onConsumeExternalImportUrl(externalImportUrlRequestId)
+        showAddSheet = false
+        showQrScanner = false
+        urlImportInitialUrl = externalImportUrl
+        urlImportDialogKey = externalImportUrlRequestId
+        showUrlImportDialog = true
+    }
     val selectedIdsSaver =
         remember {
             listSaver<Set<String>, String>(
@@ -890,20 +910,31 @@ fun NetworksScreen(
             onDismiss = { showAddSheet = false },
             onScanQr = { showQrScanner = true },
             onImportFile = launchImportFile,
-            onImportUrl = { showUrlImportDialog = true },
+            onImportUrl = {
+                urlImportInitialUrl = ""
+                urlImportDialogKey = 0L
+                showUrlImportDialog = true
+            },
             onCreateManual = onCreateNetwork,
             onPasteToml = openTomlIoOrFallback,
         )
     }
 
     if (showUrlImportDialog) {
-        UrlImportDialog(
-            onDismiss = { showUrlImportDialog = false },
-            onFetched = { tomlText ->
-                showUrlImportDialog = false
-                onOpenTomlIo?.invoke(tomlText, null)
-            },
-        )
+        key(urlImportDialogKey) {
+            UrlImportDialog(
+                initialUrl = urlImportInitialUrl,
+                onDismiss = {
+                    showUrlImportDialog = false
+                    urlImportInitialUrl = ""
+                },
+                onFetched = { tomlText ->
+                    showUrlImportDialog = false
+                    urlImportInitialUrl = ""
+                    onOpenTomlIo?.invoke(tomlText, null)
+                },
+            )
+        }
     }
 
     if (showQrScanner) {

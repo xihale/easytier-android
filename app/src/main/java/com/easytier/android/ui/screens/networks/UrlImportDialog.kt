@@ -30,6 +30,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -77,6 +78,7 @@ import kotlinx.coroutines.launch
 internal fun UrlImportDialog(
     onDismiss: () -> Unit,
     onFetched: (String) -> Unit,
+    initialUrl: String = "",
     fetchToml: suspend (String) -> RemoteTomlFetchResult = remember { RemoteTomlFetcher()::fetch },
 ) {
     val resources = LocalResources.current
@@ -85,10 +87,10 @@ internal fun UrlImportDialog(
     val scope = rememberCoroutineScope()
     val focusRequester = remember { FocusRequester() }
 
-    var urlText by remember { mutableStateOf("") }
+    var urlText by rememberSaveable(initialUrl) { mutableStateOf(initialUrl) }
     var isFetching by remember { mutableStateOf(false) }
-    var fetchError by remember { mutableStateOf<String?>(null) }
-    var canRetry by remember { mutableStateOf(false) }
+    var fetchError by remember(initialUrl) { mutableStateOf<String?>(null) }
+    var canRetry by remember(initialUrl) { mutableStateOf(false) }
 
     val lifecycleHolder =
         remember {

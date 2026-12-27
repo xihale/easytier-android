@@ -7,6 +7,7 @@ import android.content.pm.ProviderInfo
 import android.net.Uri
 import android.os.Process
 import android.text.SpannableString
+import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ApplicationProvider
 import com.easytier.android.core.toml.TomlZipCodec
 import com.easytier.android.data.model.NetworkConfig
@@ -21,9 +22,12 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLooper
+import org.robolectric.shadows.ShadowToast
 import org.w3c.dom.Document
 import org.w3c.dom.Element
 import org.w3c.dom.Node
@@ -228,7 +232,7 @@ class ExternalImportIntentTest {
                 putExtra(Intent.EXTRA_TEXT, tomlText)
             }
         assertEquals(
-            ExternalImportPayload.TextPayload(tomlText),
+            ExternalImportResult.Accepted(ExternalImportPayload.TextPayload(tomlText)),
             extractExternalImportPayload(context, plainTextIntent),
         )
 
@@ -238,7 +242,7 @@ class ExternalImportIntentTest {
                 putExtra(Intent.EXTRA_TEXT, SpannableString(tomlText))
             }
         assertEquals(
-            ExternalImportPayload.TextPayload(tomlText),
+            ExternalImportResult.Accepted(ExternalImportPayload.TextPayload(tomlText)),
             extractExternalImportPayload(context, charSequenceIntent),
         )
 
@@ -248,7 +252,7 @@ class ExternalImportIntentTest {
                 clipData = ClipData.newPlainText("toml", tomlText)
             }
         assertEquals(
-            ExternalImportPayload.TextPayload(tomlText),
+            ExternalImportResult.Accepted(ExternalImportPayload.TextPayload(tomlText)),
             extractExternalImportPayload(context, clipTextIntent),
         )
 
@@ -257,14 +261,20 @@ class ExternalImportIntentTest {
                 type = "text/plain"
                 putExtra(Intent.EXTRA_TEXT, "   \n\t  ")
             }
-        assertNull(extractExternalImportPayload(context, blankExtraTextIntent))
+        assertEquals(
+            ExternalImportResult.Ignored,
+            extractExternalImportPayload(context, blankExtraTextIntent),
+        )
 
         val blankClipTextIntent =
             Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
                 clipData = ClipData.newPlainText("empty", "  \n ")
             }
-        assertNull(extractExternalImportPayload(context, blankClipTextIntent))
+        assertEquals(
+            ExternalImportResult.Ignored,
+            extractExternalImportPayload(context, blankClipTextIntent),
+        )
 
         // URI in EXTRA_STREAM takes priority over EXTRA_TEXT caption
         val streamAndTextIntent =
@@ -274,7 +284,7 @@ class ExternalImportIntentTest {
                 putExtra(Intent.EXTRA_TEXT, tomlText)
             }
         assertEquals(
-            ExternalImportPayload.UriPayload(streamUri),
+            ExternalImportResult.Accepted(ExternalImportPayload.UriPayload(streamUri)),
             extractExternalImportPayload(context, streamAndTextIntent),
         )
 
@@ -289,7 +299,7 @@ class ExternalImportIntentTest {
                     }
             }
         assertEquals(
-            ExternalImportPayload.UriPayload(clipUri),
+            ExternalImportResult.Accepted(ExternalImportPayload.UriPayload(clipUri)),
             extractExternalImportPayload(context, clipUriAndTextIntent),
         )
 
@@ -298,7 +308,202 @@ class ExternalImportIntentTest {
             Intent(Intent.ACTION_VIEW).apply {
                 putExtra(Intent.EXTRA_TEXT, tomlText)
             }
-        assertNull(extractExternalImportPayload(context, viewWithExtraTextIntent))
+        assertEquals(
+            ExternalImportResult.Ignored,
+            extractExternalImportPayload(context, viewWithExtraTextIntent),
+        )
+    }
+
+    @Test
+    fun `extractExternalImportPayload classifies single-line HTTP and HTTPS links as UrlPayload and keeps prose or TOML as TextPayload`() {
+        val httpsUrl = "https://config.example.com/office-mesh.toml?token=abc"
+        val httpsIntent =
+            Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, httpsUrl)
+            }
+        assertEquals(
+            ExternalImportResult.Accepted(ExternalImportPayload.UrlPayload(httpsUrl)),
+            extractExternalImportPayload(context, httpsIntent),
+        )
+        assertNull(extractExternalImportUri(context, httpsIntent))
+
+        val trimmedHttpsIntent =
+            Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, "  $httpsUrl \n ")
+            }
+        assertEquals(
+            ExternalImportResult.Accepted(ExternalImportPayload.UrlPayload(httpsUrl)),
+            extractExternalImportPayload(context, trimmedHttpsIntent),
+        )
+
+        val httpUrl = "http://example.com/net.toml"
+        val httpIntent =
+            Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, httpUrl)
+            }
+        assertEquals(
+            ExternalImportResult.Accepted(ExternalImportPayload.UrlPayload(httpUrl)),
+            extractExternalImportPayload(context, httpIntent),
+        )
+
+        val uppercaseHttpsUrl = "HTTPS://CONFIG.EXAMPLE.COM/net.toml"
+        val uppercaseIntent =
+            Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, uppercaseHttpsUrl)
+            }
+        assertEquals(
+            ExternalImportResult.Accepted(ExternalImportPayload.UrlPayload(uppercaseHttpsUrl)),
+            extractExternalImportPayload(context, uppercaseIntent),
+        )
+
+        val clipUrlIntent =
+            Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                clipData = ClipData.newPlainText("link", httpsUrl)
+            }
+        assertEquals(
+            ExternalImportResult.Accepted(ExternalImportPayload.UrlPayload(httpsUrl)),
+            extractExternalImportPayload(context, clipUrlIntent),
+        )
+
+        // Multi-line prose containing a URL stays TextPayload
+        val multiLineProse = "Here is our config:\nhttps://config.example.com/office.toml"
+        val multiLineIntent =
+            Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, multiLineProse)
+            }
+        assertEquals(
+            ExternalImportResult.Accepted(ExternalImportPayload.TextPayload(multiLineProse)),
+            extractExternalImportPayload(context, multiLineIntent),
+        )
+
+        // Single-line prose containing a URL stays TextPayload
+        val singleLineProse = "Config link: https://config.example.com/office.toml"
+        val singleLineProseIntent =
+            Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, singleLineProse)
+            }
+        assertEquals(
+            ExternalImportResult.Accepted(ExternalImportPayload.TextPayload(singleLineProse)),
+            extractExternalImportPayload(context, singleLineProseIntent),
+        )
+
+        // Scheme without host is not a valid URL payload
+        val hostlessIntent =
+            Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, "https://")
+            }
+        assertEquals(
+            ExternalImportResult.Accepted(ExternalImportPayload.TextPayload("https://")),
+            extractExternalImportPayload(context, hostlessIntent),
+        )
+    }
+
+    @Test
+    fun `extractExternalImportPayload classifies blocked URIs and unsupported schemes as Rejected with reason`() {
+        val privateUri = Uri.fromFile(File(context.filesDir, "secret.toml"))
+        val selfProviderUri = Uri.parse("content://${context.packageName}.fileprovider/zip_exports/export.zip")
+        val procUri = Uri.parse("file:///proc/self/cmdline")
+        val httpsUri = Uri.parse("https://example.com/a.toml")
+        val customSchemeUri = Uri.parse("easytier://import/abc")
+        val ftpUri = Uri.parse("ftp://example.com/a.toml")
+
+        assertEquals(
+            ExternalImportResult.Rejected(ExternalImportRejectionReason.BlockedUri),
+            extractExternalImportPayload(context, Intent(Intent.ACTION_VIEW, privateUri)),
+        )
+        assertEquals(
+            ExternalImportResult.Rejected(ExternalImportRejectionReason.BlockedUri),
+            extractExternalImportPayload(
+                context,
+                Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, privateUri),
+            ),
+        )
+        assertEquals(
+            ExternalImportResult.Rejected(ExternalImportRejectionReason.BlockedUri),
+            extractExternalImportPayload(
+                context,
+                Intent(Intent.ACTION_SEND).apply {
+                    clipData = ClipData.newRawUri("private", privateUri)
+                },
+            ),
+        )
+        assertEquals(
+            ExternalImportResult.Rejected(ExternalImportRejectionReason.BlockedUri),
+            extractExternalImportPayload(context, Intent(Intent.ACTION_VIEW, selfProviderUri)),
+        )
+        assertEquals(
+            ExternalImportResult.Rejected(ExternalImportRejectionReason.BlockedUri),
+            extractExternalImportPayload(
+                context,
+                Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, selfProviderUri),
+            ),
+        )
+        assertEquals(
+            ExternalImportResult.Rejected(ExternalImportRejectionReason.BlockedUri),
+            extractExternalImportPayload(
+                context,
+                Intent(Intent.ACTION_SEND).apply {
+                    clipData = ClipData.newRawUri("self-provider", selfProviderUri)
+                },
+            ),
+        )
+        assertEquals(
+            ExternalImportResult.Rejected(ExternalImportRejectionReason.BlockedUri),
+            extractExternalImportPayload(context, Intent(Intent.ACTION_VIEW, procUri)),
+        )
+
+        assertEquals(
+            ExternalImportResult.Rejected(ExternalImportRejectionReason.UnsupportedScheme),
+            extractExternalImportPayload(context, Intent(Intent.ACTION_VIEW, httpsUri)),
+        )
+        assertEquals(
+            ExternalImportResult.Rejected(ExternalImportRejectionReason.UnsupportedScheme),
+            extractExternalImportPayload(context, Intent(Intent.ACTION_VIEW, customSchemeUri)),
+        )
+        assertEquals(
+            ExternalImportResult.Rejected(ExternalImportRejectionReason.UnsupportedScheme),
+            extractExternalImportPayload(
+                context,
+                Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, ftpUri),
+            ),
+        )
+        assertEquals(
+            ExternalImportResult.Rejected(ExternalImportRejectionReason.UnsupportedScheme),
+            extractExternalImportPayload(
+                context,
+                Intent(Intent.ACTION_SEND).apply {
+                    clipData = ClipData.newRawUri("ftp", ftpUri)
+                },
+            ),
+        )
+
+        // Relaunches from Recents remain Ignored even for blocked URIs or shared URLs
+        val historyBlockedIntent =
+            Intent(Intent.ACTION_VIEW, privateUri).apply {
+                addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)
+            }
+        assertEquals(
+            ExternalImportResult.Ignored,
+            extractExternalImportPayload(context, historyBlockedIntent),
+        )
+        val historyUrlIntent =
+            Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, "https://config.example.com/net.toml")
+                addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)
+            }
+        assertEquals(
+            ExternalImportResult.Ignored,
+            extractExternalImportPayload(context, historyUrlIntent),
+        )
     }
 
     @Test
@@ -323,7 +528,10 @@ class ExternalImportIntentTest {
                 putExtra(Intent.EXTRA_TEXT, "network_name = \"history\"")
                 addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)
             }
-        assertNull(extractExternalImportPayload(context, historySendTextIntent))
+        assertEquals(
+            ExternalImportResult.Ignored,
+            extractExternalImportPayload(context, historySendTextIntent),
+        )
 
         val liveSendIntent =
             Intent(Intent.ACTION_SEND).apply {
@@ -335,7 +543,10 @@ class ExternalImportIntentTest {
         assertEquals(uri, extractExternalImportUri(context, liveSendIntent))
         clearConsumedExternalImportIntent(liveSendIntent)
         assertNull(extractExternalImportUri(context, liveSendIntent))
-        assertNull(extractExternalImportPayload(context, liveSendIntent))
+        assertEquals(
+            ExternalImportResult.Ignored,
+            extractExternalImportPayload(context, liveSendIntent),
+        )
         assertNull(liveSendIntent.action)
         assertNull(liveSendIntent.data)
         assertNull(liveSendIntent.clipData)
@@ -540,12 +751,77 @@ class ExternalImportIntentTest {
         assertEquals(textPayload, holder.consumeExternalImport(secondId))
         assertNull(holder.pendingExternalImport.value)
 
+        // Enqueuing a UrlPayload advances requestId and consumes once
+        val urlPayload = ExternalImportPayload.UrlPayload("https://config.example.com/office.toml")
+        val urlId = holder.enqueueExternalImport(urlPayload)
+        assertTrue(urlId > secondId)
+        assertEquals(PendingExternalImport(urlId, urlPayload), holder.pendingExternalImport.value)
+        assertEquals(urlPayload, holder.consumeExternalImport(urlId))
+        assertNull(holder.pendingExternalImport.value)
+
         // Enqueuing another URI advances requestId and is cleared by manual import text
         val thirdUri = Uri.parse("content://com.example.files/two.zip")
         val thirdId = holder.enqueueExternalImport(thirdUri)
-        assertTrue(thirdId > secondId)
+        assertTrue(thirdId > urlId)
         holder.setPendingImportText("manual = true")
         assertNull(holder.pendingExternalImport.value)
+    }
+
+    @Test
+    fun `MainActivity shows localized toast and clears intent on rejected URIs while ignoring history relaunches`() {
+        ShadowToast.reset()
+        val blockedUri = Uri.fromFile(File(context.filesDir, "blocked.toml"))
+        val blockedIntent = Intent(Intent.ACTION_VIEW, blockedUri)
+        val blockedController = Robolectric.buildActivity(MainActivity::class.java, blockedIntent).create()
+        try {
+            ShadowLooper.idleMainLooper()
+            assertEquals(context.getString(R.string.toml_import_uri_blocked), ShadowToast.getTextOfLatestToast())
+            assertNull(blockedIntent.action)
+            assertNull(blockedIntent.data)
+            val holder = ViewModelProvider(blockedController.get())[ExportDraftHolderViewModel::class.java]
+            assertNull(holder.pendingExternalImport.value)
+
+            // Unsupported scheme via onNewIntent shows localized toast and clears intent
+            ShadowToast.reset()
+            val unsupportedIntent = Intent(Intent.ACTION_VIEW, Uri.parse("easytier://import/abc"))
+            blockedController.newIntent(unsupportedIntent)
+            ShadowLooper.idleMainLooper()
+            assertEquals(context.getString(R.string.toml_import_uri_unsupported), ShadowToast.getTextOfLatestToast())
+            assertNull(unsupportedIntent.action)
+            assertNull(unsupportedIntent.data)
+            assertNull(holder.pendingExternalImport.value)
+
+            // Relaunch from history produces no toast and no pending import
+            ShadowToast.reset()
+            val historyBlockedIntent =
+                Intent(Intent.ACTION_VIEW, blockedUri).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)
+                }
+            blockedController.newIntent(historyBlockedIntent)
+            ShadowLooper.idleMainLooper()
+            assertNull(ShadowToast.getTextOfLatestToast())
+            assertNull(holder.pendingExternalImport.value)
+
+            // Shared HTTPS URL enqueues UrlPayload, clears intent, and shows no error toast
+            ShadowToast.reset()
+            val sharedUrl = "https://config.example.com/shared.toml"
+            val urlIntent =
+                Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, sharedUrl)
+                }
+            blockedController.newIntent(urlIntent)
+            ShadowLooper.idleMainLooper()
+            assertNull(ShadowToast.getTextOfLatestToast())
+            assertNull(urlIntent.action)
+            assertFalse(urlIntent.hasExtra(Intent.EXTRA_TEXT))
+            assertEquals(
+                ExternalImportPayload.UrlPayload(sharedUrl),
+                holder.pendingExternalImport.value?.payload,
+            )
+        } finally {
+            blockedController.destroy()
+        }
     }
 
     companion object {

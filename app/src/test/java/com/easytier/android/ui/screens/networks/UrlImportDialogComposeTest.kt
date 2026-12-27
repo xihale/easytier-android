@@ -17,6 +17,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ApplicationProvider
 import com.easytier.android.R
 import com.easytier.android.data.network.RemoteTomlFetchError
@@ -217,5 +218,80 @@ class UrlImportDialogComposeTest {
         assertFalse(showDialog)
         assertTrue(cancelled)
         assertNull(receivedToml)
+    }
+
+    @Test
+    fun `initialUrl pre-fills valid https URL without auto-fetching until user taps Fetch`() {
+        val sharedUrl = "https://config.example.com/shared-office.toml"
+        val fetchedToml = "[network_identity]\nnetwork_name = \"shared-office\""
+        var fetchCalls = 0
+        var receivedToml: String? = null
+
+        composeRule.setContent {
+            EasyTierTheme {
+                UrlImportDialog(
+                    initialUrl = sharedUrl,
+                    onDismiss = {},
+                    onFetched = { receivedToml = it },
+                    fetchToml = { requestedUrl ->
+                        fetchCalls++
+                        assertEquals(sharedUrl, requestedUrl)
+                        RemoteTomlFetchResult.Success(fetchedToml)
+                    },
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("url_import_input").assertTextContains(sharedUrl)
+        composeRule.onNodeWithTag("url_import_submit").assertIsEnabled()
+        assertEquals(0, fetchCalls)
+        assertNull(receivedToml)
+
+        composeRule.onNodeWithTag("url_import_submit").performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(1, fetchCalls)
+        assertEquals(fetchedToml, receivedToml)
+    }
+
+    @Test
+    fun `initialUrl with http scheme immediately shows https required error and allows editing to https`() {
+        val httpUrl = "http://example.com/net.toml"
+        val httpsUrl = "https://example.com/net.toml"
+        var fetchCalls = 0
+        var receivedToml: String? = null
+
+        composeRule.setContent {
+            EasyTierTheme {
+                UrlImportDialog(
+                    initialUrl = httpUrl,
+                    onDismiss = {},
+                    onFetched = { receivedToml = it },
+                    fetchToml = { requestedUrl ->
+                        fetchCalls++
+                        assertEquals(httpsUrl, requestedUrl)
+                        RemoteTomlFetchResult.Success("network_name = \"edited\"")
+                    },
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("url_import_input").assertTextContains(httpUrl)
+        composeRule
+            .onNodeWithText(context.getString(R.string.url_import_error_https_required))
+            .assertIsDisplayed()
+        composeRule.onNodeWithTag("url_import_submit").assertIsNotEnabled()
+        assertEquals(0, fetchCalls)
+
+        composeRule.onNodeWithTag("url_import_input").performTextReplacement(httpsUrl)
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("url_import_submit").assertIsEnabled().performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(1, fetchCalls)
+        assertEquals("network_name = \"edited\"", receivedToml)
     }
 }

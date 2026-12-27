@@ -10,6 +10,7 @@ import android.os.Process
 import androidx.core.content.IntentCompat
 import java.io.File
 import java.io.IOException
+import java.net.URI
 import java.util.Locale
 
 private val SUPPORTED_EXTERNAL_IMPORT_SCHEMES =
@@ -28,6 +29,27 @@ internal sealed interface ExternalImportPayload {
     data class TextPayload(
         val text: String,
     ) : ExternalImportPayload
+
+    data class UrlPayload(
+        val url: String,
+    ) : ExternalImportPayload
+}
+
+internal enum class ExternalImportRejectionReason {
+    BlockedUri,
+    UnsupportedScheme,
+}
+
+internal sealed interface ExternalImportResult {
+    data object Ignored : ExternalImportResult
+
+    data class Accepted(
+        val payload: ExternalImportPayload,
+    ) : ExternalImportResult
+
+    data class Rejected(
+        val reason: ExternalImportRejectionReason,
+    ) : ExternalImportResult
 }
 
 /**
@@ -208,44 +230,99 @@ private fun isPathInsideOrEqual(
     return targetPath == rootPath || targetPath.startsWith("$rootPath${File.separatorChar}")
 }
 
+private fun classifyExternalImportUri(
+    context: Context,
+    uri: Uri,
+): ExternalImportResult =
+    when {
+        !isSupportedExternalImportScheme(uri) -> {
+            ExternalImportResult.Rejected(ExternalImportRejectionReason.UnsupportedScheme)
+        }
+
+        !isSafeExternalImportUri(context, uri) -> {
+            ExternalImportResult.Rejected(ExternalImportRejectionReason.BlockedUri)
+        }
+
+        else -> {
+            ExternalImportResult.Accepted(ExternalImportPayload.UriPayload(uri))
+        }
+    }
+
+private fun extractSingleLineHttpUrl(rawText: String): String? {
+    val trimmed = rawText.trim()
+    if (trimmed.isEmpty()) return null
+    if (trimmed.any { it.isWhitespace() }) return null
+    val isHttpScheme =
+        trimmed.startsWith("https://", ignoreCase = true) ||
+            trimmed.startsWith("http://", ignoreCase = true)
+    if (!isHttpScheme) return null
+    val parsed = runCatching { URI(trimmed) }.getOrNull() ?: return null
+    val scheme = parsed.scheme ?: return null
+    if (!scheme.equals("https", ignoreCase = true) && !scheme.equals("http", ignoreCase = true)) {
+        return null
+    }
+    if (parsed.host.isNullOrBlank()) return null
+    return trimmed
+}
+
+private fun classifyExternalImportText(rawText: String): ExternalImportResult.Accepted {
+    val url = extractSingleLineHttpUrl(rawText)
+    return if (url != null) {
+        ExternalImportResult.Accepted(ExternalImportPayload.UrlPayload(url))
+    } else {
+        ExternalImportResult.Accepted(ExternalImportPayload.TextPayload(rawText))
+    }
+}
+
 /**
- * 从外部 `ACTION_VIEW` / `ACTION_SEND` Intent 中提取安全且可导入的载荷（`content://` / `file://` URI 或纯文本）。
+ * 从外部 `ACTION_VIEW` / `ACTION_SEND` Intent 中提取安全且可导入的载荷（`content://` / `file://` URI、单行 HTTP(S) URL 或纯文本）。
  *
  * - 忽略从最近任务历史恢复的 Intent（[Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY]），避免重复导入。
  * - `ACTION_SEND` 优先读取 [Intent.EXTRA_STREAM] 与 [Intent.getClipData] 中受支持且安全的 URI，
  *   均缺失时回退到非空白的 [Intent.EXTRA_TEXT] 或 [Intent.getClipData] 文本项。
- * - 拒绝指向应用私有目录、`/proc/self`（或 `/proc/<pid>`）以及应用自身 `FileProvider` 的 URI。
+ * - 拒绝指向应用私有目录、`/proc/self`（或 `/proc/<pid>`）、应用自身 `FileProvider` 以及不受支持协议的 URI，
+ *   并返回带原因的 [ExternalImportResult.Rejected]。
  */
 internal fun extractExternalImportPayload(
     context: Context,
     intent: Intent?,
-): ExternalImportPayload? {
-    if (intent == null) return null
-    if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return null
+): ExternalImportResult {
+    if (intent == null) return ExternalImportResult.Ignored
+    if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) {
+        return ExternalImportResult.Ignored
+    }
     return when (intent.action) {
         Intent.ACTION_VIEW -> {
-            intent.data
-                ?.takeIf { isSafeExternalImportUri(context, it) }
-                ?.let(ExternalImportPayload::UriPayload)
+            val uri = intent.data ?: return ExternalImportResult.Ignored
+            classifyExternalImportUri(context, uri)
         }
 
         Intent.ACTION_SEND -> {
             val streamUri = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
             if (streamUri != null) {
-                return streamUri
-                    .takeIf { isSafeExternalImportUri(context, it) }
-                    ?.let(ExternalImportPayload::UriPayload)
+                return classifyExternalImportUri(context, streamUri)
             }
             val clipData = intent.clipData
-            val clipUri =
-                clipData?.let { data ->
-                    (0 until data.itemCount)
-                        .asSequence()
-                        .mapNotNull { index -> data.getItemAt(index)?.uri }
-                        .firstOrNull { isSafeExternalImportUri(context, it) }
+            val clipUris =
+                clipData
+                    ?.let { data ->
+                        (0 until data.itemCount)
+                            .asSequence()
+                            .mapNotNull { index -> data.getItemAt(index)?.uri }
+                            .toList()
+                    }.orEmpty()
+            if (clipUris.isNotEmpty()) {
+                val safeClipUri = clipUris.firstOrNull { isSafeExternalImportUri(context, it) }
+                if (safeClipUri != null) {
+                    return ExternalImportResult.Accepted(ExternalImportPayload.UriPayload(safeClipUri))
                 }
-            if (clipUri != null) {
-                return ExternalImportPayload.UriPayload(clipUri)
+                val reason =
+                    if (clipUris.any { isSupportedExternalImportScheme(it) }) {
+                        ExternalImportRejectionReason.BlockedUri
+                    } else {
+                        ExternalImportRejectionReason.UnsupportedScheme
+                    }
+                return ExternalImportResult.Rejected(reason)
             }
             val extraText =
                 intent
@@ -253,7 +330,7 @@ internal fun extractExternalImportPayload(
                     ?.toString()
                     ?.takeIf { it.isNotBlank() }
             if (extraText != null) {
-                return ExternalImportPayload.TextPayload(extraText)
+                return classifyExternalImportText(extraText)
             }
             val clipText =
                 clipData?.let { data ->
@@ -262,11 +339,15 @@ internal fun extractExternalImportPayload(
                         .mapNotNull { index -> data.getItemAt(index)?.text?.toString() }
                         .firstOrNull { it.isNotBlank() }
                 }
-            clipText?.let(ExternalImportPayload::TextPayload)
+            if (clipText != null) {
+                classifyExternalImportText(clipText)
+            } else {
+                ExternalImportResult.Ignored
+            }
         }
 
         else -> {
-            null
+            ExternalImportResult.Ignored
         }
     }
 }
@@ -280,7 +361,11 @@ internal fun extractExternalImportPayload(
 internal fun extractExternalImportUri(
     context: Context,
     intent: Intent?,
-): Uri? = (extractExternalImportPayload(context, intent) as? ExternalImportPayload.UriPayload)?.uri
+): Uri? =
+    (
+        (extractExternalImportPayload(context, intent) as? ExternalImportResult.Accepted)
+            ?.payload as? ExternalImportPayload.UriPayload
+    )?.uri
 
 /**
  * 清除已消费的外部导入 Intent 载荷，防止同一 Intent 实例被重复解析。

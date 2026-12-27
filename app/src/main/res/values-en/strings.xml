@@ -697,6 +697,7 @@
     <string name="toml_file_empty">Selected file is empty or unreadable</string>
     <string name="toml_file_read_failed">Failed to read file: %1$s</string>
     <string name="toml_import_uri_blocked">Importing from this location is blocked for security reasons</string>
+    <string name="toml_import_uri_unsupported">Importing from this link type is not supported</string>
     <string name="toml_write_failed">Cannot write to selected location</string>
     <string name="toml_saved">Saved %1$s</string>
     <string name="toml_save_failed">Save failed: %1$s</string>
