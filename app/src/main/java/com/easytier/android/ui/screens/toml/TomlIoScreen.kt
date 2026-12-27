@@ -424,6 +424,7 @@ fun TomlIoScreen(
     initialBatchArchive: TomlZipCodec.ImportArchive? = null,
     initialBatchArchiveName: String = "",
     externalImportUri: Uri? = null,
+    externalImportText: String? = null,
     externalImportRequestId: Long = 0L,
     onConsumeExternalImport: (Long) -> Unit = {},
     lockMode: Boolean = false,
@@ -865,10 +866,45 @@ fun TomlIoScreen(
             }
     }
 
-    LaunchedEffect(externalImportUri, externalImportRequestId) {
-        val uri = externalImportUri ?: return@LaunchedEffect
+    fun importFromText(rawText: String) {
+        importJobHolder.job?.cancel()
+        ++importJobHolder.requestId
+        isImportingFile = false
+        if (rawText.isBlank()) {
+            haptics.reject()
+            toast(resources.getString(R.string.toml_file_empty))
+            return
+        }
+        if (
+            rawText.length > MAX_IMPORT_TOML_BYTES ||
+            rawText.toByteArray(Charsets.UTF_8).size > MAX_IMPORT_TOML_BYTES
+        ) {
+            haptics.reject()
+            toast(
+                resources.getString(
+                    R.string.toml_file_read_failed,
+                    "File exceeds maximum size of $MAX_IMPORT_TOML_BYTES bytes",
+                ),
+            )
+            return
+        }
+        batchArchive = null
+        batchArchiveName = ""
+        batchDuplicatePolicy = BatchDuplicatePolicy.Skip
+        selectedBatchEntries = emptySet()
+        importValue = TextFieldValue(rawText)
+    }
+
+    LaunchedEffect(externalImportUri, externalImportText, externalImportRequestId) {
+        val uri = externalImportUri
+        val text = externalImportText
+        if (uri == null && text == null) return@LaunchedEffect
         onConsumeExternalImport(externalImportRequestId)
-        importFromUri(uri)
+        if (uri != null) {
+            importFromUri(uri)
+        } else if (text != null) {
+            importFromText(text)
+        }
     }
 
     val openFileLauncher =

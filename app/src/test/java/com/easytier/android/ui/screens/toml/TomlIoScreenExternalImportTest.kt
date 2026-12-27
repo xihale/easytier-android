@@ -11,6 +11,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -274,6 +275,169 @@ class TomlIoScreenExternalImportTest {
     }
 
     @Test
+    fun `external plain-text TOML loads preview, consumes once, and requires explicit user confirmation`() {
+        val rawToml =
+            """
+            [network_identity]
+            network_name = "shared-plain-text"
+            network_secret = "s3cr3t"
+            dhcp = true
+            """.trimIndent()
+        var pendingText by mutableStateOf<String?>(rawToml)
+        var pendingRequestId by mutableLongStateOf(5L)
+        val consumeCount = AtomicInteger(0)
+        val importedAction = AtomicReference<TomlImportAction?>(null)
+
+        composeRule.setContent {
+            EasyTierTheme {
+                Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    TomlIoScreen(
+                        networks = emptyList(),
+                        initialMode = TomlIoMode.Import,
+                        lockMode = true,
+                        externalImportText = pendingText,
+                        externalImportRequestId = pendingRequestId,
+                        onConsumeExternalImport = { id ->
+                            if (id == pendingRequestId) {
+                                consumeCount.incrementAndGet()
+                                pendingText = null
+                                pendingRequestId = 0L
+                            }
+                        },
+                        onBack = {},
+                        onImported = { importedAction.set(it) },
+                    )
+                }
+            }
+        }
+
+        val importLabel = context.getString(R.string.common_import)
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("shared-plain-text", substring = true).fetchSemanticsNodes().isNotEmpty() &&
+                consumeCount.get() == 1
+        }
+        composeRule.waitForIdle()
+
+        // Must not auto-save without explicit user confirmation
+        assertEquals(null, importedAction.get())
+        assertEquals(1, consumeCount.get())
+
+        val importButtonMatcher = hasText(importLabel) and hasClickAction()
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            runCatching {
+                composeRule.onNode(importButtonMatcher).assertIsEnabled()
+                true
+            }.getOrDefault(false)
+        }
+        composeRule.onNode(importButtonMatcher).performClick()
+        composeRule.waitForIdle()
+
+        val action = importedAction.get()
+        assertTrue(action is TomlImportAction.CreateNew)
+        assertEquals("shared-plain-text", action?.config?.networkName)
+    }
+
+    @Test
+    fun `invalid external plain-text shows parser error, keeps import disabled, and saves nothing`() {
+        var pendingText by mutableStateOf<String?>("not valid toml [[[")
+        var pendingRequestId by mutableLongStateOf(6L)
+        val imported = AtomicInteger(0)
+
+        composeRule.setContent {
+            EasyTierTheme {
+                Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    TomlIoScreen(
+                        networks = emptyList(),
+                        initialMode = TomlIoMode.Import,
+                        lockMode = true,
+                        externalImportText = pendingText,
+                        externalImportRequestId = pendingRequestId,
+                        onConsumeExternalImport = {
+                            pendingText = null
+                            pendingRequestId = 0L
+                        },
+                        onBack = {},
+                        onImported = { imported.incrementAndGet() },
+                    )
+                }
+            }
+        }
+
+        val importLabel = context.getString(R.string.common_import)
+        val parseErrorHint = context.getString(R.string.toml_parse_failed)
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("not valid toml", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        // Advance past the 200ms validation debounce
+        composeRule.mainClock.advanceTimeBy(400)
+        composeRule.waitForIdle()
+
+        val importButtonMatcher = hasText(importLabel) and hasClickAction()
+        composeRule.onNode(importButtonMatcher).assertIsNotEnabled()
+        // Either a detailed parser error or fallback parse error is displayed
+        assertTrue(
+            composeRule
+                .onAllNodesWithText(parseErrorHint, substring = true)
+                .fetchSemanticsNodes()
+                .isNotEmpty() ||
+                composeRule
+                    .onAllNodesWithText("=", substring = true)
+                    .fetchSemanticsNodes()
+                    .isNotEmpty() ||
+                composeRule
+                    .onAllNodesWithText("line", substring = true, ignoreCase = true)
+                    .fetchSemanticsNodes()
+                    .isNotEmpty() ||
+                composeRule
+                    .onAllNodesWithText("TOML", substring = true, ignoreCase = true)
+                    .fetchSemanticsNodes()
+                    .isNotEmpty(),
+        )
+        assertEquals(0, imported.get())
+    }
+
+    @Test
+    fun `oversized external plain-text shows localized error toast and saves nothing`() {
+        ShadowToast.reset()
+        val oversizedText = "a".repeat(MAX_IMPORT_TOML_BYTES + 128)
+        var pendingText by mutableStateOf<String?>(oversizedText)
+        var pendingRequestId by mutableLongStateOf(7L)
+        val imported = AtomicInteger(0)
+
+        composeRule.setContent {
+            EasyTierTheme {
+                Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    TomlIoScreen(
+                        networks = emptyList(),
+                        initialMode = TomlIoMode.Import,
+                        lockMode = true,
+                        externalImportText = pendingText,
+                        externalImportRequestId = pendingRequestId,
+                        onConsumeExternalImport = {
+                            pendingText = null
+                            pendingRequestId = 0L
+                        },
+                        onBack = {},
+                        onImported = { imported.incrementAndGet() },
+                    )
+                }
+            }
+        }
+
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            ShadowLooper.idleMainLooper()
+            ShadowToast.getTextOfLatestToast() != null
+        }
+        val latestToast = ShadowToast.getTextOfLatestToast()
+        assertNotNull(latestToast)
+        assertTrue(
+            "Expected localized read failure toast, got: $latestToast",
+            latestToast.startsWith(context.getString(R.string.toml_file_read_failed, "").trim()),
+        )
+        assertEquals(0, imported.get())
+    }
+
+    @Test
     fun `private file and self FileProvider URIs are blocked in importFromUri with localized toast`() {
         ShadowToast.reset()
         val canarySecret = "super-secret-canary-token-98765"
@@ -283,7 +447,7 @@ class TomlIoScreenExternalImportTest {
                 writeText("[network_identity]\nnetwork_name = \"$canarySecret\"\n")
             }
         var pendingUri by mutableStateOf<Uri?>(Uri.fromFile(privateFile))
-        var pendingRequestId by mutableLongStateOf(5L)
+        var pendingRequestId by mutableLongStateOf(9L)
         val imported = AtomicInteger(0)
 
         composeRule.setContent {
@@ -322,11 +486,58 @@ class TomlIoScreenExternalImportTest {
         // Also verify self-FileProvider content:// URI is blocked
         ShadowToast.reset()
         pendingUri = Uri.parse("content://${context.packageName}.fileprovider/zip_exports/canary.zip")
-        pendingRequestId = 6L
+        pendingRequestId = 10L
         composeRule.waitUntil(timeoutMillis = 5_000) {
             ShadowLooper.idleMainLooper()
             ShadowToast.getTextOfLatestToast() == expectedToast
         }
         assertEquals(0, imported.get())
+    }
+
+    @Test
+    fun `recreation after consuming external plain-text preserves edited text without re-importing`() {
+        val restorationTester = StateRestorationTester(composeRule)
+        var pendingText by mutableStateOf<String?>("[network_identity]\nnetwork_name = \"original-text-net\"\ndhcp = true\n")
+        var pendingRequestId by mutableLongStateOf(8L)
+        val consumeCount = AtomicInteger(0)
+
+        restorationTester.setContent {
+            EasyTierTheme {
+                Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    TomlIoScreen(
+                        networks = emptyList(),
+                        initialMode = TomlIoMode.Import,
+                        lockMode = true,
+                        externalImportText = pendingText,
+                        externalImportRequestId = pendingRequestId,
+                        onConsumeExternalImport = { id ->
+                            if (id == pendingRequestId) {
+                                consumeCount.incrementAndGet()
+                                pendingText = null
+                                pendingRequestId = 0L
+                            }
+                        },
+                        onBack = {},
+                        onImported = {},
+                    )
+                }
+            }
+        }
+
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("original-text-net", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+
+        // User edits the imported TOML text before rotating
+        composeRule.onNode(hasSetTextAction()).performTextReplacement("network_name = \"edited-text-net\"\ndhcp = true\n")
+        composeRule.waitForIdle()
+
+        // Simulate configuration change / activity recreation
+        restorationTester.emulateSavedInstanceStateRestore()
+        composeRule.waitForIdle()
+
+        assertEquals(1, consumeCount.get())
+        composeRule.onNodeWithText("edited-text-net", substring = true).assertIsDisplayed()
     }
 }

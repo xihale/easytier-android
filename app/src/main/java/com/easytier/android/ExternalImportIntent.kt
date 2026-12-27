@@ -20,6 +20,16 @@ private val SUPPORTED_EXTERNAL_IMPORT_SCHEMES =
 
 internal fun isSupportedExternalImportScheme(uri: Uri): Boolean = uri.scheme?.lowercase(Locale.ROOT) in SUPPORTED_EXTERNAL_IMPORT_SCHEMES
 
+internal sealed interface ExternalImportPayload {
+    data class UriPayload(
+        val uri: Uri,
+    ) : ExternalImportPayload
+
+    data class TextPayload(
+        val text: String,
+    ) : ExternalImportPayload
+}
+
 /**
  * 校验外部导入 URI 的安全性，阻止读取应用私有目录、`/proc/self`（或 `/proc/<pid>`）
  * 以及当前应用自身注册的 `FileProvider` / `ContentProvider`。
@@ -199,38 +209,60 @@ private fun isPathInsideOrEqual(
 }
 
 /**
- * 从外部 `ACTION_VIEW` / `ACTION_SEND` Intent 中提取安全且可导入的 `content://` 或 `file://` URI。
+ * 从外部 `ACTION_VIEW` / `ACTION_SEND` Intent 中提取安全且可导入的载荷（`content://` / `file://` URI 或纯文本）。
  *
  * - 忽略从最近任务历史恢复的 Intent（[Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY]），避免重复导入。
- * - `ACTION_SEND` 优先读取 [Intent.EXTRA_STREAM]，缺失时回退到 [Intent.getClipData] 中首个受支持且安全的 URI。
+ * - `ACTION_SEND` 优先读取 [Intent.EXTRA_STREAM] 与 [Intent.getClipData] 中受支持且安全的 URI，
+ *   均缺失时回退到非空白的 [Intent.EXTRA_TEXT] 或 [Intent.getClipData] 文本项。
  * - 拒绝指向应用私有目录、`/proc/self`（或 `/proc/<pid>`）以及应用自身 `FileProvider` 的 URI。
  */
-internal fun extractExternalImportUri(
+internal fun extractExternalImportPayload(
     context: Context,
     intent: Intent?,
-): Uri? {
+): ExternalImportPayload? {
     if (intent == null) return null
     if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return null
     return when (intent.action) {
         Intent.ACTION_VIEW -> {
-            intent.data?.takeIf { isSafeExternalImportUri(context, it) }
+            intent.data
+                ?.takeIf { isSafeExternalImportUri(context, it) }
+                ?.let(ExternalImportPayload::UriPayload)
         }
 
         Intent.ACTION_SEND -> {
             val streamUri = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
             if (streamUri != null) {
-                streamUri.takeIf { isSafeExternalImportUri(context, it) }
-            } else {
-                val clipData = intent.clipData
-                if (clipData == null) {
-                    null
-                } else {
-                    (0 until clipData.itemCount)
+                return streamUri
+                    .takeIf { isSafeExternalImportUri(context, it) }
+                    ?.let(ExternalImportPayload::UriPayload)
+            }
+            val clipData = intent.clipData
+            val clipUri =
+                clipData?.let { data ->
+                    (0 until data.itemCount)
                         .asSequence()
-                        .mapNotNull { index -> clipData.getItemAt(index)?.uri }
+                        .mapNotNull { index -> data.getItemAt(index)?.uri }
                         .firstOrNull { isSafeExternalImportUri(context, it) }
                 }
+            if (clipUri != null) {
+                return ExternalImportPayload.UriPayload(clipUri)
             }
+            val extraText =
+                intent
+                    .getCharSequenceExtra(Intent.EXTRA_TEXT)
+                    ?.toString()
+                    ?.takeIf { it.isNotBlank() }
+            if (extraText != null) {
+                return ExternalImportPayload.TextPayload(extraText)
+            }
+            val clipText =
+                clipData?.let { data ->
+                    (0 until data.itemCount)
+                        .asSequence()
+                        .mapNotNull { index -> data.getItemAt(index)?.text?.toString() }
+                        .firstOrNull { it.isNotBlank() }
+                }
+            clipText?.let(ExternalImportPayload::TextPayload)
         }
 
         else -> {
@@ -238,6 +270,17 @@ internal fun extractExternalImportUri(
         }
     }
 }
+
+/**
+ * 从外部 `ACTION_VIEW` / `ACTION_SEND` Intent 中提取可导入的 `content://` 或 `file://` URI。
+ *
+ * - 忽略从最近任务历史恢复的 Intent（[Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY]），避免重复导入。
+ * - `ACTION_SEND` 优先读取 [Intent.EXTRA_STREAM]，缺失时回退到 [Intent.getClipData] 中首个受支持的 URI。
+ */
+internal fun extractExternalImportUri(
+    context: Context,
+    intent: Intent?,
+): Uri? = (extractExternalImportPayload(context, intent) as? ExternalImportPayload.UriPayload)?.uri
 
 /**
  * 清除已消费的外部导入 Intent 载荷，防止同一 Intent 实例被重复解析。
@@ -248,4 +291,5 @@ internal fun clearConsumedExternalImportIntent(intent: Intent?) {
     intent.data = null
     intent.clipData = null
     intent.removeExtra(Intent.EXTRA_STREAM)
+    intent.removeExtra(Intent.EXTRA_TEXT)
 }

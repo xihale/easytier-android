@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.ProviderInfo
 import android.net.Uri
 import android.os.Process
+import android.text.SpannableString
 import androidx.test.core.app.ApplicationProvider
 import com.easytier.android.core.toml.TomlZipCodec
 import com.easytier.android.data.model.NetworkConfig
@@ -216,6 +217,91 @@ class ExternalImportIntentTest {
     }
 
     @Test
+    fun `extractExternalImportPayload extracts ACTION_SEND EXTRA_TEXT, CharSequence, clipData text, and enforces URI priority`() {
+        val streamUri = Uri.parse("content://com.example.chat/files/mesh.toml")
+        val clipUri = Uri.parse("content://com.example.chat/files/backup.zip")
+        val tomlText = "[network_identity]\nnetwork_name = \"shared-text\"\ndhcp = true\n"
+
+        val plainTextIntent =
+            Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, tomlText)
+            }
+        assertEquals(
+            ExternalImportPayload.TextPayload(tomlText),
+            extractExternalImportPayload(context, plainTextIntent),
+        )
+
+        val charSequenceIntent =
+            Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, SpannableString(tomlText))
+            }
+        assertEquals(
+            ExternalImportPayload.TextPayload(tomlText),
+            extractExternalImportPayload(context, charSequenceIntent),
+        )
+
+        val clipTextIntent =
+            Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                clipData = ClipData.newPlainText("toml", tomlText)
+            }
+        assertEquals(
+            ExternalImportPayload.TextPayload(tomlText),
+            extractExternalImportPayload(context, clipTextIntent),
+        )
+
+        val blankExtraTextIntent =
+            Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, "   \n\t  ")
+            }
+        assertNull(extractExternalImportPayload(context, blankExtraTextIntent))
+
+        val blankClipTextIntent =
+            Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                clipData = ClipData.newPlainText("empty", "  \n ")
+            }
+        assertNull(extractExternalImportPayload(context, blankClipTextIntent))
+
+        // URI in EXTRA_STREAM takes priority over EXTRA_TEXT caption
+        val streamAndTextIntent =
+            Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_STREAM, streamUri)
+                putExtra(Intent.EXTRA_TEXT, tomlText)
+            }
+        assertEquals(
+            ExternalImportPayload.UriPayload(streamUri),
+            extractExternalImportPayload(context, streamAndTextIntent),
+        )
+
+        // URI in clipData takes priority over EXTRA_TEXT and clipData text items
+        val clipUriAndTextIntent =
+            Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, tomlText)
+                clipData =
+                    ClipData.newPlainText("caption", "attached config").apply {
+                        addItem(ClipData.Item(clipUri))
+                    }
+            }
+        assertEquals(
+            ExternalImportPayload.UriPayload(clipUri),
+            extractExternalImportPayload(context, clipUriAndTextIntent),
+        )
+
+        // ACTION_VIEW does not extract EXTRA_TEXT
+        val viewWithExtraTextIntent =
+            Intent(Intent.ACTION_VIEW).apply {
+                putExtra(Intent.EXTRA_TEXT, tomlText)
+            }
+        assertNull(extractExternalImportPayload(context, viewWithExtraTextIntent))
+    }
+
+    @Test
     fun `extractExternalImportUri ignores history relaunches and clearConsumedExternalImportIntent prevents replay`() {
         val uri = Uri.parse("content://com.example.files/shared/mesh.toml")
         val historyViewIntent =
@@ -231,18 +317,30 @@ class ExternalImportIntentTest {
             }
         assertNull(extractExternalImportUri(context, historySendIntent))
 
+        val historySendTextIntent =
+            Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, "network_name = \"history\"")
+                addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)
+            }
+        assertNull(extractExternalImportPayload(context, historySendTextIntent))
+
         val liveSendIntent =
             Intent(Intent.ACTION_SEND).apply {
                 type = "application/toml"
                 putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_TEXT, "network_name = \"caption\"")
                 clipData = ClipData.newRawUri("mesh", uri)
             }
         assertEquals(uri, extractExternalImportUri(context, liveSendIntent))
         clearConsumedExternalImportIntent(liveSendIntent)
         assertNull(extractExternalImportUri(context, liveSendIntent))
+        assertNull(extractExternalImportPayload(context, liveSendIntent))
         assertNull(liveSendIntent.action)
         assertNull(liveSendIntent.data)
         assertNull(liveSendIntent.clipData)
+        assertFalse(liveSendIntent.hasExtra(Intent.EXTRA_STREAM))
+        assertFalse(liveSendIntent.hasExtra(Intent.EXTRA_TEXT))
     }
 
     @Test
@@ -416,27 +514,36 @@ class ExternalImportIntentTest {
         holder.setPendingBatchImport(archive, "stale.zip")
 
         val firstUri = Uri.parse("content://com.example.files/one.toml")
+        val firstPayload = ExternalImportPayload.UriPayload(firstUri)
         val firstId = holder.enqueueExternalImport(firstUri)
 
         assertNull(holder.consumePendingDraft("id-1"))
         assertNull(holder.consumePendingImportText())
         assertNull(holder.consumePendingImportReviewReason())
         assertNull(holder.consumePendingBatchImport())
-        assertEquals(PendingExternalImport(firstId, firstUri), holder.pendingExternalImport.value)
+        assertEquals(PendingExternalImport(firstId, firstPayload), holder.pendingExternalImport.value)
 
         // Mismatched requestId does not consume
         assertNull(holder.consumeExternalImport(firstId + 99))
         assertNotNull(holder.pendingExternalImport.value)
 
         // Matching requestId consumes exactly once
-        assertEquals(firstUri, holder.consumeExternalImport(firstId))
+        assertEquals(firstPayload, holder.consumeExternalImport(firstId))
         assertNull(holder.pendingExternalImport.value)
         assertNull(holder.consumeExternalImport(firstId))
 
-        // Enqueuing a second URI advances requestId
-        val secondUri = Uri.parse("content://com.example.files/two.zip")
-        val secondId = holder.enqueueExternalImport(secondUri)
+        // Enqueuing a TextPayload advances requestId and consumes once
+        val textPayload = ExternalImportPayload.TextPayload("network_name = \"shared\"")
+        val secondId = holder.enqueueExternalImport(textPayload)
         assertTrue(secondId > firstId)
+        assertEquals(PendingExternalImport(secondId, textPayload), holder.pendingExternalImport.value)
+        assertEquals(textPayload, holder.consumeExternalImport(secondId))
+        assertNull(holder.pendingExternalImport.value)
+
+        // Enqueuing another URI advances requestId and is cleared by manual import text
+        val thirdUri = Uri.parse("content://com.example.files/two.zip")
+        val thirdId = holder.enqueueExternalImport(thirdUri)
+        assertTrue(thirdId > secondId)
         holder.setPendingImportText("manual = true")
         assertNull(holder.pendingExternalImport.value)
     }
