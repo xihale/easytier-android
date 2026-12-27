@@ -374,6 +374,7 @@ class NetworksViewModel(
 
                     ExitNodeMutationResult.InvalidAddress,
                     ExitNodeMutationResult.BlockedByRemoteExitNode,
+                    ExitNodeMutationResult.BlockedByHostingExitNode,
                     ExitNodeMutationResult.NoOp,
                     -> {}
                 }
@@ -425,6 +426,12 @@ class NetworksViewModel(
                         onError?.invoke(container.appContext.getString(R.string.status_exit_node_toast_invalid))
                     }
 
+                    ExitNodeMutationResult.BlockedByHostingExitNode -> {
+                        onError?.invoke(
+                            container.appContext.getString(R.string.status_exit_node_toast_remote_blocked_by_hosting),
+                        )
+                    }
+
                     ExitNodeMutationResult.BlockedByRemoteExitNode,
                     ExitNodeMutationResult.NoOp,
                     -> {}
@@ -442,16 +449,16 @@ class NetworksViewModel(
         onStopped: (() -> Unit)? = null,
     ) {
         viewModelScope.launch(Dispatchers.IO) {
-            val applied =
+            val result =
                 applyRunAsExitNode(
                     networkName = networkName,
                     enable = false,
                     savedNetworkId = savedNetworkId,
                     loadSavedNetworks = { container.networksRepository.networks.first() },
                     saveNetwork = { updated -> container.networksRepository.save(updated) },
-                    reloadNetwork = { updated -> container.vpnController.startNetwork(updated) },
+                    reloadNetwork = reloadNetwork,
                 )
-            if (applied && onStopped != null) {
+            if (result is ExitNodeMutationResult.Applied && onStopped != null) {
                 onStopped()
             }
         }

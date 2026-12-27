@@ -2611,7 +2611,7 @@ class StatusScreenComposeTest {
                         exitNodes = exitNodes,
                         allowLanAccess = false,
                         onToggleAllowLanAccess = {},
-                        onSelect = { _, _ -> },
+                        onSelect = { _, _, _ -> },
                         onDismiss = { showExitSheet = false },
                         snackbarHostState = exitNodeSnackbar,
                     )
@@ -2717,7 +2717,7 @@ class StatusScreenComposeTest {
                         txRateHistory = txHistory,
                         allowLanAccess = true,
                         pendingExitNodeNetworks = pending,
-                        onToggleExitNode = { toggleClicks++ },
+                        onToggleExitNode = { _, _ -> toggleClicks++ },
                         onSetRunAsExitNode = { _, _, _ -> stopClicks++ },
                     )
                 }

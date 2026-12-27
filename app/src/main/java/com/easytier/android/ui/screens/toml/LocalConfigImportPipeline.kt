@@ -114,7 +114,7 @@ internal fun localConfigImportErrorMessage(
         }
 
         is LocalConfigImportResult.ReadFailed -> {
-            resources.getString(R.string.toml_file_read_failed, result.cause.message ?: "")
+            resolveImportReadErrorMessage(resources, result.cause)
         }
     }
 
@@ -130,7 +130,7 @@ internal fun CoroutineScope.readBoundedBytes(
         val read = input.read(buffer)
         if (read == -1) break
         if (read > maxBytes - totalRead) {
-            throw IllegalStateException("File exceeds maximum size of $maxBytes bytes")
+            throw ImportFileTooLargeException(maxBytes)
         }
         out.write(buffer, 0, read)
         totalRead += read

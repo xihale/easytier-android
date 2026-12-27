@@ -1942,14 +1942,18 @@ class StatusProjectionTest {
                     id = "host-1",
                     config = NetworkConfig(networkName = "mesh", enableExitNode = true, exitNodes = null),
                 )
-            assertFalse(
+            assertEquals(
+                ExitNodeMutationResult.BlockedByHostingExitNode,
                 applyExitNodeSelection(
                     networkName = "mesh",
                     peerIp = "10.144.0.5",
                     savedNetworkId = "host-1",
                     loadSavedNetworks = { listOf(hostingNet) },
                     saveNetwork = { hostingNet = it },
-                    reloadNetwork = { reloaded.add(it) },
+                    reloadNetwork = {
+                        reloaded.add(it)
+                        Result.success(Unit)
+                    },
                 ),
             )
             assertNull(hostingNet.config.exitNodes)
@@ -1973,8 +1977,11 @@ class StatusProjectionTest {
                     savedNetworkId = "dual-1",
                     loadSavedNetworks = { listOf(legacyDual) },
                     saveNetwork = { legacyDual = it },
-                    reloadNetwork = { reloaded.add(it) },
-                ),
+                    reloadNetwork = {
+                        reloaded.add(it)
+                        Result.success(Unit)
+                    },
+                ) is ExitNodeMutationResult.Applied,
             )
             assertNull(legacyDual.config.exitNodes)
             assertEquals(true, legacyDual.config.enableExitNode)
@@ -2004,8 +2011,11 @@ class StatusProjectionTest {
                             "dup-2" -> secondSameName = updated
                         }
                     },
-                    reloadNetwork = { reloaded.add(it) },
-                ),
+                    reloadNetwork = {
+                        reloaded.add(it)
+                        Result.success(Unit)
+                    },
+                ) is ExitNodeMutationResult.Applied,
             )
             assertNull(firstSameName.config.exitNodes)
             assertEquals(listOf("10.144.0.9"), secondSameName.config.exitNodes)

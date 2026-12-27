@@ -1380,6 +1380,7 @@ class StatusViewModel(
 
                     ExitNodeMutationResult.InvalidAddress,
                     ExitNodeMutationResult.ManualRoutesActive,
+                    ExitNodeMutationResult.BlockedByHostingExitNode,
                     ExitNodeMutationResult.NoOp,
                     -> {}
                 }
