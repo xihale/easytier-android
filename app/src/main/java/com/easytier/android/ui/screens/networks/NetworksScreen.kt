@@ -1,5 +1,6 @@
 package com.easytier.android.ui.screens.networks
 
+import android.content.Intent
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -16,9 +17,11 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -55,6 +58,7 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
@@ -82,6 +86,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
@@ -103,6 +108,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.net.toUri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
@@ -764,6 +770,34 @@ fun NetworksScreen(
         }
     }
 
+    val launchImportFile: () -> Unit = {
+        openFileLauncher.launch(
+            arrayOf(
+                "application/zip",
+                "application/x-zip-compressed",
+                "image/*",
+                "text/*",
+                "application/toml",
+                "application/octet-stream",
+                "*/*",
+            ),
+        )
+    }
+
+    val openGuide: () -> Unit = {
+        val guideUrl = resources.getString(R.string.networks_empty_guide_url)
+        runCatching {
+            context.startActivity(
+                Intent(
+                    Intent.ACTION_VIEW,
+                    guideUrl.toUri(),
+                ),
+            )
+        }.onFailure {
+            showSnack(resources.getString(R.string.networks_empty_guide_open_failed))
+        }
+    }
+
     NetworksScreenContent(
         networksState = networksState,
         rowStatuses = rowStatuses,
@@ -777,6 +811,9 @@ fun NetworksScreen(
             )
         },
         onOpenAddSheet = { showAddSheet = true },
+        onScanQr = { showQrScanner = true },
+        onImportFile = launchImportFile,
+        onOpenGuide = openGuide,
         onToggleEnabled = { network, enabled -> vm.setEnabled(network, enabled) },
         onEditNetwork = onEditNetwork,
         onRequestDelete = { pendingDelete = it },
@@ -852,19 +889,7 @@ fun NetworksScreen(
         AddNetworkSheet(
             onDismiss = { showAddSheet = false },
             onScanQr = { showQrScanner = true },
-            onImportFile = {
-                openFileLauncher.launch(
-                    arrayOf(
-                        "application/zip",
-                        "application/x-zip-compressed",
-                        "image/*",
-                        "text/*",
-                        "application/toml",
-                        "application/octet-stream",
-                        "*/*",
-                    ),
-                )
-            },
+            onImportFile = launchImportFile,
             onImportUrl = { showUrlImportDialog = true },
             onCreateManual = onCreateNetwork,
             onPasteToml = openTomlIoOrFallback,
@@ -1003,6 +1028,9 @@ internal fun NetworksScreenContent(
     onToggleEnabled: (SavedNetwork, Boolean) -> Unit,
     onEditNetwork: (String) -> Unit,
     onRequestDelete: (SavedNetwork) -> Unit,
+    onScanQr: () -> Unit = {},
+    onImportFile: () -> Unit = {},
+    onOpenGuide: () -> Unit = {},
     activeExitNodes: List<ActiveExitNodeBanner> = emptyList(),
     allowLanAccess: Boolean = false,
     onDisableExitNode: (savedNetworkId: String?, networkName: String) -> Unit = { _, _ -> },
@@ -1123,26 +1151,12 @@ internal fun NetworksScreenContent(
 
                     if (networks.isEmpty()) {
                         item(key = "empty") {
-                            Column(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 40.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                            ) {
-                                EmptyState(
-                                    icon = AppIcons.CloudOff,
-                                    title = stringResource(R.string.networks_empty_title),
-                                    hint = stringResource(R.string.networks_empty_hint),
-                                )
-                                Spacer(Modifier.height(20.dp))
-                                Button(onClick = onOpenAddSheet) {
-                                    Icon(Icons.Filled.Add, null, Modifier.size(18.dp))
-                                    Text(
-                                        text = stringResource(R.string.networks_add_sheet_title),
-                                        modifier = Modifier.padding(start = 6.dp),
-                                    )
-                                }
-                            }
+                            NetworksEmptyOnboarding(
+                                onOpenAddSheet = onOpenAddSheet,
+                                onScanQr = onScanQr,
+                                onImportFile = onImportFile,
+                                onOpenGuide = onOpenGuide,
+                            )
                         }
                     } else {
                         itemsIndexed(
@@ -2062,6 +2076,132 @@ internal fun RoundCheckbox(
                     modifier = Modifier.size(14.dp),
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun NetworksEmptyOnboarding(
+    onOpenAddSheet: () -> Unit,
+    onScanQr: () -> Unit,
+    onImportFile: () -> Unit,
+    onOpenGuide: () -> Unit,
+) {
+    Column(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .padding(top = 24.dp, bottom = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        EmptyState(
+            icon = AppIcons.CloudOff,
+            title = stringResource(R.string.networks_empty_title),
+            hint = stringResource(R.string.networks_empty_hint),
+        )
+        Spacer(Modifier.height(20.dp))
+        Button(onClick = onOpenAddSheet) {
+            Icon(Icons.Filled.Add, null, Modifier.size(18.dp))
+            Text(
+                text = stringResource(R.string.networks_add_sheet_title),
+                modifier = Modifier.padding(start = 6.dp),
+            )
+        }
+        Spacer(Modifier.height(28.dp))
+        AppCard {
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                OnboardingQuickActionRow(
+                    icon = AppIcons.QrCodeScanner,
+                    title = stringResource(R.string.networks_add_scan_qr),
+                    subtitle = stringResource(R.string.networks_add_scan_qr_subtitle),
+                    onClick = onScanQr,
+                )
+                OnboardingQuickActionRow(
+                    icon = AppIcons.FolderOpen,
+                    title = stringResource(R.string.networks_add_import_file),
+                    subtitle = stringResource(R.string.networks_add_import_file_subtitle),
+                    onClick = onImportFile,
+                )
+            }
+        }
+        Spacer(Modifier.height(20.dp))
+        OutlinedButton(
+            onClick = onOpenGuide,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        ) {
+            Icon(
+                imageVector = AppIcons.OpenInNew,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp),
+            )
+            Text(
+                text = stringResource(R.string.networks_empty_guide_button),
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.padding(start = 8.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun OnboardingQuickActionRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .clickable(role = Role.Button, onClick = onClick)
+                .heightIn(min = 56.dp)
+                .padding(horizontal = 8.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Box(
+            modifier =
+                Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surfaceContainerLow),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(22.dp),
+            )
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style =
+                    MaterialTheme.typography.titleSmall.copy(
+                        fontWeight = FontWeight.SemiBold,
+                    ),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 2.dp),
+            )
         }
     }
 }

@@ -17,6 +17,9 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
@@ -125,6 +128,9 @@ class NetworksScreenComposeTest {
     fun `empty state hides hero switch and duplicate FAB while opening AddNetworkSheet with four canonical actions`() {
         var networksState by mutableStateOf<NetworksListState>(NetworksListState.Loading)
         var showSheet by mutableStateOf(false)
+        var scanQrClicks = 0
+        var importFileClicks = 0
+        var openGuideClicks = 0
         val snackbar = SnackbarHostState()
 
         composeRule.setContent {
@@ -144,6 +150,9 @@ class NetworksScreenComposeTest {
                         )
                     },
                     onOpenAddSheet = { showSheet = true },
+                    onScanQr = { scanQrClicks++ },
+                    onImportFile = { importFileClicks++ },
+                    onOpenGuide = { openGuideClicks++ },
                     onToggleEnabled = { _, _ -> },
                     onEditNetwork = {},
                     onRequestDelete = {},
@@ -179,7 +188,26 @@ class NetworksScreenComposeTest {
         assertFalse(emptyHint.contains("bottom right", ignoreCase = true))
         composeRule.onNodeWithText(emptyHint).assertIsDisplayed()
 
-        // Single primary Add network button opens AddNetworkSheet
+        // Direct empty-state quick actions invoke their callbacks in one tap
+        composeRule
+            .onNodeWithText(context.getString(R.string.networks_add_scan_qr))
+            .assertIsDisplayed()
+            .performClick()
+        assertEquals(1, scanQrClicks)
+
+        composeRule
+            .onNodeWithText(context.getString(R.string.networks_add_import_file))
+            .assertIsDisplayed()
+            .performClick()
+        assertEquals(1, importFileClicks)
+
+        composeRule
+            .onNodeWithText(context.getString(R.string.networks_empty_guide_button))
+            .assertIsDisplayed()
+            .performClick()
+        assertEquals(1, openGuideClicks)
+
+        // Primary Add network button opens AddNetworkSheet
         val addButton = composeRule.onNodeWithText(context.getString(R.string.networks_add_sheet_title))
         addButton.assertIsDisplayed()
         addButton.performClick()
@@ -187,32 +215,32 @@ class NetworksScreenComposeTest {
 
         val scanQrBounds =
             composeRule
-                .onNodeWithText(
-                    context.getString(R.string.networks_add_scan_qr),
+                .onNode(
+                    hasText(context.getString(R.string.networks_add_scan_qr)) and hasAnyAncestor(isDialog()),
                 ).assertIsDisplayed()
                 .getBoundsInRoot()
         val importFileBounds =
             composeRule
-                .onNodeWithText(
-                    context.getString(R.string.networks_add_import_file),
+                .onNode(
+                    hasText(context.getString(R.string.networks_add_import_file)) and hasAnyAncestor(isDialog()),
                 ).assertIsDisplayed()
                 .getBoundsInRoot()
         val importUrlBounds =
             composeRule
-                .onNodeWithText(
-                    context.getString(R.string.networks_add_import_url),
+                .onNode(
+                    hasText(context.getString(R.string.networks_add_import_url)) and hasAnyAncestor(isDialog()),
                 ).assertIsDisplayed()
                 .getBoundsInRoot()
         val createManualBounds =
             composeRule
-                .onNodeWithText(
-                    context.getString(R.string.networks_add_create_manual),
+                .onNode(
+                    hasText(context.getString(R.string.networks_add_create_manual)) and hasAnyAncestor(isDialog()),
                 ).assertIsDisplayed()
                 .getBoundsInRoot()
         val pasteTomlBounds =
             composeRule
-                .onNodeWithText(
-                    context.getString(R.string.networks_add_paste_toml),
+                .onNode(
+                    hasText(context.getString(R.string.networks_add_paste_toml)) and hasAnyAncestor(isDialog()),
                 ).assertIsDisplayed()
                 .getBoundsInRoot()
         assertTrue(scanQrBounds.top < importFileBounds.top)
