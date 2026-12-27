@@ -199,17 +199,13 @@ class SettingsRepository(
             }.distinctUntilChanged()
             .onEach { snapshot ->
                 latestSnapshot = snapshot
-                val shouldSyncPrefs =
-                    synchronized(bootCacheLock) {
-                        if (disableBootCacheSyncForTest) {
-                            false
-                        } else {
-                            cachedBootThemeMode = snapshot.themeMode
-                            true
+                synchronized(bootCacheLock) {
+                    if (!disableBootCacheSyncForTest) {
+                        cachedBootThemeMode = snapshot.themeMode
+                        if (bootPrefs.getString(BOOT_THEME_KEY, DEFAULT_THEME_MODE) != snapshot.themeMode) {
+                            bootPrefs.edit().putString(BOOT_THEME_KEY, snapshot.themeMode).apply()
                         }
                     }
-                if (shouldSyncPrefs && bootPrefs.getString(BOOT_THEME_KEY, DEFAULT_THEME_MODE) != snapshot.themeMode) {
-                    bootPrefs.edit().putString(BOOT_THEME_KEY, snapshot.themeMode).apply()
                 }
             }.flowOn(Dispatchers.IO)
             .shareIn(scope, SharingStarted.Eagerly, replay = 1)
@@ -278,7 +274,11 @@ class SettingsRepository(
             }
         }
         withContext(Dispatchers.IO) {
-            bootPrefs.edit().putString(BOOT_THEME_KEY, mode).apply()
+            synchronized(bootCacheLock) {
+                if (!disableBootCacheSyncForTest) {
+                    bootPrefs.edit().putString(BOOT_THEME_KEY, mode).apply()
+                }
+            }
         }
         context.settingsDataStore.edit { it[Keys.THEME] = mode }
     }
