@@ -338,4 +338,74 @@ class DiagnosticLogExporterTest {
                 dispatcher.close()
             }
         }
+
+    @Test
+    fun `buildExportContent writes default and custom DiagnosticExportScope headers`() {
+        val defaultText = DiagnosticLogExporter.buildExportContent(entries = emptyList(), nowMs = 1_700_000_000_000L)
+        assertTrue(defaultText.contains("# Source: App events"))
+        assertTrue(defaultText.contains("# Severity Filter: All"))
+        assertTrue(defaultText.contains("# Search Active: No"))
+
+        val customScope =
+            DiagnosticExportScope(
+                sourceTab = LogSourceTab.SYSTEM_LOGCAT,
+                severityFilter = LogSeverityFilter.ERROR,
+                searchActive = true,
+            )
+        val customText =
+            DiagnosticLogExporter.buildExportContent(
+                entries = emptyList(),
+                nowMs = 1_700_000_000_000L,
+                exportScope = customScope,
+            )
+        assertTrue(customText.contains("# Source: System logcat"))
+        assertTrue(customText.contains("# Severity Filter: Error"))
+        assertTrue(customText.contains("# Search Active: Yes"))
+    }
+
+    @Test
+    fun `exportToCacheFile and exportToOutputStream record DiagnosticExportScope headers`() =
+        runBlocking {
+            val cacheDir = tempFolder.newFolder("scope-cache")
+            val scope =
+                DiagnosticExportScope(
+                    sourceTab = LogSourceTab.SYSTEM_LOGCAT,
+                    severityFilter = LogSeverityFilter.WARNING,
+                    searchActive = true,
+                )
+            val cacheFile =
+                DiagnosticLogExporter.exportToCacheFile(
+                    cacheDir = cacheDir,
+                    entries = emptyList(),
+                    nowMs = 1_700_000_000_000L,
+                    exportScope = scope,
+                )
+            val cacheText = cacheFile.readText(StandardCharsets.UTF_8)
+            assertTrue(cacheText.contains("# Source: System logcat"))
+            assertTrue(cacheText.contains("# Severity Filter: Warning+"))
+            assertTrue(cacheText.contains("# Search Active: Yes"))
+
+            val output = ByteArrayOutputStream()
+            val dispatcher =
+                Executors
+                    .newSingleThreadExecutor { runnable ->
+                        Thread(runnable, "diag-scope-saf-worker").apply { isDaemon = true }
+                    }.asCoroutineDispatcher()
+            try {
+                val result =
+                    DiagnosticLogExporter.exportToOutputStream(
+                        entries = emptyList(),
+                        nowMs = 1_700_000_000_000L,
+                        dispatcher = dispatcher,
+                        exportScope = scope,
+                    ) { output }
+                assertTrue(result.isSuccess)
+                val safText = output.toString(StandardCharsets.UTF_8.name())
+                assertTrue(safText.contains("# Source: System logcat"))
+                assertTrue(safText.contains("# Severity Filter: Warning+"))
+                assertTrue(safText.contains("# Search Active: Yes"))
+            } finally {
+                dispatcher.close()
+            }
+        }
 }
