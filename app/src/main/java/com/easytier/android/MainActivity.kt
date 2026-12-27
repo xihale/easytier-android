@@ -17,14 +17,14 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
@@ -44,6 +44,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.platform.LocalContext
@@ -318,15 +319,11 @@ private fun EasyTierAppNavHost(
 
     Scaffold(
         bottomBar = {
-            // 进出编辑页时底栏滑入/滑出而非瞬间消失，避免内容区跳变带来的顿挫感
+            // 进出子页时同步收缩/展开底栏高度，避免内容区底部留出黑带后突然跳变
             AnimatedVisibility(
                 visible = currentRoute in TOP_LEVEL_ROUTES,
-                enter =
-                    fadeIn(tween(220, easing = FastOutSlowInEasing)) +
-                        slideInVertically(tween(220, easing = FastOutSlowInEasing)) { it / 2 },
-                exit =
-                    fadeOut(tween(160, easing = FastOutSlowInEasing)) +
-                        slideOutVertically(tween(160, easing = FastOutSlowInEasing)) { it / 2 },
+                enter = expandVertically(tween(220, easing = FastOutSlowInEasing), expandFrom = Alignment.Bottom),
+                exit = shrinkVertically(tween(180, easing = FastOutSlowInEasing), shrinkTowards = Alignment.Bottom),
             ) {
                 NavigationBar(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
@@ -374,8 +371,8 @@ private fun EasyTierAppNavHost(
             enterTransition = {
                 val toSubPage = targetState.destination.route !in TOP_LEVEL_ROUTES
                 if (toSubPage) {
-                    slideInHorizontally(tween(300, easing = EmphasizedDecelerate)) { (it * 0.15f).toInt() } +
-                        fadeIn(tween(210, delayMillis = 90, easing = LinearOutSlowInEasing))
+                    // 不透明全屏横向推入，避免两页同时半透明导致深色底闪穿
+                    slideInHorizontally(tween(260, easing = EmphasizedDecelerate)) { it }
                 } else {
                     fadeIn(tween(210, delayMillis = 90, easing = LinearOutSlowInEasing)) +
                         scaleIn(
@@ -387,8 +384,7 @@ private fun EasyTierAppNavHost(
             exitTransition = {
                 val toSubPage = targetState.destination.route !in TOP_LEVEL_ROUTES
                 if (toSubPage) {
-                    slideOutHorizontally(tween(300, easing = EmphasizedAccelerate)) { -(it * 0.15f).toInt() } +
-                        fadeOut(tween(90, easing = FastOutLinearInEasing))
+                    slideOutHorizontally(tween(260, easing = EmphasizedDecelerate)) { -(it * 0.25f).toInt() }
                 } else {
                     fadeOut(tween(90, easing = FastOutLinearInEasing))
                 }
@@ -396,8 +392,7 @@ private fun EasyTierAppNavHost(
             popEnterTransition = {
                 val fromSubPage = initialState.destination.route !in TOP_LEVEL_ROUTES
                 if (fromSubPage) {
-                    slideInHorizontally(tween(100, easing = EmphasizedDecelerate)) { -(it * 0.15f).toInt() } +
-                        fadeIn(tween(80, delayMillis = 20, easing = LinearOutSlowInEasing))
+                    slideInHorizontally(tween(220, easing = EmphasizedDecelerate)) { -(it * 0.25f).toInt() }
                 } else {
                     fadeIn(tween(210, delayMillis = 90, easing = LinearOutSlowInEasing)) +
                         scaleIn(
@@ -409,8 +404,7 @@ private fun EasyTierAppNavHost(
             popExitTransition = {
                 val fromSubPage = initialState.destination.route !in TOP_LEVEL_ROUTES
                 if (fromSubPage) {
-                    slideOutHorizontally(tween(90, easing = EmphasizedAccelerate)) { (it * 0.15f).toInt() } +
-                        fadeOut(tween(50, easing = FastOutLinearInEasing))
+                    slideOutHorizontally(tween(220, easing = EmphasizedDecelerate)) { it }
                 } else {
                     fadeOut(tween(90, easing = FastOutLinearInEasing))
                 }
