@@ -42,6 +42,8 @@ import androidx.test.core.app.ApplicationProvider
 import com.easytier.android.EasyTierApp
 import com.easytier.android.MainActivity
 import com.easytier.android.R
+import com.easytier.android.core.engine.EasyTierEngine
+import com.easytier.android.core.engine.NativeEngineBridge
 import com.easytier.android.core.vpn.VpnGrantTrampolineActivity
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.NetworkingMethod
@@ -52,6 +54,7 @@ import com.easytier.android.ui.screens.status.StatusScreen
 import com.easytier.android.ui.theme.EasyTierTheme
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -125,8 +128,19 @@ class VpnPermissionTest {
             .stop()
     }
 
+    private object FakeNativeEngineBridge : NativeEngineBridge {
+        override fun runNetworkInstance(config: String): Int = 0
+
+        override fun retainNetworkInstance(instanceNames: Array<String>?): Int = 0
+
+        override fun collectNetworkInfos(maxLength: Int): String = "{}"
+
+        override fun getLastError(): String? = null
+    }
+
     @Before
     fun resetState() {
+        EasyTierEngine.nativeBridgeForTest = FakeNativeEngineBridge
         val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
         app.container.vpnController.stopService()
         setActiveVpnTransport(app, active = false)
@@ -141,6 +155,11 @@ class VpnPermissionTest {
             app.container.settingsRepository.setSocks5(false, 1080)
             app.container.settingsRepository.setNotificationPermissionPrompted(false)
         }
+    }
+
+    @After
+    fun tearDown() {
+        EasyTierEngine.nativeBridgeForTest = null
     }
 
     private fun waitForContentDescription(description: String) {

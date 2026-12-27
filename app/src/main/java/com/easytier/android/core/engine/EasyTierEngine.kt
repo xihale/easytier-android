@@ -104,6 +104,8 @@ class EasyTierEngine internal constructor(
         diagnosticLogStore = diagnosticLogStore,
     )
 
+    private fun activeBridge(): NativeEngineBridge = nativeBridgeForTest ?: nativeBridge
+
     /** 展示给用户的兜底错误文案（网络卡副标题/状态页提示），随应用语言本地化。 */
     private val notRunningMessage: String
         get() = appContext?.getString(R.string.engine_not_running) ?: "Instance not running"
@@ -240,7 +242,7 @@ class EasyTierEngine internal constructor(
     fun onPhysicalNetworkChanged() {
         if (runningInstances.isEmpty()) return
         try {
-            nativeBridge.refreshStunInfo()
+            activeBridge().refreshStunInfo()
         } catch (err: UnsatisfiedLinkError) {
             val detail = err.message?.takeIf { it.isNotBlank() } ?: "refreshStunInfo"
             val msg = "原生 JNI 缺少必需符号 refreshStunInfo（二进制版本可能过旧，请更新 JNI 库）: $detail"
@@ -327,9 +329,9 @@ class EasyTierEngine internal constructor(
                         }
                         coreSynced = true
                         runCatching {
-                            val rc = nativeBridge.runNetworkInstance(toml)
+                            val rc = activeBridge().runNetworkInstance(toml)
                             if (rc != 0) {
-                                val err = nativeBridge.getLastError() ?: "unknown error (rc=$rc)"
+                                val err = activeBridge().getLastError() ?: "unknown error (rc=$rc)"
                                 throw IllegalStateException(err)
                             }
                             runningInstances.add(instanceId)
@@ -401,9 +403,9 @@ class EasyTierEngine internal constructor(
                     val label = displayLabel(instanceId)
                     val result =
                         runCatching {
-                            val rc = nativeBridge.runNetworkInstance(toml)
+                            val rc = activeBridge().runNetworkInstance(toml)
                             if (rc != 0) {
-                                val err = nativeBridge.getLastError() ?: "unknown error (rc=$rc)"
+                                val err = activeBridge().getLastError() ?: "unknown error (rc=$rc)"
                                 throw IllegalStateException(err)
                             }
                             runningInstances.add(instanceId)
@@ -520,9 +522,9 @@ class EasyTierEngine internal constructor(
 
     private fun syncCoreInstances(keep: Set<String>) {
         if (keep.isEmpty()) {
-            nativeBridge.stopAllInstances()
+            activeBridge().stopAllInstances()
         } else {
-            nativeBridge.retainNetworkInstance(keep.toTypedArray())
+            activeBridge().retainNetworkInstance(keep.toTypedArray())
         }
     }
 
@@ -531,7 +533,7 @@ class EasyTierEngine internal constructor(
         mutex.withLock {
             withContext(ioDispatcher) {
                 if (!shouldProceed()) return@withContext
-                runCatching { nativeBridge.stopAllInstances() }
+                runCatching { activeBridge().stopAllInstances() }
                     .onSuccess {
                         coreSynced = true
                         runningInstances.clear()
@@ -627,7 +629,7 @@ class EasyTierEngine internal constructor(
 
     internal fun pollOnce() {
         if (runningInstances.isEmpty()) return
-        val raw = nativeBridge.collectNetworkInfos(MAX_INSTANCES) ?: return
+        val raw = activeBridge().collectNetworkInfos(MAX_INSTANCES) ?: return
         if (raw == lastRawPollJson) {
             val nowElapsed = currentElapsedMs()
             val prevAt = lastTrafficSampleAtMs
@@ -765,6 +767,10 @@ class EasyTierEngine internal constructor(
     }
 
     companion object {
+        /** JVM 单元测试注入无 JNI 桩实现；生产环境始终为 null 并直连 [JniNativeEngineBridge]。 */
+        @Volatile
+        internal var nativeBridgeForTest: NativeEngineBridge? = null
+
         private const val TAG = "EasyTierEngine"
         internal const val FAST_POLL_INTERVAL_MS = 500L
         internal const val FOREGROUND_POLL_INTERVAL_MS = 2_000L
