@@ -442,6 +442,37 @@ class TomlIoScreenZipTest {
         composeRule.onNodeWithText("proxy_network[1]", substring = true).assertIsDisplayed()
     }
 
+    @Test
+    fun `initialBatchArchive renders batch preview with archive name, entries, and enabled import action`() {
+        val encoded = TomlZipCodec.encode(sampleNetworks().take(2))
+        val decoded = TomlZipCodec.decode(ByteArrayInputStream(encoded.zipBytes)).getOrThrow()
+
+        composeRule.setContent {
+            EasyTierTheme {
+                Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    TomlIoScreen(
+                        networks = emptyList(),
+                        initialMode = TomlIoMode.Import,
+                        initialBatchArchive = decoded,
+                        initialBatchArchiveName = "home-backup.zip",
+                        lockMode = true,
+                        onBack = {},
+                        onImported = {},
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("home-backup.zip").assertIsDisplayed()
+        composeRule.onNodeWithText("office-mesh").assertIsDisplayed()
+        composeRule.onNodeWithText("home-nas").assertIsDisplayed()
+        composeRule
+            .onNode(hasText(context.getString(R.string.toml_zip_import_action, 2)) and hasClickAction())
+            .assertIsDisplayed()
+            .assertIsEnabled()
+    }
+
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun `resolveBatchImportedNetworks preserves id, instanceId, and createdAt on replace and persists all via saveAll`() =

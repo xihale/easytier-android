@@ -53,7 +53,7 @@
     <string name="networks_add_scan_qr">扫描二维码</string>
     <string name="networks_add_scan_qr_subtitle">扫描相机二维码或选择二维码图片直接导入</string>
     <string name="networks_add_import_file">从文件导入</string>
-    <string name="networks_add_import_file_subtitle">从设备存储选择 .toml 配置文件</string>
+    <string name="networks_add_import_file_subtitle">从设备存储选择 .toml 配置、.zip 备份或二维码图片</string>
     <string name="networks_add_create_manual">手动创建</string>
     <string name="networks_add_create_manual_subtitle">配置网络名称、密钥与对等节点</string>
     <string name="networks_add_paste_toml">粘贴 TOML 配置</string>

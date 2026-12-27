@@ -113,7 +113,10 @@ import com.easytier.android.ui.components.rememberHaptics
 import com.easytier.android.ui.components.rememberWithVpnPermission
 import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.ui.screens.toml.OpenedImportFile
+import com.easytier.android.ui.screens.toml.QrDecodeOutcome
+import com.easytier.android.ui.screens.toml.TomlQrImageHelper
 import com.easytier.android.ui.screens.toml.TomlQrScannerDialog
+import com.easytier.android.ui.screens.toml.decodeGalleryQrPayload
 import com.easytier.android.ui.screens.toml.queryImportMetadata
 import com.easytier.android.ui.screens.toml.readImportFileFromStream
 import com.easytier.android.ui.theme.LocalStatusColors
@@ -133,6 +136,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.InputStream
+import java.util.Locale
 
 enum class DirectImportReviewReason {
     ParseError,
@@ -292,6 +296,55 @@ class NetworksViewModel(
         )
 }
 
+private val IMAGE_IMPORT_EXTENSIONS = setOf(".png", ".jpg", ".jpeg", ".webp")
+
+internal fun isImportImageFile(
+    mimeType: String?,
+    displayName: String?,
+): Boolean {
+    val normalizedMime = mimeType?.trim()?.lowercase(Locale.ROOT)
+    if (normalizedMime != null && normalizedMime.startsWith("image/")) {
+        return true
+    }
+    val normalizedName = displayName?.trim()?.lowercase(Locale.ROOT) ?: return false
+    return IMAGE_IMPORT_EXTENSIONS.any { normalizedName.endsWith(it) }
+}
+
+internal sealed interface PickedQrImageOutcome {
+    data class DecodedToml(
+        val rawToml: String,
+    ) : PickedQrImageOutcome
+
+    data object NoQrFound : PickedQrImageOutcome
+
+    data object PayloadTooLarge : PickedQrImageOutcome
+
+    data object InvalidPayload : PickedQrImageOutcome
+
+    data object ReadFailed : PickedQrImageOutcome
+}
+
+internal suspend fun decodePickedQrImage(
+    decodeQrRaw: suspend () -> Result<String?>,
+    decodePayload: suspend (String) -> QrDecodeOutcome = { raw ->
+        decodeGalleryQrPayload(raw = raw)
+    },
+): PickedQrImageOutcome =
+    decodeQrRaw().fold(
+        onSuccess = { raw ->
+            if (raw.isNullOrBlank()) {
+                PickedQrImageOutcome.NoQrFound
+            } else {
+                when (val outcome = decodePayload(raw)) {
+                    is QrDecodeOutcome.Success -> PickedQrImageOutcome.DecodedToml(outcome.decodedToml)
+                    QrDecodeOutcome.PayloadTooLarge -> PickedQrImageOutcome.PayloadTooLarge
+                    QrDecodeOutcome.InvalidPayload -> PickedQrImageOutcome.InvalidPayload
+                }
+            }
+        },
+        onFailure = { PickedQrImageOutcome.ReadFailed },
+    )
+
 internal sealed interface PickedImportFileAction {
     data object EmptyFile : PickedImportFileAction
 
@@ -416,6 +469,39 @@ fun NetworksScreen(
             importJobHolder.job =
                 scope.launch {
                     val (mimeType, displayName) = queryImportMetadata(context, uri)
+                    if (isImportImageFile(mimeType = mimeType, displayName = displayName)) {
+                        when (
+                            val qrOutcome =
+                                decodePickedQrImage(
+                                    decodeQrRaw = { TomlQrImageHelper.decodeQrFromUri(context, uri) },
+                                )
+                        ) {
+                            is PickedQrImageOutcome.DecodedToml -> {
+                                performDirectImport(qrOutcome.rawToml)
+                            }
+
+                            PickedQrImageOutcome.NoQrFound -> {
+                                haptics.reject()
+                                showSnack(resources.getString(R.string.toml_qr_image_not_found))
+                            }
+
+                            PickedQrImageOutcome.PayloadTooLarge -> {
+                                haptics.reject()
+                                showSnack(resources.getString(R.string.toml_qr_payload_too_large))
+                            }
+
+                            PickedQrImageOutcome.InvalidPayload -> {
+                                haptics.reject()
+                                showSnack(resources.getString(R.string.toml_qr_invalid_payload))
+                            }
+
+                            PickedQrImageOutcome.ReadFailed -> {
+                                haptics.reject()
+                                showSnack(resources.getString(R.string.toml_qr_image_read_failed))
+                            }
+                        }
+                        return@launch
+                    }
                     classifyPickedImportFile(
                         mimeType = mimeType,
                         displayName = displayName,
@@ -574,6 +660,7 @@ fun NetworksScreen(
                     arrayOf(
                         "application/zip",
                         "application/x-zip-compressed",
+                        "image/*",
                         "text/*",
                         "application/toml",
                         "application/octet-stream",
