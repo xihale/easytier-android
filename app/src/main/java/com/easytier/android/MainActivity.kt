@@ -5,18 +5,26 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
+import androidx.activity.BackEventCompat
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
@@ -36,7 +44,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
@@ -277,6 +287,9 @@ internal class TomlExportDraftViewModel(
     val initialBatchArchiveName: String = "",
 ) : ViewModel()
 
+private val EmphasizedDecelerate = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1.0f)
+private val EmphasizedAccelerate = CubicBezierEasing(0.3f, 0.0f, 0.8f, 0.15f)
+
 @Composable
 private fun EasyTierAppNavHost(
     container: AppContainer,
@@ -306,15 +319,11 @@ private fun EasyTierAppNavHost(
 
     Scaffold(
         bottomBar = {
-            // 进出编辑页时底栏滑入/滑出而非瞬间消失，避免内容区跳变带来的顿挫感
+            // 进出子页时同步收缩/展开底栏高度，避免内容区底部留出黑带后突然跳变
             AnimatedVisibility(
                 visible = currentRoute in TOP_LEVEL_ROUTES,
-                enter =
-                    fadeIn(tween(220, easing = FastOutSlowInEasing)) +
-                        slideInVertically(tween(220, easing = FastOutSlowInEasing)) { it / 2 },
-                exit =
-                    fadeOut(tween(160, easing = FastOutSlowInEasing)) +
-                        slideOutVertically(tween(160, easing = FastOutSlowInEasing)) { it / 2 },
+                enter = expandVertically(tween(220, easing = FastOutSlowInEasing), expandFrom = Alignment.Bottom),
+                exit = shrinkVertically(tween(180, easing = FastOutSlowInEasing), shrinkTowards = Alignment.Bottom),
             ) {
                 NavigationBar(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
@@ -359,42 +368,55 @@ private fun EasyTierAppNavHost(
             startDestination = "networks",
             // consumeWindowInsets：消费掉已 pad 的 inset，编辑页内层 Scaffold 不会重复 pad navigationBars
             modifier = Modifier.padding(padding).consumeWindowInsets(padding),
-            // 顶层底栏切页保持轻量短淡入淡出；进出子页面（编辑页/DNS/Clash 帮助）采用轻微 Shared-Axis X 横向位移
             enterTransition = {
                 val toSubPage = targetState.destination.route !in TOP_LEVEL_ROUTES
                 if (toSubPage) {
-                    fadeIn(tween(220, easing = FastOutSlowInEasing)) +
-                        slideInHorizontally(tween(240, easing = FastOutSlowInEasing)) { it / 8 }
+                    // 不透明全屏横向推入，避免两页同时半透明导致深色底闪穿
+                    slideInHorizontally(tween(260, easing = EmphasizedDecelerate)) { it }
                 } else {
-                    fadeIn(tween(160))
+                    fadeIn(tween(210, delayMillis = 90, easing = LinearOutSlowInEasing)) +
+                        scaleIn(
+                            initialScale = 0.92f,
+                            animationSpec = tween(210, delayMillis = 90, easing = LinearOutSlowInEasing),
+                        )
                 }
             },
             exitTransition = {
                 val toSubPage = targetState.destination.route !in TOP_LEVEL_ROUTES
                 if (toSubPage) {
-                    fadeOut(tween(140)) +
-                        slideOutHorizontally(tween(240, easing = FastOutSlowInEasing)) { -it / 16 }
+                    slideOutHorizontally(tween(260, easing = EmphasizedDecelerate)) { -(it * 0.25f).toInt() }
                 } else {
-                    fadeOut(tween(90))
+                    fadeOut(tween(90, easing = FastOutLinearInEasing))
                 }
             },
             popEnterTransition = {
                 val fromSubPage = initialState.destination.route !in TOP_LEVEL_ROUTES
                 if (fromSubPage) {
-                    fadeIn(tween(200, easing = FastOutSlowInEasing)) +
-                        slideInHorizontally(tween(220, easing = FastOutSlowInEasing)) { -it / 16 }
+                    slideInHorizontally(tween(220, easing = EmphasizedDecelerate)) { -(it * 0.25f).toInt() }
                 } else {
-                    fadeIn(tween(160))
+                    fadeIn(tween(210, delayMillis = 90, easing = LinearOutSlowInEasing)) +
+                        scaleIn(
+                            initialScale = 0.92f,
+                            animationSpec = tween(210, delayMillis = 90, easing = LinearOutSlowInEasing),
+                        )
                 }
             },
             popExitTransition = {
                 val fromSubPage = initialState.destination.route !in TOP_LEVEL_ROUTES
                 if (fromSubPage) {
-                    fadeOut(tween(150)) +
-                        slideOutHorizontally(tween(220, easing = FastOutSlowInEasing)) { it / 8 }
+                    slideOutHorizontally(tween(220, easing = EmphasizedDecelerate)) { it }
                 } else {
-                    fadeOut(tween(90))
+                    fadeOut(tween(90, easing = FastOutLinearInEasing))
                 }
+            },
+            predictivePopEnterTransition = { EnterTransition.None },
+            predictivePopExitTransition = { swipeEdge ->
+                val pivotX = if (swipeEdge == BackEventCompat.EDGE_LEFT) 0.85f else 0.15f
+                scaleOut(
+                    targetScale = 0.9f,
+                    transformOrigin = TransformOrigin(pivotX, 0.5f),
+                    animationSpec = tween(durationMillis = 80, easing = LinearEasing),
+                ) + fadeOut(animationSpec = tween(durationMillis = 30, delayMillis = 50, easing = LinearEasing))
             },
         ) {
             composable("networks") {

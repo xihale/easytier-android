@@ -25,14 +25,17 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -77,6 +80,7 @@ import com.easytier.android.ui.components.ListItemEditDialog
 import com.easytier.android.ui.components.appSecondaryIconTint
 import com.easytier.android.ui.components.rememberHaptics
 import com.easytier.android.ui.icons.AppIcons
+import com.easytier.android.util.CustomHosts
 import com.easytier.android.util.DnsServers
 import kotlinx.coroutines.launch
 
@@ -95,6 +99,8 @@ fun DnsSettingsScreen(onBack: () -> Unit) {
         dnsServers = settings.dnsServers,
         onSetDnsServers = vm::setDnsServers,
         onResetDnsServers = vm::resetDnsServers,
+        customHosts = settings.customHosts,
+        onSetCustomHosts = vm::setCustomHosts,
         onBack = onBack,
     )
 }
@@ -105,6 +111,8 @@ internal fun DnsSettingsContent(
     onSetDnsServers: (List<String>) -> Unit,
     onResetDnsServers: () -> Unit,
     onBack: () -> Unit,
+    customHosts: List<String> = emptyList(),
+    onSetCustomHosts: (List<String>) -> Unit = {},
 ) {
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -117,6 +125,9 @@ internal fun DnsSettingsContent(
 
     var showAddDialog by remember { mutableStateOf(false) }
     var editingIndex by remember { mutableStateOf<Int?>(null) }
+    var showAddHostDialog by remember { mutableStateOf(false) }
+    var editingHostIndex by remember { mutableStateOf<Int?>(null) }
+    var showBatchHostsDialog by remember { mutableStateOf(false) }
 
     // 拖拽本地快照：拖动期间即时换位，松手后再一次性持久化到 ViewModel
     var localServers by remember { mutableStateOf(dnsServers) }
@@ -392,6 +403,100 @@ internal fun DnsSettingsContent(
             }
 
             Spacer(Modifier.height(24.dp))
+
+            // 组 3：自定义 Hosts（标准 hosts 语法，Magic DNS 核心侧精确匹配）
+            Text(
+                text = stringResource(R.string.hosts_section_title),
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
+            )
+
+            GroupedSection(
+                modifier = Modifier.animateContentSize(animationSpec = tween(durationMillis = 200)),
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+            ) {
+                if (customHosts.isEmpty()) {
+                    Text(
+                        text = stringResource(R.string.hosts_empty),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
+                    )
+                } else {
+                    customHosts.forEachIndexed { index, entry ->
+                        HostRow(
+                            entry = entry,
+                            onEdit = { editingHostIndex = index },
+                            onDelete = {
+                                onSetCustomHosts(customHosts.filterIndexed { i, _ -> i != index })
+                            },
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+
+            GroupedSection(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+            ) {
+                Row(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 52.dp)
+                            .clickable { showAddHostDialog = true }
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Add,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.hosts_add_entry),
+                        style =
+                            MaterialTheme.typography.bodyLarge.copy(
+                                fontWeight = FontWeight.Medium,
+                                letterSpacing = 0.sp,
+                            ),
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+
+                Row(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 52.dp)
+                            .clickable { showBatchHostsDialog = true }
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(R.string.hosts_batch_edit),
+                        style =
+                            MaterialTheme.typography.bodyLarge.copy(
+                                fontWeight = FontWeight.Normal,
+                                letterSpacing = 0.sp,
+                            ),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            Text(
+                text = stringResource(R.string.hosts_hint),
+                style = MaterialTheme.typography.bodySmall.copy(letterSpacing = 0.sp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 14.dp),
+            )
+
+            Spacer(Modifier.height(24.dp))
         }
 
         val dnsDupMsg = stringResource(R.string.dns_dup_snack)
@@ -459,6 +564,80 @@ internal fun DnsSettingsContent(
                 textFieldShape = RoundedCornerShape(12.dp),
                 placeholderFontFamily = FontFamily.Monospace,
                 fontFeatureSettings = "tnum",
+            )
+        }
+
+        val hostsInvalidMsg = stringResource(R.string.hosts_invalid_snack)
+        val hostsDupMsg = stringResource(R.string.dns_dup_snack)
+        val hostsFieldLabel = stringResource(R.string.hosts_entry_label)
+
+        if (showAddHostDialog) {
+            ListItemEditDialog(
+                title = stringResource(R.string.hosts_add_entry),
+                label = hostsFieldLabel,
+                initialValue = "",
+                placeholder = CustomHosts.PLACEHOLDER_ENTRY,
+                quickPrefixes = emptyList(),
+                monospace = true,
+                existingItems = customHosts,
+                editingIndex = -1,
+                validator = { value -> if (!CustomHosts.isValidLine(value)) hostsInvalidMsg else null },
+                onDismiss = { showAddHostDialog = false },
+                onConfirm = { newEntry ->
+                    onSetCustomHosts(customHosts + newEntry.trim())
+                    showAddHostDialog = false
+                },
+                duplicateError = hostsDupMsg,
+                shape = RoundedCornerShape(16.dp),
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                tonalElevation = 0.dp,
+                titleStyle = dnsDialogTitleStyle,
+                fieldSpacing = 12.dp,
+                textFieldShape = RoundedCornerShape(12.dp),
+                placeholderFontFamily = FontFamily.Monospace,
+                fontFeatureSettings = "tnum",
+            )
+        }
+
+        val activeHostIndex = editingHostIndex
+        if (activeHostIndex != null && activeHostIndex in customHosts.indices) {
+            ListItemEditDialog(
+                title = stringResource(R.string.hosts_edit_title),
+                label = hostsFieldLabel,
+                initialValue = customHosts[activeHostIndex],
+                placeholder = CustomHosts.PLACEHOLDER_ENTRY,
+                quickPrefixes = emptyList(),
+                monospace = true,
+                existingItems = customHosts,
+                editingIndex = activeHostIndex,
+                validator = { value -> if (!CustomHosts.isValidLine(value)) hostsInvalidMsg else null },
+                onDismiss = { editingHostIndex = null },
+                onConfirm = { newEntry ->
+                    onSetCustomHosts(
+                        customHosts.toMutableList().apply { set(activeHostIndex, newEntry.trim()) },
+                    )
+                    editingHostIndex = null
+                },
+                duplicateError = hostsDupMsg,
+                shape = RoundedCornerShape(16.dp),
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                tonalElevation = 0.dp,
+                titleStyle = dnsDialogTitleStyle,
+                fieldSpacing = 12.dp,
+                textFieldShape = RoundedCornerShape(12.dp),
+                placeholderFontFamily = FontFamily.Monospace,
+                fontFeatureSettings = "tnum",
+            )
+        }
+
+        if (showBatchHostsDialog) {
+            BatchHostsEditDialog(
+                initialText = customHosts.joinToString("\n"),
+                onDismiss = { showBatchHostsDialog = false },
+                onConfirm = { parsedEntries ->
+                    onSetCustomHosts(parsedEntries)
+                    showBatchHostsDialog = false
+                },
             )
         }
     }
@@ -618,6 +797,161 @@ internal fun ServerRow(
             }
         }
     }
+}
+
+/**
+ * 自定义 Hosts 单行条目：极简无分割线，仅保留等宽文本 + 编辑/删除按钮。
+ */
+@Composable
+private fun HostRow(
+    entry: String,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val editLabel = stringResource(R.string.common_edit)
+    val deleteLabel = stringResource(R.string.common_delete)
+    val secondaryIconTint = appSecondaryIconTint()
+    val rowShape = RoundedCornerShape(12.dp)
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = rowShape,
+        color = Color.Transparent,
+        tonalElevation = 0.dp,
+    ) {
+        Row(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 52.dp)
+                    .clip(rowShape)
+                    .clickable(onClickLabel = editLabel, onClick = onEdit)
+                    .padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = entry,
+                style =
+                    MaterialTheme.typography.bodyMedium.copy(
+                        fontFamily = FontFamily.Monospace,
+                        fontFeatureSettings = "tnum",
+                        fontWeight = FontWeight.Medium,
+                        letterSpacing = 0.sp,
+                    ),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier =
+                    Modifier
+                        .weight(1f)
+                        .padding(vertical = 8.dp),
+            )
+
+            IconButton(
+                onClick = onEdit,
+                modifier = Modifier.size(48.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Edit,
+                    contentDescription = editLabel,
+                    tint = secondaryIconTint,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+
+            IconButton(
+                onClick = onDelete,
+                modifier = Modifier.size(48.dp),
+            ) {
+                Icon(
+                    imageVector = AppIcons.Close,
+                    contentDescription = deleteLabel,
+                    tint = secondaryIconTint,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun BatchHostsEditDialog(
+    initialText: String,
+    onDismiss: () -> Unit,
+    onConfirm: (List<String>) -> Unit,
+) {
+    var text by remember { mutableStateOf(initialText) }
+    var errorText by remember { mutableStateOf<String?>(null) }
+    val resources = LocalResources.current
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(16.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+        tonalElevation = 0.dp,
+        title = {
+            Text(
+                text = stringResource(R.string.hosts_batch_edit),
+                style =
+                    MaterialTheme.typography.titleMedium.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.sp,
+                    ),
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = {
+                        text = it
+                        errorText = null
+                    },
+                    placeholder = {
+                        Text(
+                            text = CustomHosts.PLACEHOLDER_ENTRY,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                    },
+                    isError = errorText != null,
+                    supportingText =
+                        errorText?.let { msg ->
+                            { Text(msg) }
+                        },
+                    textStyle =
+                        MaterialTheme.typography.bodySmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontFeatureSettings = "tnum",
+                        ),
+                    minLines = 6,
+                    maxLines = 12,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    val result = CustomHosts.parseBatch(text)
+                    if (result.invalidLines.isNotEmpty()) {
+                        val (lineNo, content) = result.invalidLines.first()
+                        errorText = resources.getString(R.string.hosts_batch_invalid_line, lineNo, content)
+                    } else {
+                        onConfirm(result.entries)
+                    }
+                },
+            ) {
+                Text(stringResource(R.string.common_save))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.common_cancel))
+            }
+        },
+    )
 }
 
 /**

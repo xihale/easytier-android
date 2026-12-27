@@ -665,6 +665,15 @@
     <string name="dns_preset_qcloud_doh">腾讯 DoH</string>
     <string name="dns_preset_qcloud_dot">腾讯 DoT</string>
     <string name="dns_preset_360_doh">360 DoH</string>
+    <string name="hosts_section_title">自定义 Hosts</string>
+    <string name="hosts_empty">尚未添加静态解析条目</string>
+    <string name="hosts_add_entry">添加条目</string>
+    <string name="hosts_edit_title">编辑 Hosts 条目</string>
+    <string name="hosts_entry_label">Hosts 规则</string>
+    <string name="hosts_batch_edit">批量编辑</string>
+    <string name="hosts_invalid_snack">格式无效，请输入：IP 域名 [域名2 ...]（支持 IPv4/IPv6 与 # 注释）</string>
+    <string name="hosts_batch_invalid_line">第 %1$d 行格式无效：%2$s</string>
+    <string name="hosts_hint">仅在开启 Magic DNS 时生效；按精确域名匹配（不影响子域名），支持 IPv4/IPv6，修改后自动热重载。</string>
 
     <!-- 通用组件 -->
     <string name="lic_title">开源许可</string>
@@ -700,6 +709,7 @@
     <string name="toml_review_banner_warnings">导入前请复核：部分配置字段已被跳过或需要确认。</string>
     <string name="toml_review_banner_duplicate_name">已存在同名网络，请在下方核对后点击「导入」选择替换或重命名。</string>
     <string name="toml_file_empty">所选文件为空或无法读取</string>
+    <string name="toml_file_invalid_utf8_or_binary">所选文件不是有效的 UTF-8 文本配置</string>
     <string name="toml_file_read_failed">读取文件失败：%1$s</string>
     <string name="toml_import_uri_blocked">出于安全原因，无法从该位置导入文件</string>
     <string name="toml_write_failed">无法写入所选位置</string>

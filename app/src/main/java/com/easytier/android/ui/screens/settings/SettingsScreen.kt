@@ -249,6 +249,8 @@ class SettingsViewModel internal constructor(
 
     fun resetDnsServers() = launchIO { resetDnsServersAction?.invoke() ?: repo.resetDnsServers() }
 
+    fun setCustomHosts(entries: List<String>) = launchIO { repo.setCustomHosts(entries) }
+
     fun setVpnEnabled(enabled: Boolean) = launchIO { repo.setVpnEnabled(enabled) }
 
     fun disableVpnWithSocks5() = launchIO { repo.disableVpnWithSocks5() }
@@ -950,7 +952,7 @@ fun SettingsScreen(
                             AppSettingId.SplitTunnel to splitTunnelSubtitle,
                             AppSettingId.Socks5Toggle to socksSubtitle,
                             AppSettingId.Socks5Port to s.socks5Port.toString(),
-                            AppSettingId.DnsUpstream to "$dnsSummary ${s.dnsServers.joinToString(" ")}",
+                            AppSettingId.DnsUpstream to "$dnsSummary ${s.dnsServers.joinToString(" ")} ${s.customHosts.joinToString(" ")}",
                             AppSettingId.ClashHelp to clashSubtitle,
                             AppSettingId.TomlIo to tomlIoSubtitle,
                             AppSettingId.AutoStart to bootSubtitle,

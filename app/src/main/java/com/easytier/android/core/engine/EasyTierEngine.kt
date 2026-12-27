@@ -7,6 +7,7 @@ import com.easytier.android.R
 import com.easytier.android.core.diagnostics.DiagnosticLogLevel
 import com.easytier.android.core.diagnostics.DiagnosticLogStore
 import com.easytier.android.data.model.Ipv4Inet
+import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.NetworkInstanceRunningInfo
 import com.easytier.android.data.model.NetworkInstanceRunningInfoMap
 import com.easytier.android.data.model.Route
@@ -104,6 +105,8 @@ class EasyTierEngine internal constructor(
         diagnosticLogStore = diagnosticLogStore,
     )
 
+    private fun activeBridge(): NativeEngineBridge = nativeBridgeForTest ?: nativeBridge
+
     /** 展示给用户的兜底错误文案（网络卡副标题/状态页提示），随应用语言本地化。 */
     private val notRunningMessage: String
         get() = appContext?.getString(R.string.engine_not_running) ?: "Instance not running"
@@ -133,6 +136,7 @@ class EasyTierEngine internal constructor(
     private var pollJob: Job? = null
     private val runningInstances = ConcurrentHashMap.newKeySet<String>()
     private val displayNames = ConcurrentHashMap<String, String>()
+    private val instanceExpectsVirtualIpv4 = ConcurrentHashMap<String, Boolean>()
     private val restartingInstances = ConcurrentHashMap.newKeySet<String>()
     internal val pollWakeSignal = Channel<Unit>(Channel.CONFLATED)
 
@@ -240,7 +244,7 @@ class EasyTierEngine internal constructor(
     fun onPhysicalNetworkChanged() {
         if (runningInstances.isEmpty()) return
         try {
-            nativeBridge.refreshStunInfo()
+            activeBridge().refreshStunInfo()
         } catch (err: UnsatisfiedLinkError) {
             val detail = err.message?.takeIf { it.isNotBlank() } ?: "refreshStunInfo"
             val msg = "原生 JNI 缺少必需符号 refreshStunInfo（二进制版本可能过旧，请更新 JNI 库）: $detail"
@@ -319,6 +323,7 @@ class EasyTierEngine internal constructor(
                             val err = syncResult.exceptionOrNull()!!
                             coreSynced = false
                             runningInstances.remove(instanceId)
+                            instanceExpectsVirtualIpv4.remove(instanceId)
                             val msg = err.message ?: "restart failed"
                             updateInstanceState(instanceId, InstanceState.Error(msg))
                             emitEvent("实例 $label 重启失败: $msg", DiagnosticLogLevel.ERROR)
@@ -327,11 +332,12 @@ class EasyTierEngine internal constructor(
                         }
                         coreSynced = true
                         runCatching {
-                            val rc = nativeBridge.runNetworkInstance(toml)
+                            val rc = activeBridge().runNetworkInstance(toml)
                             if (rc != 0) {
-                                val err = nativeBridge.getLastError() ?: "unknown error (rc=$rc)"
+                                val err = activeBridge().getLastError() ?: "unknown error (rc=$rc)"
                                 throw IllegalStateException(err)
                             }
+                            instanceExpectsVirtualIpv4[instanceId] = expectsVirtualIpv4(network.config)
                             runningInstances.add(instanceId)
                             Unit
                         }.onSuccess {
@@ -340,6 +346,7 @@ class EasyTierEngine internal constructor(
                         }.onFailure { err ->
                             coreSynced = false
                             runningInstances.remove(instanceId)
+                            instanceExpectsVirtualIpv4.remove(instanceId)
                             val msg = err.message ?: "restart failed"
                             updateInstanceState(instanceId, InstanceState.Error(msg))
                             emitEvent("实例 $label 重启失败: $msg", DiagnosticLogLevel.ERROR)
@@ -401,11 +408,12 @@ class EasyTierEngine internal constructor(
                     val label = displayLabel(instanceId)
                     val result =
                         runCatching {
-                            val rc = nativeBridge.runNetworkInstance(toml)
+                            val rc = activeBridge().runNetworkInstance(toml)
                             if (rc != 0) {
-                                val err = nativeBridge.getLastError() ?: "unknown error (rc=$rc)"
+                                val err = activeBridge().getLastError() ?: "unknown error (rc=$rc)"
                                 throw IllegalStateException(err)
                             }
+                            instanceExpectsVirtualIpv4[instanceId] = expectsVirtualIpv4(network.config)
                             runningInstances.add(instanceId)
                             startedAny = true
                             Unit
@@ -414,6 +422,7 @@ class EasyTierEngine internal constructor(
                             emitEvent("实例 $label 已启动")
                         }.onFailure { err ->
                             coreSynced = false
+                            instanceExpectsVirtualIpv4.remove(instanceId)
                             val msg = err.message ?: "start failed"
                             finalUpdates[instanceId] = InstanceState.Error(msg)
                             emitEvent("实例 $label 启动失败: $msg", DiagnosticLogLevel.ERROR)
@@ -452,6 +461,7 @@ class EasyTierEngine internal constructor(
                     .onSuccess {
                         coreSynced = true
                         runningInstances.remove(networkId)
+                        instanceExpectsVirtualIpv4.remove(networkId)
                         lastRawPollJson = null
                         updateInstanceState(networkId, InstanceState.Stopped)
                         emitEvent("实例 $label 已停止")
@@ -474,6 +484,7 @@ class EasyTierEngine internal constructor(
                     .onSuccess {
                         coreSynced = true
                         runningInstances.removeAll(targets)
+                        targets.forEach { instanceExpectsVirtualIpv4.remove(it) }
                         lastRawPollJson = null
                         val updated = _states.value.toMutableMap()
                         val updatedTopology = _topologyStates.value.toMutableMap()
@@ -511,6 +522,7 @@ class EasyTierEngine internal constructor(
                     runCatching { Log.w(TAG, "停止失败实例 $label 异常: ${it.message}") }
                 }
             runningInstances.remove(networkId)
+            instanceExpectsVirtualIpv4.remove(networkId)
             lastRawPollJson = null
             updateInstanceState(networkId, InstanceState.Error(message))
             emitEvent("实例 $label 连接失败: $message", DiagnosticLogLevel.ERROR)
@@ -520,9 +532,9 @@ class EasyTierEngine internal constructor(
 
     private fun syncCoreInstances(keep: Set<String>) {
         if (keep.isEmpty()) {
-            nativeBridge.stopAllInstances()
+            activeBridge().stopAllInstances()
         } else {
-            nativeBridge.retainNetworkInstance(keep.toTypedArray())
+            activeBridge().retainNetworkInstance(keep.toTypedArray())
         }
     }
 
@@ -531,10 +543,11 @@ class EasyTierEngine internal constructor(
         mutex.withLock {
             withContext(ioDispatcher) {
                 if (!shouldProceed()) return@withContext
-                runCatching { nativeBridge.stopAllInstances() }
+                runCatching { activeBridge().stopAllInstances() }
                     .onSuccess {
                         coreSynced = true
                         runningInstances.clear()
+                        instanceExpectsVirtualIpv4.clear()
                         _states.value = _states.value.mapValues { InstanceState.Stopped as InstanceState }
                         _topologyStates.value = _topologyStates.value.mapValues { InstanceState.Stopped as InstanceState }
                         emitEvent("全部实例已停止")
@@ -557,10 +570,13 @@ class EasyTierEngine internal constructor(
         name: String,
         info: NetworkInstanceRunningInfo = NetworkInstanceRunningInfo(),
     ) {
+        instanceExpectsVirtualIpv4.remove(name)
         runningInstances.add(name)
         lastRawPollJson = null
         updateInstanceState(name, InstanceState.Running(info))
     }
+
+    internal fun trackedVirtualIpv4Expectation(networkId: String): Boolean? = instanceExpectsVirtualIpv4[networkId]
 
     /** 取消引擎内部协程作用域，供宿主销毁时清理资源。 */
     fun shutdown() {
@@ -610,9 +626,18 @@ class EasyTierEngine internal constructor(
         val allSettled =
             runningInstances.all { name ->
                 when (val s = currentMap[name]) {
-                    is InstanceState.Running -> s.info.myNodeInfo?.virtualIpv4 != null
-                    is InstanceState.Error -> true
-                    else -> false
+                    is InstanceState.Running -> {
+                        val expectsIpv4 = instanceExpectsVirtualIpv4[name] ?: true
+                        !expectsIpv4 || s.info.myNodeInfo?.virtualIpv4 != null
+                    }
+
+                    is InstanceState.Error -> {
+                        true
+                    }
+
+                    else -> {
+                        false
+                    }
                 }
             }
         return computePollIntervalMs(
@@ -627,7 +652,7 @@ class EasyTierEngine internal constructor(
 
     internal fun pollOnce() {
         if (runningInstances.isEmpty()) return
-        val raw = nativeBridge.collectNetworkInfos(MAX_INSTANCES) ?: return
+        val raw = activeBridge().collectNetworkInfos(MAX_INSTANCES) ?: return
         if (raw == lastRawPollJson) {
             val nowElapsed = currentElapsedMs()
             val prevAt = lastTrafficSampleAtMs
@@ -685,6 +710,7 @@ class EasyTierEngine internal constructor(
                 } else {
                     coreSynced = false
                     runningInstances.remove(name)
+                    instanceExpectsVirtualIpv4.remove(name)
                     val errMsg = info.errorMsg ?: notRunningMessage
                     emitEvent("实例 ${displayLabel(name)} 异常停止: $errMsg", DiagnosticLogLevel.ERROR)
                     InstanceState.Error(errMsg)
@@ -765,6 +791,10 @@ class EasyTierEngine internal constructor(
     }
 
     companion object {
+        /** JVM 单元测试注入无 JNI 桩实现；生产环境始终为 null 并直连 [JniNativeEngineBridge]。 */
+        @Volatile
+        internal var nativeBridgeForTest: NativeEngineBridge? = null
+
         private const val TAG = "EasyTierEngine"
         internal const val FAST_POLL_INTERVAL_MS = 500L
         internal const val FOREGROUND_POLL_INTERVAL_MS = 2_000L
@@ -776,7 +806,7 @@ class EasyTierEngine internal constructor(
         private const val FAST_BOOTSTRAP_WINDOW_MS = 12_000L
         private const val NETWORK_HANDOFF_WINDOW_MS = 8_000L
         internal const val MAX_BG_CONVERGING_STEPS = 12
-        private const val MAX_IDLE_BACKOFF_STEPS = MAX_BG_CONVERGING_STEPS + 2
+        private const val MAX_IDLE_BACKOFF_STEPS = MAX_BG_CONVERGING_STEPS + 3
         private const val MAX_INSTANCES = 16
         internal const val MIN_TRAFFIC_SAMPLE_WINDOW_MS = 1_000L
         internal const val MIN_ACTIVE_BURST_BYTES = 2_048L
@@ -802,6 +832,10 @@ class EasyTierEngine internal constructor(
             return deltaBytes >= maxOf(MIN_ACTIVE_BURST_BYTES, thresholdBytes)
         }
 
+        /** 判断给定网络配置在运行时是否预期分配虚拟 IPv4 地址。 */
+        internal fun expectsVirtualIpv4(config: NetworkConfig): Boolean =
+            config.noTun != true && (config.dhcp || !config.virtualIpv4.isNullOrBlank())
+
         /** 纯函数：计算下一拍轮询间隔（ms）。 */
         internal fun computePollIntervalMs(
             isForeground: Boolean,
@@ -822,9 +856,21 @@ class EasyTierEngine internal constructor(
 
                 !allSettled -> {
                     when {
-                        idleBackoffSteps < MAX_BG_CONVERGING_STEPS -> BG_CONVERGING_POLL_INTERVAL_MS
-                        idleBackoffSteps < MAX_BG_CONVERGING_STEPS + 2 -> BG_IDLE_POLL_INTERVAL_MS
-                        else -> BG_DEEP_IDLE_POLL_INTERVAL_MS
+                        idleBackoffSteps < MAX_BG_CONVERGING_STEPS -> {
+                            BG_CONVERGING_POLL_INTERVAL_MS
+                        }
+
+                        idleBackoffSteps < MAX_BG_CONVERGING_STEPS + 2 -> {
+                            BG_IDLE_POLL_INTERVAL_MS
+                        }
+
+                        !isScreenInteractive && idleBackoffSteps >= MAX_BG_CONVERGING_STEPS + 3 -> {
+                            BG_SCREEN_OFF_POLL_INTERVAL_MS
+                        }
+
+                        else -> {
+                            BG_DEEP_IDLE_POLL_INTERVAL_MS
+                        }
                     }
                 }
 

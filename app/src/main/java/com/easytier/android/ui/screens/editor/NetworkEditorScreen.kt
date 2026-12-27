@@ -28,7 +28,6 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -80,6 +79,7 @@ import com.easytier.android.ui.components.ConfirmDialog
 import com.easytier.android.ui.components.EmptyState
 import com.easytier.android.ui.components.PillBadge
 import com.easytier.android.ui.components.SearchableTopBar
+import com.easytier.android.ui.components.SkeletonFormSection
 import com.easytier.android.ui.components.rememberFirstStartNotificationRequester
 import com.easytier.android.ui.components.rememberHaptics
 import com.easytier.android.ui.components.rememberWithVpnPermission
@@ -1211,13 +1211,17 @@ fun NetworkEditorScreen(
                 }
 
                 saved == null -> {
-                    Box(
+                    Column(
                         Modifier
                             .fillMaxWidth()
-                            .weight(1f),
-                        contentAlignment = Alignment.Center,
+                            .weight(1f)
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
                     ) {
-                        CircularProgressIndicator()
+                        SkeletonFormSection(fieldCount = 3)
+                        Spacer(Modifier.height(12.dp))
+                        SkeletonFormSection(fieldCount = 2)
+                        Spacer(Modifier.height(24.dp))
                     }
                 }
 

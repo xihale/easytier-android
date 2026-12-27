@@ -65,6 +65,9 @@ data class NetworkConfig(
     // Magic DNS 转发普通域名查询的上游，udp:// tcp:// tls://(DoT) https://(DoH)。
     // null/空 = 核心回退系统配置或内置默认。需核心带 dns-forward-servers patch
     @SerialName("dns_forward_servers") val dnsForwardServers: List<String>? = null,
+    // Magic DNS 自定义静态 Hosts 条目（"<ip> <domain> [domain2 ...] [# comment]"）。
+    // null/空 = 不添加静态覆盖。需核心带 magic-dns-custom-hosts patch
+    @SerialName("custom_hosts") val customHosts: List<String>? = null,
     @SerialName("enable_private_mode") val enablePrivateMode: Boolean? = null,
     @SerialName("enable_quic_proxy") val enableQuicProxy: Boolean? = null,
     @SerialName("disable_quic_input") val disableQuicInput: Boolean? = null,

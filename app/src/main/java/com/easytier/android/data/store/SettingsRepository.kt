@@ -76,6 +76,8 @@ data class AppSettings(
     // Magic DNS 转发普通域名查询的上游服务器，支持 udp:// tcp:// tls://(DoT) https://(DoH)。
     // 默认阿里 DoT + 腾讯 DoT 双上游互备；显式清空 = 核心内置默认
     val dnsServers: List<String> = DnsServers.DEFAULT_SERVERS,
+    // Magic DNS 自定义静态 Hosts 条目（每项一行标准 hosts 语法）
+    val customHosts: List<String> = emptyList(),
     // 检测更新（默认关闭）。off | startup | daily | weekly
     val updateCheckInterval: String = "off",
     val lastUpdateCheckAt: Long = 0L,
@@ -134,6 +136,7 @@ class SettingsRepository(
 
         // 换行分隔保序（DNS 按顺序做故障转移）
         val DNS_SERVERS = stringPreferencesKey("dns_servers")
+        val CUSTOM_HOSTS = stringPreferencesKey("custom_hosts")
 
         val UPDATE_INTERVAL = stringPreferencesKey("update_check_interval")
         val LAST_UPDATE_CHECK = longPreferencesKey("last_update_check_at")
@@ -188,6 +191,12 @@ class SettingsRepository(
                                 else -> raw.split('\n').filter { it.isNotBlank() }
                             }
                         },
+                    customHosts =
+                        p[Keys.CUSTOM_HOSTS]
+                            ?.split('\n')
+                            ?.map { it.trim() }
+                            ?.filter { it.isNotEmpty() }
+                            ?: emptyList(),
                     updateCheckInterval = p[Keys.UPDATE_INTERVAL] ?: "off",
                     lastUpdateCheckAt = p[Keys.LAST_UPDATE_CHECK] ?: 0L,
                     pendingUpdateVersion = p[Keys.PENDING_VERSION] ?: "",
@@ -339,6 +348,11 @@ class SettingsRepository(
     suspend fun resetDnsServers() =
         context.settingsDataStore.edit {
             it.remove(Keys.DNS_SERVERS)
+        }
+
+    suspend fun setCustomHosts(entries: List<String>) =
+        context.settingsDataStore.edit {
+            it[Keys.CUSTOM_HOSTS] = entries.map { line -> line.trim() }.filter { line -> line.isNotEmpty() }.joinToString("\n")
         }
 
     suspend fun setUpdateInterval(mode: String) = context.settingsDataStore.edit { it[Keys.UPDATE_INTERVAL] = mode }
