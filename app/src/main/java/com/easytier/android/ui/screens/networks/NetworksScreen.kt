@@ -23,6 +23,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -52,6 +53,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FloatingActionButton
@@ -136,12 +138,14 @@ import com.easytier.android.ui.screens.status.ExitNodeEffectiveStatus
 import com.easytier.android.ui.screens.status.ExitNodeInlineToggleButton
 import com.easytier.android.ui.screens.status.ExitNodeStatusBadge
 import com.easytier.android.ui.screens.status.applyExitNodeSelection
+import com.easytier.android.ui.screens.toml.IMPORT_DOCUMENT_MIME_TYPES
+import com.easytier.android.ui.screens.toml.LocalConfigImportPipeline
+import com.easytier.android.ui.screens.toml.LocalConfigImportResult
 import com.easytier.android.ui.screens.toml.OpenedImportFile
 import com.easytier.android.ui.screens.toml.QrDecodeOutcome
-import com.easytier.android.ui.screens.toml.TomlQrImageHelper
 import com.easytier.android.ui.screens.toml.TomlQrScannerDialog
 import com.easytier.android.ui.screens.toml.decodeGalleryQrPayload
-import com.easytier.android.ui.screens.toml.queryImportMetadata
+import com.easytier.android.ui.screens.toml.localConfigImportErrorMessage
 import com.easytier.android.ui.screens.toml.readImportFileFromStream
 import com.easytier.android.ui.screens.toml.suggestUniqueNetworkName
 import com.easytier.android.ui.theme.LocalStatusColors
@@ -162,6 +166,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.InputStream
 import java.util.Locale
+import com.easytier.android.ui.screens.toml.isImportImageFile as isSharedImportImageFile
 
 enum class DirectImportReviewReason {
     ParseError,
@@ -391,19 +396,10 @@ class NetworksViewModel(
         )
 }
 
-private val IMAGE_IMPORT_EXTENSIONS = setOf(".png", ".jpg", ".jpeg", ".webp")
-
 internal fun isImportImageFile(
     mimeType: String?,
     displayName: String?,
-): Boolean {
-    val normalizedMime = mimeType?.trim()?.lowercase(Locale.ROOT)
-    if (normalizedMime != null && normalizedMime.startsWith("image/")) {
-        return true
-    }
-    val normalizedName = displayName?.trim()?.lowercase(Locale.ROOT) ?: return false
-    return IMAGE_IMPORT_EXTENSIONS.any { normalizedName.endsWith(it) }
-}
+): Boolean = isSharedImportImageFile(mimeType = mimeType, displayName = displayName)
 
 internal sealed interface PickedQrImageOutcome {
     data class DecodedToml(
@@ -557,15 +553,17 @@ fun NetworksScreen(
         remember {
             object {
                 var job: Job? = null
+                var requestId: Long = 0L
             }
         }
+    var isImportingFile by remember { mutableStateOf(false) }
 
     fun showSnack(message: String) {
         scope.launch { snackbar.showSnackbar(message) }
     }
 
-    suspend fun performDirectImport(rawToml: String) {
-        when (val outcome = vm.tryDirectImport(rawToml)) {
+    suspend fun handleDirectImportOutcome(outcome: DirectImportOutcome) {
+        when (outcome) {
             is DirectImportOutcome.Saved -> {
                 val result =
                     snackbar.showSnackbar(
@@ -594,74 +592,32 @@ fun NetworksScreen(
         ) { uri ->
             if (uri == null) return@rememberLauncherForActivityResult
             importJobHolder.job?.cancel()
+            val requestId = ++importJobHolder.requestId
+            isImportingFile = true
             importJobHolder.job =
                 scope.launch {
-                    val (mimeType, displayName) = queryImportMetadata(context, uri)
-                    if (isImportImageFile(mimeType = mimeType, displayName = displayName)) {
-                        when (
-                            val qrOutcome =
-                                decodePickedQrImage(
-                                    decodeQrRaw = { TomlQrImageHelper.decodeQrFromUri(context, uri) },
-                                )
-                        ) {
-                            is PickedQrImageOutcome.DecodedToml -> {
-                                performDirectImport(qrOutcome.rawToml)
+                    var directOutcome: DirectImportOutcome? = null
+                    try {
+                        when (val result = LocalConfigImportPipeline.importFromUri(context, uri)) {
+                            is LocalConfigImportResult.DecodedToml -> {
+                                directOutcome = vm.tryDirectImport(result.rawToml)
                             }
 
-                            PickedQrImageOutcome.NoQrFound -> {
-                                haptics.reject()
-                                showSnack(resources.getString(R.string.toml_qr_image_not_found))
+                            is LocalConfigImportResult.ZipArchive -> {
+                                onOpenBatchImport?.invoke(result.archive, result.archiveName)
                             }
 
-                            PickedQrImageOutcome.PayloadTooLarge -> {
+                            else -> {
                                 haptics.reject()
-                                showSnack(resources.getString(R.string.toml_qr_payload_too_large))
-                            }
-
-                            PickedQrImageOutcome.InvalidPayload -> {
-                                haptics.reject()
-                                showSnack(resources.getString(R.string.toml_qr_invalid_payload))
-                            }
-
-                            PickedQrImageOutcome.ReadFailed -> {
-                                haptics.reject()
-                                showSnack(resources.getString(R.string.toml_qr_image_read_failed))
+                                localConfigImportErrorMessage(resources, result)?.let(::showSnack)
                             }
                         }
-                        return@launch
+                    } finally {
+                        if (importJobHolder.requestId == requestId) {
+                            isImportingFile = false
+                        }
                     }
-                    classifyPickedImportFile(
-                        mimeType = mimeType,
-                        displayName = displayName,
-                    ) {
-                        context.contentResolver.openInputStream(uri)
-                    }.fold(
-                        onSuccess = { action ->
-                            when (action) {
-                                PickedImportFileAction.EmptyFile -> {
-                                    haptics.reject()
-                                    showSnack(resources.getString(R.string.toml_file_empty))
-                                }
-
-                                PickedImportFileAction.EmptyZipArchive -> {
-                                    haptics.reject()
-                                    showSnack(resources.getString(R.string.toml_zip_no_configs))
-                                }
-
-                                is PickedImportFileAction.DirectToml -> {
-                                    performDirectImport(action.rawToml)
-                                }
-
-                                is PickedImportFileAction.BatchZip -> {
-                                    onOpenBatchImport?.invoke(action.archive, action.archiveName)
-                                }
-                            }
-                        },
-                        onFailure = { e ->
-                            haptics.reject()
-                            showSnack(resources.getString(R.string.toml_file_read_failed, e.message ?: ""))
-                        },
-                    )
+                    directOutcome?.let { handleDirectImportOutcome(it) }
                 }
         }
 
@@ -771,17 +727,9 @@ fun NetworksScreen(
     }
 
     val launchImportFile: () -> Unit = {
-        openFileLauncher.launch(
-            arrayOf(
-                "application/zip",
-                "application/x-zip-compressed",
-                "image/*",
-                "text/*",
-                "application/toml",
-                "application/octet-stream",
-                "*/*",
-            ),
-        )
+        if (!isImportingFile) {
+            openFileLauncher.launch(IMPORT_DOCUMENT_MIME_TYPES)
+        }
     }
 
     val openGuide: () -> Unit = {
@@ -824,6 +772,7 @@ fun NetworksScreen(
                 showSnack(resources.getString(R.string.status_exit_node_toast_cleared))
             }
         },
+        isImportingFile = isImportingFile,
         isSelectionMode = selectionModeActive,
         selectedIds = selectedIds,
         onEnterSelectionMode = { networkId ->
@@ -912,9 +861,19 @@ fun NetworksScreen(
             onDecodedToml = { decoded ->
                 showQrScanner = false
                 importJobHolder.job?.cancel()
+                val requestId = ++importJobHolder.requestId
+                isImportingFile = true
                 importJobHolder.job =
                     scope.launch {
-                        performDirectImport(decoded)
+                        val directOutcome =
+                            try {
+                                vm.tryDirectImport(decoded)
+                            } finally {
+                                if (importJobHolder.requestId == requestId) {
+                                    isImportingFile = false
+                                }
+                            }
+                        handleDirectImportOutcome(directOutcome)
                     }
             },
         )
@@ -1034,6 +993,7 @@ internal fun NetworksScreenContent(
     activeExitNodes: List<ActiveExitNodeBanner> = emptyList(),
     allowLanAccess: Boolean = false,
     onDisableExitNode: (savedNetworkId: String?, networkName: String) -> Unit = { _, _ -> },
+    isImportingFile: Boolean = false,
     isSelectionMode: Boolean = false,
     selectedIds: Set<String> = emptySet(),
     onEnterSelectionMode: (String) -> Unit = {},
@@ -1047,7 +1007,11 @@ internal fun NetworksScreenContent(
     val loadedCount = (networksState as? NetworksListState.Loaded)?.networks?.size ?: 0
     val selectedCount = selectedIds.size
     val allSelected = loadedCount > 0 && selectedCount >= loadedCount
-    val showFab = !isSelectionMode && networksState is NetworksListState.Loaded && networksState.networks.isNotEmpty()
+    val showFab =
+        !isSelectionMode &&
+            !isImportingFile &&
+            networksState is NetworksListState.Loaded &&
+            networksState.networks.isNotEmpty()
     Scaffold(
         containerColor = Color.Transparent,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -1087,135 +1051,173 @@ internal fun NetworksScreenContent(
             }
         },
     ) { innerPadding ->
-        LazyColumn(
+        Box(
             modifier =
                 Modifier
                     .fillMaxSize()
                     .padding(innerPadding),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
         ) {
-            when (networksState) {
-                NetworksListState.Loading -> {
-                    item(key = "loading_hero") {
-                        NetworksHeroSkeleton()
-                        Spacer(Modifier.height(20.dp))
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
+            ) {
+                when (networksState) {
+                    NetworksListState.Loading -> {
+                        item(key = "loading_hero") {
+                            NetworksHeroSkeleton()
+                            Spacer(Modifier.height(20.dp))
+                        }
+                        item(key = "header") {
+                            SectionHeader(
+                                title = stringResource(R.string.networks_mine),
+                            )
+                            Spacer(Modifier.height(4.dp))
+                        }
+                        items(count = 2, key = { idx -> "loading_row_$idx" }) { idx ->
+                            GroupedListItemSurface(
+                                isFirst = idx == 0,
+                                isLast = idx == 1,
+                            ) {
+                                NetworkRowSkeleton()
+                            }
+                        }
                     }
-                    item(key = "header") {
-                        SectionHeader(
-                            title = stringResource(R.string.networks_mine),
-                        )
-                        Spacer(Modifier.height(4.dp))
-                    }
-                    items(count = 2, key = { idx -> "loading_row_$idx" }) { idx ->
-                        GroupedListItemSurface(
-                            isFirst = idx == 0,
-                            isLast = idx == 1,
-                        ) {
-                            NetworkRowSkeleton()
+
+                    is NetworksListState.Loaded -> {
+                        val networks = networksState.networks
+                        if (networks.isNotEmpty()) {
+                            item(key = "hero") {
+                                Box(
+                                    modifier =
+                                        Modifier.graphicsLayer {
+                                            alpha = if (isSelectionMode) 0.55f else 1f
+                                        },
+                                ) {
+                                    heroContent()
+                                }
+                                Spacer(Modifier.height(if (activeExitNodes.isNotEmpty()) 12.dp else 20.dp))
+                            }
+                            if (activeExitNodes.isNotEmpty()) {
+                                item(key = "active_exit_node") {
+                                    ActiveExitNodeBannerCard(
+                                        entries = activeExitNodes,
+                                        allowLanAccess = allowLanAccess,
+                                        onDisable = onDisableExitNode,
+                                    )
+                                    Spacer(Modifier.height(20.dp))
+                                }
+                            }
+                        }
+
+                        item(key = "header") {
+                            SectionHeader(
+                                title = stringResource(R.string.networks_mine),
+                            )
+                            Spacer(Modifier.height(4.dp))
+                        }
+
+                        if (networks.isEmpty()) {
+                            item(key = "empty") {
+                                NetworksEmptyOnboarding(
+                                    onOpenAddSheet = onOpenAddSheet,
+                                    onScanQr = onScanQr,
+                                    onImportFile = onImportFile,
+                                    onOpenGuide = onOpenGuide,
+                                )
+                            }
+                        } else {
+                            itemsIndexed(
+                                items = networks,
+                                key = { _, network -> network.id },
+                                contentType = { _, _ -> "network_row" },
+                            ) { index, network ->
+                                val isFirst = index == 0
+                                val isLast = index == networks.lastIndex
+                                val isSelected = isSelectionMode && network.id in selectedIds
+                                val rowSurfaceColor =
+                                    if (isSelected) {
+                                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainerLowest
+                                    }
+                                val currentNetwork by rememberUpdatedState(network)
+                                val currentOnToggleEnabled by rememberUpdatedState(onToggleEnabled)
+                                val currentOnRequestDelete by rememberUpdatedState(onRequestDelete)
+                                val currentOnEnterSelectionMode by rememberUpdatedState(onEnterSelectionMode)
+                                val currentOnToggleSelection by rememberUpdatedState(onToggleSelection)
+                                val onToggle: (Boolean) -> Unit =
+                                    remember(network.id) {
+                                        { on -> currentOnToggleEnabled(currentNetwork, on) }
+                                    }
+                                val onEdit =
+                                    remember(network.id, onEditNetwork) {
+                                        { onEditNetwork(network.id) }
+                                    }
+                                val onDelete =
+                                    remember(network.id) {
+                                        { currentOnRequestDelete(currentNetwork) }
+                                    }
+                                val onLongPress =
+                                    remember(network.id) {
+                                        { currentOnEnterSelectionMode(network.id) }
+                                    }
+                                val onSelectToggle =
+                                    remember(network.id) {
+                                        { currentOnToggleSelection(network.id) }
+                                    }
+                                GroupedListItemSurface(
+                                    isFirst = isFirst,
+                                    isLast = isLast,
+                                    containerColor = rowSurfaceColor,
+                                ) {
+                                    NetworkRow(
+                                        network = network,
+                                        status = rowStatuses[network.id] ?: NetworkRowStatus.Stopped,
+                                        onToggleEnabled = onToggle,
+                                        onEdit = onEdit,
+                                        onDelete = onDelete,
+                                        isSelectionMode = isSelectionMode,
+                                        isSelected = isSelected,
+                                        rowBackgroundColor = rowSurfaceColor,
+                                        onLongPress = onLongPress,
+                                        onToggleSelection = onSelectToggle,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
-
-                is NetworksListState.Loaded -> {
-                    val networks = networksState.networks
-                    if (networks.isNotEmpty()) {
-                        item(key = "hero") {
-                            Box(
-                                modifier =
-                                    Modifier.graphicsLayer {
-                                        alpha = if (isSelectionMode) 0.55f else 1f
-                                    },
-                            ) {
-                                heroContent()
-                            }
-                            Spacer(Modifier.height(if (activeExitNodes.isNotEmpty()) 12.dp else 20.dp))
-                        }
-                        if (activeExitNodes.isNotEmpty()) {
-                            item(key = "active_exit_node") {
-                                ActiveExitNodeBannerCard(
-                                    entries = activeExitNodes,
-                                    allowLanAccess = allowLanAccess,
-                                    onDisable = onDisableExitNode,
-                                )
-                                Spacer(Modifier.height(20.dp))
-                            }
-                        }
-                    }
-
-                    item(key = "header") {
-                        SectionHeader(
-                            title = stringResource(R.string.networks_mine),
-                        )
-                        Spacer(Modifier.height(4.dp))
-                    }
-
-                    if (networks.isEmpty()) {
-                        item(key = "empty") {
-                            NetworksEmptyOnboarding(
-                                onOpenAddSheet = onOpenAddSheet,
-                                onScanQr = onScanQr,
-                                onImportFile = onImportFile,
-                                onOpenGuide = onOpenGuide,
+            }
+            if (isImportingFile) {
+                Box(
+                    modifier =
+                        Modifier
+                            .fillMaxSize()
+                            .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.28f))
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = {},
+                            ).testTag("networks_import_loading"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        tonalElevation = 2.dp,
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 24.dp, vertical = 20.dp),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(32.dp))
+                            Spacer(Modifier.height(12.dp))
+                            Text(
+                                text = stringResource(R.string.toml_import_loading),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                        }
-                    } else {
-                        itemsIndexed(
-                            items = networks,
-                            key = { _, network -> network.id },
-                            contentType = { _, _ -> "network_row" },
-                        ) { index, network ->
-                            val isFirst = index == 0
-                            val isLast = index == networks.lastIndex
-                            val isSelected = isSelectionMode && network.id in selectedIds
-                            val rowSurfaceColor =
-                                if (isSelected) {
-                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceContainerLowest
-                                }
-                            val currentNetwork by rememberUpdatedState(network)
-                            val currentOnToggleEnabled by rememberUpdatedState(onToggleEnabled)
-                            val currentOnRequestDelete by rememberUpdatedState(onRequestDelete)
-                            val currentOnEnterSelectionMode by rememberUpdatedState(onEnterSelectionMode)
-                            val currentOnToggleSelection by rememberUpdatedState(onToggleSelection)
-                            val onToggle: (Boolean) -> Unit =
-                                remember(network.id) {
-                                    { on -> currentOnToggleEnabled(currentNetwork, on) }
-                                }
-                            val onEdit =
-                                remember(network.id, onEditNetwork) {
-                                    { onEditNetwork(network.id) }
-                                }
-                            val onDelete =
-                                remember(network.id) {
-                                    { currentOnRequestDelete(currentNetwork) }
-                                }
-                            val onLongPress =
-                                remember(network.id) {
-                                    { currentOnEnterSelectionMode(network.id) }
-                                }
-                            val onSelectToggle =
-                                remember(network.id) {
-                                    { currentOnToggleSelection(network.id) }
-                                }
-                            GroupedListItemSurface(
-                                isFirst = isFirst,
-                                isLast = isLast,
-                                containerColor = rowSurfaceColor,
-                            ) {
-                                NetworkRow(
-                                    network = network,
-                                    status = rowStatuses[network.id] ?: NetworkRowStatus.Stopped,
-                                    onToggleEnabled = onToggle,
-                                    onEdit = onEdit,
-                                    onDelete = onDelete,
-                                    isSelectionMode = isSelectionMode,
-                                    isSelected = isSelected,
-                                    rowBackgroundColor = rowSurfaceColor,
-                                    onLongPress = onLongPress,
-                                    onToggleSelection = onSelectToggle,
-                                )
-                            }
                         }
                     }
                 }

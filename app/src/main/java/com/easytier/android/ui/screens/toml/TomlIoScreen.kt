@@ -115,6 +115,8 @@ import com.easytier.android.R
 import com.easytier.android.core.toml.TomlGenerator
 import com.easytier.android.core.toml.TomlImporter
 import com.easytier.android.core.toml.TomlParseOutput
+import com.easytier.android.core.toml.TomlUtf8DecodeResult
+import com.easytier.android.core.toml.TomlUtf8Decoder
 import com.easytier.android.core.toml.TomlZipCodec
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.SavedNetwork
@@ -817,47 +819,27 @@ fun TomlIoScreen(
         importJobHolder.job =
             coroutineScope.launch {
                 try {
-                    val (mimeType, displayName) = queryImportMetadata(context, uri)
-                    readImportFileFromStream(
-                        mimeType = mimeType,
-                        fileName = displayName,
-                    ) {
-                        context.contentResolver.openInputStream(uri)
-                    }.fold(
-                        onSuccess = { opened ->
-                            when (opened) {
-                                is OpenedImportFile.ZipArchive -> {
-                                    if (opened.archive.entries.isEmpty()) {
-                                        haptics.reject()
-                                        toast(resources.getString(R.string.toml_zip_no_configs))
-                                    } else {
-                                        batchArchiveName =
-                                            displayName?.takeIf { it.isNotBlank() } ?: TomlZipCodec.suggestedZipFileName()
-                                        batchDuplicatePolicy = BatchDuplicatePolicy.Skip
-                                        batchArchive = opened.archive
-                                        importValue = TextFieldValue("")
-                                    }
-                                }
+                    when (val result = LocalConfigImportPipeline.importFromUri(context, uri)) {
+                        is LocalConfigImportResult.ZipArchive -> {
+                            batchArchiveName = result.archiveName
+                            batchDuplicatePolicy = BatchDuplicatePolicy.Skip
+                            batchArchive = result.archive
+                            importValue = TextFieldValue("")
+                        }
 
-                                is OpenedImportFile.SingleToml -> {
-                                    if (opened.content.isNullOrBlank()) {
-                                        haptics.reject()
-                                        toast(resources.getString(R.string.toml_file_empty))
-                                    } else {
-                                        batchArchive = null
-                                        batchArchiveName = ""
-                                        batchDuplicatePolicy = BatchDuplicatePolicy.Skip
-                                        selectedBatchEntries = emptySet()
-                                        importValue = TextFieldValue(opened.content)
-                                    }
-                                }
-                            }
-                        },
-                        onFailure = { e ->
+                        is LocalConfigImportResult.DecodedToml -> {
+                            batchArchive = null
+                            batchArchiveName = ""
+                            batchDuplicatePolicy = BatchDuplicatePolicy.Skip
+                            selectedBatchEntries = emptySet()
+                            importValue = TextFieldValue(result.rawToml)
+                        }
+
+                        else -> {
                             haptics.reject()
-                            toast(resources.getString(R.string.toml_file_read_failed, e.message ?: ""))
-                        },
-                    )
+                            localConfigImportErrorMessage(resources, result)?.let(::toast)
+                        }
+                    }
                 } finally {
                     if (importJobHolder.requestId == requestId) {
                         isImportingFile = false
@@ -1077,16 +1059,7 @@ fun TomlIoScreen(
                             },
                             onScanQr = { showQrScanner = true },
                             onPickFile = {
-                                openFileLauncher.launch(
-                                    arrayOf(
-                                        "application/zip",
-                                        "application/x-zip-compressed",
-                                        "text/*",
-                                        "application/toml",
-                                        "application/octet-stream",
-                                        "*/*",
-                                    ),
-                                )
+                                openFileLauncher.launch(IMPORT_DOCUMENT_MIME_TYPES)
                             },
                             onPasteClipboard = {
                                 coroutineScope.launch {
@@ -3349,20 +3322,12 @@ private fun CoroutineScope.readBoundedUtf8(
     input: InputStream,
     maxBytes: Int,
 ): String {
-    val out = ByteArrayOutputStream()
-    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-    var totalRead = 0
-    while (true) {
-        ensureActive()
-        val read = input.read(buffer)
-        if (read == -1) break
-        if (read > maxBytes - totalRead) {
-            throw IllegalStateException("File exceeds maximum size of $maxBytes bytes")
-        }
-        out.write(buffer, 0, read)
-        totalRead += read
+    val bytes = readBoundedBytes(input, maxBytes)
+    return when (val decoded = TomlUtf8Decoder.decode(bytes)) {
+        is TomlUtf8DecodeResult.Success -> decoded.text
+        TomlUtf8DecodeResult.Empty -> ""
+        TomlUtf8DecodeResult.InvalidUtf8OrBinary -> throw InvalidUtf8OrBinaryException()
     }
-    return out.toString(Charsets.UTF_8.name())
 }
 
 internal suspend fun writeTomlToStream(
