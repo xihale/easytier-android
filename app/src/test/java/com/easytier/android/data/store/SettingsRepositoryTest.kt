@@ -14,7 +14,6 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -166,7 +165,9 @@ class SettingsRepositoryTest {
                         }
                     }
 
-                val coldScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher())
+                // Pre-cancel coldScope so flowOn(Dispatchers.IO).shareIn(..., Eagerly) never starts
+                // collecting DataStore and racing to populate latestSnapshot during cold-boot checks.
+                val coldScope = CoroutineScope(SupervisorJob().apply { cancel() })
                 try {
                     val coldRepo = SettingsRepository(trackingContext, scope = coldScope)
                     // Before preload completes, initialSettings() returns default without reading SharedPreferences
