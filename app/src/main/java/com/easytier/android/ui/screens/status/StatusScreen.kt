@@ -153,6 +153,7 @@ import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.util.Locale
 import kotlin.math.roundToLong
 
 /** 不可变对等节点行展示模型：仅包含 PeerRow 渲染所需的稳定基础类型，便于 Compose 跳过未变化行的重组。 */
@@ -169,6 +170,8 @@ data class PeerRowUiModel(
     val protoLabel: String?,
     val latencyBadge: PeerLatencyBadge,
     val showNetworkName: Boolean,
+    val pinKey: String? = null,
+    val isPinned: Boolean = false,
 )
 
 /** 出口节点选择器候选项：仅包含具备合法 IPv4 地址的在线对等节点。 */
@@ -303,6 +306,7 @@ data class StatusUiState(
     val exitNodeSummaries: ExitNodeSummaryListUiModel = projectExitNodeSummaries(exitNodes),
     val subnetRoutes: List<NetworkSubnetRoutesUiModel> = emptyList(),
     val filteredPeers: List<PeerRowUiModel> = peers,
+    val pinnedPeers: Set<String> = emptySet(),
     val hasDirectPeer: Boolean = false,
     val hasMultiplePeerTypes: Boolean = false,
     val rxTotal: Long = 0L,
@@ -363,11 +367,37 @@ internal data class PeerDetailData(
     val pair: PeerRoutePair,
     val hostnames: Map<Long, String>,
     val magicDnsFqdn: String? = null,
+    val pinKey: String? = null,
+    val isPinned: Boolean = false,
 )
+
+/**
+ * 为对等节点生成跨重启稳定的置顶键：
+ * 优先使用「网络名 + 归一化主机名」，若原始主机名为空则回退至 IPv4 地址；
+ * 两者均缺失时返回 null（禁用置顶，避免依赖会随重启变化的 peerId）。
+ */
+internal fun peerPinKey(
+    network: String,
+    rawHostname: String,
+    ip: String?,
+): String? {
+    val normalizedNetwork = network.trim()
+    if (normalizedNetwork.isEmpty()) return null
+    val normalizedHost = rawHostname.trim().lowercase(Locale.ROOT)
+    if (normalizedHost.isNotEmpty()) {
+        return "$normalizedNetwork|host|$normalizedHost"
+    }
+    val normalizedIp = ip?.trim()?.takeIf { it.isNotEmpty() && it != "0.0.0.0" }
+    if (normalizedIp != null) {
+        return "$normalizedNetwork|ip|$normalizedIp"
+    }
+    return null
+}
 
 internal fun projectStatusUiState(
     states: Map<String, InstanceState>,
     savedNetworks: List<SavedNetwork> = emptyList(),
+    pinnedPeers: Set<String> = emptySet(),
 ): StatusUiState {
     val savedById = savedNetworks.associateBy { it.id }
     val savedByName = savedNetworks.associateBy { it.config.networkName }
@@ -388,6 +418,7 @@ internal fun projectStatusUiState(
                 .firstOrNull()
                 ?.message
         return StatusUiState(
+            pinnedPeers = pinnedPeers,
             isStarting = isStarting,
             errorMessage = errorMessage,
         )
@@ -451,6 +482,8 @@ internal fun projectStatusUiState(
             val peerIp = route.ipv4Addr?.toIpString()
             val latencyBadge = peerLatencyBadge(conn?.stats?.latencyMs, route.pathLatency)
             val key = "$network-${route.peerId}"
+            val pinKey = peerPinKey(network = network, rawHostname = route.hostname, ip = peerIp)
+            val isPinned = pinKey != null && pinKey in pinnedPeers
             peers.add(
                 PeerRowUiModel(
                     key = key,
@@ -464,6 +497,8 @@ internal fun projectStatusUiState(
                     protoLabel = conn?.tunnel?.protoLabel,
                     latencyBadge = latencyBadge,
                     showNetworkName = multi,
+                    pinKey = pinKey,
+                    isPinned = isPinned,
                 ),
             )
             var isExitCapable = false
@@ -577,6 +612,7 @@ internal fun projectStatusUiState(
         exitNodeSummaries = ExitNodeSummaryListUiModel(exitNodeSummaries),
         subnetRoutes = subnetRoutes,
         filteredPeers = peers,
+        pinnedPeers = pinnedPeers,
         hasDirectPeer = hasDirectPeer,
         hasMultiplePeerTypes = hasMultiplePeerTypes(peers),
         rxTotal = rxTotal,
@@ -647,6 +683,7 @@ internal fun resolvePeerDetail(
     network: String,
     peerId: Long,
     magicDnsZones: Map<String, String> = emptyMap(),
+    pinnedPeers: Set<String> = emptySet(),
 ): PeerDetailData? {
     val info = running.firstOrNull { it.first == network }?.second ?: return null
     val route = info.routes.firstOrNull { it.peerId == peerId } ?: return null
@@ -662,11 +699,14 @@ internal fun resolvePeerDetail(
             isPublicServer = route.isPublicServer,
             hasIpv4 = route.ipv4Addr != null,
         )
+    val pinKey = peerPinKey(network = network, rawHostname = route.hostname, ip = route.ipv4Addr?.toIpString())
     return PeerDetailData(
         network = network,
         pair = PeerRoutePair(route = route, peer = peer),
         hostnames = hostnames,
         magicDnsFqdn = magicDnsFqdn,
+        pinKey = pinKey,
+        isPinned = pinKey != null && pinKey in pinnedPeers,
     )
 }
 
@@ -692,15 +732,17 @@ internal fun resolveMagicDnsFqdn(
 internal fun projectStatusUiStateFlow(
     states: StateFlow<Map<String, InstanceState>>,
     savedNetworks: Flow<List<SavedNetwork>> = flowOf(emptyList()),
+    pinnedPeers: Flow<Set<String>> = flowOf(emptySet()),
     scope: CoroutineScope,
     dispatcher: CoroutineDispatcher = Dispatchers.Default,
 ): StateFlow<StatusUiState> =
     combine(
         states,
         savedNetworks.onStart { emit(emptyList()) },
-    ) { stateMap, networks ->
-        stateMap to networks
-    }.mapLatest { (stateMap, networks) -> projectStatusUiState(stateMap, networks) }
+        pinnedPeers.onStart { emit(emptySet()) }.distinctUntilChanged(),
+    ) { stateMap, networks, pinned ->
+        Triple(stateMap, networks, pinned)
+    }.mapLatest { (stateMap, networks, pinned) -> projectStatusUiState(stateMap, networks, pinned) }
         .flowOn(dispatcher)
         .stateIn(
             scope = scope,
@@ -894,7 +936,7 @@ internal fun deriveSelectedPeerDetailFlow(
         if (key == null) {
             null
         } else {
-            val detail = resolvePeerDetail(state.running, key.first, key.second, state.magicDnsZones)
+            val detail = resolvePeerDetail(state.running, key.first, key.second, state.magicDnsZones, state.pinnedPeers)
             if (detail == null) {
                 selectedPeerKey.compareAndSet(key, null)
             }
@@ -1094,6 +1136,10 @@ class StatusViewModel(
         projectStatusUiStateFlow(
             states = states,
             savedNetworks = container.networksRepository.networks,
+            pinnedPeers =
+                container.settingsRepository.settings
+                    .map { it.pinnedPeers }
+                    .distinctUntilChanged(),
             scope = viewModelScope,
             dispatcher = projectionDispatcher,
         )
@@ -1356,6 +1402,14 @@ class StatusViewModel(
         _selectedPeerKey.value = null
     }
 
+    /** 切换指定对等节点的置顶状态并持久化到 DataStore。 */
+    fun togglePinnedPeer(pinKey: String) {
+        if (pinKey.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            container.settingsRepository.togglePinnedPeer(pinKey)
+        }
+    }
+
     /** 切换全局「允许局域网访问」开关并持久化到 DataStore，由 VpnController 自动防抖热重建 TUN。 */
     fun setAllowLanAccess(enabled: Boolean) {
         viewModelScope.launch(Dispatchers.IO) {
@@ -1568,6 +1622,7 @@ fun StatusScreen(
         selectedPeerDetail = selectedPeerDetail,
         onSelectPeer = vm::selectPeer,
         onDismissPeerDetail = vm::clearSelectedPeer,
+        onTogglePinPeer = vm::togglePinnedPeer,
         onOpenLogs = onOpenLogs,
         onRetry = retryWithPermission,
         onOpenNetworks = onOpenNetworks,
@@ -1606,6 +1661,7 @@ internal fun StatusScreenContent(
     selectedPeerDetail: PeerDetailData? = null,
     onSelectPeer: ((network: String, peerId: Long) -> Unit)? = null,
     onDismissPeerDetail: (() -> Unit)? = null,
+    onTogglePinPeer: (pinKey: String) -> Unit = {},
     onOpenLogs: () -> Unit = {},
     onRetry: () -> Unit = {},
     onOpenNetworks: () -> Unit = {},
@@ -1638,8 +1694,8 @@ internal fun StatusScreenContent(
             selectedPeerDetail
         } else {
             localSelectedPeerKey?.let { (network, peerId) ->
-                remember(uiState.running, uiState.magicDnsZones, network, peerId) {
-                    resolvePeerDetail(uiState.running, network, peerId, uiState.magicDnsZones)
+                remember(uiState.running, uiState.magicDnsZones, uiState.pinnedPeers, network, peerId) {
+                    resolvePeerDetail(uiState.running, network, peerId, uiState.magicDnsZones, uiState.pinnedPeers)
                 }
             }
         }
@@ -1955,40 +2011,165 @@ internal fun StatusScreenContent(
                             }
                         }
                     } else {
-                        val lastIndex = displayedPeers.lastIndex
-                        itemsIndexed(
-                            items = displayedPeers,
-                            key = { _, peer -> peer.key },
-                            contentType = { _, _ -> "peer_row" },
-                        ) { index, peer ->
-                            val isFirst = index == 0
-                            val isLast = index == lastIndex
-                            val onPeerClick =
-                                remember(peer.network, peer.peerId, onSelectPeer) {
-                                    {
-                                        if (onSelectPeer != null) {
-                                            onSelectPeer(peer.network, peer.peerId)
-                                        } else {
-                                            localSelectedPeerKey = peer.network to peer.peerId
+                        val (pinnedPeers, unpinnedPeers) = displayedPeers.partition { it.isPinned }
+                        if (pinnedPeers.isNotEmpty()) {
+                            item(key = "peers_pinned_header", contentType = "peers_sub_header") {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(start = 4.dp, bottom = 8.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = AppIcons.PushPin,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = stringResource(R.string.status_peers_pinned_header),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            val pinnedLastIndex = pinnedPeers.lastIndex
+                            itemsIndexed(
+                                items = pinnedPeers,
+                                key = { _, peer -> peer.key },
+                                contentType = { _, _ -> "peer_row" },
+                            ) { index, peer ->
+                                val onPeerClick =
+                                    remember(peer.network, peer.peerId, onSelectPeer) {
+                                        {
+                                            if (onSelectPeer != null) {
+                                                onSelectPeer(peer.network, peer.peerId)
+                                            } else {
+                                                localSelectedPeerKey = peer.network to peer.peerId
+                                            }
                                         }
                                     }
+                                val onPeerLongClick =
+                                    remember(peer.ip, copyIpToClipboard) {
+                                        {
+                                            peer.ip?.let(copyIpToClipboard)
+                                            Unit
+                                        }
+                                    }
+                                val onPeerTogglePin =
+                                    remember(peer.pinKey, onTogglePinPeer) {
+                                        {
+                                            peer.pinKey?.let(onTogglePinPeer)
+                                            Unit
+                                        }
+                                    }
+                                GroupedListItemSurface(
+                                    isFirst = index == 0,
+                                    isLast = index == pinnedLastIndex,
+                                ) {
+                                    PeerRow(
+                                        peer = peer,
+                                        onClick = onPeerClick,
+                                        onLongClick = onPeerLongClick,
+                                        onTogglePin = onPeerTogglePin,
+                                    )
                                 }
-                            val onPeerLongClick =
-                                remember(peer.ip, copyIpToClipboard) {
-                                    {
-                                        peer.ip?.let(copyIpToClipboard)
-                                        Unit
+                            }
+                            if (unpinnedPeers.isNotEmpty()) {
+                                item(key = "peers_other_header", contentType = "peers_sub_header") {
+                                    Text(
+                                        text = stringResource(R.string.status_peers_other_header),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(start = 4.dp, top = 16.dp, bottom = 8.dp),
+                                    )
+                                }
+                                val unpinnedLastIndex = unpinnedPeers.lastIndex
+                                itemsIndexed(
+                                    items = unpinnedPeers,
+                                    key = { _, peer -> peer.key },
+                                    contentType = { _, _ -> "peer_row" },
+                                ) { index, peer ->
+                                    val onPeerClick =
+                                        remember(peer.network, peer.peerId, onSelectPeer) {
+                                            {
+                                                if (onSelectPeer != null) {
+                                                    onSelectPeer(peer.network, peer.peerId)
+                                                } else {
+                                                    localSelectedPeerKey = peer.network to peer.peerId
+                                                }
+                                            }
+                                        }
+                                    val onPeerLongClick =
+                                        remember(peer.ip, copyIpToClipboard) {
+                                            {
+                                                peer.ip?.let(copyIpToClipboard)
+                                                Unit
+                                            }
+                                        }
+                                    val onPeerTogglePin =
+                                        remember(peer.pinKey, onTogglePinPeer) {
+                                            {
+                                                peer.pinKey?.let(onTogglePinPeer)
+                                                Unit
+                                            }
+                                        }
+                                    GroupedListItemSurface(
+                                        isFirst = index == 0,
+                                        isLast = index == unpinnedLastIndex,
+                                    ) {
+                                        PeerRow(
+                                            peer = peer,
+                                            onClick = onPeerClick,
+                                            onLongClick = onPeerLongClick,
+                                            onTogglePin = onPeerTogglePin,
+                                        )
                                     }
                                 }
-                            GroupedListItemSurface(
-                                isFirst = isFirst,
-                                isLast = isLast,
-                            ) {
-                                PeerRow(
-                                    peer = peer,
-                                    onClick = onPeerClick,
-                                    onLongClick = onPeerLongClick,
-                                )
+                            }
+                        } else {
+                            val lastIndex = displayedPeers.lastIndex
+                            itemsIndexed(
+                                items = displayedPeers,
+                                key = { _, peer -> peer.key },
+                                contentType = { _, _ -> "peer_row" },
+                            ) { index, peer ->
+                                val isFirst = index == 0
+                                val isLast = index == lastIndex
+                                val onPeerClick =
+                                    remember(peer.network, peer.peerId, onSelectPeer) {
+                                        {
+                                            if (onSelectPeer != null) {
+                                                onSelectPeer(peer.network, peer.peerId)
+                                            } else {
+                                                localSelectedPeerKey = peer.network to peer.peerId
+                                            }
+                                        }
+                                    }
+                                val onPeerLongClick =
+                                    remember(peer.ip, copyIpToClipboard) {
+                                        {
+                                            peer.ip?.let(copyIpToClipboard)
+                                            Unit
+                                        }
+                                    }
+                                val onPeerTogglePin =
+                                    remember(peer.pinKey, onTogglePinPeer) {
+                                        {
+                                            peer.pinKey?.let(onTogglePinPeer)
+                                            Unit
+                                        }
+                                    }
+                                GroupedListItemSurface(
+                                    isFirst = isFirst,
+                                    isLast = isLast,
+                                ) {
+                                    PeerRow(
+                                        peer = peer,
+                                        onClick = onPeerClick,
+                                        onLongClick = onPeerLongClick,
+                                        onTogglePin = onPeerTogglePin,
+                                    )
+                                }
                             }
                         }
                     }
@@ -2007,6 +2188,9 @@ internal fun StatusScreenContent(
                 pair = detail.pair,
                 hostnames = detail.hostnames,
                 magicDnsFqdn = detail.magicDnsFqdn,
+                pinKey = detail.pinKey,
+                isPinned = detail.isPinned,
+                onTogglePin = { detail.pinKey?.let(onTogglePinPeer) },
                 onCopyIp = writeIpToClipboard,
                 onDismiss = {
                     if (onDismissPeerDetail != null) {
@@ -2460,6 +2644,7 @@ internal fun PeerRow(
     peer: PeerRowUiModel,
     onClick: () -> Unit = {},
     onLongClick: () -> Unit = {},
+    onTogglePin: (() -> Unit)? = null,
 ) {
     LocalPeerRowCompositionObserver.current?.invoke(peer.key)
     val statusColors = LocalStatusColors.current
@@ -2532,7 +2717,12 @@ internal fun PeerRow(
                 onLongClickLabel = copyIpLabel,
                 onClick = onClick,
                 onLongClick = onLongClick,
-            ).padding(horizontal = 16.dp, vertical = 14.dp),
+            ).padding(
+                start = 16.dp,
+                end = if (onTogglePin != null) 4.dp else 16.dp,
+                top = if (onTogglePin != null) 10.dp else 14.dp,
+                bottom = if (onTogglePin != null) 10.dp else 14.dp,
+            ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         StatusDot(
@@ -2592,6 +2782,33 @@ internal fun PeerRow(
                 maxLines = 1,
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
             )
+        }
+        if (onTogglePin != null) {
+            Spacer(Modifier.width(4.dp))
+            val pinEnabled = peer.pinKey != null
+            val pinDescription =
+                if (peer.isPinned) {
+                    stringResource(R.string.status_peer_unpin, peer.hostname)
+                } else {
+                    stringResource(R.string.status_peer_pin, peer.hostname)
+                }
+            IconButton(
+                onClick = onTogglePin,
+                enabled = pinEnabled,
+                modifier = Modifier.size(48.dp),
+            ) {
+                Icon(
+                    imageVector = if (peer.isPinned) AppIcons.PushPin else AppIcons.PushPinOutlined,
+                    contentDescription = pinDescription,
+                    tint =
+                        when {
+                            !pinEnabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+                            peer.isPinned -> MaterialTheme.colorScheme.primary
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    modifier = Modifier.size(20.dp),
+                )
+            }
         }
     }
 }
@@ -2693,6 +2910,9 @@ private fun PeerDetailDialog(
     pair: PeerRoutePair,
     hostnames: Map<Long, String>,
     magicDnsFqdn: String?,
+    pinKey: String? = null,
+    isPinned: Boolean = false,
+    onTogglePin: (() -> Unit)? = null,
     onCopyIp: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -2895,6 +3115,32 @@ private fun PeerDetailDialog(
                                     modifier = Modifier.padding(start = 6.dp).size(14.dp),
                                 )
                             }
+                        }
+                    }
+                    if (onTogglePin != null) {
+                        val pinEnabled = pinKey != null
+                        val pinDescription =
+                            if (isPinned) {
+                                stringResource(R.string.status_peer_unpin, hostname)
+                            } else {
+                                stringResource(R.string.status_peer_pin, hostname)
+                            }
+                        IconButton(
+                            onClick = onTogglePin,
+                            enabled = pinEnabled,
+                            modifier = Modifier.size(48.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (isPinned) AppIcons.PushPin else AppIcons.PushPinOutlined,
+                                contentDescription = pinDescription,
+                                tint =
+                                    when {
+                                        !pinEnabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+                                        isPinned -> MaterialTheme.colorScheme.primary
+                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                modifier = Modifier.size(20.dp),
+                            )
                         }
                     }
                     IconButton(

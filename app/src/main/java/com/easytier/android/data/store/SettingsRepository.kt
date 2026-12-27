@@ -55,6 +55,7 @@ data class AppSettings(
     val enableVpn: Boolean = true,
     val splitTunnelMode: SplitTunnelMode = SplitTunnelMode.Off,
     val splitTunnelApps: Set<String> = emptySet(),
+    val pinnedPeers: Set<String> = emptySet(),
     val allowLanAccess: Boolean = false,
     val autoStartOnBoot: Boolean = false,
     val allowAutomationIntents: Boolean = false,
@@ -112,6 +113,7 @@ class SettingsRepository(
         val ENABLE_VPN = booleanPreferencesKey("enable_vpn")
         val SPLIT_TUNNEL_MODE = stringPreferencesKey("split_tunnel_mode")
         val SPLIT_TUNNEL_APPS = stringSetPreferencesKey("split_tunnel_apps")
+        val PINNED_PEERS = stringSetPreferencesKey("pinned_peers")
         val ALLOW_LAN_ACCESS = booleanPreferencesKey("allow_lan_access")
         val AUTO_START = booleanPreferencesKey("auto_start_on_boot")
         val ALLOW_AUTOMATION_INTENTS = booleanPreferencesKey("allow_automation_intents")
@@ -153,6 +155,11 @@ class SettingsRepository(
                     splitTunnelMode = SplitTunnelMode.fromWireValue(p[Keys.SPLIT_TUNNEL_MODE]),
                     splitTunnelApps =
                         p[Keys.SPLIT_TUNNEL_APPS]
+                            .orEmpty()
+                            .mapNotNull { it.trim().takeIf(String::isNotEmpty) }
+                            .toSet(),
+                    pinnedPeers =
+                        p[Keys.PINNED_PEERS]
                             .orEmpty()
                             .mapNotNull { it.trim().takeIf(String::isNotEmpty) }
                             .toSet(),
@@ -229,6 +236,30 @@ class SettingsRepository(
             it[Keys.SPLIT_TUNNEL_APPS] =
                 packages
                     .mapNotNull { pkg -> pkg.trim().takeIf(String::isNotEmpty) }
+                    .toSet()
+        }
+
+    suspend fun togglePinnedPeer(peerKey: String) {
+        val normalized = peerKey.trim()
+        if (normalized.isEmpty()) return
+        context.settingsDataStore.edit { prefs ->
+            val current =
+                prefs[Keys.PINNED_PEERS]
+                    .orEmpty()
+                    .mapNotNull { it.trim().takeIf(String::isNotEmpty) }
+                    .toMutableSet()
+            if (!current.remove(normalized)) {
+                current.add(normalized)
+            }
+            prefs[Keys.PINNED_PEERS] = current
+        }
+    }
+
+    suspend fun setPinnedPeers(peerKeys: Set<String>) =
+        context.settingsDataStore.edit {
+            it[Keys.PINNED_PEERS] =
+                peerKeys
+                    .mapNotNull { key -> key.trim().takeIf(String::isNotEmpty) }
                     .toSet()
         }
 

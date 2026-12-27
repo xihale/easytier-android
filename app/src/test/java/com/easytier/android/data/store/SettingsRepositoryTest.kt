@@ -271,4 +271,46 @@ class SettingsRepositoryTest {
                 withTimeout(15_000) { repo.settings.first { it.dnsServers == DnsServers.DEFAULT_SERVERS } }
             assertEquals(DnsServers.DEFAULT_SERVERS, afterResetFromEmpty.dnsServers)
         }
+
+    @Test
+    fun `togglePinnedPeer adds, removes, trims keys, ignores blanks, and persists across instances`() =
+        runBlocking {
+            repo.setPinnedPeers(emptySet())
+            withTimeout(15_000) { repo.settings.first { it.pinnedPeers.isEmpty() } }
+            try {
+                repo.togglePinnedPeer("   ")
+                val afterBlank = withTimeout(15_000) { repo.settings.first() }
+                assertTrue(afterBlank.pinnedPeers.isEmpty())
+
+                repo.togglePinnedPeer("  mesh|host|home-nas  ")
+                val afterAdd =
+                    withTimeout(15_000) { repo.settings.first { "mesh|host|home-nas" in it.pinnedPeers } }
+                assertEquals(setOf("mesh|host|home-nas"), afterAdd.pinnedPeers)
+
+                repo.togglePinnedPeer("mesh|ip|10.126.126.9")
+                val afterSecondAdd =
+                    withTimeout(15_000) { repo.settings.first { it.pinnedPeers.size == 2 } }
+                assertEquals(setOf("mesh|host|home-nas", "mesh|ip|10.126.126.9"), afterSecondAdd.pinnedPeers)
+
+                // Fresh repository instance reads the same persisted pinned peers from DataStore.
+                val freshScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+                val freshRepo = SettingsRepository(ApplicationProvider.getApplicationContext(), scope = freshScope)
+                try {
+                    val reloaded = withTimeout(15_000) { freshRepo.settings.first { it.pinnedPeers.size == 2 } }
+                    assertEquals(setOf("mesh|host|home-nas", "mesh|ip|10.126.126.9"), reloaded.pinnedPeers)
+                } finally {
+                    freshScope.coroutineContext[Job]?.cancelAndJoin()
+                }
+
+                // Toggling an existing key removes only that key.
+                repo.togglePinnedPeer("mesh|host|home-nas")
+                val afterRemove =
+                    withTimeout(15_000) { repo.settings.first { "mesh|host|home-nas" !in it.pinnedPeers } }
+                assertEquals(setOf("mesh|ip|10.126.126.9"), afterRemove.pinnedPeers)
+            } finally {
+                repo.setPinnedPeers(emptySet())
+                withTimeout(15_000) { repo.settings.first { it.pinnedPeers.isEmpty() } }
+            }
+            Unit
+        }
 }

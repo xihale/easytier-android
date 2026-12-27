@@ -2428,6 +2428,141 @@ class StatusScreenComposeTest {
         composeRule.onNodeWithTag("exit_node_picker_run_as_exit").assertIsNotEnabled()
         composeRule.onNode(hasText(disabledSubtitle) and hasAnyAncestor(isDialog())).assertIsDisplayed()
     }
+
+    @Test
+    fun `pinning peers shows pinned section above other peers and toggles from row and detail sheet`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val pinnedHeader = context.getString(R.string.status_peers_pinned_header)
+        val otherHeader = context.getString(R.string.status_peers_other_header)
+        val pinNasDesc = context.getString(R.string.status_peer_pin, "home-nas")
+        val unpinNasDesc = context.getString(R.string.status_peer_unpin, "home-nas")
+        val pinAnonDesc = context.getString(R.string.status_peer_pin, "peer-3")
+
+        val info =
+            NetworkInstanceRunningInfo(
+                myNodeInfo =
+                    MyNodeInfo(
+                        virtualIpv4 = Ipv4Inet(address = Ipv4Addr(0x0A7E7E01L), networkLength = 24),
+                        hostname = "pixel-9",
+                        peerId = 99L,
+                    ),
+                routes =
+                    listOf(
+                        Route(
+                            peerId = 1L,
+                            ipv4Addr = Ipv4Inet(address = Ipv4Addr(0x0A7E7E02L), networkLength = 24),
+                            nextHopPeerId = 1L,
+                            cost = 1L,
+                            pathLatency = 12L,
+                            hostname = "home-nas",
+                        ),
+                        Route(
+                            peerId = 2L,
+                            ipv4Addr = Ipv4Inet(address = Ipv4Addr(0x0A7E7E09L), networkLength = 24),
+                            nextHopPeerId = 1L,
+                            cost = 2L,
+                            pathLatency = 68L,
+                            hostname = "office-pi",
+                        ),
+                        Route(
+                            peerId = 3L,
+                            ipv4Addr = null,
+                            nextHopPeerId = 1L,
+                            cost = 2L,
+                            pathLatency = 90L,
+                            hostname = "",
+                        ),
+                    ),
+                peers =
+                    listOf(
+                        PeerInfo(
+                            peerId = 1L,
+                            conns =
+                                listOf(
+                                    PeerConnInfo(
+                                        connId = "c-1",
+                                        tunnel = TunnelInfo(tunnelType = "udp"),
+                                        stats = PeerConnStats(latencyUs = "12000"),
+                                    ),
+                                ),
+                        ),
+                    ),
+                running = true,
+            )
+        val states = mapOf("mesh" to InstanceState.Running(info))
+        val rxHistory = MutableStateFlow(listOf(0L))
+        val txHistory = MutableStateFlow(listOf(0L))
+        var pinnedKeys by mutableStateOf(emptySet<String>())
+        var selectedFilter by mutableStateOf(PeerFilterType.ALL)
+
+        composeRule.setContent {
+            EasyTierTheme {
+                val base = projectStatusUiState(states, pinnedPeers = pinnedKeys)
+                val uiState = base.copy(filteredPeers = filterPeers(base.peers, "", selectedFilter))
+                androidx.compose.foundation.layout.Box(Modifier.size(width = 400.dp, height = 1200.dp)) {
+                    StatusScreenContent(
+                        uiState = uiState,
+                        serviceRunning = true,
+                        isNetworkAvailable = true,
+                        rxRateHistory = rxHistory,
+                        txRateHistory = txHistory,
+                        selectedFilter = selectedFilter,
+                        onFilterChange = { selectedFilter = it },
+                        onTogglePinPeer = { key ->
+                            pinnedKeys = if (key in pinnedKeys) pinnedKeys - key else pinnedKeys + key
+                        },
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Default state: no Pinned / Other peers headers shown.
+        composeRule.onNodeWithText(pinnedHeader).assertDoesNotExist()
+        composeRule.onNodeWithText(otherHeader).assertDoesNotExist()
+
+        // Peer lacking both hostname and IPv4 has its pin button disabled.
+        composeRule.onNodeWithContentDescription(pinAnonDesc).assertIsNotEnabled()
+
+        // Pin home-nas from PeerRow -> Pinned and Other peers headers appear, with home-nas hoisted above office-pi.
+        composeRule.onNodeWithContentDescription(pinNasDesc).assertIsEnabled().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText(pinnedHeader).assertIsDisplayed()
+        composeRule.onNodeWithText(otherHeader).assertIsDisplayed()
+        val pinnedTop = composeRule.onNodeWithText("home-nas").getUnclippedBoundsInRoot().top
+        val otherTop = composeRule.onNodeWithText("office-pi").getUnclippedBoundsInRoot().top
+        assertTrue("Pinned peer should appear above unpinned peer", pinnedTop < otherTop)
+
+        // Filtering to Relay hides the Pinned section when no relay peer is pinned.
+        selectedFilter = PeerFilterType.RELAY
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(pinnedHeader).assertDoesNotExist()
+        composeRule.onNodeWithText("office-pi").assertIsDisplayed()
+
+        // Restoring All brings back the Pinned section.
+        selectedFilter = PeerFilterType.ALL
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(pinnedHeader).assertIsDisplayed()
+
+        // Open PeerDetailDialog for home-nas and unpin from the top-right header action.
+        composeRule.onNodeWithText("home-nas").performClick()
+        composeRule.waitForIdle()
+        composeRule
+            .onNode(hasContentDescription(unpinNasDesc) and hasAnyAncestor(isDialog()))
+            .performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+
+        // Unpinned state: Pinned header disappears and dialog pin button now offers Pin.
+        composeRule
+            .onNode(hasContentDescription(pinNasDesc) and hasAnyAncestor(isDialog()))
+            .assertIsDisplayed()
+        composeRule
+            .onNode(hasContentDescription(context.getString(R.string.common_close)) and hasAnyAncestor(isDialog()))
+            .performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(pinnedHeader).assertDoesNotExist()
+    }
 }
 
 /** Reproduces pre-fix eager GroupedSection + unstable PeerRoutePair rendering for benchmark comparison. */
