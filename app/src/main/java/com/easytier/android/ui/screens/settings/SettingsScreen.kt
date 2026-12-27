@@ -742,91 +742,80 @@ fun SettingsScreen(
 
     lateinit var launchInstall: (File) -> Unit
 
-    val installPermLauncher =
-        rememberLauncherForActivityResult(
-            ActivityResultContracts.StartActivityForResult(),
-        ) {
-            val file = pendingInstallFile
-            pendingInstallFile = null
-            if (file != null && installJob?.isActive != true) {
-                installJob =
-                    scope.launch {
-                        try {
-                            if (ApkUpdater.canInstallPackagesAsync(context)) {
-                                ApkUpdater.installApkAsync(context, file).onFailure { err ->
-                                    scope.launch {
-                                        snackbar.showSnackbar(
-                                            resources.getString(
-                                                R.string.update_install_failed,
-                                                err.message ?: err.javaClass.simpleName,
-                                            ),
-                                        )
-                                    }
-                                }
-                            } else {
-                                scope.launch {
-                                    val result =
-                                        snackbar.showSnackbar(
-                                            message = resources.getString(R.string.update_install_permission_denied),
-                                            actionLabel = resources.getString(R.string.update_retry),
-                                            withDismissAction = true,
-                                            duration = SnackbarDuration.Long,
-                                        )
-                                    if (result == SnackbarResult.ActionPerformed) {
-                                        launchInstall(file)
-                                    }
-                                }
-                            }
-                        } finally {
-                            if (installJob === coroutineContext[Job]) {
-                                installJob = null
-                            }
-                        }
-                    }
-            }
-        }
-
-    launchInstall = { file ->
+    fun runInstallJob(block: suspend () -> Unit) {
         if (installJob?.isActive != true) {
             installJob =
                 scope.launch {
                     try {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !ApkUpdater.canInstallPackagesAsync(context)) {
-                            pendingInstallFile = file
-                            scope.launch {
-                                snackbar.showSnackbar(resources.getString(R.string.update_install_permission_hint))
-                            }
-                            runCatching {
-                                installPermLauncher.launch(ApkUpdater.manageInstallPermissionIntent(context))
-                            }.onFailure { err ->
-                                pendingInstallFile = null
-                                scope.launch {
-                                    snackbar.showSnackbar(
-                                        resources.getString(
-                                            R.string.update_install_failed,
-                                            err.message ?: err.javaClass.simpleName,
-                                        ),
-                                    )
-                                }
-                            }
-                        } else {
-                            ApkUpdater.installApkAsync(context, file).onFailure { err ->
-                                scope.launch {
-                                    snackbar.showSnackbar(
-                                        resources.getString(
-                                            R.string.update_install_failed,
-                                            err.message ?: err.javaClass.simpleName,
-                                        ),
-                                    )
-                                }
-                            }
-                        }
+                        block()
                     } finally {
                         if (installJob === coroutineContext[Job]) {
                             installJob = null
                         }
                     }
                 }
+        }
+    }
+
+    fun showInstallFailedSnackbar(err: Throwable) {
+        scope.launch {
+            snackbar.showSnackbar(
+                resources.getString(
+                    R.string.update_install_failed,
+                    err.message ?: err.javaClass.simpleName,
+                ),
+            )
+        }
+    }
+
+    suspend fun installApkWithFeedback(file: File) {
+        ApkUpdater.installApkAsync(context, file).onFailure(::showInstallFailedSnackbar)
+    }
+
+    val installPermLauncher =
+        rememberLauncherForActivityResult(
+            ActivityResultContracts.StartActivityForResult(),
+        ) {
+            val file = pendingInstallFile
+            pendingInstallFile = null
+            if (file != null) {
+                runInstallJob {
+                    if (ApkUpdater.canInstallPackagesAsync(context)) {
+                        installApkWithFeedback(file)
+                    } else {
+                        scope.launch {
+                            val result =
+                                snackbar.showSnackbar(
+                                    message = resources.getString(R.string.update_install_permission_denied),
+                                    actionLabel = resources.getString(R.string.update_retry),
+                                    withDismissAction = true,
+                                    duration = SnackbarDuration.Long,
+                                )
+                            if (result == SnackbarResult.ActionPerformed) {
+                                launchInstall(file)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+    launchInstall = { file ->
+        runInstallJob {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !ApkUpdater.canInstallPackagesAsync(context)) {
+                pendingInstallFile = file
+                scope.launch {
+                    snackbar.showSnackbar(resources.getString(R.string.update_install_permission_hint))
+                }
+                runCatching {
+                    installPermLauncher.launch(ApkUpdater.manageInstallPermissionIntent(context))
+                }.onFailure { err ->
+                    pendingInstallFile = null
+                    showInstallFailedSnackbar(err)
+                }
+            } else {
+                installApkWithFeedback(file)
+            }
         }
     }
 
@@ -838,6 +827,22 @@ fun SettingsScreen(
             vm.setBatteryOptimizationPrompted(true)
         }
         vm.disableVpnWithSocks5()
+    }
+
+    suspend fun showBatteryFallbackSnackbar(
+        @StringRes messageRes: Int,
+        onContinueAnyway: () -> Unit,
+    ) {
+        snackbar.currentSnackbarData?.dismiss()
+        val res =
+            snackbar.showSnackbar(
+                message = resources.getString(messageRes),
+                actionLabel = resources.getString(R.string.settings_battery_continue_anyway),
+                duration = SnackbarDuration.Long,
+            )
+        if (res == SnackbarResult.ActionPerformed) {
+            onContinueAnyway()
+        }
     }
 
     val batteryLauncher =
@@ -853,16 +858,10 @@ fun SettingsScreen(
                     if (whitelisted) {
                         vm.disableVpnWithSocks5()
                     } else {
-                        snackbar.currentSnackbarData?.dismiss()
-                        val res =
-                            snackbar.showSnackbar(
-                                message = resources.getString(R.string.settings_battery_not_whitelisted_snackbar),
-                                actionLabel = resources.getString(R.string.settings_battery_continue_anyway),
-                                duration = SnackbarDuration.Long,
-                            )
-                        if (res == SnackbarResult.ActionPerformed) {
-                            vm.disableVpnWithSocks5()
-                        }
+                        showBatteryFallbackSnackbar(
+                            messageRes = R.string.settings_battery_not_whitelisted_snackbar,
+                            onContinueAnyway = { vm.disableVpnWithSocks5() },
+                        )
                     }
                 }
             }
@@ -1582,16 +1581,10 @@ fun SettingsScreen(
                     }
                 if (launchResult == SettingsLaunchResult.Failed) {
                     scope.launch {
-                        snackbar.currentSnackbarData?.dismiss()
-                        val res =
-                            snackbar.showSnackbar(
-                                message = resources.getString(R.string.settings_battery_open_failed_snackbar),
-                                actionLabel = resources.getString(R.string.settings_battery_continue_anyway),
-                                duration = SnackbarDuration.Long,
-                            )
-                        if (res == SnackbarResult.ActionPerformed) {
-                            disableVpnFromBatteryPrompt()
-                        }
+                        showBatteryFallbackSnackbar(
+                            messageRes = R.string.settings_battery_open_failed_snackbar,
+                            onContinueAnyway = { disableVpnFromBatteryPrompt() },
+                        )
                     }
                 }
             },
