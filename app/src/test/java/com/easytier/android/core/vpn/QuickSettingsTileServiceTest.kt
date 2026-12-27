@@ -10,6 +10,7 @@ import android.service.quicksettings.TileService
 import com.easytier.android.AppContainer
 import com.easytier.android.EasyTierApp
 import com.easytier.android.R
+import com.easytier.android.core.clash.ClashRouteGenerator
 import com.easytier.android.core.engine.EasyTierEngine
 import com.easytier.android.core.engine.NativeEngineBridge
 import com.easytier.android.data.model.NetworkConfig
@@ -386,7 +387,16 @@ class QuickSettingsTileServiceTest {
                 service.qsTile.subtitle == app.getString(R.string.tile_subtitle_no_network)
             }
             assertEquals(Tile.STATE_INACTIVE, service.qsTile.state)
+            assertEquals(app.getString(R.string.tile_label), service.qsTile.label)
             assertEquals(app.getString(R.string.tile_subtitle_no_network), service.qsTile.subtitle)
+            assertEquals(
+                app.getString(
+                    R.string.tile_cd_summary,
+                    app.getString(R.string.tile_label),
+                    app.getString(R.string.tile_subtitle_no_network),
+                ),
+                service.qsTile.contentDescription,
+            )
 
             service.onClick()
             awaitCondition {
@@ -398,18 +408,37 @@ class QuickSettingsTileServiceTest {
             app.container.networksRepository.save(enabledNetwork.copy(enabled = true))
             awaitCondition {
                 ShadowLooper.idleMainLooper()
-                service.qsTile.subtitle == app.getString(R.string.tile_subtitle_inactive)
+                service.qsTile.subtitle == app.getString(R.string.tile_subtitle_inactive) &&
+                    service.qsTile.label == enabledNetwork.config.networkName
             }
             assertEquals(Tile.STATE_INACTIVE, service.qsTile.state)
+            assertEquals(enabledNetwork.config.networkName, service.qsTile.label)
+            assertEquals(
+                app.getString(
+                    R.string.tile_cd_network_summary,
+                    enabledNetwork.config.networkName,
+                    app.getString(R.string.tile_subtitle_inactive),
+                ),
+                service.qsTile.contentDescription,
+            )
 
             testController.startService(listOf(enabledNetwork))
             awaitCondition {
                 ShadowLooper.idleMainLooper()
                 service.qsTile.state == Tile.STATE_ACTIVE &&
-                    service.qsTile.subtitle == app.getString(R.string.tile_subtitle_active)
+                    service.qsTile.subtitle == app.getString(R.string.tile_subtitle_starting)
             }
             assertEquals(Tile.STATE_ACTIVE, service.qsTile.state)
-            assertEquals(app.getString(R.string.tile_subtitle_active), service.qsTile.subtitle)
+            assertEquals(enabledNetwork.config.networkName, service.qsTile.label)
+            assertEquals(app.getString(R.string.tile_subtitle_starting), service.qsTile.subtitle)
+            assertEquals(
+                app.getString(
+                    R.string.tile_cd_network_summary,
+                    enabledNetwork.config.networkName,
+                    app.getString(R.string.tile_subtitle_starting),
+                ),
+                service.qsTile.contentDescription,
+            )
             service.onStopListening()
         }
 
@@ -613,13 +642,23 @@ class QuickSettingsTileServiceTest {
                 assertFalse(coldApp.container.isVpnControllerInitialized)
                 assertFalse(coldApp.container.isEngineInitialized)
 
-                // Enabling a network updates subtitle while keeping VpnController and EasyTierEngine uninitialized
+                // Enabling a network updates label and subtitle while keeping VpnController and EasyTierEngine uninitialized
                 app.container.networksRepository.save(enabledNetwork.copy(enabled = true))
                 awaitCondition {
                     ShadowLooper.idleMainLooper()
-                    coldService.qsTile.subtitle == app.getString(R.string.tile_subtitle_inactive)
+                    coldService.qsTile.subtitle == app.getString(R.string.tile_subtitle_inactive) &&
+                        coldService.qsTile.label == enabledNetwork.config.networkName
                 }
                 assertEquals(Tile.STATE_INACTIVE, coldService.qsTile.state)
+                assertEquals(enabledNetwork.config.networkName, coldService.qsTile.label)
+                assertEquals(
+                    app.getString(
+                        R.string.tile_cd_network_summary,
+                        enabledNetwork.config.networkName,
+                        app.getString(R.string.tile_subtitle_inactive),
+                    ),
+                    coldService.qsTile.contentDescription,
+                )
                 assertFalse(coldApp.container.isVpnControllerInitialized)
                 assertFalse(coldApp.container.isEngineInitialized)
 
@@ -630,11 +669,12 @@ class QuickSettingsTileServiceTest {
                     coldApp.container.isVpnControllerInitialized &&
                         testController.serviceRunning.value &&
                         coldService.qsTile.state == Tile.STATE_ACTIVE &&
-                        coldService.qsTile.subtitle == app.getString(R.string.tile_subtitle_active)
+                        coldService.qsTile.subtitle == app.getString(R.string.tile_subtitle_starting)
                 }
                 assertTrue(coldApp.container.isVpnControllerInitialized)
                 assertEquals(Tile.STATE_ACTIVE, coldService.qsTile.state)
-                assertEquals(app.getString(R.string.tile_subtitle_active), coldService.qsTile.subtitle)
+                assertEquals(enabledNetwork.config.networkName, coldService.qsTile.label)
+                assertEquals(app.getString(R.string.tile_subtitle_starting), coldService.qsTile.subtitle)
             } finally {
                 coldService.onStopListening()
                 coldApp.applicationScope.coroutineContext[Job]?.cancelAndJoin()
@@ -651,9 +691,11 @@ class QuickSettingsTileServiceTest {
                 coldService.onStartListening()
                 awaitCondition {
                     ShadowLooper.idleMainLooper()
-                    coldService.qsTile.subtitle == app.getString(R.string.tile_subtitle_inactive)
+                    coldService.qsTile.subtitle == app.getString(R.string.tile_subtitle_inactive) &&
+                        coldService.qsTile.label == enabledNetwork.config.networkName
                 }
                 assertEquals(Tile.STATE_INACTIVE, coldService.qsTile.state)
+                assertEquals(enabledNetwork.config.networkName, coldService.qsTile.label)
                 assertFalse(coldApp.container.isVpnControllerInitialized)
                 assertFalse(coldApp.container.isEngineInitialized)
 
@@ -662,17 +704,423 @@ class QuickSettingsTileServiceTest {
                 awaitCondition {
                     ShadowLooper.idleMainLooper()
                     coldService.qsTile.state == Tile.STATE_ACTIVE &&
-                        coldService.qsTile.subtitle == app.getString(R.string.tile_subtitle_active)
+                        coldService.qsTile.subtitle == app.getString(R.string.tile_subtitle_starting)
                 }
                 assertTrue(coldApp.container.isVpnControllerInitialized)
                 assertEquals(Tile.STATE_ACTIVE, coldService.qsTile.state)
-                assertEquals(app.getString(R.string.tile_subtitle_active), coldService.qsTile.subtitle)
+                assertEquals(enabledNetwork.config.networkName, coldService.qsTile.label)
+                assertEquals(app.getString(R.string.tile_subtitle_starting), coldService.qsTile.subtitle)
             } finally {
                 coldService.onStopListening()
                 coldApp.applicationScope.coroutineContext[Job]?.cancelAndJoin()
                 ShadowLooper.idleMainLooper()
             }
         }
+
+    @Test
+    fun multiNetworkSelectionAndRunningDisplayNetworkCountAndAccessibility() =
+        runBlocking {
+            val secondNetwork =
+                SavedNetwork(
+                    id = "tile-test-net-2",
+                    enabled = true,
+                    config = NetworkConfig(networkName = "work-net"),
+                )
+            val localAddr = ClashRouteGenerator.parseIpv4("10.144.144.2")!!
+            val runningJson =
+                """
+                {
+                  "map": {
+                    "${enabledNetwork.id}": {
+                      "running": true,
+                      "my_node_info": {
+                        "virtual_ipv4": { "address": { "addr": $localAddr }, "network_length": 24 }
+                      },
+                      "routes": [],
+                      "peers": []
+                    },
+                    "${secondNetwork.id}": {
+                      "running": true,
+                      "my_node_info": {
+                        "virtual_ipv4": { "address": { "addr": $localAddr }, "network_length": 24 }
+                      },
+                      "routes": [],
+                      "peers": []
+                    }
+                  }
+                }
+                """.trimIndent()
+            val (liveEngine, liveController) =
+                createLiveController(
+                    enableVpn = false,
+                    networks = listOf(enabledNetwork, secondNetwork),
+                    infosProvider = { runningJson },
+                )
+            replaceVpnController(app.container, liveController)
+            app.container.networksRepository.save(secondNetwork)
+            withTimeout(5_000) {
+                app.container.networksRepository.networks
+                    .first { list -> list.count { it.enabled } == 2 }
+            }
+
+            try {
+                service.onStartListening()
+                val expectedCountLabel = app.getString(R.string.tile_label_multi_networks, 2)
+                awaitCondition {
+                    ShadowLooper.idleMainLooper()
+                    service.qsTile.label == expectedCountLabel &&
+                        service.qsTile.subtitle == app.getString(R.string.tile_subtitle_inactive)
+                }
+                assertEquals(Tile.STATE_INACTIVE, service.qsTile.state)
+                assertEquals(
+                    app.getString(
+                        R.string.tile_cd_network_summary,
+                        expectedCountLabel,
+                        app.getString(R.string.tile_subtitle_inactive),
+                    ),
+                    service.qsTile.contentDescription,
+                )
+
+                liveController.startService(listOf(enabledNetwork, secondNetwork))
+                awaitCondition {
+                    ShadowLooper.idleMainLooper()
+                    service.qsTile.state == Tile.STATE_ACTIVE &&
+                        service.qsTile.label == expectedCountLabel &&
+                        service.qsTile.subtitle == app.getString(R.string.tile_subtitle_active)
+                }
+                assertEquals(
+                    app.getString(
+                        R.string.tile_cd_network_summary,
+                        expectedCountLabel,
+                        app.getString(R.string.tile_subtitle_active),
+                    ),
+                    service.qsTile.contentDescription,
+                )
+            } finally {
+                service.onStopListening()
+                liveController.shutdown()
+                liveEngine.shutdown()
+                app.container.networksRepository.delete(secondNetwork.id)
+                replaceVpnController(app.container, testController)
+            }
+        }
+
+    @Test
+    fun activeExitNodeShownInSubtitleAndClearedOnStop() =
+        runBlocking {
+            val exitPeerIp = "10.144.144.5"
+            val exitPeerAddr = ClashRouteGenerator.parseIpv4(exitPeerIp)!!
+            val localAddr = ClashRouteGenerator.parseIpv4("10.144.144.2")!!
+            val exitNetwork =
+                SavedNetwork(
+                    id = "tile-exit-net",
+                    enabled = true,
+                    config =
+                        NetworkConfig(
+                            networkName = "home",
+                            exitNodes = listOf(exitPeerIp),
+                        ),
+                )
+            val exitJson =
+                """
+                {
+                  "map": {
+                    "${exitNetwork.id}": {
+                      "running": true,
+                      "my_node_info": {
+                        "virtual_ipv4": { "address": { "addr": $localAddr }, "network_length": 24 }
+                      },
+                      "routes": [
+                        {
+                          "peer_id": 10,
+                          "ipv4_addr": { "address": { "addr": $exitPeerAddr }, "network_length": 24 },
+                          "proxy_cidrs": ["0.0.0.0/0"],
+                          "hostname": "tokyo-gw"
+                        }
+                      ],
+                      "peers": []
+                    }
+                  }
+                }
+                """.trimIndent()
+            val (liveEngine, liveController) =
+                createLiveController(
+                    enableVpn = true,
+                    networks = listOf(exitNetwork),
+                    infosProvider = { exitJson },
+                )
+            replaceVpnController(app.container, liveController)
+            app.container.networksRepository.save(enabledNetwork.copy(enabled = false))
+            app.container.networksRepository.save(exitNetwork)
+            withTimeout(5_000) {
+                app.container.networksRepository.networks.first { list ->
+                    list.filter { it.enabled }.map { it.id } == listOf(exitNetwork.id)
+                }
+            }
+
+            try {
+                service.onStartListening()
+                liveController.startService(listOf(exitNetwork))
+                val expectedExitSubtitle = app.getString(R.string.tile_subtitle_exit_node, "tokyo-gw")
+                awaitCondition {
+                    ShadowLooper.idleMainLooper()
+                    service.qsTile.state == Tile.STATE_ACTIVE &&
+                        service.qsTile.label == "home" &&
+                        service.qsTile.subtitle == expectedExitSubtitle
+                }
+                assertEquals(
+                    app.getString(R.string.tile_cd_network_summary, "home", expectedExitSubtitle),
+                    service.qsTile.contentDescription,
+                )
+
+                liveController.stopServiceAndAwait()
+                awaitCondition {
+                    ShadowLooper.idleMainLooper()
+                    service.qsTile.state == Tile.STATE_INACTIVE &&
+                        service.qsTile.subtitle == app.getString(R.string.tile_subtitle_inactive)
+                }
+                assertEquals("home", service.qsTile.label)
+                assertEquals(
+                    app.getString(
+                        R.string.tile_cd_network_summary,
+                        "home",
+                        app.getString(R.string.tile_subtitle_inactive),
+                    ),
+                    service.qsTile.contentDescription,
+                )
+            } finally {
+                service.onStopListening()
+                liveController.shutdown()
+                liveEngine.shutdown()
+                app.container.networksRepository.delete(exitNetwork.id)
+                app.container.networksRepository.save(enabledNetwork.copy(enabled = true))
+                replaceVpnController(app.container, testController)
+            }
+        }
+
+    @Test
+    fun offlineStateAndBlankNetworkNameFallbackRenderExpectedTileFields() =
+        runBlocking {
+            val blankNameNetwork =
+                SavedNetwork(
+                    id = "tile-blank-net",
+                    enabled = true,
+                    config = NetworkConfig(networkName = "   "),
+                )
+            app.container.networksRepository.save(enabledNetwork.copy(enabled = false))
+            app.container.networksRepository.save(blankNameNetwork)
+            withTimeout(5_000) {
+                app.container.networksRepository.networks.first { list ->
+                    list.filter { it.enabled }.map { it.id } == listOf(blankNameNetwork.id)
+                }
+            }
+
+            try {
+                service.onStartListening()
+                awaitCondition {
+                    ShadowLooper.idleMainLooper()
+                    service.qsTile.subtitle == app.getString(R.string.tile_subtitle_inactive) &&
+                        service.qsTile.label == app.getString(R.string.tile_label)
+                }
+                assertEquals(app.getString(R.string.tile_label), service.qsTile.label)
+                assertEquals(
+                    app.getString(
+                        R.string.tile_cd_summary,
+                        app.getString(R.string.tile_label),
+                        app.getString(R.string.tile_subtitle_inactive),
+                    ),
+                    service.qsTile.contentDescription,
+                )
+
+                // Restore named network and verify Offline lifecycle state via persistent system restart while offline
+                app.container.networksRepository.delete(blankNameNetwork.id)
+                app.container.networksRepository.save(enabledNetwork.copy(enabled = true))
+                withTimeout(5_000) {
+                    app.container.networksRepository.networks.first { list ->
+                        list.filter { it.enabled }.map { it.id } == listOf(enabledNetwork.id)
+                    }
+                }
+                val (offlineEngine, offlineController) =
+                    createLiveController(
+                        enableVpn = false,
+                        networks = listOf(enabledNetwork),
+                        physicalOnline = false,
+                        infosProvider = { "{}" },
+                    )
+                replaceVpnController(app.container, offlineController)
+                service.onStopListening()
+                service.onStartListening()
+                try {
+                    val recovered = offlineController.recoverFromSystemRestart(isAlwaysOnVpn = true)
+                    assertTrue(recovered)
+                    awaitCondition {
+                        ShadowLooper.idleMainLooper()
+                        service.qsTile.state == Tile.STATE_ACTIVE &&
+                            service.qsTile.subtitle == app.getString(R.string.tile_subtitle_offline)
+                    }
+                    assertEquals(enabledNetwork.config.networkName, service.qsTile.label)
+                    assertEquals(
+                        app.getString(
+                            R.string.tile_cd_network_summary,
+                            enabledNetwork.config.networkName,
+                            app.getString(R.string.tile_subtitle_offline),
+                        ),
+                        service.qsTile.contentDescription,
+                    )
+                } finally {
+                    offlineController.shutdown()
+                    offlineEngine.shutdown()
+                }
+            } finally {
+                service.onStopListening()
+                app.container.networksRepository.delete(blankNameNetwork.id)
+                app.container.networksRepository.save(enabledNetwork.copy(enabled = true))
+                replaceVpnController(app.container, testController)
+            }
+        }
+
+    @Test
+    fun resolveQuickTileViewStateFallsBackToEnabledSavedNetworksWhileStarting() {
+        val startingBeforeConfigs =
+            resolveQuickTileViewState(
+                runtime =
+                    TileRuntimeContext(
+                        lifecycleState = ServiceLifecycleState.Starting,
+                        activeNetworkNames = emptyList(),
+                        activeExitNodeLabel = "stale-exit",
+                    ),
+                savedNetworks = listOf(enabledNetwork),
+            )
+        assertTrue(startingBeforeConfigs.active)
+        assertEquals(QuickTileStatus.STARTING, startingBeforeConfigs.status)
+        assertEquals(1, startingBeforeConfigs.networkCount)
+        assertEquals(enabledNetwork.config.networkName, startingBeforeConfigs.singleNetworkName)
+        assertNull(startingBeforeConfigs.exitNodeLabel)
+    }
+
+    @Test
+    @Config(sdk = [24], shadows = [ControllableShadowTileService::class])
+    fun preAndroid10OmitsSubtitleWhileUpdatingLabelAndContentDescription() =
+        runBlocking {
+            service.onStartListening()
+            awaitCondition {
+                ShadowLooper.idleMainLooper()
+                service.qsTile.label == enabledNetwork.config.networkName
+            }
+            assertEquals(Tile.STATE_INACTIVE, service.qsTile.state)
+            assertEquals(enabledNetwork.config.networkName, service.qsTile.label)
+            assertEquals(
+                app.getString(
+                    R.string.tile_cd_network_summary,
+                    enabledNetwork.config.networkName,
+                    app.getString(R.string.tile_subtitle_inactive),
+                ),
+                service.qsTile.contentDescription,
+            )
+            service.onStopListening()
+        }
+
+    private fun createLiveController(
+        enableVpn: Boolean,
+        networks: List<SavedNetwork>,
+        physicalOnline: Boolean = true,
+        infosProvider: () -> String,
+    ): Pair<EasyTierEngine, VpnController> {
+        val settingsFlow = MutableStateFlow(AppSettings(enableVpn = enableVpn))
+        val networksFlow = MutableStateFlow(networks)
+        val engine =
+            EasyTierEngine(
+                appContext = app,
+                nativeBridge =
+                    object : NativeEngineBridge {
+                        override fun runNetworkInstance(config: String): Int = 0
+
+                        override fun retainNetworkInstance(instanceNames: Array<String>?): Int = 0
+
+                        override fun collectNetworkInfos(maxLength: Int): String = infosProvider()
+
+                        override fun getLastError(): String? = null
+                    },
+                ioDispatcher = ioDispatcher,
+            )
+        val connectivityBridge =
+            object : NetworkConnectivityMonitor.SystemBridge {
+                private val lock =
+                    object : NetworkConnectivityMonitor.MulticastLockHandle {
+                        override val isHeld: Boolean = false
+
+                        override fun acquire() = Unit
+
+                        override fun release() = Unit
+                    }
+
+                override fun querySystemConnectivity() =
+                    NetworkConnectivityMonitor.ConnectivitySnapshot(
+                        hasPhysicalNetwork = physicalOnline,
+                        hasValidatedInternet = physicalOnline,
+                    )
+
+                override fun registerNetworkCallback(callback: ConnectivityManager.NetworkCallback) = Unit
+
+                override fun unregisterNetworkCallback(callback: ConnectivityManager.NetworkCallback) = Unit
+
+                override fun isScreenInteractive(): Boolean = true
+
+                override fun createMulticastLock(): NetworkConnectivityMonitor.MulticastLockHandle = lock
+            }
+        val sleepMonitor =
+            object : ScreenSleepController {
+                override var isStarted: Boolean = false
+                    private set
+                override val screenInteractive: Boolean = true
+
+                override fun start() {
+                    isStarted = true
+                }
+
+                override fun stop() {
+                    isStarted = false
+                }
+
+                override fun currentSnapshot() =
+                    ScreenSleepSnapshot(
+                        screenInteractive = true,
+                        isCharging = false,
+                        isWirelessDebugging = false,
+                    )
+
+                override fun refresh() = currentSnapshot()
+            }
+        val serviceActions =
+            object : VpnServiceActions {
+                override fun startVpn(
+                    context: Context,
+                    spec: TunSpec,
+                ) = Unit
+
+                override fun stopTun(context: Context) = Unit
+
+                override fun startForeground(
+                    context: Context,
+                    text: String,
+                ) = Unit
+
+                override fun stopForeground(context: Context) = Unit
+            }
+        val controller =
+            VpnController(
+                context = app,
+                engine = engine,
+                settingsFlow = settingsFlow,
+                networksFlow = networksFlow,
+                setServiceDesiredRunning = {},
+                ioDispatcher = ioDispatcher,
+                connectivityBridge = connectivityBridge,
+                sleepMonitorFactory = { _, _ -> sleepMonitor },
+                serviceActions = serviceActions,
+            )
+        return engine to controller
+    }
 
     private fun createColdAppWithLazyController(): EasyTierApp {
         val coldApp = EasyTierApp()

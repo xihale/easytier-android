@@ -12,6 +12,7 @@ import android.util.Log
 import android.widget.Toast
 import com.easytier.android.EasyTierApp
 import com.easytier.android.R
+import com.easytier.android.data.model.SavedNetwork
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.combine
@@ -56,13 +57,13 @@ class QuickSettingsTileService : TileService() {
         // 且服务未初始化时不为了渲染磁贴而提前构造 VpnController / EasyTierEngine
         observeJob =
             app.applicationScope.launch {
-                val initiallyRunning =
+                val initialRuntime =
                     if (app.isContainerInitialized && app.container.isVpnControllerInitialized) {
-                        app.container.vpnController.serviceRunning.value
+                        app.container.vpnController.tileRuntimeContext.value
                     } else {
-                        false
+                        TileRuntimeContext()
                     }
-                update(initiallyRunning)
+                update(resolveQuickTileViewState(initialRuntime, emptyList(), networksLoaded = false))
                 val container = app.container
                 // 已手动添加磁贴的老用户在升级后首次展开快捷设置时自动同步标记
                 if (!container.settingsRepository.settings
@@ -71,24 +72,25 @@ class QuickSettingsTileService : TileService() {
                 ) {
                     container.settingsRepository.setQuickTileAdded(true)
                 }
-                val runningFlow =
+                val runtimeFlow =
                     if (container.isVpnControllerInitialized) {
-                        container.vpnController.serviceRunning
+                        container.vpnController.tileRuntimeContext
                     } else {
                         container.vpnControllerInitialized.flatMapLatest { initialized ->
                             if (initialized || container.isVpnControllerInitialized) {
-                                container.vpnController.serviceRunning
+                                container.vpnController.tileRuntimeContext
                             } else {
-                                flowOf(false)
+                                flowOf(TileRuntimeContext())
                             }
                         }
                     }
                 combine(
-                    runningFlow,
+                    runtimeFlow,
                     container.networksRepository.networks,
-                ) { running, networks -> running to networks.any { it.enabled } }
-                    .distinctUntilChanged()
-                    .collect { (running, hasEnabled) -> update(running, hasEnabled) }
+                ) { runtime, networks ->
+                    resolveQuickTileViewState(runtime, networks)
+                }.distinctUntilChanged()
+                    .collect { viewState -> update(viewState) }
             }
     }
 
@@ -128,7 +130,7 @@ class QuickSettingsTileService : TileService() {
                 mainHandler.post {
                     Toast.makeText(applicationContext, R.string.tile_no_network, Toast.LENGTH_SHORT).show()
                 }
-                update(false, hasEnabledNetworks = false)
+                update(resolveQuickTileViewState(TileRuntimeContext(), emptyList()))
                 return@launch
             }
             val controller = existingController ?: container.vpnController
@@ -138,7 +140,7 @@ class QuickSettingsTileService : TileService() {
                 mainHandler.post {
                     Toast.makeText(applicationContext, preconditionError, Toast.LENGTH_LONG).show()
                 }
-                update(running = false, hasEnabledNetworks = true)
+                update(resolveQuickTileViewState(TileRuntimeContext(), enabled))
                 return@launch
             }
             // VPN 被其他应用抢占或授权被回收后 establish 会静默失败，而磁贴弹不了系统授权框：
@@ -159,7 +161,7 @@ class QuickSettingsTileService : TileService() {
                                 Toast.LENGTH_LONG,
                             ).show()
                     }
-                    update(running = false, hasEnabledNetworks = true)
+                    update(resolveQuickTileViewState(TileRuntimeContext(), enabled))
                 }
             }
         }
@@ -193,34 +195,61 @@ class QuickSettingsTileService : TileService() {
         startActivityAndCollapse(intent)
     }
 
-    /** 刷新磁贴状态；勾选情况未知时按可用来处理。 */
-    private fun update(
-        running: Boolean,
-        hasEnabledNetworks: Boolean = true,
-    ) {
+    /** 根据纯视图模型刷新磁贴状态、标题、副标题与无障碍描述。 */
+    private fun update(viewState: QuickTileViewState) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
             // qsTile 的读写与 updateTile() 必须在主线程：collect 在 applicationScope
             // （Dispatchers.Default）上跑，非主线程时转发回主线程再改磁贴。
-            mainHandler.post { update(running, hasEnabledNetworks) }
+            mainHandler.post { update(viewState) }
             return
         }
         val tile = qsTile ?: return
+        val defaultLabel = getString(R.string.tile_label)
+        val label =
+            when {
+                viewState.networkCount == 1 && !viewState.singleNetworkName.isNullOrBlank() -> {
+                    viewState.singleNetworkName
+                }
+
+                viewState.networkCount > 1 -> {
+                    getString(R.string.tile_label_multi_networks, viewState.networkCount)
+                }
+
+                else -> {
+                    defaultLabel
+                }
+            }
+        val statusText =
+            if (viewState.status == QuickTileStatus.RUNNING && viewState.exitNodeLabel != null) {
+                getString(R.string.tile_subtitle_exit_node, viewState.exitNodeLabel)
+            } else {
+                getString(
+                    when (viewState.status) {
+                        QuickTileStatus.RUNNING -> R.string.tile_subtitle_active
+                        QuickTileStatus.STARTING -> R.string.tile_subtitle_starting
+                        QuickTileStatus.OFFLINE -> R.string.tile_subtitle_offline
+                        QuickTileStatus.NO_NETWORK -> R.string.tile_subtitle_no_network
+                        QuickTileStatus.OFF -> R.string.tile_subtitle_inactive
+                    },
+                )
+            }
+
         tile.state =
-            if (running) {
+            if (viewState.active) {
                 Tile.STATE_ACTIVE
             } else {
                 Tile.STATE_INACTIVE
             }
+        tile.label = label
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            tile.subtitle =
-                getString(
-                    when {
-                        running -> R.string.tile_subtitle_active
-                        !hasEnabledNetworks -> R.string.tile_subtitle_no_network
-                        else -> R.string.tile_subtitle_inactive
-                    },
-                )
+            tile.subtitle = statusText
         }
+        tile.contentDescription =
+            if (label == defaultLabel) {
+                getString(R.string.tile_cd_summary, label, statusText)
+            } else {
+                getString(R.string.tile_cd_network_summary, label, statusText)
+            }
         tile.updateTile()
     }
 
@@ -228,4 +257,83 @@ class QuickSettingsTileService : TileService() {
         private const val TAG = "QuickSettingsTile"
         private const val VPN_GRANT_REQUEST_CODE = 1002
     }
+}
+
+internal enum class QuickTileStatus {
+    NO_NETWORK,
+    OFF,
+    STARTING,
+    RUNNING,
+    OFFLINE,
+}
+
+internal data class QuickTileViewState(
+    val active: Boolean,
+    val status: QuickTileStatus,
+    val networkCount: Int,
+    val singleNetworkName: String?,
+    val exitNodeLabel: String?,
+)
+
+internal fun resolveQuickTileViewState(
+    runtime: TileRuntimeContext,
+    savedNetworks: List<SavedNetwork>,
+    networksLoaded: Boolean = true,
+): QuickTileViewState {
+    val enabledNetworks = savedNetworks.filter { it.enabled }
+    val active = runtime.isServiceActive
+    val status =
+        when (runtime.lifecycleState) {
+            ServiceLifecycleState.Starting -> {
+                QuickTileStatus.STARTING
+            }
+
+            ServiceLifecycleState.Running -> {
+                QuickTileStatus.RUNNING
+            }
+
+            ServiceLifecycleState.Offline -> {
+                QuickTileStatus.OFFLINE
+            }
+
+            ServiceLifecycleState.Stopped -> {
+                if (networksLoaded && enabledNetworks.isEmpty()) {
+                    QuickTileStatus.NO_NETWORK
+                } else {
+                    QuickTileStatus.OFF
+                }
+            }
+        }
+    val runtimeNames = runtime.activeNetworkNames
+    val (networkCount, singleNetworkName) =
+        if (active && runtimeNames.isNotEmpty()) {
+            runtimeNames.size to
+                runtimeNames
+                    .singleOrNull()
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+        } else {
+            enabledNetworks.size to
+                enabledNetworks
+                    .singleOrNull()
+                    ?.config
+                    ?.networkName
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+        }
+    val exitNodeLabel =
+        if (runtime.lifecycleState == ServiceLifecycleState.Running) {
+            runtime.activeExitNodeLabel
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+        } else {
+            null
+        }
+    return QuickTileViewState(
+        active = active,
+        status = status,
+        networkCount = networkCount,
+        singleNetworkName = singleNetworkName,
+        exitNodeLabel = exitNodeLabel,
+    )
 }
