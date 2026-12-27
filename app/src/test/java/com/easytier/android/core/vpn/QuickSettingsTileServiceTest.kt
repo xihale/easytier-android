@@ -1,9 +1,11 @@
 package com.easytier.android.core.vpn
 
 import android.app.PendingIntent
+import android.content.ComponentName
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
@@ -266,6 +268,20 @@ class QuickSettingsTileServiceTest {
             ioExecutor.shutdownNow()
             Unit
         }
+
+    @Test
+    fun manifestDeclaresToggleableTileMetadataWithoutActiveTileMode() {
+        val component = ComponentName(app, QuickSettingsTileService::class.java)
+        val serviceInfo =
+            app.packageManager.getServiceInfo(
+                component,
+                PackageManager.ComponentInfoFlags.of(PackageManager.GET_META_DATA.toLong()),
+            )
+        val metaData = serviceInfo.metaData
+        assertNotNull("Expected QuickSettingsTileService manifest metadata", metaData)
+        assertTrue(metaData.getBoolean(TileService.META_DATA_TOGGLEABLE_TILE, false))
+        assertFalse(metaData.getBoolean(TileService.META_DATA_ACTIVE_TILE, false))
+    }
 
     @Test
     fun canceledUnlockLeavesRunningVpnUntouched() =
