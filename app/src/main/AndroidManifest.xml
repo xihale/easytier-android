@@ -16,6 +16,10 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- 扫描二维码导入 TOML 配置（仅用户主动点击扫码时动态申请） -->
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- 自动隧道受信任 Wi-Fi SSID 识别（仅用户启用受信任 Wi-Fi 匹配时动态申请，不采集 GPS） -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
 
     <uses-feature
         android:name="android.hardware.camera"
@@ -175,6 +179,15 @@
         </service>
 
         <service
+            android:name=".core.vpn.AutoTunnelService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="auto_tunnel" />
+        </service>
+
+        <service
             android:name=".core.vpn.QuickSettingsTileService"
             android:exported="true"
             android:icon="@drawable/ic_tile_easytier"
@@ -186,6 +199,17 @@
             <meta-data
                 android:name="android.service.quicksettings.TOGGLEABLE_TILE"
                 android:value="true" />
+        </service>
+
+        <service
+            android:name=".core.vpn.AutoTunnelTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_tile_easytier"
+            android:label="@string/auto_tunnel_tile_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
         </service>
 
         <receiver

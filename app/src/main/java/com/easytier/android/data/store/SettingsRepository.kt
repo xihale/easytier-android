@@ -9,6 +9,8 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.easytier.android.core.vpn.AutoTunnelConfig
+import com.easytier.android.core.vpn.normalizeWifiSsid
 import com.easytier.android.data.update.ReleaseInfo
 import com.easytier.android.util.DnsServers
 import kotlinx.coroutines.CoroutineDispatcher
@@ -80,6 +82,16 @@ data class AppSettings(
     val notificationPermissionPrompted: Boolean = false,
     val batteryOptimizationPrompted: Boolean = false,
     val quickTileAdded: Boolean = false,
+    // 自动隧道（按受信任 Wi-Fi SSID / 蜂窝 / 以太网自动启停）
+    val autoTunnelEnabled: Boolean = false,
+    val trustedWifiSsids: Set<String> = emptySet(),
+    val autoTunnelOnUntrustedWifi: Boolean = true,
+    val autoTunnelOnMobileData: Boolean = true,
+    val autoTunnelOnEthernet: Boolean = false,
+    val autoTunnelStopOnNoInternet: Boolean = true,
+    val autoTunnelPauseOnCaptivePortal: Boolean = true,
+    val autoTunnelWifiStopDelaySec: Int = AutoTunnelConfig.DEFAULT_WIFI_STOP_DELAY_SEC,
+    val autoTunnelTileAdded: Boolean = false,
     // 空闲休眠：0 = 关闭；>0 表示无有效流量超过 N 分钟后自动暂停核心（默认 10 分钟，可限定生效时段）
     val idleSleepMinutes: Int = 10,
     val sleepScheduleEnabled: Boolean = false,
@@ -142,6 +154,15 @@ class SettingsRepository(
         val NOTIFICATION_PERMISSION_PROMPTED = booleanPreferencesKey("notification_permission_prompted")
         val BATTERY_OPTIMIZATION_PROMPTED = booleanPreferencesKey("battery_optimization_prompted")
         val QUICK_TILE_ADDED = booleanPreferencesKey("quick_tile_added")
+        val AUTO_TUNNEL_ENABLED = booleanPreferencesKey("auto_tunnel_enabled")
+        val TRUSTED_WIFI_SSIDS = stringSetPreferencesKey("trusted_wifi_ssids")
+        val AUTO_TUNNEL_UNTRUSTED_WIFI = booleanPreferencesKey("auto_tunnel_untrusted_wifi")
+        val AUTO_TUNNEL_MOBILE_DATA = booleanPreferencesKey("auto_tunnel_mobile_data")
+        val AUTO_TUNNEL_ETHERNET = booleanPreferencesKey("auto_tunnel_ethernet")
+        val AUTO_TUNNEL_STOP_NO_INTERNET = booleanPreferencesKey("auto_tunnel_stop_no_internet")
+        val AUTO_TUNNEL_PAUSE_CAPTIVE_PORTAL = booleanPreferencesKey("auto_tunnel_pause_captive_portal")
+        val AUTO_TUNNEL_WIFI_STOP_DELAY_SEC = intPreferencesKey("auto_tunnel_wifi_stop_delay_sec")
+        val AUTO_TUNNEL_TILE_ADDED = booleanPreferencesKey("auto_tunnel_tile_added")
         val IDLE_SLEEP_MIN = intPreferencesKey("idle_sleep_minutes")
         val SLEEP_SCHEDULE_ENABLED = booleanPreferencesKey("sleep_schedule_enabled")
         val SLEEP_SCHEDULE_START_MIN = intPreferencesKey("sleep_schedule_start_minutes")
@@ -193,6 +214,21 @@ class SettingsRepository(
                     notificationPermissionPrompted = p[Keys.NOTIFICATION_PERMISSION_PROMPTED] ?: false,
                     batteryOptimizationPrompted = p[Keys.BATTERY_OPTIMIZATION_PROMPTED] ?: false,
                     quickTileAdded = p[Keys.QUICK_TILE_ADDED] ?: false,
+                    autoTunnelEnabled = p[Keys.AUTO_TUNNEL_ENABLED] ?: false,
+                    trustedWifiSsids =
+                        p[Keys.TRUSTED_WIFI_SSIDS]
+                            .orEmpty()
+                            .mapNotNull(::normalizeWifiSsid)
+                            .toSet(),
+                    autoTunnelOnUntrustedWifi = p[Keys.AUTO_TUNNEL_UNTRUSTED_WIFI] ?: true,
+                    autoTunnelOnMobileData = p[Keys.AUTO_TUNNEL_MOBILE_DATA] ?: true,
+                    autoTunnelOnEthernet = p[Keys.AUTO_TUNNEL_ETHERNET] ?: false,
+                    autoTunnelStopOnNoInternet = p[Keys.AUTO_TUNNEL_STOP_NO_INTERNET] ?: true,
+                    autoTunnelPauseOnCaptivePortal = p[Keys.AUTO_TUNNEL_PAUSE_CAPTIVE_PORTAL] ?: true,
+                    autoTunnelWifiStopDelaySec =
+                        (p[Keys.AUTO_TUNNEL_WIFI_STOP_DELAY_SEC] ?: AutoTunnelConfig.DEFAULT_WIFI_STOP_DELAY_SEC)
+                            .coerceIn(AutoTunnelConfig.MIN_WIFI_STOP_DELAY_SEC..AutoTunnelConfig.MAX_WIFI_STOP_DELAY_SEC),
+                    autoTunnelTileAdded = p[Keys.AUTO_TUNNEL_TILE_ADDED] ?: false,
                     idleSleepMinutes = (p[Keys.IDLE_SLEEP_MIN] ?: 10).coerceIn(0..240),
                     sleepScheduleEnabled = p[Keys.SLEEP_SCHEDULE_ENABLED] ?: false,
                     sleepScheduleStartMinutes = (p[Keys.SLEEP_SCHEDULE_START_MIN] ?: (23 * 60)).coerceIn(0 until 1440),
@@ -332,6 +368,73 @@ class SettingsRepository(
 
     suspend fun setQuickTileAdded(added: Boolean) {
         context.settingsDataStore.edit { it[Keys.QUICK_TILE_ADDED] = added }
+    }
+
+    suspend fun setAutoTunnelEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.AUTO_TUNNEL_ENABLED] = enabled }
+    }
+
+    suspend fun setTrustedWifiSsids(ssids: Set<String>) {
+        context.settingsDataStore.edit {
+            it[Keys.TRUSTED_WIFI_SSIDS] = ssids.mapNotNull(::normalizeWifiSsid).toSet()
+        }
+    }
+
+    suspend fun addTrustedWifiSsid(ssid: String) {
+        val normalized = normalizeWifiSsid(ssid) ?: return
+        context.settingsDataStore.edit { prefs ->
+            val current =
+                prefs[Keys.TRUSTED_WIFI_SSIDS]
+                    .orEmpty()
+                    .mapNotNull(::normalizeWifiSsid)
+                    .toMutableSet()
+            current.add(normalized)
+            prefs[Keys.TRUSTED_WIFI_SSIDS] = current
+        }
+    }
+
+    suspend fun removeTrustedWifiSsid(ssid: String) {
+        val normalized = normalizeWifiSsid(ssid) ?: return
+        context.settingsDataStore.edit { prefs ->
+            val current =
+                prefs[Keys.TRUSTED_WIFI_SSIDS]
+                    .orEmpty()
+                    .mapNotNull(::normalizeWifiSsid)
+                    .toMutableSet()
+            current.remove(normalized)
+            prefs[Keys.TRUSTED_WIFI_SSIDS] = current
+        }
+    }
+
+    suspend fun setAutoTunnelOnUntrustedWifi(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.AUTO_TUNNEL_UNTRUSTED_WIFI] = enabled }
+    }
+
+    suspend fun setAutoTunnelOnMobileData(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.AUTO_TUNNEL_MOBILE_DATA] = enabled }
+    }
+
+    suspend fun setAutoTunnelOnEthernet(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.AUTO_TUNNEL_ETHERNET] = enabled }
+    }
+
+    suspend fun setAutoTunnelStopOnNoInternet(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.AUTO_TUNNEL_STOP_NO_INTERNET] = enabled }
+    }
+
+    suspend fun setAutoTunnelPauseOnCaptivePortal(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.AUTO_TUNNEL_PAUSE_CAPTIVE_PORTAL] = enabled }
+    }
+
+    suspend fun setAutoTunnelWifiStopDelaySec(seconds: Int) {
+        context.settingsDataStore.edit {
+            it[Keys.AUTO_TUNNEL_WIFI_STOP_DELAY_SEC] =
+                seconds.coerceIn(AutoTunnelConfig.MIN_WIFI_STOP_DELAY_SEC..AutoTunnelConfig.MAX_WIFI_STOP_DELAY_SEC)
+        }
+    }
+
+    suspend fun setAutoTunnelTileAdded(added: Boolean) {
+        context.settingsDataStore.edit { it[Keys.AUTO_TUNNEL_TILE_ADDED] = added }
     }
 
     suspend fun setIdleSleepMinutes(minutes: Int) = context.settingsDataStore.edit { it[Keys.IDLE_SLEEP_MIN] = minutes.coerceIn(0..240) }

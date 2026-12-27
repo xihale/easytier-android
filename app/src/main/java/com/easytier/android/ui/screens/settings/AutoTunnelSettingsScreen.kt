@@ -1,0 +1,960 @@
+package com.easytier.android.ui.screens.settings
+
+import android.Manifest
+import android.app.StatusBarManager
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.graphics.drawable.Icon
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.RequiresApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.easytier.android.R
+import com.easytier.android.core.vpn.AutoTunnelTileService
+import com.easytier.android.core.vpn.WifiLocationPermissionState
+import com.easytier.android.core.vpn.WifiSsidHelper
+import com.easytier.android.core.vpn.normalizeWifiSsid
+import com.easytier.android.data.store.AppSettings
+import com.easytier.android.ui.components.AppSnackbarHost
+import com.easytier.android.ui.components.BackTopBar
+import com.easytier.android.ui.components.GroupedSection
+import com.easytier.android.ui.components.RadioChoiceDialog
+import com.easytier.android.ui.components.SettingsSectionLabel
+import com.easytier.android.ui.components.SwitchRow
+import com.easytier.android.ui.components.appSwitchColors
+import com.easytier.android.ui.components.rememberHaptics
+import com.easytier.android.ui.icons.AppIcons
+import kotlinx.coroutines.launch
+
+private val STOP_DELAY_OPTIONS =
+    listOf(
+        "0" to R.string.auto_tunnel_stop_delay_0,
+        "3" to R.string.auto_tunnel_stop_delay_3,
+        "5" to R.string.auto_tunnel_stop_delay_5,
+        "10" to R.string.auto_tunnel_stop_delay_10,
+        "15" to R.string.auto_tunnel_stop_delay_15,
+        "30" to R.string.auto_tunnel_stop_delay_30,
+    )
+
+/** 自动隧道设置页：管理受信任 Wi-Fi 白名单、定位权限状态、传输触发条件与稳定性选项。 */
+@Composable
+fun AutoTunnelSettingsScreen(onBack: () -> Unit) {
+    val vm: SettingsViewModel = viewModel()
+    val settings by vm.settings.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val resources = LocalResources.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val snackbar = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+
+    var permissionState by remember { mutableStateOf(WifiSsidHelper.permissionState(context)) }
+    var currentWifiSsid by remember { mutableStateOf(WifiSsidHelper.readCurrentWifiSsid(context)) }
+
+    fun refreshWifiAndPermissionState() {
+        permissionState = WifiSsidHelper.permissionState(context)
+        currentWifiSsid = WifiSsidHelper.readCurrentWifiSsid(context)
+    }
+
+    val backgroundLocationLauncher =
+        rememberLauncherForActivityResult(
+            ActivityResultContracts.RequestPermission(),
+        ) {
+            refreshWifiAndPermissionState()
+        }
+
+    val foregroundLocationLauncher =
+        rememberLauncherForActivityResult(
+            ActivityResultContracts.RequestMultiplePermissions(),
+        ) {
+            refreshWifiAndPermissionState()
+        }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer =
+            LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) {
+                    refreshWifiAndPermissionState()
+                }
+            }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    fun showMessage(message: String) {
+        scope.launch {
+            snackbar.currentSnackbarData?.dismiss()
+            snackbar.showSnackbar(message = message, duration = SnackbarDuration.Short)
+        }
+    }
+
+    fun requestLocationPermission() {
+        when (permissionState) {
+            WifiLocationPermissionState.DENIED -> {
+                foregroundLocationLauncher.launch(
+                    arrayOf(
+                        Manifest.permission.ACCESS_FINE_LOCATION,
+                        Manifest.permission.ACCESS_COARSE_LOCATION,
+                    ),
+                )
+            }
+
+            WifiLocationPermissionState.FOREGROUND_ONLY -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    runCatching {
+                        backgroundLocationLauncher.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+                    }.onFailure {
+                        openAppDetailsSettings(context)
+                    }
+                } else {
+                    refreshWifiAndPermissionState()
+                }
+            }
+
+            WifiLocationPermissionState.GRANTED -> {
+                refreshWifiAndPermissionState()
+            }
+        }
+    }
+
+    AutoTunnelSettingsContent(
+        settings = settings,
+        permissionState = permissionState,
+        currentWifiSsid = currentWifiSsid,
+        snackbarHostState = snackbar,
+        onToggleEnabled = { enabled -> vm.setAutoTunnelEnabled(context, enabled) },
+        onRequestLocationPermission = ::requestLocationPermission,
+        onOpenAppSettings = { openAppDetailsSettings(context) },
+        onAddCurrentWifi = {
+            refreshWifiAndPermissionState()
+            if (permissionState == WifiLocationPermissionState.DENIED) {
+                showMessage(resources.getString(R.string.auto_tunnel_snackbar_need_location))
+                requestLocationPermission()
+            } else {
+                val ssid = WifiSsidHelper.readCurrentWifiSsid(context)
+                currentWifiSsid = ssid
+                when {
+                    ssid == null -> {
+                        showMessage(resources.getString(R.string.auto_tunnel_snackbar_no_wifi))
+                    }
+
+                    ssid in settings.trustedWifiSsids -> {
+                        showMessage(resources.getString(R.string.auto_tunnel_snackbar_already_trusted, ssid))
+                    }
+
+                    else -> {
+                        vm.addTrustedWifiSsid(ssid)
+                        showMessage(resources.getString(R.string.auto_tunnel_snackbar_added, ssid))
+                    }
+                }
+            }
+        },
+        onAddManualSsid = { raw ->
+            val normalized = normalizeWifiSsid(raw)
+            if (normalized != null) {
+                vm.addTrustedWifiSsid(normalized)
+                showMessage(resources.getString(R.string.auto_tunnel_snackbar_added, normalized))
+            }
+        },
+        onRemoveSsid = { ssid -> vm.removeTrustedWifiSsid(ssid) },
+        onToggleUntrustedWifi = { vm.setAutoTunnelOnUntrustedWifi(it) },
+        onToggleMobileData = { vm.setAutoTunnelOnMobileData(it) },
+        onToggleEthernet = { vm.setAutoTunnelOnEthernet(it) },
+        onSelectWifiStopDelay = { seconds -> vm.setAutoTunnelWifiStopDelaySec(seconds) },
+        onToggleStopOnNoInternet = { vm.setAutoTunnelStopOnNoInternet(it) },
+        onTogglePauseOnCaptivePortal = { vm.setAutoTunnelPauseOnCaptivePortal(it) },
+        onAddQuickSettingsTile = {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                requestAddAutoTunnelTile(
+                    context = context,
+                    onResult = { resultCode ->
+                        val outcome = resolveQuickTileAddResult(resultCode)
+                        if (outcome.markTileAdded) {
+                            vm.setAutoTunnelTileAdded(true)
+                        }
+                        showMessage(resources.getString(outcome.messageRes))
+                    },
+                    onUnavailable = {
+                        showMessage(resources.getString(R.string.settings_quick_tile_failed))
+                    },
+                )
+            } else {
+                showMessage(resources.getString(R.string.auto_tunnel_add_tile_legacy_hint))
+            }
+        },
+        onBack = onBack,
+    )
+}
+
+@Composable
+internal fun AutoTunnelSettingsContent(
+    settings: AppSettings,
+    permissionState: WifiLocationPermissionState,
+    currentWifiSsid: String?,
+    snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
+    onToggleEnabled: (Boolean) -> Unit,
+    onRequestLocationPermission: () -> Unit,
+    onOpenAppSettings: () -> Unit,
+    onAddCurrentWifi: () -> Unit,
+    onAddManualSsid: (String) -> Unit,
+    onRemoveSsid: (String) -> Unit,
+    onToggleUntrustedWifi: (Boolean) -> Unit,
+    onToggleMobileData: (Boolean) -> Unit,
+    onToggleEthernet: (Boolean) -> Unit,
+    onSelectWifiStopDelay: (Int) -> Unit,
+    onToggleStopOnNoInternet: (Boolean) -> Unit,
+    onTogglePauseOnCaptivePortal: (Boolean) -> Unit,
+    onAddQuickSettingsTile: () -> Unit,
+    onBack: () -> Unit,
+) {
+    val haptics = rememberHaptics()
+    var showAddManualDialog by remember { mutableStateOf(false) }
+    var showStopDelayDialog by remember { mutableStateOf(false) }
+
+    val sortedSsids =
+        remember(settings.trustedWifiSsids, currentWifiSsid) {
+            settings.trustedWifiSsids.sortedWith(
+                compareByDescending<String> { it == currentWifiSsid }.thenBy { it.lowercase() },
+            )
+        }
+
+    val masterSubtitle =
+        when {
+            !settings.autoTunnelEnabled -> {
+                stringResource(R.string.auto_tunnel_enable_subtitle_off)
+            }
+
+            permissionState == WifiLocationPermissionState.DENIED -> {
+                stringResource(R.string.auto_tunnel_enable_subtitle_transport_only)
+            }
+
+            else -> {
+                stringResource(R.string.auto_tunnel_enable_subtitle_watching)
+            }
+        }
+
+    Scaffold(
+        snackbarHost = { AppSnackbarHost(snackbarHostState) },
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        topBar = {
+            BackTopBar(
+                title = stringResource(R.string.settings_auto_tunnel),
+                onBack = onBack,
+            )
+        },
+    ) { padding ->
+        Column(
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp),
+        ) {
+            Spacer(Modifier.height(4.dp))
+
+            // 1. Master Switch Card
+            GroupedSection(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                contentPadding = PaddingValues(0.dp),
+            ) {
+                Row(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .toggleable(
+                                value = settings.autoTunnelEnabled,
+                                role = Role.Switch,
+                                onValueChange = { next ->
+                                    haptics.toggle(next)
+                                    onToggleEnabled(next)
+                                },
+                            ).padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    Box(
+                        modifier =
+                            Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (settings.autoTunnelEnabled) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainerLow
+                                    },
+                                ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = AppIcons.Bolt,
+                            contentDescription = null,
+                            tint =
+                                if (settings.autoTunnelEnabled) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.auto_tunnel_enable_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = masterSubtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = settings.autoTunnelEnabled,
+                        onCheckedChange = null,
+                        colors = appSwitchColors(),
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+
+            // 2. Wi-Fi Name Access / Location Permission Status Card
+            LocationPermissionCard(
+                permissionState = permissionState,
+                onRequestPermission = onRequestLocationPermission,
+                onOpenAppSettings = onOpenAppSettings,
+            )
+
+            Spacer(Modifier.height(20.dp))
+
+            // 3. Trusted Wi-Fi Networks
+            SettingsSectionLabel(stringResource(R.string.auto_tunnel_section_trusted_wifi))
+            GroupedSection(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                contentPadding = PaddingValues(0.dp),
+            ) {
+                if (sortedSsids.isEmpty()) {
+                    Text(
+                        text = stringResource(R.string.auto_tunnel_wifi_empty),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                    )
+                } else {
+                    sortedSsids.forEachIndexed { index, ssid ->
+                        val isConnectedNow = currentWifiSsid != null && ssid == currentWifiSsid
+                        TrustedWifiRow(
+                            ssid = ssid,
+                            isConnectedNow = isConnectedNow,
+                            onRemove = { onRemoveSsid(ssid) },
+                        )
+                        if (index < sortedSsids.lastIndex) {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(start = 56.dp, end = 16.dp),
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                            )
+                        }
+                    }
+                }
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                )
+                Row(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    FilledTonalButton(
+                        onClick = onAddCurrentWifi,
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                        colors =
+                            ButtonDefaults.filledTonalButtonColors(
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.primary,
+                            ),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.auto_tunnel_action_add_current_wifi),
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
+                    TextButton(
+                        onClick = { showAddManualDialog = true },
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.auto_tunnel_action_add_manual),
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(20.dp))
+
+            // 4. Network Triggers
+            SettingsSectionLabel(stringResource(R.string.auto_tunnel_section_triggers))
+            GroupedSection(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                contentPadding = PaddingValues(0.dp),
+            ) {
+                SwitchRow(
+                    title = stringResource(R.string.auto_tunnel_trigger_untrusted_wifi_title),
+                    subtitle = stringResource(R.string.auto_tunnel_trigger_untrusted_wifi_subtitle),
+                    checked = settings.autoTunnelOnUntrustedWifi,
+                    onCheckedChange = onToggleUntrustedWifi,
+                )
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                )
+                SwitchRow(
+                    title = stringResource(R.string.auto_tunnel_trigger_mobile_data_title),
+                    subtitle = stringResource(R.string.auto_tunnel_trigger_mobile_data_subtitle),
+                    checked = settings.autoTunnelOnMobileData,
+                    onCheckedChange = onToggleMobileData,
+                )
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                )
+                SwitchRow(
+                    title = stringResource(R.string.auto_tunnel_trigger_ethernet_title),
+                    subtitle = stringResource(R.string.auto_tunnel_trigger_ethernet_subtitle),
+                    checked = settings.autoTunnelOnEthernet,
+                    onCheckedChange = onToggleEthernet,
+                )
+            }
+
+            Spacer(Modifier.height(20.dp))
+
+            // 5. Stability & Shortcuts
+            SettingsSectionLabel(stringResource(R.string.auto_tunnel_section_stability))
+            GroupedSection(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                contentPadding = PaddingValues(0.dp),
+            ) {
+                Row(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = { showStopDelayDialog = true })
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.auto_tunnel_stop_delay_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.auto_tunnel_stop_delay_value, settings.autoTunnelWifiStopDelaySec),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                )
+                SwitchRow(
+                    title = stringResource(R.string.auto_tunnel_stop_no_internet_title),
+                    subtitle = stringResource(R.string.auto_tunnel_stop_no_internet_subtitle),
+                    checked = settings.autoTunnelStopOnNoInternet,
+                    onCheckedChange = onToggleStopOnNoInternet,
+                )
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                )
+                SwitchRow(
+                    title = stringResource(R.string.auto_tunnel_pause_captive_title),
+                    subtitle = stringResource(R.string.auto_tunnel_pause_captive_subtitle),
+                    checked = settings.autoTunnelPauseOnCaptivePortal,
+                    onCheckedChange = onTogglePauseOnCaptivePortal,
+                )
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                )
+                Row(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onAddQuickSettingsTile)
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.auto_tunnel_add_tile_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = stringResource(R.string.auto_tunnel_add_tile_subtitle),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(32.dp))
+        }
+    }
+
+    if (showAddManualDialog) {
+        val invalidError = stringResource(R.string.auto_tunnel_add_manual_invalid)
+        val duplicateError = stringResource(R.string.auto_tunnel_add_manual_duplicate)
+        AddTrustedWifiDialog(
+            validator = { raw ->
+                val normalized = normalizeWifiSsid(raw)
+                when {
+                    normalized == null -> invalidError
+                    normalized in settings.trustedWifiSsids -> duplicateError
+                    else -> null
+                }
+            },
+            onConfirm = { raw -> onAddManualSsid(raw) },
+            onDismiss = { showAddManualDialog = false },
+        )
+    }
+
+    if (showStopDelayDialog) {
+        RadioChoiceDialog(
+            title = stringResource(R.string.auto_tunnel_stop_delay_title),
+            options = STOP_DELAY_OPTIONS,
+            selected = settings.autoTunnelWifiStopDelaySec.toString(),
+            onSelect = { raw ->
+                raw.toIntOrNull()?.let(onSelectWifiStopDelay)
+                showStopDelayDialog = false
+            },
+            onDismiss = { showStopDelayDialog = false },
+            showCancelButton = true,
+        )
+    }
+}
+
+@Composable
+private fun LocationPermissionCard(
+    permissionState: WifiLocationPermissionState,
+    onRequestPermission: () -> Unit,
+    onOpenAppSettings: () -> Unit,
+) {
+    val isGranted = permissionState == WifiLocationPermissionState.GRANTED
+    val containerColor =
+        if (isGranted) {
+            MaterialTheme.colorScheme.surfaceContainerLowest
+        } else {
+            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f)
+        }
+
+    GroupedSection(
+        containerColor = containerColor,
+        contentPadding = PaddingValues(16.dp),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
+                    modifier =
+                        Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surfaceContainerLow),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = AppIcons.LocationOn,
+                        contentDescription = null,
+                        tint =
+                            if (isGranted) {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            },
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.auto_tunnel_perm_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text =
+                            stringResource(
+                                when (permissionState) {
+                                    WifiLocationPermissionState.GRANTED -> R.string.auto_tunnel_perm_granted_desc
+                                    WifiLocationPermissionState.FOREGROUND_ONLY -> R.string.auto_tunnel_perm_fg_only_desc
+                                    WifiLocationPermissionState.DENIED -> R.string.auto_tunnel_perm_denied_desc
+                                },
+                            ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                PermissionStatusPill(permissionState = permissionState)
+            }
+
+            if (!isGranted) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    FilledTonalButton(
+                        onClick = onRequestPermission,
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    ) {
+                        Text(
+                            text =
+                                stringResource(
+                                    if (permissionState == WifiLocationPermissionState.FOREGROUND_ONLY) {
+                                        R.string.auto_tunnel_perm_action_background
+                                    } else {
+                                        R.string.auto_tunnel_perm_action_grant
+                                    },
+                                ),
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
+                    TextButton(
+                        onClick = onOpenAppSettings,
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.auto_tunnel_perm_action_settings),
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PermissionStatusPill(permissionState: WifiLocationPermissionState) {
+    val labelRes =
+        when (permissionState) {
+            WifiLocationPermissionState.GRANTED -> R.string.auto_tunnel_perm_granted_badge
+            WifiLocationPermissionState.FOREGROUND_ONLY -> R.string.auto_tunnel_perm_fg_only_badge
+            WifiLocationPermissionState.DENIED -> R.string.auto_tunnel_perm_denied_badge
+        }
+    val dotColor =
+        when (permissionState) {
+            WifiLocationPermissionState.GRANTED -> MaterialTheme.colorScheme.primary
+            WifiLocationPermissionState.FOREGROUND_ONLY -> MaterialTheme.colorScheme.tertiary
+            WifiLocationPermissionState.DENIED -> MaterialTheme.colorScheme.error
+        }
+
+    Surface(
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        tonalElevation = 0.dp,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Box(
+                modifier =
+                    Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(dotColor),
+            )
+            Text(
+                text = stringResource(labelRes),
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+            )
+        }
+    }
+}
+
+@Composable
+private fun TrustedWifiRow(
+    ssid: String,
+    isConnectedNow: Boolean,
+    onRemove: () -> Unit,
+) {
+    Row(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Icon(
+            imageVector = if (isConnectedNow) AppIcons.WifiLock else AppIcons.Wifi,
+            contentDescription = null,
+            tint =
+                if (isConnectedNow) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+            modifier = Modifier.size(22.dp),
+        )
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = ssid,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text =
+                    stringResource(
+                        if (isConnectedNow) {
+                            R.string.auto_tunnel_wifi_connected_now
+                        } else {
+                            R.string.auto_tunnel_wifi_stays_off
+                        },
+                    ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        IconButton(onClick = onRemove) {
+            Icon(
+                imageVector = AppIcons.DeleteOutline,
+                contentDescription = stringResource(R.string.auto_tunnel_wifi_remove_cd, ssid),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun AddTrustedWifiDialog(
+    validator: (String) -> String?,
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var value by remember { mutableStateOf("") }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            tonalElevation = 6.dp,
+            modifier =
+                Modifier
+                    .padding(horizontal = 24.dp)
+                    .fillMaxWidth()
+                    .widthIn(max = 560.dp),
+        ) {
+            Column(
+                modifier = Modifier.padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.auto_tunnel_add_manual_title),
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                OutlinedTextField(
+                    value = value,
+                    onValueChange = { next ->
+                        value = next
+                        if (errorMessage != null) {
+                            errorMessage = validator(next)
+                        }
+                    },
+                    label = { Text(stringResource(R.string.auto_tunnel_add_manual_label)) },
+                    placeholder = { Text(stringResource(R.string.auto_tunnel_add_manual_placeholder)) },
+                    singleLine = true,
+                    isError = errorMessage != null,
+                    supportingText = errorMessage?.let { err -> { Text(err) } },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(onClick = onDismiss) {
+                        Text(stringResource(R.string.common_cancel))
+                    }
+                    TextButton(
+                        onClick = {
+                            val err = validator(value)
+                            if (err != null) {
+                                errorMessage = err
+                            } else {
+                                onConfirm(value)
+                                onDismiss()
+                            }
+                        },
+                    ) {
+                        Text(stringResource(R.string.common_ok))
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun openAppDetailsSettings(context: Context) {
+    try {
+        context.startActivity(
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.fromParts("package", context.packageName, null)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            },
+        )
+    } catch (_: Exception) {
+        // Ignore if settings activity cannot be resolved in restricted environments.
+    }
+}
+
+@RequiresApi(Build.VERSION_CODES.TIRAMISU)
+private fun requestAddAutoTunnelTile(
+    context: Context,
+    onResult: (Int) -> Unit,
+    onUnavailable: () -> Unit,
+) {
+    val statusBarManager = context.getSystemService(StatusBarManager::class.java)
+    if (statusBarManager == null) {
+        onUnavailable()
+        return
+    }
+    runCatching {
+        statusBarManager.requestAddTileService(
+            ComponentName(context, AutoTunnelTileService::class.java),
+            context.getString(R.string.auto_tunnel_tile_label),
+            Icon.createWithResource(context, R.drawable.ic_tile_easytier),
+            context.mainExecutor,
+        ) { resultCode ->
+            onResult(resultCode)
+        }
+    }.onFailure {
+        onUnavailable()
+    }
+}

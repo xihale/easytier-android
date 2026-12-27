@@ -362,4 +362,65 @@ class SettingsRepositoryTest {
             }
             Unit
         }
+
+    @Test
+    fun `auto tunnel settings persist and normalize trusted wifi ssids`() =
+        runBlocking {
+            try {
+                repo.setAutoTunnelEnabled(true)
+                repo.addTrustedWifiSsid("  \"Home_Fiber_5G\"  ")
+                repo.addTrustedWifiSsid("<unknown ssid>")
+                repo.setAutoTunnelOnUntrustedWifi(false)
+                repo.setAutoTunnelOnMobileData(false)
+                repo.setAutoTunnelOnEthernet(true)
+                repo.setAutoTunnelStopOnNoInternet(false)
+                repo.setAutoTunnelPauseOnCaptivePortal(false)
+                repo.setAutoTunnelWifiStopDelaySec(15)
+                repo.setAutoTunnelTileAdded(true)
+
+                val updated =
+                    withTimeout(15_000) {
+                        repo.settings.first {
+                            it.autoTunnelEnabled &&
+                                it.trustedWifiSsids == setOf("Home_Fiber_5G") &&
+                                !it.autoTunnelOnUntrustedWifi &&
+                                !it.autoTunnelOnMobileData &&
+                                it.autoTunnelOnEthernet &&
+                                !it.autoTunnelStopOnNoInternet &&
+                                !it.autoTunnelPauseOnCaptivePortal &&
+                                it.autoTunnelWifiStopDelaySec == 15 &&
+                                it.autoTunnelTileAdded
+                        }
+                    }
+                assertEquals(setOf("Home_Fiber_5G"), updated.trustedWifiSsids)
+
+                repo.removeTrustedWifiSsid("Home_Fiber_5G")
+                val afterRemove = withTimeout(15_000) { repo.settings.first { it.trustedWifiSsids.isEmpty() } }
+                assertTrue(afterRemove.trustedWifiSsids.isEmpty())
+            } finally {
+                repo.setAutoTunnelEnabled(false)
+                repo.setTrustedWifiSsids(emptySet())
+                repo.setAutoTunnelOnUntrustedWifi(true)
+                repo.setAutoTunnelOnMobileData(true)
+                repo.setAutoTunnelOnEthernet(false)
+                repo.setAutoTunnelStopOnNoInternet(true)
+                repo.setAutoTunnelPauseOnCaptivePortal(true)
+                repo.setAutoTunnelWifiStopDelaySec(5)
+                repo.setAutoTunnelTileAdded(false)
+                withTimeout(15_000) {
+                    repo.settings.first {
+                        !it.autoTunnelEnabled &&
+                            it.trustedWifiSsids.isEmpty() &&
+                            it.autoTunnelOnUntrustedWifi &&
+                            it.autoTunnelOnMobileData &&
+                            !it.autoTunnelOnEthernet &&
+                            it.autoTunnelStopOnNoInternet &&
+                            it.autoTunnelPauseOnCaptivePortal &&
+                            it.autoTunnelWifiStopDelaySec == 5 &&
+                            !it.autoTunnelTileAdded
+                    }
+                }
+            }
+            Unit
+        }
 }
