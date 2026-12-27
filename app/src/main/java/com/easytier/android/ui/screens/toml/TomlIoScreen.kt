@@ -4,6 +4,8 @@ import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.provider.OpenableColumns
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -419,6 +421,9 @@ fun TomlIoScreen(
     initialReviewReason: DirectImportReviewReason? = null,
     initialBatchArchive: TomlZipCodec.ImportArchive? = null,
     initialBatchArchiveName: String = "",
+    externalImportUri: Uri? = null,
+    externalImportRequestId: Long = 0L,
+    onConsumeExternalImport: (Long) -> Unit = {},
     lockMode: Boolean = false,
     draftNetwork: SavedNetwork? = null,
     onBatchImported: (List<BatchImportNetwork>) -> Unit = {},
@@ -615,7 +620,15 @@ fun TomlIoScreen(
             )
     }
 
-    fun toast(message: String) = Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+    fun toast(message: String) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+        } else {
+            Handler(Looper.getMainLooper()).post {
+                Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
 
     fun runWithExportUnlock(action: () -> Unit) {
         if (!currentScopeHasSecret || exportUnlocked) {
@@ -771,64 +784,74 @@ fun TomlIoScreen(
             }
         }
 
+    fun importFromUri(uri: Uri) {
+        importJobHolder.job?.cancel()
+        val requestId = ++importJobHolder.requestId
+        isImportingFile = true
+        importJobHolder.job =
+            coroutineScope.launch {
+                try {
+                    val (mimeType, displayName) = queryImportMetadata(context, uri)
+                    readImportFileFromStream(
+                        mimeType = mimeType,
+                        fileName = displayName,
+                    ) {
+                        context.contentResolver.openInputStream(uri)
+                    }.fold(
+                        onSuccess = { opened ->
+                            when (opened) {
+                                is OpenedImportFile.ZipArchive -> {
+                                    if (opened.archive.entries.isEmpty()) {
+                                        haptics.reject()
+                                        toast(resources.getString(R.string.toml_zip_no_configs))
+                                    } else {
+                                        batchArchiveName =
+                                            displayName?.takeIf { it.isNotBlank() } ?: TomlZipCodec.suggestedZipFileName()
+                                        batchDuplicatePolicy = BatchDuplicatePolicy.Skip
+                                        batchArchive = opened.archive
+                                        importValue = TextFieldValue("")
+                                    }
+                                }
+
+                                is OpenedImportFile.SingleToml -> {
+                                    if (opened.content.isNullOrBlank()) {
+                                        haptics.reject()
+                                        toast(resources.getString(R.string.toml_file_empty))
+                                    } else {
+                                        batchArchive = null
+                                        batchArchiveName = ""
+                                        batchDuplicatePolicy = BatchDuplicatePolicy.Skip
+                                        selectedBatchEntries = emptySet()
+                                        importValue = TextFieldValue(opened.content)
+                                    }
+                                }
+                            }
+                        },
+                        onFailure = { e ->
+                            haptics.reject()
+                            toast(resources.getString(R.string.toml_file_read_failed, e.message ?: ""))
+                        },
+                    )
+                } finally {
+                    if (importJobHolder.requestId == requestId) {
+                        isImportingFile = false
+                    }
+                }
+            }
+    }
+
+    LaunchedEffect(externalImportUri, externalImportRequestId) {
+        val uri = externalImportUri ?: return@LaunchedEffect
+        onConsumeExternalImport(externalImportRequestId)
+        importFromUri(uri)
+    }
+
     val openFileLauncher =
         rememberLauncherForActivityResult(
             ActivityResultContracts.OpenDocument(),
         ) { uri ->
             if (uri == null) return@rememberLauncherForActivityResult
-            importJobHolder.job?.cancel()
-            val requestId = ++importJobHolder.requestId
-            isImportingFile = true
-            importJobHolder.job =
-                coroutineScope.launch {
-                    try {
-                        val (mimeType, displayName) = queryImportMetadata(context, uri)
-                        readImportFileFromStream(
-                            mimeType = mimeType,
-                            fileName = displayName,
-                        ) {
-                            context.contentResolver.openInputStream(uri)
-                        }.fold(
-                            onSuccess = { opened ->
-                                when (opened) {
-                                    is OpenedImportFile.ZipArchive -> {
-                                        if (opened.archive.entries.isEmpty()) {
-                                            haptics.reject()
-                                            toast(resources.getString(R.string.toml_zip_no_configs))
-                                        } else {
-                                            batchArchiveName =
-                                                displayName?.takeIf { it.isNotBlank() } ?: TomlZipCodec.suggestedZipFileName()
-                                            batchDuplicatePolicy = BatchDuplicatePolicy.Skip
-                                            batchArchive = opened.archive
-                                            importValue = TextFieldValue("")
-                                        }
-                                    }
-
-                                    is OpenedImportFile.SingleToml -> {
-                                        if (opened.content.isNullOrBlank()) {
-                                            haptics.reject()
-                                            toast(resources.getString(R.string.toml_file_empty))
-                                        } else {
-                                            batchArchive = null
-                                            batchArchiveName = ""
-                                            batchDuplicatePolicy = BatchDuplicatePolicy.Skip
-                                            selectedBatchEntries = emptySet()
-                                            importValue = TextFieldValue(opened.content)
-                                        }
-                                    }
-                                }
-                            },
-                            onFailure = { e ->
-                                haptics.reject()
-                                toast(resources.getString(R.string.toml_file_read_failed, e.message ?: ""))
-                            },
-                        )
-                    } finally {
-                        if (importJobHolder.requestId == requestId) {
-                            isImportingFile = false
-                        }
-                    }
-                }
+            importFromUri(uri)
         }
 
     Scaffold(
