@@ -191,7 +191,16 @@
     <string name="status_exit_node_lan_allowed_badge">允许局域网</string>
     <string name="status_exit_node_action_disable">关闭</string>
     <string name="status_exit_node_action_enable">启用</string>
+    <string name="status_exit_node_action_stop">停止</string>
     <string name="status_exit_node_last_used">上次使用：%1$s</string>
+    <string name="status_exit_node_hosting_badge">作为出口节点运行</string>
+    <string name="status_exit_node_hosting_title">本机正作为出口节点运行</string>
+    <string name="status_exit_node_hosting_caution">其他节点可通过本机转发互联网流量，可能会增加电量与移动数据消耗。</string>
+    <string name="status_exit_node_run_as_exit_node">作为出口节点运行</string>
+    <string name="status_exit_node_run_as_exit_node_disabled_subtitle">请先关闭当前出口节点</string>
+    <string name="status_exit_node_toast_hosting_enabled">已开启作为出口节点，正在重载网络</string>
+    <string name="status_exit_node_toast_hosting_stopped">已停止作为出口节点，正在重载网络</string>
+    <string name="status_exit_node_toast_hosting_blocked_by_remote">请先关闭当前出口节点，再将本机作为出口节点运行</string>
     <string name="status_a11y_pick_exit_node">切换出口节点</string>
     <string name="status_subnet_routes">子网路由</string>
     <string name="status_subnet_routes_off">已关闭</string>

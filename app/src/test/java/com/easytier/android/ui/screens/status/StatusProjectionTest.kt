@@ -1703,4 +1703,137 @@ class StatusProjectionTest {
         assertTrue(manualRoutes.manualRoutesActive)
         assertEquals(ExitNodeEffectiveStatus.OVERRIDDEN_BY_MANUAL_ROUTES, manualRoutes.status)
     }
+
+    @Test
+    fun `projectStatusUiState projects enableExitNode into exitNodes and exitNodeSummaries and preserves equality across poll ticks`() {
+        val infoTick1 =
+            NetworkInstanceRunningInfo(
+                myNodeInfo = MyNodeInfo(hostname = "pixel-9", peerId = 1L),
+                routes = listOf(makeRoute(peerId = 5L, ipAddr = 0x0A909005L, hostname = "mac-studio")),
+                peers = listOf(makePeer(peerId = 5L, latencyUs = 12_000L, rxBytes = 1_000L, txBytes = 500L)),
+                running = true,
+            )
+        val infoTick2 =
+            NetworkInstanceRunningInfo(
+                myNodeInfo = MyNodeInfo(hostname = "pixel-9", peerId = 1L),
+                routes = listOf(makeRoute(peerId = 5L, ipAddr = 0x0A909005L, hostname = "mac-studio")),
+                peers = listOf(makePeer(peerId = 5L, latencyUs = 88_000L, rxBytes = 99_000L, txBytes = 42_000L)),
+                running = true,
+            )
+        val savedHosting =
+            SavedNetwork(
+                id = "net-home",
+                config = NetworkConfig(networkName = "home-mesh", enableExitNode = true),
+            )
+
+        val ui1 = projectStatusUiState(mapOf("net-home" to InstanceState.Running(infoTick1)), listOf(savedHosting))
+        val ui2 = projectStatusUiState(mapOf("net-home" to InstanceState.Running(infoTick2)), listOf(savedHosting))
+
+        val group = ui1.exitNodes.single()
+        val summary = ui1.exitNodeSummaries.items.single()
+        assertEquals("net-home", group.savedNetworkId)
+        assertTrue(group.isHostingExitNode)
+        assertEquals("net-home", summary.savedNetworkId)
+        assertTrue(summary.isHostingExitNode)
+        assertEquals(ExitNodeEffectiveStatus.NONE, summary.status)
+
+        // Peer-only latency/traffic poll ticks must keep ExitNodeSummaryListUiModel structurally equal.
+        assertEquals(ui1.exitNodeSummaries, ui2.exitNodeSummaries)
+
+        // Default StatusUiState(exitNodes = ...) projection forwards savedNetworkId and isHostingExitNode.
+        val derivedSummary = StatusUiState(exitNodes = ui1.exitNodes).exitNodeSummaries.items.single()
+        assertEquals("net-home", derivedSummary.savedNetworkId)
+        assertTrue(derivedSummary.isHostingExitNode)
+    }
+
+    @Test
+    fun `applyRunAsExitNode persists and reloads, skips no-ops, blocks enable with remote exit node, and always allows stop`() =
+        runBlocking {
+            var stored =
+                SavedNetwork(
+                    id = "net-1",
+                    config = NetworkConfig(networkName = "mesh", enableExitNode = false),
+                )
+            val reloaded = mutableListOf<SavedNetwork>()
+
+            // Enable hosting -> persists true and reloads
+            assertTrue(
+                applyRunAsExitNode(
+                    networkName = "mesh",
+                    enable = true,
+                    savedNetworkId = "net-1",
+                    loadSavedNetworks = { listOf(stored) },
+                    saveNetwork = { stored = it },
+                    reloadNetwork = { reloaded.add(it) },
+                ),
+            )
+            assertEquals(true, stored.config.enableExitNode)
+            assertEquals(1, reloaded.size)
+
+            // No-op when already enabled -> returns false without saving or reloading
+            assertFalse(
+                applyRunAsExitNode(
+                    networkName = "mesh",
+                    enable = true,
+                    savedNetworkId = "net-1",
+                    loadSavedNetworks = { listOf(stored) },
+                    saveNetwork = { stored = it },
+                    reloadNetwork = { reloaded.add(it) },
+                ),
+            )
+            assertEquals(1, reloaded.size)
+
+            // Disable hosting -> persists false and reloads
+            assertTrue(
+                applyRunAsExitNode(
+                    networkName = "mesh",
+                    enable = false,
+                    savedNetworkId = "net-1",
+                    loadSavedNetworks = { listOf(stored) },
+                    saveNetwork = { stored = it },
+                    reloadNetwork = { reloaded.add(it) },
+                ),
+            )
+            assertEquals(false, stored.config.enableExitNode)
+            assertEquals(2, reloaded.size)
+
+            // Enabling while a remote exit node is configured -> rejected
+            var withRemote =
+                SavedNetwork(
+                    id = "net-2",
+                    config = NetworkConfig(networkName = "remote-mesh", exitNodes = listOf("10.144.0.5"), enableExitNode = false),
+                )
+            assertFalse(
+                applyRunAsExitNode(
+                    networkName = "remote-mesh",
+                    enable = true,
+                    savedNetworkId = "net-2",
+                    loadSavedNetworks = { listOf(withRemote) },
+                    saveNetwork = { withRemote = it },
+                    reloadNetwork = { reloaded.add(it) },
+                ),
+            )
+            assertEquals(false, withRemote.config.enableExitNode)
+            assertEquals(2, reloaded.size)
+
+            // Stopping hosting when BOTH enableExitNode and remote exitNodes were set in editor -> allowed
+            var bothEnabled =
+                SavedNetwork(
+                    id = "net-3",
+                    config = NetworkConfig(networkName = "both-mesh", exitNodes = listOf("10.144.0.5"), enableExitNode = true),
+                )
+            assertTrue(
+                applyRunAsExitNode(
+                    networkName = "both-mesh",
+                    enable = false,
+                    savedNetworkId = "net-3",
+                    loadSavedNetworks = { listOf(bothEnabled) },
+                    saveNetwork = { bothEnabled = it },
+                    reloadNetwork = { reloaded.add(it) },
+                ),
+            )
+            assertEquals(false, bothEnabled.config.enableExitNode)
+            assertEquals(listOf("10.144.0.5"), bothEnabled.config.exitNodes)
+            assertEquals(3, reloaded.size)
+        }
 }

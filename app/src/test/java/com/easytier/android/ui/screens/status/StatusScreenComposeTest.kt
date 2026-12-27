@@ -2237,6 +2237,197 @@ class StatusScreenComposeTest {
         composeRule.onAllNodesWithText(disableLabel).assertCountEquals(0)
         composeRule.onAllNodesWithText(enableLabel).assertCountEquals(0)
     }
+
+    @Test
+    fun `exit node summary card shows hosting warning, caution notice, and Stop button even with remote peer`() {
+        val rxHistory = MutableStateFlow(listOf(0L))
+        val txHistory = MutableStateFlow(listOf(0L))
+        val info =
+            NetworkInstanceRunningInfo(
+                myNodeInfo =
+                    MyNodeInfo(
+                        virtualIpv4 = Ipv4Inet(address = Ipv4Addr(0x0A900001L), networkLength = 24),
+                        hostname = "pixel-9",
+                        peerId = 1L,
+                    ),
+                routes =
+                    listOf(
+                        Route(
+                            peerId = 2L,
+                            ipv4Addr = Ipv4Inet(address = Ipv4Addr(0x0A900005L), networkLength = 24),
+                            hostname = "tokyo-gw",
+                            proxyCidrs = listOf("0.0.0.0/0"),
+                        ),
+                    ),
+                running = true,
+            )
+        val states = mapOf("net-home" to InstanceState.Running(info))
+        val savedHostingOnly =
+            SavedNetwork(
+                id = "net-home",
+                config = NetworkConfig(networkName = "home-mesh", enableExitNode = true),
+            )
+        val savedHostingAndRemote =
+            SavedNetwork(
+                id = "net-home",
+                config =
+                    NetworkConfig(
+                        networkName = "home-mesh",
+                        enableExitNode = true,
+                        exitNodes = listOf("10.144.0.5"),
+                    ),
+            )
+
+        var uiState by mutableStateOf(projectStatusUiState(states, listOf(savedHostingOnly)))
+        val hostingActions = mutableListOf<Triple<String?, String, Boolean>>()
+
+        composeRule.setContent {
+            EasyTierTheme {
+                androidx.compose.foundation.layout.Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    StatusScreenContent(
+                        uiState = uiState,
+                        serviceRunning = true,
+                        isNetworkAvailable = true,
+                        rxRateHistory = rxHistory,
+                        txRateHistory = txHistory,
+                        onSetRunAsExitNode = { savedId, network, enable ->
+                            hostingActions.add(Triple(savedId, network, enable))
+                        },
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val hostingBadge = ctx.getString(R.string.status_exit_node_hosting_badge)
+        val hostingTitle = ctx.getString(R.string.status_exit_node_hosting_title)
+        val hostingCaution = ctx.getString(R.string.status_exit_node_hosting_caution)
+        val stopLabel = ctx.getString(R.string.status_exit_node_action_stop)
+        val noneLabel = ctx.getString(R.string.status_exit_node_none)
+
+        // 1. Hosting-only state shows badge, title, caution, and Stop button (never "None")
+        composeRule.onNodeWithText(hostingBadge).assertIsDisplayed()
+        composeRule.onNodeWithText(hostingTitle).assertIsDisplayed()
+        composeRule.onNodeWithText(hostingCaution).assertIsDisplayed()
+        composeRule.onNodeWithText(noneLabel).assertDoesNotExist()
+        composeRule.onNodeWithTag("status_exit_node_stop_hosting").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(listOf(Triple("net-home", "home-mesh", false)), hostingActions)
+
+        // 2. Edge case: both enableExitNode and remote peer configured in editor -> both remote info and hosting warning + Stop remain visible
+        uiState = projectStatusUiState(states, listOf(savedHostingAndRemote))
+        composeRule.waitForIdle()
+        composeRule.onAllNodesWithText("tokyo-gw").assertCountEquals(2)
+        composeRule.onNodeWithTag("status_exit_node_toggle").assertIsDisplayed()
+        composeRule.onNodeWithText(hostingBadge).assertIsDisplayed()
+        composeRule.onNodeWithText(hostingTitle).assertIsDisplayed()
+        composeRule.onNodeWithText(hostingCaution).assertIsDisplayed()
+        composeRule.onNodeWithText(stopLabel).assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(
+            listOf(
+                Triple("net-home", "home-mesh", false),
+                Triple("net-home", "home-mesh", false),
+            ),
+            hostingActions,
+        )
+    }
+
+    @Test
+    fun `exit node picker toggles Run as exit node and disables enabling while a remote exit node is active`() {
+        val rxHistory = MutableStateFlow(listOf(0L))
+        val txHistory = MutableStateFlow(listOf(0L))
+        val info =
+            NetworkInstanceRunningInfo(
+                myNodeInfo =
+                    MyNodeInfo(
+                        virtualIpv4 = Ipv4Inet(address = Ipv4Addr(0x0A900001L), networkLength = 24),
+                        hostname = "pixel-9",
+                        peerId = 1L,
+                    ),
+                routes =
+                    listOf(
+                        Route(
+                            peerId = 2L,
+                            ipv4Addr = Ipv4Inet(address = Ipv4Addr(0x0A900005L), networkLength = 24),
+                            hostname = "tokyo-gw",
+                            proxyCidrs = listOf("0.0.0.0/0"),
+                        ),
+                    ),
+                running = true,
+            )
+        val states = mapOf("net-home" to InstanceState.Running(info))
+        val savedNone = SavedNetwork(id = "net-home", config = NetworkConfig(networkName = "home-mesh"))
+        val savedHosting =
+            SavedNetwork(
+                id = "net-home",
+                config = NetworkConfig(networkName = "home-mesh", enableExitNode = true),
+            )
+        val savedRemote =
+            SavedNetwork(
+                id = "net-home",
+                config = NetworkConfig(networkName = "home-mesh", exitNodes = listOf("10.144.0.5")),
+            )
+
+        var uiState by mutableStateOf(projectStatusUiState(states, listOf(savedNone)))
+        val hostingActions = mutableListOf<Triple<String?, String, Boolean>>()
+
+        composeRule.setContent {
+            EasyTierTheme {
+                androidx.compose.foundation.layout.Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    StatusScreenContent(
+                        uiState = uiState,
+                        serviceRunning = true,
+                        isNetworkAvailable = true,
+                        rxRateHistory = rxHistory,
+                        txRateHistory = txHistory,
+                        onSetRunAsExitNode = { savedId, network, enable ->
+                            hostingActions.add(Triple(savedId, network, enable))
+                            uiState =
+                                projectStatusUiState(
+                                    states,
+                                    listOf(if (enable) savedHosting else savedNone),
+                                )
+                        },
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val exitNodeTitle = ctx.getString(R.string.status_exit_node)
+        val runAsExitTitle = ctx.getString(R.string.status_exit_node_run_as_exit_node)
+        val disabledSubtitle = ctx.getString(R.string.status_exit_node_run_as_exit_node_disabled_subtitle)
+
+        // Open picker when no remote exit node is active -> Run as exit node switch is enabled and toggles ON/OFF
+        composeRule.onNodeWithText(exitNodeTitle).performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNode(hasText(runAsExitTitle) and hasAnyAncestor(isDialog())).assertIsDisplayed()
+        composeRule.onNodeWithTag("exit_node_picker_run_as_exit").assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+        assertEquals(listOf(Triple("net-home", "home-mesh", true)), hostingActions)
+
+        composeRule.onNodeWithTag("exit_node_picker_run_as_exit").assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+        assertEquals(
+            listOf(
+                Triple("net-home", "home-mesh", true),
+                Triple("net-home", "home-mesh", false),
+            ),
+            hostingActions,
+        )
+
+        // When a remote exit node is active -> Run as exit node switch is disabled and explains why
+        uiState = projectStatusUiState(states, listOf(savedRemote))
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("exit_node_picker_run_as_exit").assertIsNotEnabled()
+        composeRule.onNode(hasText(disabledSubtitle) and hasAnyAncestor(isDialog())).assertIsDisplayed()
+    }
 }
 
 /** Reproduces pre-fix eager GroupedSection + unstable PeerRoutePair rendering for benchmark comparison. */
