@@ -1,0 +1,235 @@
+package com.easytier.android.ui.widget
+
+import android.content.Context
+import android.content.Intent
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import android.widget.Toast
+import androidx.glance.GlanceId
+import androidx.glance.action.ActionParameters
+import androidx.glance.appwidget.action.ActionCallback
+import androidx.glance.appwidget.updateAll
+import com.easytier.android.EasyTierApp
+import com.easytier.android.R
+import com.easytier.android.core.vpn.ServiceLifecycleState
+import com.easytier.android.core.vpn.VpnGrantTrampolineActivity
+import com.easytier.android.data.model.SavedNetwork
+import kotlinx.coroutines.flow.first
+
+internal interface WidgetActionDependencies {
+    val isVpnControllerInitialized: Boolean
+    val isServiceActive: Boolean
+
+    suspend fun getSavedNetworks(): List<SavedNetwork>
+
+    suspend fun getSavedNetwork(id: String): SavedNetwork?
+
+    suspend fun saveNetwork(network: SavedNetwork)
+
+    suspend fun isVpnEnabled(): Boolean
+
+    fun checkStartPreconditions(networks: List<SavedNetwork>): String?
+
+    fun needsVpnPermission(): Intent?
+
+    fun startService(networks: List<SavedNetwork>): Result<Unit>
+
+    fun stopService()
+
+    fun startNetwork(network: SavedNetwork)
+
+    fun stopNetwork(network: SavedNetwork)
+
+    fun launchVpnPermissionTrampoline(targetNetworkName: String?)
+
+    fun showToast(
+        message: String,
+        longDuration: Boolean,
+    )
+
+    fun getString(resId: Int): String
+
+    suspend fun refreshWidgets()
+}
+
+internal class AppWidgetActionDependencies(
+    private val context: Context,
+    private val app: EasyTierApp,
+) : WidgetActionDependencies {
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    override val isVpnControllerInitialized: Boolean
+        get() = app.isContainerInitialized && app.container.isVpnControllerInitialized
+
+    override val isServiceActive: Boolean
+        get() {
+            if (!isVpnControllerInitialized) return false
+            val controller = app.container.vpnController
+            return controller.serviceRunning.value || controller.lifecycleState.value != ServiceLifecycleState.Stopped
+        }
+
+    override suspend fun getSavedNetworks(): List<SavedNetwork> =
+        app.container.networksRepository.networks
+            .first()
+
+    override suspend fun getSavedNetwork(id: String): SavedNetwork? = app.container.networksRepository.get(id)
+
+    override suspend fun saveNetwork(network: SavedNetwork) {
+        app.container.networksRepository.save(network)
+    }
+
+    override suspend fun isVpnEnabled(): Boolean =
+        app.container.settingsRepository.settings
+            .first()
+            .enableVpn
+
+    override fun checkStartPreconditions(networks: List<SavedNetwork>): String? =
+        app.container.vpnController.checkStartPreconditions(networks)
+
+    override fun needsVpnPermission(): Intent? = app.container.vpnController.needsPermission()
+
+    override fun startService(networks: List<SavedNetwork>): Result<Unit> = app.container.vpnController.startService(networks)
+
+    override fun stopService() {
+        app.container.vpnController.stopService()
+    }
+
+    override fun startNetwork(network: SavedNetwork) {
+        app.container.vpnController.startNetwork(network)
+    }
+
+    override fun stopNetwork(network: SavedNetwork) {
+        app.container.vpnController.stopNetwork(network)
+    }
+
+    override fun launchVpnPermissionTrampoline(targetNetworkName: String?) {
+        runCatching {
+            val intent = VpnGrantTrampolineActivity.createIntent(context, targetNetworkName)
+            context.startActivity(intent)
+        }.onFailure { err ->
+            Log.e(TAG, "Failed to launch VpnGrantTrampolineActivity", err)
+        }
+    }
+
+    override fun showToast(
+        message: String,
+        longDuration: Boolean,
+    ) {
+        val duration = if (longDuration) Toast.LENGTH_LONG else Toast.LENGTH_SHORT
+        mainHandler.post {
+            Toast.makeText(context.applicationContext, message, duration).show()
+        }
+    }
+
+    override fun getString(resId: Int): String = context.getString(resId)
+
+    override suspend fun refreshWidgets() {
+        runCatching { EasyTierGlanceWidget().updateAll(context) }
+            .onFailure { err -> Log.w(TAG, "Failed to refresh Glance widgets", err) }
+    }
+
+    companion object {
+        private const val TAG = "EasyTierWidgetActions"
+    }
+}
+
+internal object WidgetActionHandler {
+    suspend fun handleGlobalToggle(deps: WidgetActionDependencies) {
+        if (deps.isServiceActive) {
+            deps.stopService()
+            deps.refreshWidgets()
+            return
+        }
+        val enabled = deps.getSavedNetworks().filter { it.enabled }
+        if (enabled.isEmpty()) {
+            deps.showToast(deps.getString(R.string.tile_no_network), longDuration = false)
+            deps.refreshWidgets()
+            return
+        }
+        val preconditionError = deps.checkStartPreconditions(enabled)
+        if (preconditionError != null) {
+            deps.showToast(preconditionError, longDuration = true)
+            deps.refreshWidgets()
+            return
+        }
+        if (deps.isVpnEnabled() && deps.needsVpnPermission() != null) {
+            deps.launchVpnPermissionTrampoline(targetNetworkName = null)
+            deps.showToast(deps.getString(R.string.tile_need_vpn_permission), longDuration = true)
+            return
+        }
+        deps.startService(enabled).onFailure { err ->
+            deps.showToast(
+                err.message ?: deps.getString(R.string.editor_err_start_failed),
+                longDuration = true,
+            )
+        }
+        deps.refreshWidgets()
+    }
+
+    suspend fun handleNetworkToggle(
+        deps: WidgetActionDependencies,
+        networkId: String,
+        nowMs: Long = System.currentTimeMillis(),
+    ) {
+        val network = deps.getSavedNetwork(networkId) ?: return
+        val newEnabled = !network.enabled
+        val updated = network.copy(enabled = newEnabled, updatedAt = nowMs)
+        deps.saveNetwork(updated)
+
+        if (deps.isServiceActive) {
+            if (newEnabled) {
+                if (deps.isVpnEnabled() && deps.needsVpnPermission() != null) {
+                    deps.launchVpnPermissionTrampoline(targetNetworkName = updated.config.networkName)
+                    deps.showToast(deps.getString(R.string.tile_need_vpn_permission), longDuration = true)
+                } else {
+                    val preconditionError = deps.checkStartPreconditions(listOf(updated))
+                    if (preconditionError != null) {
+                        deps.showToast(preconditionError, longDuration = true)
+                    } else {
+                        deps.startNetwork(updated)
+                    }
+                }
+            } else {
+                deps.stopNetwork(updated)
+            }
+        }
+        deps.refreshWidgets()
+    }
+}
+
+/**
+ * 内部全局开关回调：通过 Glance 非导出的 ActionCallbackBroadcastReceiver 调度，
+ * 外部应用无法直接调用。
+ */
+internal class ToggleGlobalVpnAction : ActionCallback {
+    override suspend fun onAction(
+        context: Context,
+        glanceId: GlanceId,
+        parameters: ActionParameters,
+    ) {
+        val app = context.applicationContext as? EasyTierApp ?: return
+        EasyTierWidgetUpdater.ensureStarted(context)
+        WidgetActionHandler.handleGlobalToggle(AppWidgetActionDependencies(context, app))
+    }
+}
+
+/**
+ * 内部单网络切换回调：持久化 enabled 状态，并在服务活跃时立即启停对应网络实例。
+ */
+internal class ToggleNetworkAction : ActionCallback {
+    override suspend fun onAction(
+        context: Context,
+        glanceId: GlanceId,
+        parameters: ActionParameters,
+    ) {
+        val networkId = parameters[KEY_NETWORK_ID] ?: return
+        val app = context.applicationContext as? EasyTierApp ?: return
+        EasyTierWidgetUpdater.ensureStarted(context)
+        WidgetActionHandler.handleNetworkToggle(AppWidgetActionDependencies(context, app), networkId)
+    }
+
+    companion object {
+        val KEY_NETWORK_ID = ActionParameters.Key<String>("network_id")
+    }
+}

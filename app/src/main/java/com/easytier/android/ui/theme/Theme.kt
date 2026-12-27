@@ -54,7 +54,7 @@ private val DesignShapes =
         small = RoundedCornerShape(8.dp),
     )
 
-private val LightColors: ColorScheme =
+internal val LightColors: ColorScheme =
     lightColorScheme(
         primary = Primary,
         onPrimary = OnPrimary,
@@ -92,7 +92,7 @@ private val LightColors: ColorScheme =
         onBackground = OnBackground,
     )
 
-private val DarkColors: ColorScheme =
+internal val DarkColors: ColorScheme =
     darkColorScheme(
         primary = PrimaryDark,
         onPrimary = OnPrimaryDark,

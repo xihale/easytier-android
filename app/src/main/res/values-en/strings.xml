@@ -949,4 +949,23 @@
     <string name="automation_copied_snackbar">Copied to clipboard</string>
     <string name="automation_vpn_consent_title">EasyTier VPN permission required</string>
     <string name="automation_vpn_consent_text">External automation requested a VPN connection. Tap to grant permission and connect.</string>
+
+    <!-- Home screen widget -->
+    <string name="widget_name">EasyTier</string>
+    <string name="widget_description">View live EasyTier status, toggle the service, or switch individual networks</string>
+    <string name="widget_status_running">Running</string>
+    <string name="widget_status_starting">Starting…</string>
+    <string name="widget_status_offline">Offline</string>
+    <string name="widget_status_sleeping">Sleeping</string>
+    <string name="widget_status_off">Off</string>
+    <string name="widget_status_no_network">No networks</string>
+    <string name="widget_status_error">Error</string>
+    <string name="widget_summary_networks">%1$s · %2$d/%3$d networks</string>
+    <string name="widget_network_running_with_ip">%1$s · %2$s</string>
+    <string name="widget_empty_title">No saved networks</string>
+    <string name="widget_empty_hint">Tap to open EasyTier and add a network</string>
+    <string name="widget_cd_open_app">Open EasyTier</string>
+    <string name="widget_cd_toggle_service_on">Start EasyTier service</string>
+    <string name="widget_cd_toggle_service_off">Stop EasyTier service</string>
+    <string name="widget_cd_toggle_network">Toggle network %1$s</string>
 </resources>

@@ -218,6 +218,19 @@
             android:name=".LauncherIconRefresher"
             android:exported="false" />
 
+        <!-- Jetpack Glance 桌面小组件（仅响应系统 APPWIDGET_UPDATE，操作回调保持内部不可被外部应用调用） -->
+        <receiver
+            android:name=".ui.widget.EasyTierWidgetReceiver"
+            android:exported="true"
+            android:label="@string/widget_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/easytier_widget_info" />
+        </receiver>
+
         <!-- 应用内更新 APK 分享给系统安装器 -->
         <provider
             android:name="androidx.core.content.FileProvider"

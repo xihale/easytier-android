@@ -589,10 +589,17 @@ dependencies {
     // 仅引入实际用到的扩展图标（core 集缺少这些）
     implementation("androidx.compose.material:material-icons-core")
 
+    // Jetpack Glance 桌面小组件
+    val glanceVersion = "1.2.0"
+    implementation("androidx.glance:glance-appwidget:$glanceVersion")
+    implementation("androidx.glance:glance-material3:$glanceVersion")
+
     testImplementation(composeBom)
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
     testImplementation("androidx.compose.ui:ui-test-junit4")
+    testImplementation("androidx.glance:glance-testing:$glanceVersion")
+    testImplementation("androidx.glance:glance-appwidget-testing:$glanceVersion")
     testImplementation("org.robolectric:robolectric:4.18.1")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 }
