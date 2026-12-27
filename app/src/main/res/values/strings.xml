@@ -1033,4 +1033,23 @@
     <string name="auto_tunnel_blocked_vpn_perm_body">已跳过自动连接，请点按授予系统 VPN 权限</string>
     <string name="auto_tunnel_blocked_other_vpn_title">检测到其他活跃 VPN</string>
     <string name="auto_tunnel_blocked_other_vpn_body">为避免冲突，自动隧道已跳过本次自动连接</string>
+
+    <!-- 桌面小组件 -->
+    <string name="widget_name">EasyTier</string>
+    <string name="widget_description">查看 EasyTier 实时状态，一键开关服务或切换单个网络</string>
+    <string name="widget_status_running">运行中</string>
+    <string name="widget_status_starting">启动中…</string>
+    <string name="widget_status_offline">等待网络</string>
+    <string name="widget_status_sleeping">休眠中</string>
+    <string name="widget_status_off">已停止</string>
+    <string name="widget_status_no_network">未勾选网络</string>
+    <string name="widget_status_error">异常</string>
+    <string name="widget_summary_networks">%1$s · %2$d/%3$d 网络</string>
+    <string name="widget_network_running_with_ip">%1$s · %2$s</string>
+    <string name="widget_empty_title">暂无已保存网络</string>
+    <string name="widget_empty_hint">点按打开 EasyTier 添加网络</string>
+    <string name="widget_cd_open_app">打开 EasyTier</string>
+    <string name="widget_cd_toggle_service_on">启动 EasyTier 服务</string>
+    <string name="widget_cd_toggle_service_off">停止 EasyTier 服务</string>
+    <string name="widget_cd_toggle_network">切换网络 %1$s</string>
 </resources>

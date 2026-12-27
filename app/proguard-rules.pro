@@ -9,3 +9,9 @@
 -keep,includedescriptorclasses class com.easytier.android.data.**$$serializer { *; }
 -keepclassmembers class com.easytier.android.data.** { *** Companion; }
 -keepclasseswithmembers class com.easytier.android.data.** { kotlinx.serialization.KSerializer serializer(...); }
+
+# Jetpack Glance ActionCallback classes instantiated via reflection
+-keep class * implements androidx.glance.appwidget.action.ActionCallback {
+    public <init>();
+}
+

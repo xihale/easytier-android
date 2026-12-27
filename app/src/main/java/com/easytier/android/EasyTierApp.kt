@@ -13,6 +13,7 @@ import com.easytier.android.data.store.NetworksRepository
 import com.easytier.android.data.store.SettingsRepository
 import com.easytier.android.data.update.ApkUpdater
 import com.easytier.android.data.update.UpdateChecker
+import com.easytier.android.ui.widget.EasyTierWidgetUpdater
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -38,6 +39,7 @@ class AppContainer(
             ?: CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     private val secretRedactionStarted = AtomicBoolean(false)
+    private val widgetUpdaterCheckStarted = AtomicBoolean(false)
 
     private val diagnosticLogStoreLazy = lazy { DiagnosticLogStore() }
     val diagnosticLogStore: DiagnosticLogStore
@@ -48,7 +50,11 @@ class AppContainer(
 
     private val networksRepositoryLazy = lazy { NetworksRepository(appContext, containerScope) }
     val networksRepository: NetworksRepository
-        get() = networksRepositoryLazy.value.also { ensureSecretRedactionCollectorStarted() }
+        get() =
+            networksRepositoryLazy.value.also {
+                ensureSecretRedactionCollectorStarted()
+                ensureWidgetUpdaterStartedIfNeeded()
+            }
 
     private val engineLazy = lazy { EasyTierEngine(appContext, diagnosticLogStore) }
     val engine: EasyTierEngine by engineLazy
@@ -72,6 +78,7 @@ class AppContainer(
                 if (!vpnControllerInitializedState.value) {
                     vpnControllerInitializedState.value = true
                 }
+                ensureWidgetUpdaterStartedIfNeeded()
             }
 
     private val automationIntentHandlerLazy =
@@ -129,6 +136,13 @@ class AppContainer(
             }.collect { secrets ->
                 diagnosticLogStore.updateKnownSecrets(secrets)
             }
+        }
+    }
+
+    private fun ensureWidgetUpdaterStartedIfNeeded() {
+        if (EasyTierWidgetUpdater.isRunning || !widgetUpdaterCheckStarted.compareAndSet(false, true)) return
+        containerScope.launch {
+            EasyTierWidgetUpdater.ensureStartedIfWidgetsPlaced(appContext)
         }
     }
 }
