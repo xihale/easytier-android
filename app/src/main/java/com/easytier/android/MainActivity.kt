@@ -13,9 +13,7 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.padding
@@ -359,43 +357,6 @@ private fun EasyTierAppNavHost(
             startDestination = "networks",
             // consumeWindowInsets：消费掉已 pad 的 inset，编辑页内层 Scaffold 不会重复 pad navigationBars
             modifier = Modifier.padding(padding).consumeWindowInsets(padding),
-            // 顶层底栏切页保持轻量短淡入淡出；进出子页面（编辑页/DNS/Clash 帮助）采用轻微 Shared-Axis X 横向位移
-            enterTransition = {
-                val toSubPage = targetState.destination.route !in TOP_LEVEL_ROUTES
-                if (toSubPage) {
-                    fadeIn(tween(220, easing = FastOutSlowInEasing)) +
-                        slideInHorizontally(tween(240, easing = FastOutSlowInEasing)) { it / 8 }
-                } else {
-                    fadeIn(tween(160))
-                }
-            },
-            exitTransition = {
-                val toSubPage = targetState.destination.route !in TOP_LEVEL_ROUTES
-                if (toSubPage) {
-                    fadeOut(tween(140)) +
-                        slideOutHorizontally(tween(240, easing = FastOutSlowInEasing)) { -it / 16 }
-                } else {
-                    fadeOut(tween(90))
-                }
-            },
-            popEnterTransition = {
-                val fromSubPage = initialState.destination.route !in TOP_LEVEL_ROUTES
-                if (fromSubPage) {
-                    fadeIn(tween(200, easing = FastOutSlowInEasing)) +
-                        slideInHorizontally(tween(220, easing = FastOutSlowInEasing)) { -it / 16 }
-                } else {
-                    fadeIn(tween(160))
-                }
-            },
-            popExitTransition = {
-                val fromSubPage = initialState.destination.route !in TOP_LEVEL_ROUTES
-                if (fromSubPage) {
-                    fadeOut(tween(150)) +
-                        slideOutHorizontally(tween(220, easing = FastOutSlowInEasing)) { it / 8 }
-                } else {
-                    fadeOut(tween(90))
-                }
-            },
         ) {
             composable("networks") {
                 NetworksScreen(
