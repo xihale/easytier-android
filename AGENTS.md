@@ -24,10 +24,11 @@
   - Android Lint: `./gradlew :app:lintDebug`
   - Debug APK build: `./gradlew :app:assembleDebug`
   - Release R8 and vital lint verification: `./gradlew :app:minifyReleaseWithR8 :app:lintVitalRelease`
-- Note: `.github/workflows/ci.yml` runs these commands automatically on `pull_request` and `push` events targeting `main` across four parallel jobs (`checks`, `unit-tests`, `lint-and-release-check`, and `debug-apk`) plus a final `build` aggregator job that requires all four upstream jobs to succeed:
+- Note: `.github/workflows/ci.yml` runs these commands automatically on `pull_request` and `push` events targeting `main` across five parallel jobs (`checks`, `unit-tests`, `lint-debug`, `release-check`, and `debug-apk`) plus a final `build` aggregator job that requires all five upstream jobs to succeed:
   - `checks` runs the shell script tests (`test_fetch_jni.sh`, `test_check_commit_messages.sh`, `test_check_action_pins.sh`), workflow action SHA pin check (`check_action_pins.sh`), commit-message range check (`check_commit_messages.sh`), `./gradlew spotlessCheck`, and `./gradlew :app:verifyLocalization`.
   - `unit-tests` runs `./gradlew :app:testDebugUnitTest` without `.github/actions/fetch-jni` and always uploads HTML/XML test reports as `unit-test-reports`.
-  - `lint-and-release-check` runs `./gradlew :app:lintDebug` and `./gradlew :app:minifyReleaseWithR8 :app:lintVitalRelease` without `.github/actions/fetch-jni` and always uploads HTML/XML lint reports as `lint-reports`.
+  - `lint-debug` runs `./gradlew :app:lintDebug` without `.github/actions/fetch-jni` and always uploads HTML/XML lint reports as `lint-debug-reports`.
+  - `release-check` runs `./gradlew :app:minifyReleaseWithR8 :app:lintVitalRelease` without `.github/actions/fetch-jni` and always uploads HTML/XML lint reports as `lint-release-reports`.
   - `debug-apk` fetches/builds the pinned JNI library via `.github/actions/fetch-jni`, runs `./gradlew :app:assembleDebug`, and uploads `easytier-android-debug`.
 - Upstream patch validation (when modifying `patches/`):
   - Every `patches/*.patch` file must use a unique four-digit numeric prefix matching `^[0-9]{4}-.*\.patch$` (e.g. `0001-description.patch`); duplicate prefixes or non-matching filenames fail validation.

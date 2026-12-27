@@ -92,7 +92,7 @@ jobs:
             app/build/test-results/testDebugUnitTest/
           if-no-files-found: ignore
 
-  lint-and-release-check:
+  lint-debug:
     runs-on: ubuntu-latest
     steps:
       # fetch-depth: 0 拉全量历史和 tag，构建脚本用 git describe 派生版本号
@@ -119,14 +119,41 @@ jobs:
       - name: Android Lint
         run: ./gradlew :app:lintDebug
 
-      - name: Verify release R8 and vital lint
-        run: ./gradlew :app:minifyReleaseWithR8 :app:lintVitalRelease
-
-      - name: Upload lint reports
+      - name: Upload debug lint reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: lint-reports
+          name: lint-debug-reports
+          path: |
+            app/build/reports/lint-results-*.html
+            app/build/reports/lint-results-*.xml
+          if-no-files-found: ignore
+
+  release-check:
+    runs-on: ubuntu-latest
+    steps:
+      # fetch-depth: 0 拉全量历史和 tag，构建脚本用 git describe 派生版本号
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+
+      - name: Verify release R8 and vital lint
+        run: ./gradlew :app:minifyReleaseWithR8 :app:lintVitalRelease
+
+      - name: Upload release lint reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lint-release-reports
           path: |
             app/build/reports/lint-results-*.html
             app/build/reports/lint-results-*.xml
@@ -167,7 +194,7 @@ jobs:
           path: app/build/outputs/apk/debug/app-debug.apk
 
   build:
-    needs: [checks, unit-tests, lint-and-release-check, debug-apk]
+    needs: [checks, unit-tests, lint-debug, release-check, debug-apk]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -175,14 +202,16 @@ jobs:
         env:
           CHECKS_RESULT: ${{ needs.checks.result }}
           UNIT_TESTS_RESULT: ${{ needs.unit-tests.result }}
-          LINT_AND_RELEASE_RESULT: ${{ needs.lint-and-release-check.result }}
+          LINT_DEBUG_RESULT: ${{ needs.lint-debug.result }}
+          RELEASE_CHECK_RESULT: ${{ needs.release-check.result }}
           DEBUG_APK_RESULT: ${{ needs.debug-apk.result }}
         run: |
           failed=0
           for entry in \
             "checks:${CHECKS_RESULT}" \
             "unit-tests:${UNIT_TESTS_RESULT}" \
-            "lint-and-release-check:${LINT_AND_RELEASE_RESULT}" \
+            "lint-debug:${LINT_DEBUG_RESULT}" \
+            "release-check:${RELEASE_CHECK_RESULT}" \
             "debug-apk:${DEBUG_APK_RESULT}"; do
             job="${entry%%:*}"
             result="${entry#*:}"
