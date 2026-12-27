@@ -7,7 +7,7 @@
 
 ## Code Style & Local Setup
 
-- Enable the repository Git hooks once per clone: `git config core.hooksPath .githooks` (activates `.githooks/pre-commit` for Spotless, `patches/` filename/prefix checks, and workflow action-pin checks, and `.githooks/commit-msg` for Conventional Commits validation).
+- Enable the repository Git hooks once per clone: `git config core.hooksPath .githooks` (activates `.githooks/pre-commit` for Spotless, localization verification, `patches/` filename/prefix checks, workflow action-pin checks, `fetch-jni` tests, and commit-message script tests, and `.githooks/commit-msg` for Conventional Commits validation).
 - Format Kotlin and Gradle Kotlin DSL files: `./gradlew spotlessApply`
 
 ## CI Verification

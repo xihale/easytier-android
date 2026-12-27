@@ -88,14 +88,94 @@ if [ -n "$staged_action_pin_files" ]; then
     fi
 fi
 
-staged_kotlin_files="$(git diff --cached --name-only --diff-filter=ACMR | grep -E '\.(kt|kts)$' || true)"
+staged_fetch_jni_files="$(git diff --cached --name-only --diff-filter=ACMRD -- .github/actions/fetch-jni/ .github/scripts/compute-patches-sha256.sh || true)"
 
-if [ -n "$staged_kotlin_files" ]; then
-    echo "Running ./gradlew spotlessCheck for staged Kotlin/Gradle files..."
-    if ! ./gradlew spotlessCheck; then
+if [ -n "$staged_fetch_jni_files" ]; then
+    unstaged_fetch_jni_files="$(git status --porcelain -- .github/actions/fetch-jni/ .github/scripts/compute-patches-sha256.sh | awk 'substr($0, 2, 1) != " " { print }' || true)"
+    if [ -n "$unstaged_fetch_jni_files" ]; then
+        echo "Warning: unstaged or untracked changes detected under .github/actions/fetch-jni/ or .github/scripts/compute-patches-sha256.sh:" >&2
+        printf '%s\n' "$unstaged_fetch_jni_files" >&2
+        echo "Note: test_fetch_jni.sh runs against the working tree, not the Git index." >&2
+    fi
+    echo "Running test_fetch_jni.sh for staged fetch-jni changes..."
+    if ! bash .github/actions/fetch-jni/test_fetch_jni.sh; then
         echo "" >&2
-        echo "Commit rejected: Kotlin/Gradle formatting violations detected by Spotless." >&2
-        echo "Run './gradlew spotlessApply', re-stage your changes, and commit again." >&2
+        echo "Commit rejected: fetch-jni regression tests failed." >&2
+        echo "Fix the failing checks in .github/actions/fetch-jni/ or .github/scripts/compute-patches-sha256.sh, re-stage your changes, and commit again." >&2
+        exit 1
+    fi
+fi
+
+staged_commit_msg_files="$(git diff --cached --name-only --diff-filter=ACMRD -- .githooks/commit-msg '.github/scripts/*check_commit_messages.sh' || true)"
+
+if [ -n "$staged_commit_msg_files" ]; then
+    unstaged_commit_msg_files="$(git status --porcelain -- .githooks/commit-msg '.github/scripts/*check_commit_messages.sh' | awk 'substr($0, 2, 1) != " " { print }' || true)"
+    if [ -n "$unstaged_commit_msg_files" ]; then
+        echo "Warning: unstaged or untracked changes detected in commit-message hook or scripts:" >&2
+        printf '%s\n' "$unstaged_commit_msg_files" >&2
+        echo "Note: test_check_commit_messages.sh runs against the working tree, not the Git index." >&2
+    fi
+    echo "Running test_check_commit_messages.sh for staged commit-message script changes..."
+    if ! bash .github/scripts/test_check_commit_messages.sh; then
+        echo "" >&2
+        echo "Commit rejected: commit-message checker regression tests failed." >&2
+        echo "Fix the failing checks in .githooks/commit-msg or .github/scripts/, re-stage your changes, and commit again." >&2
+        exit 1
+    fi
+fi
+
+staged_kotlin_files="$(git diff --cached --name-only --diff-filter=ACMR | grep -E '\.(kt|kts)$' || true)"
+staged_localization_files="$(git diff --cached --name-only --diff-filter=ACMRD | grep -E '^app/src/main/(res/values[^/]*/strings\.xml|java/com/easytier/android/ui/.*\.kt)$' || true)"
+
+set --
+if [ -n "$staged_kotlin_files" ]; then
+    set -- spotlessCheck
+fi
+if [ -n "$staged_localization_files" ]; then
+    if [ "$#" -gt 0 ]; then
+        set -- "$@" :app:verifyLocalization
+    else
+        set -- :app:verifyLocalization
+    fi
+fi
+
+if [ "$#" -gt 0 ]; then
+    unstaged_gradle_files=""
+    if [ -n "$staged_kotlin_files" ]; then
+        unstaged_kotlin_files="$(git status --porcelain | awk 'substr($0, 2, 1) != " " { print }' | grep -E '\.(kt|kts)$' || true)"
+        if [ -n "$unstaged_kotlin_files" ]; then
+            unstaged_gradle_files="$unstaged_kotlin_files"
+        fi
+    fi
+    if [ -n "$staged_localization_files" ]; then
+        unstaged_localization_files="$(git status --porcelain -- app/src/main/res/ app/src/main/java/com/easytier/android/ui/ | awk 'substr($0, 2, 1) != " " { print }' | grep -E 'app/src/main/(res/values[^/]*/strings\.xml|java/com/easytier/android/ui/.*\.kt)$' || true)"
+        if [ -n "$unstaged_localization_files" ]; then
+            if [ -n "$unstaged_gradle_files" ]; then
+                unstaged_gradle_files="$(printf '%s\n%s\n' "$unstaged_gradle_files" "$unstaged_localization_files" | sort -u)"
+            else
+                unstaged_gradle_files="$unstaged_localization_files"
+            fi
+        fi
+    fi
+    if [ -n "$unstaged_gradle_files" ]; then
+        echo "Warning: unstaged or untracked changes detected in matched Kotlin/localization paths:" >&2
+        printf '%s\n' "$unstaged_gradle_files" >&2
+        echo "Note: ./gradlew checks run against the working tree, not the Git index." >&2
+    fi
+
+    echo "Running ./gradlew $* for staged changes..."
+    if ! ./gradlew "$@"; then
+        echo "" >&2
+        if [ -n "$staged_kotlin_files" ] && [ -n "$staged_localization_files" ]; then
+            echo "Commit rejected: Spotless formatting or localization verification failed." >&2
+            echo "Run './gradlew spotlessApply' for formatting issues or fix localization violations, re-stage your changes, and commit again." >&2
+        elif [ -n "$staged_kotlin_files" ]; then
+            echo "Commit rejected: Kotlin/Gradle formatting violations detected by Spotless." >&2
+            echo "Run './gradlew spotlessApply', re-stage your changes, and commit again." >&2
+        else
+            echo "Commit rejected: localization verification failed." >&2
+            echo "Fix the string resource or hardcoded UI text violations reported by ':app:verifyLocalization', re-stage your changes, and commit again." >&2
+        fi
         exit 1
     fi
 fi
