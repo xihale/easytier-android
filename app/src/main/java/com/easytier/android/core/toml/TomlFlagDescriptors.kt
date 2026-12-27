@@ -447,6 +447,13 @@ object TomlFlagDescriptors {
             read = { it.dnsForwardServers },
             write = { c, items -> c.copy(dnsForwardServers = items) },
         )
+    val CUSTOM_HOSTS =
+        StringListFlagDescriptor(
+            tomlKey = "custom_hosts",
+            encoding = FlagListEncoding.TomlArray,
+            read = { it.customHosts },
+            write = { c, items -> c.copy(customHosts = items) },
+        )
 
     /** 全量 `[flags]` 描述符（按 TOML 输出顺序排列）。 */
     val ALL: List<TomlFlagDescriptor> =
@@ -483,6 +490,7 @@ object TomlFlagDescriptors {
             INSTANCE_RECV_BPS_LIMIT,
             RELAY_NETWORK_WHITELIST,
             DNS_FORWARD_SERVERS,
+            CUSTOM_HOSTS,
         )
 
     /** 编辑器「P2P 与打洞」折叠分组开关。 */
