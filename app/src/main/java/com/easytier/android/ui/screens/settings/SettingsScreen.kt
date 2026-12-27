@@ -19,6 +19,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -29,20 +30,26 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -55,6 +62,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -67,6 +75,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
@@ -77,7 +86,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -96,6 +108,7 @@ import com.easytier.android.data.update.ApkUpdater
 import com.easytier.android.data.update.ReleaseInfo
 import com.easytier.android.data.update.UpdateCheckResult
 import com.easytier.android.data.update.UpdateUrlValidator
+import com.easytier.android.ui.components.AppModalBottomSheet
 import com.easytier.android.ui.components.AppSnackbarHost
 import com.easytier.android.ui.components.ChoiceRow
 import com.easytier.android.ui.components.EmptyState
@@ -111,7 +124,9 @@ import com.easytier.android.ui.components.TextInputDialog
 import com.easytier.android.ui.components.rememberHaptics
 import com.easytier.android.ui.components.rememberWithVpnPermission
 import com.easytier.android.ui.icons.AppIcons
+import com.easytier.android.ui.theme.LocalStatusColors
 import com.easytier.android.util.BackgroundPermission
+import com.easytier.android.util.BatteryExemptionStatus
 import com.easytier.android.util.Format
 import com.easytier.android.util.SettingsLaunchResult
 import kotlinx.coroutines.CancellationException
@@ -363,6 +378,7 @@ internal enum class AppSettingId {
     AutoStart,
     ExternalAutomation,
     Sleep,
+    Permissions,
     QuickSettingsTile,
     Theme,
     DiagnosticLogs,
@@ -440,6 +456,12 @@ internal val APP_SETTINGS_META =
             AppSettingSection.General,
             R.string.settings_sleep_entry,
             R.string.settings_keywords_sleep,
+        ),
+        AppSettingMeta(
+            AppSettingId.Permissions,
+            AppSettingSection.General,
+            R.string.settings_permissions,
+            R.string.settings_keywords_permissions,
         ),
         AppSettingMeta(
             AppSettingId.QuickSettingsTile,
@@ -607,7 +629,38 @@ fun SettingsScreen(
     var showSocks5Dialog by remember { mutableStateOf(false) }
     var showLicenseDialog by remember { mutableStateOf(false) }
     var showUpdateIntervalDialog by remember { mutableStateOf(false) }
+    var showPermissionsSheet by remember { mutableStateOf(false) }
+    var permissionsStatus by remember { mutableStateOf<PermissionsStatus?>(null) }
+    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
+
+    DisposableEffect(lifecycleOwner, context) {
+        var refreshJob: Job? = null
+        val appContext = context.applicationContext
+        val observer =
+            LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) {
+                    refreshJob?.cancel()
+                    refreshJob =
+                        scope.launch {
+                            val notificationsEnabled =
+                                BackgroundPermission.areNotificationsEnabledAsync(appContext)
+                            val batteryStatus =
+                                BackgroundPermission.batteryExemptionStatusAsync(appContext)
+                            permissionsStatus =
+                                PermissionsStatus(
+                                    notificationsEnabled = notificationsEnabled,
+                                    batteryStatus = batteryStatus,
+                                )
+                        }
+                }
+            }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            refreshJob?.cancel()
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
     var updateDialogInfo by remember { mutableStateOf<ReleaseInfo?>(null) }
     var isBackgrounded by rememberSaveable { mutableStateOf(false) }
     val checkState by vm.updateCheckResult.collectAsStateWithLifecycle()
@@ -822,6 +875,15 @@ fun SettingsScreen(
                 R.string.settings_automation_summary_off
             },
         )
+    val permissionsSubtitle =
+        permissionsStatus?.let { status ->
+            stringResource(
+                permissionsSummarySubtitleRes(
+                    notificationsEnabled = status.notificationsEnabled,
+                    batteryStatus = status.batteryStatus,
+                ),
+            )
+        }
     val configuration = LocalConfiguration.current
     val staticHaystacks =
         remember(context, configuration) {
@@ -845,6 +907,7 @@ fun SettingsScreen(
             bootSubtitle,
             automationSubtitle,
             sleepEntrySubtitle,
+            permissionsSubtitle,
             quickTileSubtitle,
             showQuickTilePrompt,
             themeLabel,
@@ -870,6 +933,7 @@ fun SettingsScreen(
                             AppSettingId.AutoStart to bootSubtitle,
                             AppSettingId.ExternalAutomation to automationSubtitle,
                             AppSettingId.Sleep to sleepEntrySubtitle,
+                            AppSettingId.Permissions to permissionsSubtitle.orEmpty(),
                             AppSettingId.QuickSettingsTile to quickTileSubtitle,
                             AppSettingId.Theme to themeLabel,
                             AppSettingId.DiagnosticLogs to logsSubtitle,
@@ -1059,6 +1123,16 @@ fun SettingsScreen(
                     )
                 }
 
+                AppSettingId.Permissions -> {
+                    SettingRow(
+                        title = stringResource(R.string.settings_permissions),
+                        subtitle = permissionsSubtitle,
+                        icon = AppIcons.GppMaybe,
+                        onClick = { showPermissionsSheet = true },
+                        trailing = { Chevron() },
+                    )
+                }
+
                 AppSettingId.QuickSettingsTile -> {
                     SettingRow(
                         title = stringResource(R.string.settings_quick_tile),
@@ -1238,6 +1312,7 @@ fun SettingsScreen(
                         RenderSettingRow(AppSettingId.AutoStart)
                         RenderSettingRow(AppSettingId.ExternalAutomation)
                         RenderSettingRow(AppSettingId.Sleep)
+                        RenderSettingRow(AppSettingId.Permissions)
                         AnimatedVisibility(
                             visible = showQuickTilePrompt,
                             enter = expandVertically(tween(220, easing = FastOutSlowInEasing)) + fadeIn(tween(180)),
@@ -1309,6 +1384,40 @@ fun SettingsScreen(
     }
     if (showLicenseDialog) {
         OssLicensesDialog(onDismiss = { showLicenseDialog = false })
+    }
+    if (showPermissionsSheet) {
+        val currentStatus =
+            permissionsStatus ?: PermissionsStatus(
+                notificationsEnabled = true,
+                batteryStatus = BatteryExemptionStatus.NotWhitelisted,
+            )
+        PermissionsBottomSheet(
+            notificationsEnabled = currentStatus.notificationsEnabled,
+            batteryStatus = currentStatus.batteryStatus,
+            onOpenNotificationSettings = {
+                val result = BackgroundPermission.launchNotificationSettings(context)
+                if (result == SettingsLaunchResult.Failed) {
+                    scope.launch {
+                        snackbar.currentSnackbarData?.dismiss()
+                        snackbar.showSnackbar(
+                            resources.getString(R.string.settings_permissions_open_failed_snackbar),
+                        )
+                    }
+                }
+            },
+            onOpenBatterySettings = {
+                val result = BackgroundPermission.launchBatteryOptimizationSettings(context)
+                if (result == SettingsLaunchResult.Failed) {
+                    scope.launch {
+                        snackbar.currentSnackbarData?.dismiss()
+                        snackbar.showSnackbar(
+                            resources.getString(R.string.settings_permissions_open_failed_snackbar),
+                        )
+                    }
+                }
+            },
+            onDismiss = { showPermissionsSheet = false },
+        )
     }
     if (showBatteryDialog) {
         BatteryOptimizationDialog(
@@ -1835,4 +1944,246 @@ private fun Chevron() {
         contentDescription = null,
         tint = MaterialTheme.colorScheme.onSurfaceVariant,
     )
+}
+
+internal data class PermissionsStatus(
+    val notificationsEnabled: Boolean,
+    val batteryStatus: BatteryExemptionStatus,
+)
+
+@StringRes
+internal fun permissionsSummarySubtitleRes(
+    notificationsEnabled: Boolean,
+    batteryStatus: BatteryExemptionStatus,
+): Int =
+    when {
+        !notificationsEnabled && batteryStatus == BatteryExemptionStatus.NotWhitelisted -> {
+            R.string.settings_permissions_summary_both_off
+        }
+
+        !notificationsEnabled -> {
+            R.string.settings_permissions_summary_notifications_off
+        }
+
+        batteryStatus == BatteryExemptionStatus.NotWhitelisted -> {
+            R.string.settings_permissions_summary_battery_restricted
+        }
+
+        batteryStatus == BatteryExemptionStatus.CustomRomManualVerify -> {
+            R.string.settings_permissions_summary_battery_manual
+        }
+
+        else -> {
+            R.string.settings_permissions_summary_all_ok
+        }
+    }
+
+@Composable
+internal fun PermissionsBottomSheet(
+    notificationsEnabled: Boolean,
+    batteryStatus: BatteryExemptionStatus,
+    onOpenNotificationSettings: () -> Unit,
+    onOpenBatterySettings: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val statusColors = LocalStatusColors.current
+    AppModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(start = 24.dp, end = 24.dp, top = 4.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = stringResource(R.string.settings_permissions),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = stringResource(R.string.settings_permissions_subtitle),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                PermissionStatusCard(
+                    icon = Icons.Filled.Notifications,
+                    iconTint =
+                        if (notificationsEnabled) {
+                            statusColors.success
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        },
+                    title = stringResource(R.string.settings_permissions_notifications_title),
+                    description = stringResource(R.string.settings_permissions_notifications_desc),
+                    badgeText =
+                        stringResource(
+                            if (notificationsEnabled) {
+                                R.string.settings_permissions_status_granted
+                            } else {
+                                R.string.settings_permissions_status_off
+                            },
+                        ),
+                    badgeContainerColor =
+                        if (notificationsEnabled) {
+                            statusColors.successContainer
+                        } else {
+                            MaterialTheme.colorScheme.errorContainer
+                        },
+                    badgeLabelColor =
+                        if (notificationsEnabled) {
+                            statusColors.onSuccessContainer
+                        } else {
+                            MaterialTheme.colorScheme.onErrorContainer
+                        },
+                    actionLabel = stringResource(R.string.settings_permissions_open_settings),
+                    onActionClick = onOpenNotificationSettings,
+                )
+
+                val batteryBadgeText =
+                    stringResource(
+                        when (batteryStatus) {
+                            BatteryExemptionStatus.Whitelisted -> R.string.settings_permissions_status_unrestricted
+                            BatteryExemptionStatus.CustomRomManualVerify -> R.string.settings_permissions_status_manual_check
+                            BatteryExemptionStatus.NotWhitelisted -> R.string.settings_permissions_status_off
+                        },
+                    )
+                val batteryBadgeContainer =
+                    when (batteryStatus) {
+                        BatteryExemptionStatus.Whitelisted -> statusColors.successContainer
+                        BatteryExemptionStatus.CustomRomManualVerify -> statusColors.warningContainer
+                        BatteryExemptionStatus.NotWhitelisted -> MaterialTheme.colorScheme.errorContainer
+                    }
+                val batteryBadgeLabel =
+                    when (batteryStatus) {
+                        BatteryExemptionStatus.Whitelisted -> statusColors.onSuccessContainer
+                        BatteryExemptionStatus.CustomRomManualVerify -> statusColors.onWarningContainer
+                        BatteryExemptionStatus.NotWhitelisted -> MaterialTheme.colorScheme.onErrorContainer
+                    }
+
+                PermissionStatusCard(
+                    icon = AppIcons.Shield,
+                    iconTint =
+                        when (batteryStatus) {
+                            BatteryExemptionStatus.Whitelisted -> statusColors.success
+                            BatteryExemptionStatus.CustomRomManualVerify -> statusColors.warning
+                            BatteryExemptionStatus.NotWhitelisted -> MaterialTheme.colorScheme.primary
+                        },
+                    title = stringResource(R.string.settings_permissions_battery_title),
+                    description = stringResource(R.string.settings_permissions_battery_desc),
+                    badgeText = batteryBadgeText,
+                    badgeContainerColor = batteryBadgeContainer,
+                    badgeLabelColor = batteryBadgeLabel,
+                    actionLabel = stringResource(R.string.settings_permissions_open_settings),
+                    onActionClick = onOpenBatterySettings,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PermissionStatusCard(
+    icon: ImageVector,
+    iconTint: Color,
+    title: String,
+    description: String,
+    badgeText: String,
+    badgeContainerColor: Color,
+    badgeLabelColor: Color,
+    actionLabel: String,
+    onActionClick: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+    ) {
+        Column(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.Top,
+            ) {
+                Surface(
+                    modifier = Modifier.size(40.dp),
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = iconTint,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        PillBadge(
+                            text = badgeText,
+                            containerColor = badgeContainerColor,
+                            labelColor = badgeLabelColor,
+                        )
+                    }
+                    Text(
+                        text = description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                FilledTonalButton(
+                    onClick = onActionClick,
+                    shape = MaterialTheme.shapes.medium,
+                    colors =
+                        ButtonDefaults.filledTonalButtonColors(
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        ),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                    modifier = Modifier.defaultMinSize(minHeight = 40.dp),
+                ) {
+                    Text(
+                        text = actionLabel,
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+            }
+        }
+    }
 }
