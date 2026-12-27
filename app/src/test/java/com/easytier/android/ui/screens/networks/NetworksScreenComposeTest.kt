@@ -1404,4 +1404,58 @@ class NetworksScreenComposeTest {
             .onAllNodesWithText(context.getString(R.string.networks_delete_confirm_stop_and_delete))
             .assertCountEquals(0)
     }
+
+    @Test
+    fun `isImportingFile displays loading indicator with toml_import_loading and hides FAB until import finishes`() {
+        var isImporting by mutableStateOf(false)
+        val snackbar = SnackbarHostState()
+        val saved =
+            NetworksRepository.newNetwork(
+                NetworkConfig(
+                    networkName = "office-mesh",
+                    publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+                ),
+            )
+
+        composeRule.setContent {
+            EasyTierTheme {
+                NetworksScreenContent(
+                    networksState = NetworksListState.Loaded(listOf(saved)),
+                    rowStatuses = mapOf(saved.id to NetworkRowStatus.Stopped),
+                    snackbar = snackbar,
+                    heroContent = {
+                        ServiceHeroCard(
+                            lifecycleState = ServiceLifecycleState.Stopped,
+                            statusText = context.getString(R.string.networks_hero_not_running, 1),
+                            headline = null,
+                            stats = emptyList(),
+                            onToggle = {},
+                            onClick = {},
+                        )
+                    },
+                    onOpenAddSheet = {},
+                    onToggleEnabled = { _, _ -> },
+                    onEditNetwork = {},
+                    onRequestDelete = {},
+                    isImportingFile = isImporting,
+                )
+            }
+        }
+
+        val loadingText = context.getString(R.string.toml_import_loading)
+        val fabDesc = context.getString(R.string.networks_add_sheet_title)
+        composeRule.onAllNodesWithTag("networks_import_loading").assertCountEquals(0)
+        composeRule.onNodeWithContentDescription(fabDesc).assertIsDisplayed()
+
+        isImporting = true
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("networks_import_loading").assertIsDisplayed()
+        composeRule.onNodeWithText(loadingText).assertIsDisplayed()
+        composeRule.onAllNodesWithContentDescription(fabDesc).assertCountEquals(0)
+
+        isImporting = false
+        composeRule.waitForIdle()
+        composeRule.onAllNodesWithTag("networks_import_loading").assertCountEquals(0)
+        composeRule.onNodeWithContentDescription(fabDesc).assertIsDisplayed()
+    }
 }

@@ -667,6 +667,15 @@
     <string name="dns_preset_qcloud_doh">Tencent DoH</string>
     <string name="dns_preset_qcloud_dot">Tencent DoT</string>
     <string name="dns_preset_360_doh">360 DoH</string>
+    <string name="hosts_section_title">Custom hosts</string>
+    <string name="hosts_empty">No static host entries added</string>
+    <string name="hosts_add_entry">Add entry</string>
+    <string name="hosts_edit_title">Edit host entry</string>
+    <string name="hosts_entry_label">Host rule</string>
+    <string name="hosts_batch_edit">Batch edit</string>
+    <string name="hosts_invalid_snack">Invalid format. Use: IP domain [domain2 ...] (IPv4/IPv6 and # comments supported)</string>
+    <string name="hosts_batch_invalid_line">Invalid syntax on line %1$d: %2$s</string>
+    <string name="hosts_hint">Used only when Magic DNS is enabled. Exact domain match (does not hijack subdomains), supports IPv4/IPv6, reloads automatically.</string>
 
     <!-- Shared components -->
     <string name="lic_title">Open-source licenses</string>
@@ -702,6 +711,7 @@
     <string name="toml_review_banner_warnings">Review required before importing: some fields were skipped or need attention.</string>
     <string name="toml_review_banner_duplicate_name">A network with this name already exists. Review below, then tap Import to replace or rename it.</string>
     <string name="toml_file_empty">Selected file is empty or unreadable</string>
+    <string name="toml_file_invalid_utf8_or_binary">Selected file is not valid UTF-8 text</string>
     <string name="toml_file_read_failed">Failed to read file: %1$s</string>
     <string name="toml_import_uri_blocked">Importing from this location is blocked for security reasons</string>
     <string name="toml_write_failed">Cannot write to selected location</string>

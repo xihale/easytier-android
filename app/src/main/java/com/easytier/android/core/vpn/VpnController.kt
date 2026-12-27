@@ -789,6 +789,7 @@ class VpnController internal constructor(
         val enableSocks5: Boolean,
         val socks5Port: Int,
         val dnsServers: List<String>,
+        val customHosts: List<String>,
     )
 
     internal data class SplitTunnelOptions(
@@ -950,6 +951,7 @@ class VpnController internal constructor(
                         enableSocks5 = settings.enableSocks5,
                         socks5Port = settings.socks5Port,
                         dnsServers = settings.dnsServers,
+                        customHosts = settings.customHosts,
                     )
                 if (prevGlobalNetOptions == null) {
                     prevGlobalNetOptions = globalNet
@@ -1687,6 +1689,7 @@ class VpnController internal constructor(
                 enableSocks5 = settings.enableSocks5,
                 socks5Port = if (settings.enableSocks5) settings.socks5Port else null,
                 dnsForwardServers = settings.dnsServers.takeIf { it.isNotEmpty() },
+                customHosts = settings.customHosts.takeIf { it.isNotEmpty() },
             )
         val effective = network.copy(config = config)
         // 多实例端口避让：监听/SOCKS5/VPN Portal 端口被其他运行实例占用时改用空闲端口，

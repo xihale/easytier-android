@@ -20,6 +20,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -1070,16 +1071,50 @@ class EasyTierEnginePollingTest {
                 isScreenInteractive = false,
             ),
         )
-        // Even after exhausting unsettled backoff steps, unsettled instances never drop to 300s screen-off interval.
+        // After 12 converging steps, unsettled screen-off steps through 30s -> 60s -> 300s.
+        assertEquals(
+            EasyTierEngine.BG_IDLE_POLL_INTERVAL_MS,
+            EasyTierEngine.computePollIntervalMs(
+                isForeground = false,
+                inFastWindow = false,
+                allSettled = false,
+                idleBackoffSteps = EasyTierEngine.MAX_BG_CONVERGING_STEPS,
+                isLiveTelemetryActive = false,
+                isScreenInteractive = false,
+            ),
+        )
         assertEquals(
             EasyTierEngine.BG_DEEP_IDLE_POLL_INTERVAL_MS,
             EasyTierEngine.computePollIntervalMs(
                 isForeground = false,
                 inFastWindow = false,
                 allSettled = false,
-                idleBackoffSteps = EasyTierEngine.MAX_BG_CONVERGING_STEPS + 4,
+                idleBackoffSteps = EasyTierEngine.MAX_BG_CONVERGING_STEPS + 2,
                 isLiveTelemetryActive = false,
                 isScreenInteractive = false,
+            ),
+        )
+        assertEquals(
+            EasyTierEngine.BG_SCREEN_OFF_POLL_INTERVAL_MS,
+            EasyTierEngine.computePollIntervalMs(
+                isForeground = false,
+                inFastWindow = false,
+                allSettled = false,
+                idleBackoffSteps = EasyTierEngine.MAX_BG_CONVERGING_STEPS + 3,
+                isLiveTelemetryActive = false,
+                isScreenInteractive = false,
+            ),
+        )
+        // With screen interactive, unsettled instances remain capped at 60s deep idle.
+        assertEquals(
+            EasyTierEngine.BG_DEEP_IDLE_POLL_INTERVAL_MS,
+            EasyTierEngine.computePollIntervalMs(
+                isForeground = false,
+                inFastWindow = false,
+                allSettled = false,
+                idleBackoffSteps = EasyTierEngine.MAX_BG_CONVERGING_STEPS + 3,
+                isLiveTelemetryActive = false,
+                isScreenInteractive = true,
             ),
         )
     }
@@ -1215,6 +1250,370 @@ class EasyTierEnginePollingTest {
                 assertEquals(310_000L, engine.lastActiveTrafficAtMs.value)
                 val updatedRoutes = (engine.topologyStates.value["mesh"] as InstanceState.Running).info.routes
                 assertEquals(listOf("192.168.2.0/24"), updatedRoutes.single().proxyCidrs)
+            } finally {
+                engine.shutdown()
+            }
+        }
+
+    @Test
+    fun `expectsVirtualIpv4 reflects noTun dhcp and virtualIpv4 combinations`() {
+        assertTrue(EasyTierEngine.expectsVirtualIpv4(NetworkConfig(dhcp = true, noTun = null)))
+        assertTrue(EasyTierEngine.expectsVirtualIpv4(NetworkConfig(dhcp = true, noTun = false)))
+        assertTrue(EasyTierEngine.expectsVirtualIpv4(NetworkConfig(dhcp = false, virtualIpv4 = "10.144.144.1", noTun = false)))
+        assertFalse(EasyTierEngine.expectsVirtualIpv4(NetworkConfig(dhcp = true, noTun = true)))
+        assertFalse(EasyTierEngine.expectsVirtualIpv4(NetworkConfig(dhcp = false, virtualIpv4 = "10.144.144.1", noTun = true)))
+        assertFalse(EasyTierEngine.expectsVirtualIpv4(NetworkConfig(dhcp = false, virtualIpv4 = null, noTun = false)))
+        assertFalse(EasyTierEngine.expectsVirtualIpv4(NetworkConfig(dhcp = false, virtualIpv4 = "", noTun = null)))
+        assertFalse(EasyTierEngine.expectsVirtualIpv4(NetworkConfig(dhcp = false, virtualIpv4 = "   ", noTun = false)))
+    }
+
+    @Test
+    fun `proxy mode noTun and static no-ipv4 instances settle immediately and reach 300s screen-off backoff`() =
+        runBlocking {
+            var nowMs = 1_000L
+            val bridge =
+                object : NativeEngineBridge {
+                    override fun runNetworkInstance(config: String): Int = 0
+
+                    override fun retainNetworkInstance(instanceNames: Array<String>?): Int = 0
+
+                    override fun collectNetworkInfos(maxLength: Int): String? = null
+
+                    override fun getLastError(): String? = null
+                }
+            val engine =
+                EasyTierEngine(
+                    nativeBridge = bridge,
+                    ioDispatcher = Dispatchers.Unconfined,
+                    clockMs = { nowMs },
+                )
+            val noTunNet =
+                SavedNetwork(
+                    id = "proxy-no-tun",
+                    config = NetworkConfig(networkName = "proxy-no-tun", dhcp = true, noTun = true),
+                )
+            val staticNoIpNet =
+                SavedNetwork(
+                    id = "static-no-ip",
+                    config = NetworkConfig(networkName = "static-no-ip", dhcp = false, virtualIpv4 = "   ", noTun = false),
+                )
+            try {
+                engine.setForeground(false)
+                engine.setLiveTelemetryActive(false)
+                engine.setScreenInteractive(false)
+
+                engine.startBatch(
+                    entries =
+                        listOf(
+                            noTunNet to "instance_name = \"proxy-no-tun\"",
+                            staticNoIpNet to "instance_name = \"static-no-ip\"",
+                        ),
+                    enableFastBootstrap = true,
+                )
+
+                // Even within the fast bootstrap window and with virtualIpv4 == null, both are already settled -> 30s.
+                assertEquals(EasyTierEngine.BG_IDLE_POLL_INTERVAL_MS, engine.currentPollIntervalMs())
+
+                val runningNoIp = NetworkInstanceRunningInfo(running = true)
+                // Initial poll transitions NetworkInstanceRunningInfo.running from false -> true (topology change -> step 0, 30s).
+                engine.applyPolledInfos(
+                    mapOf("proxy-no-tun" to runningNoIp, "static-no-ip" to runningNoIp),
+                    nowElapsed = 2_000L,
+                )
+                assertEquals(EasyTierEngine.BG_IDLE_POLL_INTERVAL_MS, engine.currentPollIntervalMs())
+
+                // 3 unchanged background polls step: 30s (step 1) -> 60s (step 2) -> 300s (step 3).
+                engine.applyPolledInfos(
+                    mapOf("proxy-no-tun" to runningNoIp, "static-no-ip" to runningNoIp),
+                    nowElapsed = 32_000L,
+                )
+                assertEquals(EasyTierEngine.BG_IDLE_POLL_INTERVAL_MS, engine.currentPollIntervalMs())
+
+                engine.applyPolledInfos(
+                    mapOf("proxy-no-tun" to runningNoIp, "static-no-ip" to runningNoIp),
+                    nowElapsed = 62_000L,
+                )
+                assertEquals(EasyTierEngine.BG_DEEP_IDLE_POLL_INTERVAL_MS, engine.currentPollIntervalMs())
+
+                engine.applyPolledInfos(
+                    mapOf("proxy-no-tun" to runningNoIp, "static-no-ip" to runningNoIp),
+                    nowElapsed = 122_000L,
+                )
+                assertEquals(EasyTierEngine.BG_SCREEN_OFF_POLL_INTERVAL_MS, engine.currentPollIntervalMs())
+
+                // A peer topology change resets backoff to 30s idle (not 5s converging bursts).
+                nowMs = 150_000L
+                val withPeerRoute =
+                    NetworkInstanceRunningInfo(
+                        running = true,
+                        routes = listOf(Route(peerId = 2, proxyCidrs = listOf("10.0.0.0/24"))),
+                    )
+                engine.applyPolledInfos(
+                    mapOf("proxy-no-tun" to withPeerRoute, "static-no-ip" to runningNoIp),
+                    nowElapsed = nowMs,
+                )
+                assertEquals(EasyTierEngine.BG_IDLE_POLL_INTERVAL_MS, engine.currentPollIntervalMs())
+            } finally {
+                engine.shutdown()
+            }
+        }
+
+    @Test
+    fun `stalled dhcp instance preserves fast bootstrap and 5s convergence then reaches 300s screen-off backoff`() =
+        runBlocking {
+            var nowMs = 1_000L
+            var wakeCalls = 0
+            var collectCalls = 0
+            val bridge =
+                object : NativeEngineBridge {
+                    override fun runNetworkInstance(config: String): Int = 0
+
+                    override fun retainNetworkInstance(instanceNames: Array<String>?): Int = 0
+
+                    override fun collectNetworkInfos(maxLength: Int): String? {
+                        collectCalls++
+                        return null
+                    }
+
+                    override fun getLastError(): String? = null
+                }
+            val engine =
+                EasyTierEngine(
+                    nativeBridge = bridge,
+                    ioDispatcher = Dispatchers.Unconfined,
+                    onPollWake = { wakeCalls++ },
+                    clockMs = { nowMs },
+                )
+            val dhcpNet =
+                SavedNetwork(
+                    id = "dhcp-net",
+                    config = NetworkConfig(networkName = "dhcp-net", dhcp = true, noTun = false),
+                )
+            try {
+                engine.setForeground(false)
+                engine.setLiveTelemetryActive(false)
+                engine.setScreenInteractive(false)
+
+                engine.start(dhcpNet, "instance_name = \"dhcp-net\"", enableFastBootstrap = true)
+                // Inside fast bootstrap window with virtualIpv4 == null -> 500ms.
+                assertEquals(EasyTierEngine.FAST_POLL_INTERVAL_MS, engine.currentPollIntervalMs())
+
+                // After fast bootstrap expires, initial poll establishes running = true (step 0 -> 5s).
+                nowMs = 20_000L
+                val runningNoIp = NetworkInstanceRunningInfo(running = true)
+                engine.applyPolledInfos(mapOf("dhcp-net" to runningNoIp), nowElapsed = nowMs)
+                assertEquals(EasyTierEngine.BG_CONVERGING_POLL_INTERVAL_MS, engine.currentPollIntervalMs())
+
+                // Next 11 unchanged polls (steps 1..11) remain at 5s converging.
+                repeat(EasyTierEngine.MAX_BG_CONVERGING_STEPS - 1) { step ->
+                    nowMs += 5_000L
+                    engine.applyPolledInfos(mapOf("dhcp-net" to runningNoIp), nowElapsed = nowMs)
+                    assertEquals(
+                        "step ${step + 1} should stay at 5s",
+                        EasyTierEngine.BG_CONVERGING_POLL_INTERVAL_MS,
+                        engine.currentPollIntervalMs(),
+                    )
+                }
+
+                // Step 12 and 13 -> 30s idle.
+                nowMs += 5_000L
+                engine.applyPolledInfos(mapOf("dhcp-net" to runningNoIp), nowElapsed = nowMs)
+                assertEquals(EasyTierEngine.BG_IDLE_POLL_INTERVAL_MS, engine.currentPollIntervalMs())
+
+                nowMs += 30_000L
+                engine.applyPolledInfos(mapOf("dhcp-net" to runningNoIp), nowElapsed = nowMs)
+                assertEquals(EasyTierEngine.BG_IDLE_POLL_INTERVAL_MS, engine.currentPollIntervalMs())
+
+                // Step 14 -> 60s deep idle.
+                nowMs += 30_000L
+                engine.applyPolledInfos(mapOf("dhcp-net" to runningNoIp), nowElapsed = nowMs)
+                assertEquals(EasyTierEngine.BG_DEEP_IDLE_POLL_INTERVAL_MS, engine.currentPollIntervalMs())
+
+                // Step 15 (MAX_BG_CONVERGING_STEPS + 3) -> 300s screen-off backoff.
+                nowMs += 60_000L
+                engine.applyPolledInfos(mapOf("dhcp-net" to runningNoIp), nowElapsed = nowMs)
+                assertEquals(EasyTierEngine.BG_SCREEN_OFF_POLL_INTERVAL_MS, engine.currentPollIntervalMs())
+
+                // Turning screen on resets idleBackoffSteps to 0 and wakes the polling loop immediately.
+                wakeCalls = 0
+                val collectsBeforeScreenOn = collectCalls
+                engine.setScreenInteractive(true)
+                assertEquals(1, wakeCalls)
+                assertTrue(collectCalls > collectsBeforeScreenOn)
+                assertEquals(EasyTierEngine.BG_CONVERGING_POLL_INTERVAL_MS, engine.currentPollIntervalMs())
+
+                // With screen on, advancing past MAX_BG_CONVERGING_STEPS + 3 stays capped at 60s.
+                repeat(EasyTierEngine.MAX_BG_CONVERGING_STEPS + 5) {
+                    nowMs += 5_000L
+                    engine.applyPolledInfos(mapOf("dhcp-net" to runningNoIp), nowElapsed = nowMs)
+                }
+                assertEquals(EasyTierEngine.BG_DEEP_IDLE_POLL_INTERVAL_MS, engine.currentPollIntervalMs())
+
+                // Physical network change wakes immediately and enters fast bootstrap window.
+                wakeCalls = 0
+                val collectsBeforeHandoff = collectCalls
+                engine.onPhysicalNetworkChanged()
+                assertEquals(1, wakeCalls)
+                assertTrue(collectCalls > collectsBeforeHandoff)
+                assertEquals(EasyTierEngine.FAST_POLL_INTERVAL_MS, engine.currentPollIntervalMs())
+            } finally {
+                engine.shutdown()
+            }
+        }
+
+    @Test
+    fun `mixed noTun and unsettled dhcp instances stay unsettled until dhcp acquires ipv4`() =
+        runBlocking {
+            var nowMs = 1_000L
+            val bridge =
+                object : NativeEngineBridge {
+                    override fun runNetworkInstance(config: String): Int = 0
+
+                    override fun retainNetworkInstance(instanceNames: Array<String>?): Int = 0
+
+                    override fun collectNetworkInfos(maxLength: Int): String? = null
+
+                    override fun getLastError(): String? = null
+                }
+            val engine =
+                EasyTierEngine(
+                    nativeBridge = bridge,
+                    ioDispatcher = Dispatchers.Unconfined,
+                    clockMs = { nowMs },
+                )
+            val noTunNet =
+                SavedNetwork(
+                    id = "proxy",
+                    config = NetworkConfig(networkName = "proxy", dhcp = true, noTun = true),
+                )
+            val dhcpNet =
+                SavedNetwork(
+                    id = "dhcp",
+                    config = NetworkConfig(networkName = "dhcp", dhcp = true, noTun = false),
+                )
+            try {
+                engine.setForeground(false)
+                engine.setLiveTelemetryActive(false)
+                engine.startBatch(
+                    entries =
+                        listOf(
+                            noTunNet to "instance_name = \"proxy\"",
+                            dhcpNet to "instance_name = \"dhcp\"",
+                        ),
+                    enableFastBootstrap = true,
+                )
+
+                // Unsettled DHCP keeps fast bootstrap active.
+                assertEquals(EasyTierEngine.FAST_POLL_INTERVAL_MS, engine.currentPollIntervalMs())
+
+                // Once DHCP acquires a virtual IPv4, both instances are settled -> 30s background idle.
+                val runningNoIp = NetworkInstanceRunningInfo(running = true)
+                val runningWithIp =
+                    NetworkInstanceRunningInfo(
+                        running = true,
+                        myNodeInfo = MyNodeInfo(virtualIpv4 = Ipv4Inet(Ipv4Addr(0x0A909002L), 24)),
+                    )
+                engine.applyPolledInfos(
+                    mapOf("proxy" to runningNoIp, "dhcp" to runningWithIp),
+                    nowElapsed = 2_000L,
+                )
+                assertEquals(EasyTierEngine.BG_IDLE_POLL_INTERVAL_MS, engine.currentPollIntervalMs())
+            } finally {
+                engine.shutdown()
+            }
+        }
+
+    @Test
+    fun `virtual ipv4 expectation map updates on restart and clears across all stop and error paths`() =
+        runBlocking {
+            var failRun = false
+            val bridge =
+                object : NativeEngineBridge {
+                    override fun runNetworkInstance(config: String): Int = if (failRun) -1 else 0
+
+                    override fun retainNetworkInstance(instanceNames: Array<String>?): Int = 0
+
+                    override fun collectNetworkInfos(maxLength: Int): String? = null
+
+                    override fun getLastError(): String? = if (failRun) "boom" else null
+                }
+            val engine =
+                EasyTierEngine(
+                    nativeBridge = bridge,
+                    ioDispatcher = Dispatchers.Unconfined,
+                    clockMs = { 50_000L },
+                )
+            val netA = SavedNetwork(id = "net-a", config = NetworkConfig(networkName = "net-a", noTun = true))
+            val netB = SavedNetwork(id = "net-b", config = NetworkConfig(networkName = "net-b", dhcp = true))
+            val netC = SavedNetwork(id = "net-c", config = NetworkConfig(networkName = "net-c", dhcp = false, virtualIpv4 = ""))
+            val netD = SavedNetwork(id = "net-d", config = NetworkConfig(networkName = "net-d", dhcp = false, virtualIpv4 = "10.0.0.2"))
+            val netE = SavedNetwork(id = "net-e", config = NetworkConfig(networkName = "net-e", noTun = true))
+            try {
+                engine.setForeground(false)
+                engine.setLiveTelemetryActive(false)
+
+                engine.startBatch(
+                    entries =
+                        listOf(
+                            netA to "instance_name = \"net-a\"",
+                            netB to "instance_name = \"net-b\"",
+                            netC to "instance_name = \"net-c\"",
+                            netD to "instance_name = \"net-d\"",
+                            netE to "instance_name = \"net-e\"",
+                        ),
+                    enableFastBootstrap = false,
+                )
+                assertEquals(false, engine.trackedVirtualIpv4Expectation("net-a"))
+                assertEquals(true, engine.trackedVirtualIpv4Expectation("net-b"))
+                assertEquals(false, engine.trackedVirtualIpv4Expectation("net-c"))
+                assertEquals(true, engine.trackedVirtualIpv4Expectation("net-d"))
+                assertEquals(false, engine.trackedVirtualIpv4Expectation("net-e"))
+
+                // Restarting net-a with noTun = false updates its expectation to true.
+                engine.restart(
+                    netA.copy(config = netA.config.copy(noTun = false, dhcp = true)),
+                    "instance_name = \"net-a\"",
+                )
+                assertEquals(true, engine.trackedVirtualIpv4Expectation("net-a"))
+
+                // stop removes entry.
+                engine.stop("net-a")
+                assertNull(engine.trackedVirtualIpv4Expectation("net-a"))
+
+                // stopMany removes entries.
+                engine.stopMany(listOf("net-b", "net-c"))
+                assertNull(engine.trackedVirtualIpv4Expectation("net-b"))
+                assertNull(engine.trackedVirtualIpv4Expectation("net-c"))
+
+                // failInstance removes entry.
+                engine.failInstance("net-d", "timeout")
+                assertNull(engine.trackedVirtualIpv4Expectation("net-d"))
+
+                // applyPolledInfos error transition removes entry.
+                engine.applyPolledInfos(
+                    mapOf("net-e" to NetworkInstanceRunningInfo(running = false, errorMsg = "crashed")),
+                    nowElapsed = 51_000L,
+                )
+                assertNull(engine.trackedVirtualIpv4Expectation("net-e"))
+
+                // start + stopAll clears map.
+                engine.start(netA, "instance_name = \"net-a\"", enableFastBootstrap = false)
+                assertEquals(false, engine.trackedVirtualIpv4Expectation("net-a"))
+                engine.stopAll()
+                assertNull(engine.trackedVirtualIpv4Expectation("net-a"))
+
+                // Restart failure clears entry.
+                engine.start(netA, "instance_name = \"net-a\"", enableFastBootstrap = false)
+                assertEquals(false, engine.trackedVirtualIpv4Expectation("net-a"))
+                failRun = true
+                assertTrue(engine.restart(netA, "instance_name = \"net-a\"").isFailure)
+                assertNull(engine.trackedVirtualIpv4Expectation("net-a"))
+
+                // Registering without config defaults to expecting virtual IPv4 (5s converging, not 30s settled).
+                failRun = false
+                engine.registerRunningInstance("helper-only", NetworkInstanceRunningInfo(running = true))
+                assertNull(engine.trackedVirtualIpv4Expectation("helper-only"))
+                assertEquals(EasyTierEngine.BG_CONVERGING_POLL_INTERVAL_MS, engine.currentPollIntervalMs())
             } finally {
                 engine.shutdown()
             }

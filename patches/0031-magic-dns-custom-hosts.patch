@@ -1,0 +1,411 @@
+--- a/easytier-proto/proto/common.proto
++++ b/easytier-proto/proto/common.proto
+@@ -95,6 +95,12 @@
+   // (DNS over HTTPS, default port 443). Empty = system resolv.conf or
+   // built-in defaults. Hostnames expand to all resolved/bootstrap addresses.
+   repeated string dns_forward_servers = 45;
++
++  // Custom static DNS host entries served by the magic dns server before
++  // catalog lookup. Each entry uses standard hosts syntax:
++  // "<ip> <domain> [domain2 ...] [# comment]". Invalid entries are skipped
++  // with a warning. Supports IPv4 (A) and IPv6 (AAAA).
++  repeated string custom_hosts = 46;
+ }
+ 
+ message RpcDescriptor {
+--- a/easytier-core/src/config/toml.rs
++++ b/easytier-core/src/config/toml.rs
+@@ -73,6 +73,7 @@
+         enable_udp_broadcast_relay: false,
+         socket_mark: None,
+         dns_forward_servers: vec![],
++        custom_hosts: vec![],
+     }
+ }
+ 
+@@ -168,6 +169,7 @@
+         enable_udp_broadcast_relay,
+         socket_mark,
+         dns_forward_servers,
++        custom_hosts,
+     ],
+     u64s: [foreign_relay_bps_limit, instance_recv_bps_limit],
+     enums: [data_compress_algo]
+--- a/easytier/src/instance/dns_server/config.rs
++++ b/easytier/src/instance/dns_server/config.rs
+@@ -23,6 +23,12 @@
+     /// non-empty. Built from the `dns_forward_servers` flag.
+     #[builder(default = Vec::new())]
+     forward_nameservers: Vec<NameServerConfig>,
++
++    /// Custom static host overrides checked by exact lowercase domain name
++    /// (without trailing dot) before catalog / forwarder lookup.
++    #[builder(default = HashMap::new())]
++    #[serde(default)]
++    custom_hosts: HashMap<String, Vec<IpAddr>>,
+ }
+ 
+ impl RunConfig {
+@@ -41,6 +47,10 @@
+     pub fn forward_nameservers(&self) -> &Vec<NameServerConfig> {
+         &self.forward_nameservers
+     }
++
++    pub fn custom_hosts(&self) -> &HashMap<String, Vec<IpAddr>> {
++        &self.custom_hosts
++    }
+ }
+ 
+ #[derive(Serialize, Deserialize, Debug, Clone, derive_builder::Builder)]
+--- a/easytier/src/instance/dns_server/server.rs
++++ b/easytier/src/instance/dns_server/server.rs
+@@ -1,15 +1,16 @@
+ use anyhow::{Context, Result};
+-use hickory_proto::rr;
+-use hickory_proto::rr::LowerName;
++use hickory_proto::op::{Header, ResponseCode};
++use hickory_proto::rr::{self, LowerName, RData, RecordType};
+ use hickory_resolver::config::ResolverOpts;
+ use hickory_resolver::name_server::TokioConnectionProvider;
+ use hickory_resolver::system_conf::read_system_conf;
+ use hickory_server::ServerFuture;
+-use hickory_server::authority::{AuthorityObject, Catalog, ZoneType};
++use hickory_server::authority::{AuthorityObject, Catalog, MessageResponseBuilder, ZoneType};
+ use hickory_server::server::{Request, RequestHandler, ResponseHandler, ResponseInfo};
+ use hickory_server::store::forwarder::ForwardConfig;
+ use hickory_server::store::{forwarder::ForwardAuthority, in_memory::InMemoryAuthority};
+-use std::net::SocketAddr;
++use std::collections::HashMap;
++use std::net::{IpAddr, SocketAddr};
+ use std::str::FromStr;
+ use std::sync::Arc;
+ use std::time::Duration;
+@@ -27,21 +28,58 @@
+     udp_local_addr: Option<SocketAddr>,
+ }
+ 
++const CUSTOM_HOSTS_TTL_SECS: u32 = 60;
++
+ struct CatalogRequestHandler {
+     catalog: Arc<RwLock<Catalog>>,
++    custom_hosts: Arc<HashMap<String, Vec<IpAddr>>>,
+ }
+ 
+ impl CatalogRequestHandler {
+-    fn new(catalog: Arc<RwLock<Catalog>>) -> CatalogRequestHandler {
+-        // let system_conf = read_system_conf();
+-        // let recursor = match system_conf {
+-        //     Ok((conf, _)) => RecursorBuilder::default().build(conf),
+-        //     Err(_) => RecursorBuilder::default().build(get_default_resolver_config()),
+-        // }
+-        // // policy is security unware, this will never return an error
+-        // .unwrap();
++    fn new(
++        catalog: Arc<RwLock<Catalog>>,
++        custom_hosts: Arc<HashMap<String, Vec<IpAddr>>>,
++    ) -> CatalogRequestHandler {
++        Self {
++            catalog,
++            custom_hosts,
++        }
++    }
+ 
+-        Self { catalog }
++    fn build_custom_host_records(
++        query_name: rr::Name,
++        query_type: RecordType,
++        ips: &[IpAddr],
++    ) -> Option<Vec<rr::Record>> {
++        match query_type {
++            RecordType::A => Some(
++                ips.iter()
++                    .filter_map(|ip| match ip {
++                        IpAddr::V4(v4) => Some(rr::Record::from_rdata(
++                            query_name.clone(),
++                            CUSTOM_HOSTS_TTL_SECS,
++                            RData::A(rr::rdata::a::A(*v4)),
++                        )),
++                        IpAddr::V6(_) => None,
++                    })
++                    .collect(),
++            ),
++            RecordType::AAAA => Some(
++                ips.iter()
++                    .filter_map(|ip| match ip {
++                        IpAddr::V6(v6) => Some(rr::Record::from_rdata(
++                            query_name.clone(),
++                            CUSTOM_HOSTS_TTL_SECS,
++                            RData::AAAA(rr::rdata::aaaa::AAAA(*v6)),
++                        )),
++                        IpAddr::V4(_) => None,
++                    })
++                    .collect(),
++            ),
++            // Prevent clients from bypassing host overrides via HTTPS/SVCB IP hints.
++            RecordType::HTTPS | RecordType::SVCB => Some(Vec::new()),
++            _ => None,
++        }
+     }
+ }
+ 
+@@ -50,8 +88,46 @@
+     async fn handle_request<R: ResponseHandler>(
+         &self,
+         request: &Request,
+-        response_handle: R,
++        mut response_handle: R,
+     ) -> ResponseInfo {
++        if !self.custom_hosts.is_empty()
++            && let Ok(query) = request.request_info()
++        {
++            let name_str = query.query.name().to_string();
++            let normalized = name_str.trim_end_matches('.').to_ascii_lowercase();
++            if let Some(ips) = self.custom_hosts.get(&normalized) {
++                let query_type = query.query.query_type();
++                let query_name: rr::Name = query.query.name().clone().into();
++                if let Some(records) =
++                    Self::build_custom_host_records(query_name, query_type, ips)
++                {
++                    let mut header = Header::response_from_request(request.header());
++                    header.set_authoritative(true);
++                    header.set_response_code(ResponseCode::NoError);
++                    let response = MessageResponseBuilder::from_message_request(request).build(
++                        header,
++                        records.iter(),
++                        std::iter::empty(),
++                        std::iter::empty(),
++                        std::iter::empty(),
++                    );
++                    return match response_handle.send_response(response).await {
++                        Ok(info) => info,
++                        Err(e) => {
++                            tracing::warn!(
++                                "custom hosts response send failed for {}: {}",
++                                normalized,
++                                e
++                            );
++                            let mut err_header = Header::response_from_request(request.header());
++                            err_header.set_response_code(ResponseCode::ServFail);
++                            err_header.into()
++                        }
++                    };
++                }
++            }
++        }
++
+         self.catalog
+             .read()
+             .await
+@@ -129,7 +205,8 @@
+         catalog.upsert(rr::Name::from_str(".")?.into(), vec![Arc::new(auth)]);
+ 
+         let catalog = Arc::new(RwLock::new(catalog));
+-        let handler = CatalogRequestHandler::new(catalog.clone());
++        let handler =
++            CatalogRequestHandler::new(catalog.clone(), Arc::new(config.custom_hosts().clone()));
+         let server = ServerFuture::new(handler);
+ 
+         Ok(Self {
+@@ -305,4 +382,107 @@
+         server.shutdown().await?;
+         Ok(())
+     }
++
++    #[tokio::test]
++    async fn custom_hosts_answers_v4_v6_nodata_and_preserves_subdomains() -> Result<()> {
++        let sub_record = RecordBuilder::default()
++            .rr_type(RecordType::A)
++            .name("api.example.local.".to_string())
++            .value("10.10.10.20".to_string())
++            .ttl(Duration::from_secs(60))
++            .build()?;
++        let config = RunConfigBuilder::default()
++            .general(
++                GeneralConfigBuilder::default()
++                    .listen_udp("127.0.0.1:0")
++                    .build()?,
++            )
++            .zones(hashmap! {
++                "api.example.local.".to_string() => vec![sub_record],
++            })
++            .custom_hosts(hashmap! {
++                "example.local".to_string() => vec!["192.168.1.50".parse::<IpAddr>()?],
++                "v6.local".to_string() => vec!["2001:db8::50".parse::<IpAddr>()?],
++            })
++            .build()?;
++
++        let mut server = Server::new(config);
++        server.run().await?;
++
++        let local_addr = server.udp_local_addr().unwrap();
++        let stream = UdpClientStream::builder(local_addr, TokioRuntimeProvider::default()).build();
++        let (mut client, background) = Client::connect(stream).await?;
++        let background_task = tokio::spawn(background);
++
++        // IPv4 exact match
++        let a_resp = client
++            .query(
++                rr::Name::from_str("EXAMPLE.LOCAL")?,
++                rr::DNSClass::IN,
++                RecordType::A,
++            )
++            .await?;
++        assert_eq!(a_resp.response_code(), ResponseCode::NoError);
++        assert_eq!(a_resp.answers().len(), 1);
++        assert_eq!(
++            a_resp.answers()[0].data(),
++            &RData::A(rr::rdata::a::A("192.168.1.50".parse()?))
++        );
++
++        // IPv4-only custom host returns NODATA for AAAA
++        let aaaa_nodata = client
++            .query(
++                rr::Name::from_str("example.local")?,
++                rr::DNSClass::IN,
++                RecordType::AAAA,
++            )
++            .await?;
++        assert_eq!(aaaa_nodata.response_code(), ResponseCode::NoError);
++        assert!(aaaa_nodata.answers().is_empty());
++
++        // HTTPS query returns NODATA for custom host
++        let https_nodata = client
++            .query(
++                rr::Name::from_str("example.local")?,
++                rr::DNSClass::IN,
++                RecordType::HTTPS,
++            )
++            .await?;
++        assert_eq!(https_nodata.response_code(), ResponseCode::NoError);
++        assert!(https_nodata.answers().is_empty());
++
++        // IPv6 custom host returns AAAA record
++        let aaaa_resp = client
++            .query(
++                rr::Name::from_str("v6.local")?,
++                rr::DNSClass::IN,
++                RecordType::AAAA,
++            )
++            .await?;
++        assert_eq!(aaaa_resp.response_code(), ResponseCode::NoError);
++        assert_eq!(aaaa_resp.answers().len(), 1);
++        assert_eq!(
++            aaaa_resp.answers()[0].data(),
++            &RData::AAAA(rr::rdata::aaaa::AAAA("2001:db8::50".parse()?))
++        );
++
++        // Subdomain is NOT hijacked by parent custom host
++        let sub_resp = client
++            .query(
++                rr::Name::from_str("api.example.local")?,
++                rr::DNSClass::IN,
++                RecordType::A,
++            )
++            .await?;
++        assert_eq!(sub_resp.response_code(), ResponseCode::NoError);
++        assert_eq!(sub_resp.answers().len(), 1);
++        assert_eq!(
++            sub_resp.answers()[0].data(),
++            &RData::A(rr::rdata::a::A("10.10.10.20".parse()?))
++        );
++
++        drop(background_task);
++        server.shutdown().await?;
++        Ok(())
++    }
+ }
+--- a/easytier/src/instance/dns_server/server_instance.rs
++++ b/easytier/src/instance/dns_server/server_instance.rs
+@@ -370,9 +370,11 @@
+ 
+         let forward_nameservers =
+             resolve_dns_forward_servers(global_ctx.get_flags().dns_forward_servers).await;
++        let custom_hosts = parse_custom_hosts(&global_ctx.get_flags().custom_hosts);
+         let dns_config = RunConfigBuilder::default()
+             .general(GeneralConfigBuilder::default().build()?)
+             .forward_nameservers(forward_nameservers)
++            .custom_hosts(custom_hosts)
+             .excluded_forward_nameservers(vec![fake_ip.into()])
+             .build()?;
+         let mut dns_server = Server::new(dns_config);
+@@ -863,4 +865,80 @@
+             peak.load(Ordering::SeqCst)
+         );
+     }
++
++    #[test]
++    fn parse_custom_hosts_handles_v4_v6_comments_and_dedup() {
++        use std::net::IpAddr;
++        let entries = vec![
++            "192.168.1.10 nas.local  NAS.LAN. # home server".to_string(),
++            "192.168.1.10 nas.local".to_string(),
++            "::1 localhost.custom".to_string(),
++            "2001:db8::1 nas.local".to_string(),
++            "# comment only".to_string(),
++            "   ".to_string(),
++            "not-an-ip bad.local".to_string(),
++            "10.0.0.1".to_string(),
++        ];
++
++        let parsed = parse_custom_hosts(&entries);
++        assert_eq!(parsed.len(), 3);
++        assert_eq!(
++            parsed.get("nas.local"),
++            Some(&vec![
++                "192.168.1.10".parse::<IpAddr>().unwrap(),
++                "2001:db8::1".parse::<IpAddr>().unwrap(),
++            ])
++        );
++        assert_eq!(
++            parsed.get("nas.lan"),
++            Some(&vec!["192.168.1.10".parse::<IpAddr>().unwrap()])
++        );
++        assert_eq!(
++            parsed.get("localhost.custom"),
++            Some(&vec!["::1".parse::<IpAddr>().unwrap()])
++        );
++    }
++}
++
++/// Parses standard hosts-file lines (`<ip> <domain> [domain2 ...] [# comment]`)
++/// into a lowercase, trailing-dot-free exact lookup map.
++/// Invalid lines are skipped with a warning so one bad entry cannot block startup.
++fn parse_custom_hosts(
++    entries: &[String],
++) -> std::collections::HashMap<String, Vec<std::net::IpAddr>> {
++    use std::net::IpAddr;
++    let mut map: std::collections::HashMap<String, Vec<IpAddr>> = std::collections::HashMap::new();
++    for raw in entries {
++        let without_comment = raw.split('#').next().unwrap_or("").trim();
++        if without_comment.is_empty() {
++            continue;
++        }
++        let mut parts = without_comment.split_whitespace();
++        let Some(ip_str) = parts.next() else {
++            continue;
++        };
++        let ip = match ip_str.parse::<IpAddr>() {
++            Ok(ip) => ip,
++            Err(e) => {
++                tracing::warn!("Skipping invalid custom_hosts IP '{}': {}", raw, e);
++                continue;
++            }
++        };
++        let mut found_domain = false;
++        for domain_raw in parts {
++            let domain = domain_raw.trim_end_matches('.').to_ascii_lowercase();
++            if domain.is_empty() {
++                continue;
++            }
++            found_domain = true;
++            let list = map.entry(domain).or_default();
++            if !list.contains(&ip) {
++                list.push(ip);
++            }
++        }
++        if !found_domain {
++            tracing::warn!("Skipping custom_hosts entry without domain: '{}'", raw);
++        }
++    }
++    map
+ }

@@ -37,7 +37,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -88,6 +87,8 @@ import com.easytier.android.ui.components.EmptyState
 import com.easytier.android.ui.components.GroupedSection
 import com.easytier.android.ui.components.PillBadge
 import com.easytier.android.ui.components.SectionHeader
+import com.easytier.android.ui.components.SkeletonAppRow
+import com.easytier.android.ui.components.SkeletonBox
 import com.easytier.android.ui.components.rememberHaptics
 import com.easytier.android.ui.icons.AppIcons
 import kotlinx.coroutines.CancellationException
@@ -535,16 +536,13 @@ internal fun SplitTunnelPicker(
 
                 when {
                     installedApps == null -> {
-                        item(key = "loading") {
-                            Box(
-                                modifier =
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 48.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                CircularProgressIndicator(strokeWidth = 2.5.dp)
-                            }
+                        val nameFractions = listOf(0.38f, 0.52f, 0.44f, 0.34f, 0.48f, 0.40f, 0.56f, 0.36f)
+                        val packageFractions = listOf(0.68f, 0.76f, 0.58f, 0.72f, 0.62f, 0.80f, 0.64f, 0.70f)
+                        items(count = 8, key = { idx -> "loading_app_$idx" }) { idx ->
+                            SkeletonAppRow(
+                                nameFraction = nameFractions[idx],
+                                packageFraction = packageFractions[idx],
+                            )
                         }
                     }
 
@@ -724,12 +722,9 @@ private fun InstalledAppRow(
                             .clip(RoundedCornerShape(10.dp)),
                 )
             } else {
-                Box(
-                    modifier =
-                        Modifier
-                            .size(40.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                SkeletonBox(
+                    modifier = Modifier.size(40.dp),
+                    shape = RoundedCornerShape(10.dp),
                 )
             }
             Column(

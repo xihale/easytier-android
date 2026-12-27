@@ -1218,4 +1218,136 @@ class TomlIoScreenQrComposeTest {
                 .isNotEmpty()
         }
     }
+
+    @Test
+    fun qrScannerDisablesFallbackGalleryButtonAndBlocksReentryWhileDecodingImage() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        shadowOf(app).denyPermissions(Manifest.permission.CAMERA)
+
+        val pickerLaunches = AtomicInteger(0)
+        val decodeStarted = CountDownLatch(1)
+        val decodeDeferred = CompletableDeferred<Result<String?>>()
+        val registryOwner =
+            object : ActivityResultRegistryOwner {
+                override val activityResultRegistry =
+                    object : ActivityResultRegistry() {
+                        override fun <I, O> onLaunch(
+                            requestCode: Int,
+                            contract: ActivityResultContract<I, O>,
+                            input: I,
+                            options: ActivityOptionsCompat?,
+                        ) {
+                            when (contract) {
+                                is androidx.activity.result.contract.ActivityResultContracts.RequestPermission -> {
+                                    dispatchResult(requestCode, false)
+                                }
+
+                                is androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia -> {
+                                    pickerLaunches.incrementAndGet()
+                                    dispatchResult(requestCode, Uri.parse("content://test/qr.png"))
+                                }
+                            }
+                        }
+                    }
+            }
+
+        composeRule.setContent {
+            EasyTierTheme {
+                CompositionLocalProvider(LocalActivityResultRegistryOwner provides registryOwner) {
+                    TomlQrScannerDialog(
+                        onDismiss = {},
+                        onDecodedToml = {},
+                        decodeQrFromUri = { _, _ ->
+                            decodeStarted.countDown()
+                            decodeDeferred.await()
+                        },
+                    )
+                }
+            }
+        }
+
+        val pickLabel = context.getString(R.string.toml_qr_pick_image)
+        val pickButton = composeRule.onNode(hasText(pickLabel) and hasClickAction())
+        pickButton.assertIsDisplayed().assertIsEnabled()
+
+        pickButton.performClick()
+        assertTrue(decodeStarted.await(5, TimeUnit.SECONDS))
+        composeRule.waitForIdle()
+
+        // Button must be disabled while isDecodingImage is true, and forced click action must not re-launch picker
+        pickButton.assertIsNotEnabled()
+        assertEquals(1, pickerLaunches.get())
+
+        decodeDeferred.complete(Result.success(null))
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule
+                .onAllNodes(hasText(pickLabel) and isEnabled())
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        assertEquals(1, pickerLaunches.get())
+    }
+
+    @Test
+    fun qrScannerDisablesOverlayGalleryButtonWhileDecodingImage() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        shadowOf(app).grantPermissions(Manifest.permission.CAMERA)
+
+        val pickerLaunches = AtomicInteger(0)
+        val decodeStarted = CountDownLatch(1)
+        val decodeDeferred = CompletableDeferred<Result<String?>>()
+        val registryOwner =
+            object : ActivityResultRegistryOwner {
+                override val activityResultRegistry =
+                    object : ActivityResultRegistry() {
+                        override fun <I, O> onLaunch(
+                            requestCode: Int,
+                            contract: ActivityResultContract<I, O>,
+                            input: I,
+                            options: ActivityOptionsCompat?,
+                        ) {
+                            if (contract is androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia) {
+                                pickerLaunches.incrementAndGet()
+                                dispatchResult(requestCode, Uri.parse("content://test/qr-overlay.png"))
+                            }
+                        }
+                    }
+            }
+
+        composeRule.setContent {
+            EasyTierTheme {
+                CompositionLocalProvider(LocalActivityResultRegistryOwner provides registryOwner) {
+                    TomlQrScannerDialog(
+                        onDismiss = {},
+                        onDecodedToml = {},
+                        decodeQrFromUri = { _, _ ->
+                            decodeStarted.countDown()
+                            decodeDeferred.await()
+                        },
+                        cameraPreview = { _, _, _, _ -> },
+                    )
+                }
+            }
+        }
+
+        val pickLabel = context.getString(R.string.toml_qr_pick_image)
+        val pickButton = composeRule.onNode(hasText(pickLabel) and hasClickAction())
+        pickButton.assertIsDisplayed().assertIsEnabled()
+
+        pickButton.performClick()
+        assertTrue(decodeStarted.await(5, TimeUnit.SECONDS))
+        composeRule.waitForIdle()
+
+        pickButton.assertIsNotEnabled()
+        assertEquals(1, pickerLaunches.get())
+
+        decodeDeferred.complete(Result.success(null))
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule
+                .onAllNodes(hasText(pickLabel) and isEnabled())
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        assertEquals(1, pickerLaunches.get())
+    }
 }
