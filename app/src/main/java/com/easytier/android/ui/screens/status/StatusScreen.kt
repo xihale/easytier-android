@@ -21,6 +21,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -73,6 +74,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
@@ -152,6 +154,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.roundToLong
@@ -750,11 +753,36 @@ internal fun projectStatusUiStateFlow(
             initialValue = StatusUiState(),
         )
 
+/** 出口节点配置变更与单实例重载结果。 */
+internal sealed interface ExitNodeMutationResult {
+    data class Applied(
+        val previousExitNode: String? = null,
+    ) : ExitNodeMutationResult
+
+    data object NoOp : ExitNodeMutationResult
+
+    data object InvalidAddress : ExitNodeMutationResult
+
+    data object ManualRoutesActive : ExitNodeMutationResult
+
+    data object BlockedByRemoteExitNode : ExitNodeMutationResult
+
+    data class ReloadFailed(
+        val message: String? = null,
+    ) : ExitNodeMutationResult
+}
+
+internal fun exitNodePendingKey(
+    savedNetworkId: String?,
+    networkName: String,
+): String = savedNetworkId ?: networkName
+
 /**
  * 持久化并单实例重载出口节点选择：
  * - [peerIp] 非空时仅接受合法非零 IPv4 地址；
  * - 手动路由覆盖生效时拒绝自动修改；
- * - 实际配置未变化时跳过保存与重载。
+ * - 实际配置未变化时跳过保存与重载；
+ * - 等待 [reloadNetwork] 完成后再返回最终结果。
  */
 internal suspend fun applyExitNodeSelection(
     networkName: String,
@@ -762,15 +790,17 @@ internal suspend fun applyExitNodeSelection(
     savedNetworkId: String? = null,
     loadSavedNetworks: suspend () -> List<SavedNetwork>,
     saveNetwork: suspend (SavedNetwork) -> Unit,
-    reloadNetwork: (SavedNetwork) -> Unit,
-): Boolean {
+    reloadNetwork: suspend (SavedNetwork) -> Result<Unit>,
+): ExitNodeMutationResult {
     val normalizedIp = peerIp?.trim()
     if (normalizedIp != null && !TunRoutePlanner.isValidExitNodeIpv4(normalizedIp)) {
-        return false
+        return ExitNodeMutationResult.InvalidAddress
     }
-    val current = findTargetSavedNetwork(loadSavedNetworks(), savedNetworkId, networkName) ?: return false
+    val current =
+        findTargetSavedNetwork(loadSavedNetworks(), savedNetworkId, networkName)
+            ?: return ExitNodeMutationResult.NoOp
     if (current.config.enableManualRoutes == true && !current.config.routes.isNullOrEmpty()) {
-        return false
+        return ExitNodeMutationResult.ManualRoutesActive
     }
     val newExitNodes = normalizedIp?.let { listOf(it) }
     val currentNormalized =
@@ -779,11 +809,12 @@ internal suspend fun applyExitNodeSelection(
             .map { it.trim() }
             .filter { it.isNotEmpty() }
     if (currentNormalized == newExitNodes.orEmpty()) {
-        return false
+        return ExitNodeMutationResult.NoOp
     }
+    val previousExitNode = currentNormalized.firstOrNull { TunRoutePlanner.isValidExitNodeIpv4(it) }
     val rememberedExitNode =
         normalizedIp
-            ?: currentNormalized.firstOrNull { TunRoutePlanner.isValidExitNodeIpv4(it) }
+            ?: previousExitNode
             ?: current.lastUsedExitNode
     val updated =
         current.copy(
@@ -791,14 +822,19 @@ internal suspend fun applyExitNodeSelection(
             lastUsedExitNode = rememberedExitNode,
         )
     saveNetwork(updated)
-    reloadNetwork(updated)
-    return true
+    val reloadResult = reloadNetwork(updated)
+    return if (reloadResult.isSuccess) {
+        ExitNodeMutationResult.Applied(previousExitNode = previousExitNode)
+    } else {
+        ExitNodeMutationResult.ReloadFailed(reloadResult.exceptionOrNull()?.message)
+    }
 }
 
 /**
  * 持久化并单实例重载「本机作为出口节点运行」开关（[NetworkConfig.enableExitNode]）：
  * - 已配置远端出口节点时禁止新开启本机托管，但始终允许关闭（停止托管）；
- * - 实际配置未变化时跳过保存与重载。
+ * - 实际配置未变化时跳过保存与重载；
+ * - 等待 [reloadNetwork] 完成后再返回最终结果。
  */
 internal suspend fun applyRunAsExitNode(
     networkName: String,
@@ -806,27 +842,33 @@ internal suspend fun applyRunAsExitNode(
     savedNetworkId: String? = null,
     loadSavedNetworks: suspend () -> List<SavedNetwork>,
     saveNetwork: suspend (SavedNetwork) -> Unit,
-    reloadNetwork: (SavedNetwork) -> Unit,
-): Boolean {
-    val current = findTargetSavedNetwork(loadSavedNetworks(), savedNetworkId, networkName) ?: return false
+    reloadNetwork: suspend (SavedNetwork) -> Result<Unit>,
+): ExitNodeMutationResult {
+    val current =
+        findTargetSavedNetwork(loadSavedNetworks(), savedNetworkId, networkName)
+            ?: return ExitNodeMutationResult.NoOp
     if (enable &&
         current.config.exitNodes
             .orEmpty()
             .any { it.isNotBlank() }
     ) {
-        return false
+        return ExitNodeMutationResult.BlockedByRemoteExitNode
     }
     val currentlyEnabled = current.config.enableExitNode == true
     if (currentlyEnabled == enable) {
-        return false
+        return ExitNodeMutationResult.NoOp
     }
     val updated =
         current.copy(
             config = current.config.copy(enableExitNode = enable),
         )
     saveNetwork(updated)
-    reloadNetwork(updated)
-    return true
+    val reloadResult = reloadNetwork(updated)
+    return if (reloadResult.isSuccess) {
+        ExitNodeMutationResult.Applied()
+    } else {
+        ExitNodeMutationResult.ReloadFailed(reloadResult.exceptionOrNull()?.message)
+    }
 }
 
 private fun findTargetSavedNetwork(
@@ -1113,6 +1155,9 @@ internal val LocalExitNodeSummaryCardCompositionObserver = staticCompositionLoca
 class StatusViewModel(
     val container: AppContainer,
     projectionDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val reloadNetwork: suspend (SavedNetwork) -> Result<Unit> = { updated ->
+        container.vpnController.startNetworkAndAwait(updated)
+    },
 ) : ViewModel() {
     val states = container.engine.states
     val lifecycleState = container.vpnController.lifecycleState
@@ -1131,6 +1176,21 @@ class StatusViewModel(
 
     private val _selectedPeerKey = MutableStateFlow<Pair<String, Long>?>(null)
     val selectedPeerKey: StateFlow<Pair<String, Long>?> = _selectedPeerKey.asStateFlow()
+
+    private val _pendingExitNodeNetworks = MutableStateFlow<Set<String>>(emptySet())
+    val pendingExitNodeNetworks: StateFlow<Set<String>> = _pendingExitNodeNetworks.asStateFlow()
+
+    private fun tryAcquireExitNodePending(key: String): Boolean {
+        while (true) {
+            val current = _pendingExitNodeNetworks.value
+            if (key in current) return false
+            if (_pendingExitNodeNetworks.compareAndSet(current, current + key)) return true
+        }
+    }
+
+    private fun releaseExitNodePending(key: String) {
+        _pendingExitNodeNetworks.update { it - key }
+    }
 
     private val baseUiState: StateFlow<StatusUiState> =
         projectStatusUiStateFlow(
@@ -1152,50 +1212,77 @@ class StatusViewModel(
             dispatcher = projectionDispatcher,
         )
 
-    /** 切换或清空指定运行中网络的出口节点，持久化到 DataStore 后仅重载该单个实例。 */
+    /** 切换或清空指定运行中网络的出口节点，持久化到 DataStore 后等待单实例重载完成。 */
     fun selectExitNode(
         networkName: String,
         peerIp: String?,
+        savedNetworkId: String? = null,
         onFeedback: ((String) -> Unit)? = null,
     ) {
+        val resolvedId =
+            savedNetworkId
+                ?: uiState.value.exitNodes
+                    .firstOrNull { it.network == networkName }
+                    ?.savedNetworkId
+        val pendingKey = exitNodePendingKey(resolvedId, networkName)
+        if (!tryAcquireExitNodePending(pendingKey)) return
         viewModelScope.launch(Dispatchers.IO) {
-            val applied =
-                applyExitNodeSelection(
-                    networkName = networkName,
-                    peerIp = peerIp,
-                    loadSavedNetworks = { container.networksRepository.networks.first() },
-                    saveNetwork = { updated -> container.networksRepository.save(updated) },
-                    reloadNetwork = { updated -> container.vpnController.startNetwork(updated) },
-                )
-            if (applied && onFeedback != null) {
-                val msg =
-                    if (peerIp.isNullOrBlank()) {
-                        container.appContext.getString(R.string.status_exit_node_toast_cleared)
-                    } else {
-                        val group = uiState.value.exitNodes.firstOrNull { it.network == networkName }
-                        val candidate = group?.candidates?.firstOrNull { it.ip.equals(peerIp.trim(), ignoreCase = true) }
-                        if (candidate?.isExitCapable == true) {
-                            container.appContext.getString(R.string.status_exit_node_toast_applied, candidate.hostname)
-                        } else {
-                            container.appContext.getString(
-                                R.string.status_exit_node_toast_waiting,
-                                candidate?.hostname ?: peerIp.trim(),
-                            )
-                        }
+            try {
+                val result =
+                    applyExitNodeSelection(
+                        networkName = networkName,
+                        peerIp = peerIp,
+                        savedNetworkId = resolvedId,
+                        loadSavedNetworks = { container.networksRepository.networks.first() },
+                        saveNetwork = { updated -> container.networksRepository.save(updated) },
+                        reloadNetwork = reloadNetwork,
+                    )
+                if (onFeedback == null) return@launch
+                when (result) {
+                    is ExitNodeMutationResult.Applied -> {
+                        val msg =
+                            if (peerIp.isNullOrBlank()) {
+                                container.appContext.getString(R.string.status_exit_node_toast_cleared)
+                            } else {
+                                val group = uiState.value.exitNodes.firstOrNull { it.network == networkName }
+                                val candidate =
+                                    group?.candidates?.firstOrNull { it.ip.equals(peerIp.trim(), ignoreCase = true) }
+                                if (candidate?.isExitCapable == true) {
+                                    container.appContext.getString(
+                                        R.string.status_exit_node_toast_applied,
+                                        candidate.hostname,
+                                    )
+                                } else {
+                                    container.appContext.getString(
+                                        R.string.status_exit_node_toast_waiting,
+                                        candidate?.hostname ?: peerIp.trim(),
+                                    )
+                                }
+                            }
+                        onFeedback(msg)
                     }
-                onFeedback(msg)
-            } else if (!applied && onFeedback != null) {
-                val group = uiState.value.exitNodes.firstOrNull { it.network == networkName }
-                val trimmed = peerIp?.trim()
-                when {
-                    group?.manualRoutesActive == true -> {
+
+                    ExitNodeMutationResult.ManualRoutesActive -> {
                         onFeedback(container.appContext.getString(R.string.status_exit_node_toast_manual_routes))
                     }
 
-                    trimmed != null && !TunRoutePlanner.isValidExitNodeIpv4(trimmed) -> {
+                    ExitNodeMutationResult.InvalidAddress -> {
                         onFeedback(container.appContext.getString(R.string.status_exit_node_toast_invalid))
                     }
+
+                    is ExitNodeMutationResult.ReloadFailed -> {
+                        onFeedback(
+                            result.message?.takeIf { it.isNotBlank() }
+                                ?: container.appContext.getString(R.string.status_exit_node_toast_reload_failed),
+                        )
+                    }
+
+                    ExitNodeMutationResult.BlockedByRemoteExitNode,
+                    ExitNodeMutationResult.NoOp,
+                    -> {}
                 }
+            } finally {
+                releaseExitNodePending(pendingKey)
             }
         }
     }
@@ -1221,43 +1308,68 @@ class StatusViewModel(
         selectExitNode(
             networkName = networkName,
             peerIp = targetIp,
+            savedNetworkId = summary.savedNetworkId,
             onFeedback = onFeedback,
         )
     }
 
-    /** 切换指定运行中网络的「本机作为出口节点运行」开关，持久化到 DataStore 后仅重载该单个实例。 */
+    /** 切换指定运行中网络的「本机作为出口节点运行」开关，持久化到 DataStore 后等待单实例重载完成。 */
     fun setRunAsExitNode(
         networkName: String,
         enable: Boolean,
         savedNetworkId: String? = null,
         onFeedback: ((String) -> Unit)? = null,
     ) {
+        val resolvedId =
+            savedNetworkId
+                ?: uiState.value.exitNodes
+                    .firstOrNull { it.network == networkName }
+                    ?.savedNetworkId
+        val pendingKey = exitNodePendingKey(resolvedId, networkName)
+        if (!tryAcquireExitNodePending(pendingKey)) return
         viewModelScope.launch(Dispatchers.IO) {
-            val applied =
-                applyRunAsExitNode(
-                    networkName = networkName,
-                    enable = enable,
-                    savedNetworkId = savedNetworkId,
-                    loadSavedNetworks = { container.networksRepository.networks.first() },
-                    saveNetwork = { updated -> container.networksRepository.save(updated) },
-                    reloadNetwork = { updated -> container.vpnController.startNetwork(updated) },
-                )
-            if (applied && onFeedback != null) {
-                val msg =
-                    if (enable) {
-                        container.appContext.getString(R.string.status_exit_node_toast_hosting_enabled)
-                    } else {
-                        container.appContext.getString(R.string.status_exit_node_toast_hosting_stopped)
+            try {
+                val result =
+                    applyRunAsExitNode(
+                        networkName = networkName,
+                        enable = enable,
+                        savedNetworkId = resolvedId,
+                        loadSavedNetworks = { container.networksRepository.networks.first() },
+                        saveNetwork = { updated -> container.networksRepository.save(updated) },
+                        reloadNetwork = reloadNetwork,
+                    )
+                if (onFeedback == null) return@launch
+                when (result) {
+                    is ExitNodeMutationResult.Applied -> {
+                        val msg =
+                            if (enable) {
+                                container.appContext.getString(R.string.status_exit_node_toast_hosting_enabled)
+                            } else {
+                                container.appContext.getString(R.string.status_exit_node_toast_hosting_stopped)
+                            }
+                        onFeedback(msg)
                     }
-                onFeedback(msg)
-            } else if (!applied && enable && onFeedback != null) {
-                val group =
-                    uiState.value.exitNodes.firstOrNull {
-                        if (savedNetworkId != null) it.savedNetworkId == savedNetworkId else it.network == networkName
+
+                    ExitNodeMutationResult.BlockedByRemoteExitNode -> {
+                        onFeedback(
+                            container.appContext.getString(R.string.status_exit_node_toast_hosting_blocked_by_remote),
+                        )
                     }
-                if (group?.configuredExitNodes?.isNotEmpty() == true) {
-                    onFeedback(container.appContext.getString(R.string.status_exit_node_toast_hosting_blocked_by_remote))
+
+                    is ExitNodeMutationResult.ReloadFailed -> {
+                        onFeedback(
+                            result.message?.takeIf { it.isNotBlank() }
+                                ?: container.appContext.getString(R.string.status_exit_node_toast_reload_failed),
+                        )
+                    }
+
+                    ExitNodeMutationResult.InvalidAddress,
+                    ExitNodeMutationResult.ManualRoutesActive,
+                    ExitNodeMutationResult.NoOp,
+                    -> {}
                 }
+            } finally {
+                releaseExitNodePending(pendingKey)
             }
         }
     }
@@ -1491,8 +1603,11 @@ fun StatusScreen(
     val searchQuery by vm.searchQuery.collectAsStateWithLifecycle()
     val selectedFilter by vm.selectedFilter.collectAsStateWithLifecycle()
     val selectedPeerDetail by vm.selectedPeerDetail.collectAsStateWithLifecycle()
+    val pendingExitNodeNetworks by vm.pendingExitNodeNetworks.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
+    val exitNodeSheetSnackbarHostState = remember { SnackbarHostState() }
+    val subnetRoutesSheetSnackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val haptics = rememberHaptics()
 
@@ -1568,6 +1683,9 @@ fun StatusScreen(
         rxRateHistory = vm.rxRateHistory,
         txRateHistory = vm.txRateHistory,
         snackbarHostState = snackbarHostState,
+        exitNodeSheetSnackbarHostState = exitNodeSheetSnackbarHostState,
+        subnetRoutesSheetSnackbarHostState = subnetRoutesSheetSnackbarHostState,
+        pendingExitNodeNetworks = pendingExitNodeNetworks,
         onSelectExitNode = { networkName, peerIp ->
             vm.selectExitNode(networkName, peerIp) { msg ->
                 scope.launch {
@@ -1592,21 +1710,29 @@ fun StatusScreen(
                 }
             }
         },
+        onToggleRunAsExitNodeInSheet = { savedNetworkId, networkName, enable ->
+            vm.setRunAsExitNode(networkName, enable, savedNetworkId) { msg ->
+                scope.launch {
+                    exitNodeSheetSnackbarHostState.currentSnackbarData?.dismiss()
+                    exitNodeSheetSnackbarHostState.showSnackbar(msg)
+                }
+            }
+        },
         allowLanAccess = allowLanAccess,
         onToggleAllowLanAccess = vm::setAllowLanAccess,
         onToggleAcceptPeerSubnets = { savedNetworkId, networkName, accept ->
             vm.setAcceptPeerSubnets(networkName, accept, savedNetworkId) { msg ->
                 scope.launch {
-                    snackbarHostState.currentSnackbarData?.dismiss()
-                    snackbarHostState.showSnackbar(msg)
+                    subnetRoutesSheetSnackbarHostState.currentSnackbarData?.dismiss()
+                    subnetRoutesSheetSnackbarHostState.showSnackbar(msg)
                 }
             }
         },
         onToggleRemoteSubnet = { savedNetworkId, networkName, cidr, included ->
             vm.setRemoteSubnetIncluded(networkName, cidr, included, savedNetworkId) { msg ->
                 scope.launch {
-                    snackbarHostState.currentSnackbarData?.dismiss()
-                    snackbarHostState.showSnackbar(msg)
+                    subnetRoutesSheetSnackbarHostState.currentSnackbarData?.dismiss()
+                    subnetRoutesSheetSnackbarHostState.showSnackbar(msg)
                 }
             }
         },
@@ -1637,9 +1763,13 @@ internal fun StatusScreenContent(
     rxRateHistory: StateFlow<List<Long>>,
     txRateHistory: StateFlow<List<Long>>,
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
+    exitNodeSheetSnackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
+    subnetRoutesSheetSnackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
+    pendingExitNodeNetworks: Set<String> = emptySet(),
     onSelectExitNode: (networkName: String, peerIp: String?) -> Unit = { _, _ -> },
     onToggleExitNode: ((networkName: String) -> Unit)? = null,
     onSetRunAsExitNode: (savedNetworkId: String?, networkName: String, enable: Boolean) -> Unit = { _, _, _ -> },
+    onToggleRunAsExitNodeInSheet: ((savedNetworkId: String?, networkName: String, enable: Boolean) -> Unit)? = null,
     allowLanAccess: Boolean = false,
     onToggleAllowLanAccess: (Boolean) -> Unit = {},
     onToggleAcceptPeerSubnets: (savedNetworkId: String?, networkName: String, accept: Boolean) -> Unit = { _, _, _ -> },
@@ -1873,6 +2003,7 @@ internal fun StatusScreenContent(
                                 ExitNodeSummaryCard(
                                     exitNodes = uiState.exitNodeSummaries,
                                     allowLanAccess = allowLanAccess,
+                                    pendingExitNodeNetworks = pendingExitNodeNetworks,
                                     onClick = openExitNodePicker,
                                     onToggleExitNode = { entry ->
                                         if (onToggleExitNode != null) {
@@ -2204,22 +2335,28 @@ internal fun StatusScreenContent(
 
         if (showExitNodePicker && uiState.exitNodes.isNotEmpty()) {
             val handleSelectExitNode =
-                remember(onSelectExitNode) {
+                remember(onSelectExitNode, exitNodeSheetSnackbarHostState) {
                     { networkName: String, peerIp: String? ->
+                        exitNodeSheetSnackbarHostState.currentSnackbarData?.dismiss()
                         showExitNodePicker = false
                         onSelectExitNode(networkName, peerIp)
                     }
                 }
             val handleDismissExitNodePicker =
-                remember {
-                    { showExitNodePicker = false }
+                remember(exitNodeSheetSnackbarHostState) {
+                    {
+                        exitNodeSheetSnackbarHostState.currentSnackbarData?.dismiss()
+                        showExitNodePicker = false
+                    }
                 }
             ExitNodePickerSheet(
                 exitNodes = uiState.exitNodes,
                 allowLanAccess = allowLanAccess,
+                pendingExitNodeNetworks = pendingExitNodeNetworks,
+                snackbarHostState = exitNodeSheetSnackbarHostState,
                 onToggleAllowLanAccess = onToggleAllowLanAccess,
                 onSelect = handleSelectExitNode,
-                onToggleRunAsExitNode = onSetRunAsExitNode,
+                onToggleRunAsExitNode = onToggleRunAsExitNodeInSheet ?: onSetRunAsExitNode,
                 onDismiss = handleDismissExitNodePicker,
             )
         }
@@ -2227,9 +2364,13 @@ internal fun StatusScreenContent(
         if (showSubnetRoutesSheet && uiState.subnetRoutes.isNotEmpty()) {
             SubnetRoutesSheet(
                 subnetRoutes = uiState.subnetRoutes,
+                snackbarHostState = subnetRoutesSheetSnackbarHostState,
                 onToggleAcceptPeerSubnets = onToggleAcceptPeerSubnets,
                 onToggleRemoteSubnet = onToggleRemoteSubnet,
-                onDismiss = { showSubnetRoutesSheet = false },
+                onDismiss = {
+                    subnetRoutesSheetSnackbarHostState.currentSnackbarData?.dismiss()
+                    showSubnetRoutesSheet = false
+                },
             )
         }
     }
@@ -3018,240 +3159,232 @@ private fun PeerDetailDialog(
 
     AppModalBottomSheet(
         onDismissRequest = onDismiss,
+        snackbarHostState = snackbarHostState,
     ) {
-        Box(Modifier.fillMaxWidth()) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 24.dp)
-                    .verticalScroll(rememberScrollState()),
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 24.dp)
+                .verticalScroll(rememberScrollState()),
+        ) {
+            // 头部：状态点 + 22sp Bold 主机名 + 语义胶囊 + 关闭按钮
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
             ) {
-                // 头部：状态点 + 22sp Bold 主机名 + 语义胶囊 + 关闭按钮
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.Top,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            StatusDot(
-                                color = dotColor,
-                                size = 8.dp,
-                                pulse = false,
-                            )
-                            Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        StatusDot(
+                            color = dotColor,
+                            size = 8.dp,
+                            pulse = false,
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            hostname,
+                            style =
+                                MaterialTheme.typography.titleLarge.copy(
+                                    fontSize = 22.sp,
+                                    lineHeight = 28.sp,
+                                    fontWeight = FontWeight.Bold,
+                                ),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        PillBadge(
+                            text = shortBadgeText,
+                            containerColor = badgeContainer,
+                            labelColor = badgeLabel,
+                        )
+                    }
+                    if (ip != null) {
+                        Row(
+                            Modifier
+                                .padding(top = 6.dp)
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .clip(MaterialTheme.shapes.small)
+                                .clickable(onClickLabel = copyIpLabel) { handleCopyAddress(ip) }
+                                .padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             Text(
-                                hostname,
+                                ip,
                                 style =
-                                    MaterialTheme.typography.titleLarge.copy(
-                                        fontSize = 22.sp,
-                                        lineHeight = 28.sp,
-                                        fontWeight = FontWeight.Bold,
+                                    MaterialTheme.typography.bodyMedium.copy(
+                                        fontFamily = FontFamily.Monospace,
+                                        fontFeatureSettings = "tnum",
                                     ),
-                                color = MaterialTheme.colorScheme.onSurface,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Icon(
+                                AppIcons.ContentCopy,
+                                contentDescription = copyIpLabel,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(start = 6.dp).size(14.dp),
+                            )
+                        }
+                    }
+                    if (magicDnsFqdn != null) {
+                        Row(
+                            Modifier
+                                .padding(top = if (ip != null) 4.dp else 6.dp)
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .clip(MaterialTheme.shapes.small)
+                                .clickable(onClickLabel = copyMagicDnsLabel) { handleCopyAddress(magicDnsFqdn) }
+                                .padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                magicDnsFqdn,
+                                style =
+                                    MaterialTheme.typography.bodyMedium.copy(
+                                        fontFamily = FontFamily.Monospace,
+                                    ),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false),
                             )
-                            Spacer(Modifier.width(8.dp))
-                            PillBadge(
-                                text = shortBadgeText,
-                                containerColor = badgeContainer,
-                                labelColor = badgeLabel,
-                            )
-                        }
-                        if (ip != null) {
-                            Row(
-                                Modifier
-                                    .padding(top = 6.dp)
-                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                                    .clip(MaterialTheme.shapes.small)
-                                    .clickable(onClickLabel = copyIpLabel) { handleCopyAddress(ip) }
-                                    .padding(vertical = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    ip,
-                                    style =
-                                        MaterialTheme.typography.bodyMedium.copy(
-                                            fontFamily = FontFamily.Monospace,
-                                            fontFeatureSettings = "tnum",
-                                        ),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Icon(
-                                    AppIcons.ContentCopy,
-                                    contentDescription = copyIpLabel,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(start = 6.dp).size(14.dp),
-                                )
-                            }
-                        }
-                        if (magicDnsFqdn != null) {
-                            Row(
-                                Modifier
-                                    .padding(top = if (ip != null) 4.dp else 6.dp)
-                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                                    .clip(MaterialTheme.shapes.small)
-                                    .clickable(onClickLabel = copyMagicDnsLabel) { handleCopyAddress(magicDnsFqdn) }
-                                    .padding(vertical = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    magicDnsFqdn,
-                                    style =
-                                        MaterialTheme.typography.bodyMedium.copy(
-                                            fontFamily = FontFamily.Monospace,
-                                        ),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false),
-                                )
-                                Icon(
-                                    AppIcons.ContentCopy,
-                                    contentDescription = copyMagicDnsLabel,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(start = 6.dp).size(14.dp),
-                                )
-                            }
-                        }
-                    }
-                    if (onTogglePin != null) {
-                        val pinEnabled = pinKey != null
-                        val pinDescription =
-                            if (isPinned) {
-                                stringResource(R.string.status_peer_unpin, hostname)
-                            } else {
-                                stringResource(R.string.status_peer_pin, hostname)
-                            }
-                        IconButton(
-                            onClick = onTogglePin,
-                            enabled = pinEnabled,
-                            modifier = Modifier.size(48.dp),
-                        ) {
                             Icon(
-                                imageVector = if (isPinned) AppIcons.PushPin else AppIcons.PushPinOutlined,
-                                contentDescription = pinDescription,
-                                tint =
-                                    when {
-                                        !pinEnabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
-                                        isPinned -> MaterialTheme.colorScheme.primary
-                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                modifier = Modifier.size(20.dp),
+                                AppIcons.ContentCopy,
+                                contentDescription = copyMagicDnsLabel,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(start = 6.dp).size(14.dp),
                             )
                         }
                     }
+                }
+                if (onTogglePin != null) {
+                    val pinEnabled = pinKey != null
+                    val pinDescription =
+                        if (isPinned) {
+                            stringResource(R.string.status_peer_unpin, hostname)
+                        } else {
+                            stringResource(R.string.status_peer_pin, hostname)
+                        }
                     IconButton(
-                        onClick = onDismiss,
+                        onClick = onTogglePin,
+                        enabled = pinEnabled,
                         modifier = Modifier.size(48.dp),
                     ) {
                         Icon(
-                            AppIcons.Close,
-                            contentDescription = stringResource(R.string.common_close),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            imageVector = if (isPinned) AppIcons.PushPin else AppIcons.PushPinOutlined,
+                            contentDescription = pinDescription,
+                            tint =
+                                when {
+                                    !pinEnabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+                                    isPinned -> MaterialTheme.colorScheme.primary
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                },
                             modifier = Modifier.size(20.dp),
                         )
                     }
                 }
-
-                // 3 列核心遥测指标（直接落在纯净白底/深色底上，无灰框无分割线）
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(top = 24.dp),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(48.dp),
                 ) {
-                    HeroMetricColumn(
-                        value = heroLatencyText,
-                        label =
-                            if (conn == null && route.pathLatency > 0) {
-                                pathLatencyLabel
-                            } else {
-                                stringResource(R.string.status_latency)
-                            },
-                        valueColor = heroLatencyColor,
-                        modifier = Modifier.weight(1f),
-                    )
-                    HeroMetricColumn(
-                        value = heroLossText,
-                        label = stringResource(R.string.status_loss_rate),
-                        valueColor = heroLossColor,
-                        modifier = Modifier.weight(1f),
-                    )
-                    HeroMetricColumn(
-                        value = route.cost.toString(),
-                        label = stringResource(R.string.status_hops),
-                        modifier = Modifier.weight(1f),
+                    Icon(
+                        AppIcons.Close,
+                        contentDescription = stringResource(R.string.common_close),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp),
                     )
                 }
+            }
 
-                // 连接详情
-                Column(Modifier.fillMaxWidth().padding(top = 28.dp)) {
-                    SheetSectionTitle(stringResource(R.string.status_section_connection))
-                    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                        SheetKeyValueRow(connTypeLabelTitle, connTypeLabel, monospace = false)
-                        SheetKeyValueRow(
-                            pathLatencyLabel,
-                            if (route.pathLatency > 0) latencyFmt.format(route.pathLatency) else "--",
-                        )
-                        SheetKeyValueRow(
-                            nextHopLabel,
-                            when {
-                                route.nextHopPeerId == 0L -> "--"
-                                route.nextHopPeerId == route.peerId -> nextHopNone
-                                else -> hostnames[route.nextHopPeerId] ?: nextHopFmt.format(route.nextHopPeerId)
-                            },
-                            monospace = false,
-                        )
-                        if (route.proxyCidrs.isNotEmpty()) {
-                            SheetKeyValueRow(proxyCidrsLabel, route.proxyCidrs.joinToString("\n"))
-                        }
-                        if (conn != null) {
-                            conn.tunnel?.let { tunnel ->
-                                SheetKeyValueRow(protoLabel, tunnel.protoLabel)
-                                tunnel.localAddr?.url?.takeIf { it.isNotBlank() }?.let {
-                                    SheetKeyValueRow(localAddrLabel, it)
-                                }
-                                tunnel.remoteAddr?.url?.takeIf { it.isNotBlank() }?.let {
-                                    SheetKeyValueRow(remoteAddrLabel, it)
-                                }
-                            }
-                            stats?.let {
-                                SheetKeyValueRow(
-                                    rxTxLabel,
-                                    "↓ ${Format.bytes(it.rxBytesLong)} / ↑ ${Format.bytes(it.txBytesLong)}",
-                                )
-                            }
-                            if (conn.connId.isNotBlank()) {
-                                SheetKeyValueRow(connIdLabel, conn.connId)
-                            }
-                        }
+            // 3 列核心遥测指标（直接落在纯净白底/深色底上，无灰框无分割线）
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(top = 24.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                HeroMetricColumn(
+                    value = heroLatencyText,
+                    label =
+                        if (conn == null && route.pathLatency > 0) {
+                            pathLatencyLabel
+                        } else {
+                            stringResource(R.string.status_latency)
+                        },
+                    valueColor = heroLatencyColor,
+                    modifier = Modifier.weight(1f),
+                )
+                HeroMetricColumn(
+                    value = heroLossText,
+                    label = stringResource(R.string.status_loss_rate),
+                    valueColor = heroLossColor,
+                    modifier = Modifier.weight(1f),
+                )
+                HeroMetricColumn(
+                    value = route.cost.toString(),
+                    label = stringResource(R.string.status_hops),
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            // 连接详情
+            Column(Modifier.fillMaxWidth().padding(top = 28.dp)) {
+                SheetSectionTitle(stringResource(R.string.status_section_connection))
+                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    SheetKeyValueRow(connTypeLabelTitle, connTypeLabel, monospace = false)
+                    SheetKeyValueRow(
+                        pathLatencyLabel,
+                        if (route.pathLatency > 0) latencyFmt.format(route.pathLatency) else "--",
+                    )
+                    SheetKeyValueRow(
+                        nextHopLabel,
+                        when {
+                            route.nextHopPeerId == 0L -> "--"
+                            route.nextHopPeerId == route.peerId -> nextHopNone
+                            else -> hostnames[route.nextHopPeerId] ?: nextHopFmt.format(route.nextHopPeerId)
+                        },
+                        monospace = false,
+                    )
+                    if (route.proxyCidrs.isNotEmpty()) {
+                        SheetKeyValueRow(proxyCidrsLabel, route.proxyCidrs.joinToString("\n"))
                     }
-                }
-
-                // 版本与环境
-                Column(Modifier.fillMaxWidth().padding(top = 28.dp, bottom = 24.dp)) {
-                    SheetSectionTitle(stringResource(R.string.status_section_node_info))
-                    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                        SheetKeyValueRow(hostLabel, route.hostname.ifBlank { "--" }, monospace = false)
-                        SheetKeyValueRow("Peer ID", route.peerId.toString())
-                        SheetKeyValueRow(versionLabel, route.version.ifBlank { "--" })
-                        route.stunInfo?.let {
-                            SheetKeyValueRow(natTypeLabel, stringResource(it.udpNatType.labelRes), monospace = false)
+                    if (conn != null) {
+                        conn.tunnel?.let { tunnel ->
+                            SheetKeyValueRow(protoLabel, tunnel.protoLabel)
+                            tunnel.localAddr?.url?.takeIf { it.isNotBlank() }?.let {
+                                SheetKeyValueRow(localAddrLabel, it)
+                            }
+                            tunnel.remoteAddr?.url?.takeIf { it.isNotBlank() }?.let {
+                                SheetKeyValueRow(remoteAddrLabel, it)
+                            }
                         }
-                        SheetKeyValueRow(stringResource(R.string.status_network), network, monospace = false)
+                        stats?.let {
+                            SheetKeyValueRow(
+                                rxTxLabel,
+                                "↓ ${Format.bytes(it.rxBytesLong)} / ↑ ${Format.bytes(it.txBytesLong)}",
+                            )
+                        }
+                        if (conn.connId.isNotBlank()) {
+                            SheetKeyValueRow(connIdLabel, conn.connId)
+                        }
                     }
                 }
             }
-            AppSnackbarHost(
-                hostState = snackbarHostState,
-                modifier =
-                    Modifier
-                        .align(Alignment.BottomCenter)
-                        .navigationBarsPadding(),
-            )
+
+            // 版本与环境
+            Column(Modifier.fillMaxWidth().padding(top = 28.dp, bottom = 24.dp)) {
+                SheetSectionTitle(stringResource(R.string.status_section_node_info))
+                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    SheetKeyValueRow(hostLabel, route.hostname.ifBlank { "--" }, monospace = false)
+                    SheetKeyValueRow("Peer ID", route.peerId.toString())
+                    SheetKeyValueRow(versionLabel, route.version.ifBlank { "--" })
+                    route.stunInfo?.let {
+                        SheetKeyValueRow(natTypeLabel, stringResource(it.udpNatType.labelRes), monospace = false)
+                    }
+                    SheetKeyValueRow(stringResource(R.string.status_network), network, monospace = false)
+                }
+            }
         }
     }
 }
@@ -3323,32 +3456,54 @@ internal fun ExitNodeInlineToggleButton(
     isActive: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
-    Surface(
-        shape = CircleShape,
-        color = Color.Transparent,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        tonalElevation = 0.dp,
-        shadowElevation = 0.dp,
+    val contentAlpha = if (enabled) 1f else 0.38f
+    Box(
         modifier =
             modifier
+                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                 .clip(CircleShape)
-                .clickable(role = Role.Button, onClick = onClick),
-    ) {
-        Text(
-            text =
-                stringResource(
-                    if (isActive) {
-                        R.string.status_exit_node_action_disable
+                .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+                .then(
+                    if (!enabled) {
+                        Modifier.pointerInput(Unit) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    awaitPointerEvent().changes.forEach { it.consume() }
+                                }
+                            }
+                        }
                     } else {
-                        R.string.status_exit_node_action_enable
+                        Modifier
                     },
                 ),
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-        )
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            shape = CircleShape,
+            color = Color.Transparent,
+            contentColor = MaterialTheme.colorScheme.onSurface.copy(alpha = contentAlpha),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = contentAlpha)),
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
+        ) {
+            Text(
+                text =
+                    stringResource(
+                        if (isActive) {
+                            R.string.status_exit_node_action_disable
+                        } else {
+                            R.string.status_exit_node_action_enable
+                        },
+                    ),
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+            )
+        }
     }
 }
 
@@ -3356,25 +3511,48 @@ internal fun ExitNodeInlineToggleButton(
 internal fun ExitNodeStopHostingButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     val statusColors = LocalStatusColors.current
-    Surface(
-        shape = CircleShape,
-        color = statusColors.warningContainer,
-        contentColor = statusColors.onWarningContainer,
-        tonalElevation = 0.dp,
-        shadowElevation = 0.dp,
+    val containerAlpha = if (enabled) 1f else 0.5f
+    val contentAlpha = if (enabled) 1f else 0.38f
+    Box(
         modifier =
             modifier
+                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                 .clip(CircleShape)
-                .clickable(role = Role.Button, onClick = onClick),
+                .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+                .then(
+                    if (!enabled) {
+                        Modifier.pointerInput(Unit) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    awaitPointerEvent().changes.forEach { it.consume() }
+                                }
+                            }
+                        }
+                    } else {
+                        Modifier
+                    },
+                ),
+        contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text = stringResource(R.string.status_exit_node_action_stop),
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-        )
+        Surface(
+            shape = CircleShape,
+            color = statusColors.warningContainer.copy(alpha = containerAlpha),
+            contentColor = statusColors.onWarningContainer.copy(alpha = contentAlpha),
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
+        ) {
+            Text(
+                text = stringResource(R.string.status_exit_node_action_stop),
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+            )
+        }
     }
 }
 
@@ -3383,6 +3561,7 @@ private fun ExitNodeHostingNotice(
     stopButtonTestTag: String,
     onStopHosting: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     val statusColors = LocalStatusColors.current
     Column(modifier = modifier.fillMaxWidth()) {
@@ -3400,6 +3579,7 @@ private fun ExitNodeHostingNotice(
             )
             ExitNodeStopHostingButton(
                 onClick = onStopHosting,
+                enabled = enabled,
                 modifier = Modifier.testTag(stopButtonTestTag),
             )
         }
@@ -3413,10 +3593,12 @@ private fun ExitNodeHostingNotice(
 }
 
 /** 出口节点摘要卡：展示当前激活的出口节点主机名与 IPv4（或「无」），并在本机托管出口节点时展示警示与一键停止按钮。 */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ExitNodeSummaryCard(
     exitNodes: ExitNodeSummaryListUiModel,
     allowLanAccess: Boolean = false,
+    pendingExitNodeNetworks: Set<String> = emptySet(),
     onClick: () -> Unit,
     onToggleExitNode: (ExitNodeSummaryUiModel) -> Unit = {},
     onStopHosting: (ExitNodeSummaryUiModel) -> Unit = {},
@@ -3429,6 +3611,9 @@ private fun ExitNodeSummaryCard(
     val single = exitNodes.items.singleOrNull()
     val anyHosting = exitNodes.items.any { it.isHostingExitNode }
     val showLanAllowedBadge = allowLanAccess && exitNodes.items.any { it.status == ExitNodeEffectiveStatus.ACTIVE }
+    val showHeaderBadges =
+        showLanAllowedBadge ||
+            (single != null && (single.isHostingExitNode || single.status != ExitNodeEffectiveStatus.NONE))
 
     AppCard(
         modifier =
@@ -3450,10 +3635,11 @@ private fun ExitNodeSummaryCard(
         ) {
             Row(
                 Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Row(
+                    modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
@@ -3468,11 +3654,22 @@ private fun ExitNodeSummaryCard(
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = if (anyHosting) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
+                Icon(
+                    AppIcons.ExpandMore,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            if (showHeaderBadges) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     if (showLanAllowedBadge) {
                         PillBadge(
@@ -3491,26 +3688,22 @@ private fun ExitNodeSummaryCard(
                     if (single != null) {
                         ExitNodeStatusBadge(status = single.status)
                     }
-                    Icon(
-                        AppIcons.ExpandMore,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp),
-                    )
                 }
             }
 
             if (single != null) {
                 val hasActive = single.configuredExitNodes.isNotEmpty()
                 val canToggle = !single.manualRoutesActive && (hasActive || single.lastUsedExitNode != null)
+                val isPending = exitNodePendingKey(single.savedNetworkId, single.network) in pendingExitNodeNetworks
                 if (single.isHostingExitNode && !hasActive) {
                     ExitNodeHostingNotice(
                         stopButtonTestTag = "status_exit_node_stop_hosting",
                         onStopHosting = { onStopHosting(single) },
-                        modifier = Modifier.padding(top = 10.dp),
+                        enabled = !isPending,
+                        modifier = Modifier.padding(top = 8.dp),
                     )
                 } else {
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(8.dp))
                     Row(
                         Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -3589,6 +3782,7 @@ private fun ExitNodeSummaryCard(
                             ExitNodeInlineToggleButton(
                                 isActive = hasActive,
                                 onClick = { onToggleExitNode(single) },
+                                enabled = !isPending,
                                 modifier = Modifier.testTag("status_exit_node_toggle"),
                             )
                         }
@@ -3605,6 +3799,7 @@ private fun ExitNodeSummaryCard(
                         ExitNodeHostingNotice(
                             stopButtonTestTag = "status_exit_node_stop_hosting",
                             onStopHosting = { onStopHosting(single) },
+                            enabled = !isPending,
                         )
                     }
                 }
@@ -3632,6 +3827,8 @@ private fun ExitNodeSummaryCard(
                         val canToggle =
                             !entry.manualRoutesActive &&
                                 (entry.configuredExitNodes.isNotEmpty() || entry.lastUsedExitNode != null)
+                        val isEntryPending =
+                            exitNodePendingKey(entry.savedNetworkId, entry.network) in pendingExitNodeNetworks
                         Column(
                             Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -3662,6 +3859,7 @@ private fun ExitNodeSummaryCard(
                                 ExitNodeHostingNotice(
                                     stopButtonTestTag = "status_exit_node_stop_hosting_${entry.network}",
                                     onStopHosting = { onStopHosting(entry) },
+                                    enabled = !isEntryPending,
                                     modifier = Modifier.padding(top = 4.dp),
                                 )
                             } else {
@@ -3715,6 +3913,7 @@ private fun ExitNodeSummaryCard(
                                         ExitNodeInlineToggleButton(
                                             isActive = entry.configuredExitNodes.isNotEmpty(),
                                             onClick = { onToggleExitNode(entry) },
+                                            enabled = !isEntryPending,
                                             modifier = Modifier.testTag("status_exit_node_toggle_${entry.network}"),
                                         )
                                     }
@@ -3727,6 +3926,7 @@ private fun ExitNodeSummaryCard(
                                     ExitNodeHostingNotice(
                                         stopButtonTestTag = "status_exit_node_stop_hosting_${entry.network}",
                                         onStopHosting = { onStopHosting(entry) },
+                                        enabled = !isEntryPending,
                                         modifier = Modifier.padding(top = 6.dp),
                                     )
                                 }
@@ -3748,6 +3948,8 @@ internal fun ExitNodePickerSheet(
     onSelect: (networkName: String, peerIp: String?) -> Unit,
     onToggleRunAsExitNode: (savedNetworkId: String?, networkName: String, enable: Boolean) -> Unit = { _, _, _ -> },
     onDismiss: () -> Unit,
+    pendingExitNodeNetworks: Set<String> = emptySet(),
+    snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
 ) {
     val statusColors = LocalStatusColors.current
     val multiNetwork = exitNodes.size > 1
@@ -3764,6 +3966,7 @@ internal fun ExitNodePickerSheet(
 
     AppModalBottomSheet(
         onDismissRequest = onDismiss,
+        snackbarHostState = snackbarHostState,
     ) {
         LazyColumn(
             modifier =
@@ -3806,7 +4009,7 @@ internal fun ExitNodePickerSheet(
             item(key = "allow_lan", contentType = "allow_lan") {
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     SwitchRow(
@@ -3824,7 +4027,9 @@ internal fun ExitNodePickerSheet(
             }
 
             exitNodes.forEachIndexed { groupIndex, group ->
-                val enabled = !group.manualRoutesActive
+                val isGroupPending =
+                    exitNodePendingKey(group.savedNetworkId, group.network) in pendingExitNodeNetworks
+                val enabled = !group.manualRoutesActive && !isGroupPending
                 val isNoneSelected = group.configuredExitNodes.isEmpty()
 
                 if (groupIndex > 0) {
@@ -3841,7 +4046,7 @@ internal fun ExitNodePickerSheet(
 
                 item(key = "run-as-exit-${group.network}", contentType = "run_as_exit") {
                     val hasRemoteExitNode = group.configuredExitNodes.isNotEmpty()
-                    val runAsExitEnabled = group.isHostingExitNode || !hasRemoteExitNode
+                    val runAsExitEnabled = (group.isHostingExitNode || !hasRemoteExitNode) && !isGroupPending
                     Surface(
                         color =
                             if (group.isHostingExitNode) {
@@ -3849,7 +4054,7 @@ internal fun ExitNodePickerSheet(
                             } else {
                                 MaterialTheme.colorScheme.surfaceContainerLow
                             },
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(16.dp),
                         modifier =
                             Modifier
                                 .fillMaxWidth()
@@ -4281,6 +4486,7 @@ internal fun SubnetRoutesSheet(
     onToggleAcceptPeerSubnets: (savedNetworkId: String?, networkName: String, accept: Boolean) -> Unit,
     onToggleRemoteSubnet: (savedNetworkId: String?, networkName: String, cidr: String, included: Boolean) -> Unit,
     onDismiss: () -> Unit,
+    snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
 ) {
     val statusColors = LocalStatusColors.current
     val haptics = rememberHaptics()
@@ -4306,6 +4512,7 @@ internal fun SubnetRoutesSheet(
 
     AppModalBottomSheet(
         onDismissRequest = onDismiss,
+        snackbarHostState = snackbarHostState,
     ) {
         Column(
             Modifier

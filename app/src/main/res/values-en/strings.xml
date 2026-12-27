@@ -235,6 +235,7 @@
     <string name="status_exit_node_toast_hosting_enabled">Running as exit node; reloading network</string>
     <string name="status_exit_node_toast_hosting_stopped">Stopped running as exit node; reloading network</string>
     <string name="status_exit_node_toast_hosting_blocked_by_remote">Disable the current exit node before running this device as an exit node</string>
+    <string name="status_exit_node_toast_reload_failed">Exit node setting saved, but reloading the network failed</string>
     <string name="status_a11y_pick_exit_node">Select exit node</string>
     <string name="status_subnet_routes">Subnet routes</string>
     <string name="status_subnet_routes_off">Off</string>

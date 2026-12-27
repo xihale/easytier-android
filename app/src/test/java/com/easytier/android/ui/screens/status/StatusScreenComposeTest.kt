@@ -84,6 +84,7 @@ import com.easytier.android.ui.components.ServiceHeroCard
 import com.easytier.android.ui.theme.EasyTierTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -2045,7 +2046,7 @@ class StatusScreenComposeTest {
                         exitNodeSummaryCardCompositions.incrementAndGet()
                     },
                 ) {
-                    androidx.compose.foundation.layout.Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    androidx.compose.foundation.layout.Box(Modifier.size(width = 400.dp, height = 900.dp)) {
                         StatusScreenContent(
                             uiState = uiState,
                             serviceRunning = true,
@@ -2562,6 +2563,261 @@ class StatusScreenComposeTest {
             .performSemanticsAction(SemanticsActions.OnClick)
         composeRule.waitForIdle()
         composeRule.onNodeWithText(pinnedHeader).assertDoesNotExist()
+    }
+
+    @Test
+    fun `exit node picker and subnet routes sheets render snackbars visibly inside their modal dialogs`() {
+        val exitNodeSnackbar = SnackbarHostState()
+        val subnetSnackbar = SnackbarHostState()
+        val exitNodes =
+            listOf(
+                NetworkExitNodeUiModel(
+                    network = "mesh",
+                    savedNetworkId = "net-1",
+                    configuredExitNodes = listOf("10.144.0.5"),
+                    activePeerIp = "10.144.0.5",
+                    activePeerHostname = "tokyo-gw",
+                    status = ExitNodeEffectiveStatus.ACTIVE,
+                    manualRoutesActive = false,
+                    candidates = emptyList(),
+                ),
+            )
+        val subnetRoutes =
+            listOf(
+                NetworkSubnetRoutesUiModel(
+                    network = "mesh",
+                    savedNetworkId = "net-1",
+                    acceptPeerSubnets = true,
+                    manualRoutesActive = true,
+                    routes =
+                        listOf(
+                            RemoteSubnetRouteUiModel(
+                                key = "mesh-10.50.0.0/16",
+                                network = "mesh",
+                                cidr = "10.50.0.0/16",
+                                advertisingPeers = listOf("office-gw"),
+                                isExcluded = false,
+                            ),
+                        ),
+                ),
+            )
+        var showExitSheet by mutableStateOf(true)
+        var showSubnetSheet by mutableStateOf(false)
+
+        composeRule.setContent {
+            EasyTierTheme {
+                if (showExitSheet) {
+                    ExitNodePickerSheet(
+                        exitNodes = exitNodes,
+                        allowLanAccess = false,
+                        onToggleAllowLanAccess = {},
+                        onSelect = { _, _ -> },
+                        onDismiss = { showExitSheet = false },
+                        snackbarHostState = exitNodeSnackbar,
+                    )
+                }
+                if (showSubnetSheet) {
+                    SubnetRoutesSheet(
+                        subnetRoutes = subnetRoutes,
+                        onToggleAcceptPeerSubnets = { _, _, _ -> },
+                        onToggleRemoteSubnet = { _, _, _, _ -> },
+                        onDismiss = { showSubnetSheet = false },
+                        snackbarHostState = subnetSnackbar,
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val blockedHostingMsg = ctx.getString(R.string.status_exit_node_toast_hosting_blocked_by_remote)
+        val blockedSubnetMsg = ctx.getString(R.string.status_subnet_routes_toast_manual_routes)
+
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main.immediate).launch {
+            exitNodeSnackbar.showSnackbar(blockedHostingMsg)
+        }
+        composeRule.waitForIdle()
+        composeRule
+            .onNode(
+                androidx.compose.ui.test
+                    .hasText(blockedHostingMsg) and
+                    androidx.compose.ui.test
+                        .hasAnyAncestor(
+                            androidx.compose.ui.test
+                                .isDialog(),
+                        ),
+            ).assertIsDisplayed()
+
+        showExitSheet = false
+        showSubnetSheet = true
+        composeRule.waitForIdle()
+
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main.immediate).launch {
+            subnetSnackbar.showSnackbar(blockedSubnetMsg)
+        }
+        composeRule.waitForIdle()
+        composeRule
+            .onNode(
+                androidx.compose.ui.test
+                    .hasText(blockedSubnetMsg) and
+                    androidx.compose.ui.test
+                        .hasAnyAncestor(
+                            androidx.compose.ui.test
+                                .isDialog(),
+                        ),
+            ).assertIsDisplayed()
+    }
+
+    @Test
+    fun `inline exit node buttons expose 48dp touch targets, disable while pending, and narrow 320dp card wraps badges cleanly`() {
+        val rxHistory = MutableStateFlow(listOf(0L))
+        val txHistory = MutableStateFlow(listOf(0L))
+        val info =
+            NetworkInstanceRunningInfo(
+                myNodeInfo =
+                    MyNodeInfo(
+                        virtualIpv4 = Ipv4Inet(address = Ipv4Addr(0x0A900001L), networkLength = 24),
+                        hostname = "pixel-9",
+                        peerId = 1L,
+                    ),
+                routes =
+                    listOf(
+                        Route(
+                            peerId = 2L,
+                            ipv4Addr = Ipv4Inet(address = Ipv4Addr(0x0A900005L), networkLength = 24),
+                            hostname = "tokyo-gw",
+                            proxyCidrs = listOf("0.0.0.0/0"),
+                        ),
+                    ),
+                running = true,
+            )
+        val states = mapOf("net-home" to InstanceState.Running(info))
+        val saved =
+            SavedNetwork(
+                id = "net-home",
+                config =
+                    NetworkConfig(
+                        networkName = "home-mesh",
+                        enableExitNode = true,
+                        exitNodes = listOf("10.144.0.5"),
+                    ),
+            )
+        val uiState = projectStatusUiState(states, listOf(saved))
+        var pending by mutableStateOf<Set<String>>(emptySet())
+        var toggleClicks = 0
+        var stopClicks = 0
+
+        composeRule.setContent {
+            EasyTierTheme {
+                androidx.compose.foundation.layout.Box(Modifier.size(width = 320.dp, height = 800.dp)) {
+                    StatusScreenContent(
+                        uiState = uiState,
+                        serviceRunning = true,
+                        isNetworkAvailable = true,
+                        rxRateHistory = rxHistory,
+                        txRateHistory = txHistory,
+                        allowLanAccess = true,
+                        pendingExitNodeNetworks = pending,
+                        onToggleExitNode = { toggleClicks++ },
+                        onSetRunAsExitNode = { _, _, _ -> stopClicks++ },
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        // Narrow 320dp viewport: title and all three badges render visibly without clipping.
+        composeRule.onNodeWithText(ctx.getString(R.string.status_exit_node)).assertIsDisplayed()
+        composeRule.onNodeWithText(ctx.getString(R.string.status_exit_node_lan_allowed_badge)).assertIsDisplayed()
+        composeRule.onNodeWithText(ctx.getString(R.string.status_exit_node_hosting_badge)).assertIsDisplayed()
+        composeRule.onNodeWithText(ctx.getString(R.string.status_exit_node_status_active)).assertIsDisplayed()
+
+        // Inline toggle & stop buttons expose at least 48dp x 48dp touch bounds and intercept clicks without opening picker.
+        val toggleNode = composeRule.onNodeWithTag("status_exit_node_toggle")
+        toggleNode.assertIsDisplayed().assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
+        toggleNode.performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, toggleClicks)
+        composeRule.onNodeWithText(ctx.getString(R.string.status_exit_node_picker_title)).assertDoesNotExist()
+
+        val stopNode = composeRule.onNodeWithTag("status_exit_node_stop_hosting")
+        stopNode.assertIsDisplayed().assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
+        stopNode.performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, stopClicks)
+        composeRule.onNodeWithText(ctx.getString(R.string.status_exit_node_picker_title)).assertDoesNotExist()
+
+        // While network is pending, both inline controls are disabled.
+        pending = setOf("net-home")
+        composeRule.waitForIdle()
+        toggleNode.assertIsNotEnabled()
+        stopNode.assertIsNotEnabled()
+    }
+
+    @Test
+    fun `StatusViewModel ignores duplicate exit node mutations while pending and emits reload failure`() {
+        val app = ApplicationProvider.getApplicationContext<com.easytier.android.EasyTierApp>()
+        val saved =
+            SavedNetwork(
+                id = "vm-guard-net",
+                config = NetworkConfig(networkName = "vm-guard-mesh", exitNodes = emptyList()),
+            )
+        kotlinx.coroutines.runBlocking {
+            app.container.networksRepository
+                .getAll()
+                .forEach { app.container.networksRepository.delete(it.id) }
+            app.container.networksRepository.save(saved)
+        }
+
+        val reloadStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val releaseReload = kotlinx.coroutines.CompletableDeferred<Result<Unit>>()
+        val reloadCalls = AtomicInteger(0)
+        val viewModel =
+            StatusViewModel(
+                container = app.container,
+                reloadNetwork = {
+                    reloadCalls.incrementAndGet()
+                    reloadStarted.complete(Unit)
+                    releaseReload.await()
+                },
+            )
+
+        val feedback = java.util.concurrent.CopyOnWriteArrayList<String>()
+        viewModel.selectExitNode(
+            networkName = "vm-guard-mesh",
+            peerIp = "10.144.0.5",
+            savedNetworkId = saved.id,
+            onFeedback = { feedback.add(it) },
+        )
+        kotlinx.coroutines.runBlocking {
+            kotlinx.coroutines.withTimeout(5_000) { reloadStarted.await() }
+        }
+
+        // Network is marked pending and duplicate taps are ignored until the reload finishes.
+        assertTrue(saved.id in viewModel.pendingExitNodeNetworks.value)
+        assertTrue(feedback.isEmpty())
+        viewModel.selectExitNode(
+            networkName = "vm-guard-mesh",
+            peerIp = null,
+            savedNetworkId = saved.id,
+            onFeedback = { feedback.add(it) },
+        )
+        viewModel.setRunAsExitNode(
+            networkName = "vm-guard-mesh",
+            enable = true,
+            savedNetworkId = saved.id,
+            onFeedback = { feedback.add(it) },
+        )
+        assertEquals(1, reloadCalls.get())
+
+        // Reload failure emits the error message instead of an optimistic success toast and clears pending.
+        releaseReload.complete(Result.failure(IllegalStateException("reload boom")))
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            saved.id !in viewModel.pendingExitNodeNetworks.value && feedback.isNotEmpty()
+        }
+        assertEquals(listOf("reload boom"), feedback.toList())
+        assertEquals(1, reloadCalls.get())
     }
 }
 

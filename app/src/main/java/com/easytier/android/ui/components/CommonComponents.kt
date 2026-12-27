@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -503,6 +504,9 @@ fun PillBadge(
                 text,
                 style = MaterialTheme.typography.labelMedium,
                 color = labelColor,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(start = if (icon != null) 4.dp else 0.dp),
             )
         }
@@ -867,6 +871,7 @@ fun CollapsibleCardSection(
 fun AppModalBottomSheet(
     onDismissRequest: () -> Unit,
     modifier: Modifier = Modifier,
+    snackbarHostState: SnackbarHostState? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -882,6 +887,23 @@ fun AppModalBottomSheet(
                 color = MaterialTheme.colorScheme.outlineVariant,
             )
         },
-        content = content,
+        content = {
+            if (snackbarHostState != null) {
+                Box(Modifier.fillMaxWidth()) {
+                    Column(Modifier.fillMaxWidth()) {
+                        content()
+                    }
+                    AppSnackbarHost(
+                        hostState = snackbarHostState,
+                        modifier =
+                            Modifier
+                                .align(Alignment.BottomCenter)
+                                .navigationBarsPadding(),
+                    )
+                }
+            } else {
+                content()
+            }
+        },
     )
 }

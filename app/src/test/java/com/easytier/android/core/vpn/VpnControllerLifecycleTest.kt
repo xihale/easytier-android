@@ -1767,6 +1767,190 @@ class VpnControllerLifecycleTest {
             }
         }
 
+    @Test
+    fun `startNetworkAndAwait returns success or failure and survives caller cancellation`() =
+        runBlocking {
+            val bridge =
+                object : NativeEngineBridge {
+                    override fun runNetworkInstance(config: String): Int = 0
+
+                    override fun retainNetworkInstance(instanceNames: Array<String>?): Int = 0
+
+                    override fun collectNetworkInfos(maxLength: Int): String? = null
+
+                    override fun getLastError(): String? = null
+                }
+            val engine = EasyTierEngine(appContext = null, nativeBridge = bridge, ioDispatcher = Dispatchers.IO)
+            val settingsFlow = MutableStateFlow(AppSettings(enableVpn = false))
+            val netA = sampleNetwork("alpha")
+            val netFail = sampleNetwork("failing")
+            val networksFlow = MutableStateFlow(listOf(netA, netFail))
+            val enteredStart = CompletableDeferred<Unit>()
+            val allowFinish = CompletableDeferred<Unit>()
+            val completedOnController = CompletableDeferred<Unit>()
+            val startCount = AtomicInteger(0)
+
+            val connectivityMonitor =
+                object : ConnectivityMonitorPort {
+                    override val hasPhysicalNetwork = MutableStateFlow(true)
+
+                    override fun querySnapshot() =
+                        NetworkConnectivityMonitor.ConnectivitySnapshot(
+                            hasPhysicalNetwork = true,
+                            hasValidatedInternet = true,
+                        )
+
+                    override fun start() = Unit
+
+                    override fun stop() = Unit
+
+                    override fun triggerDiscoveryBurst() = Unit
+
+                    override fun cancelDiscoveryBurst() = Unit
+                }
+            val sleepMonitor =
+                object : ScreenSleepMonitorPort {
+                    override val isStarted: Boolean = true
+                    override val screenInteractive: Boolean = true
+
+                    override fun start() = Unit
+
+                    override fun stop() = Unit
+
+                    override fun currentSnapshot() =
+                        ScreenSleepSnapshot(
+                            screenInteractive = true,
+                            isCharging = false,
+                            isWirelessDebugging = false,
+                        )
+
+                    override fun refresh() = currentSnapshot()
+                }
+            val platform =
+                object : VpnPlatformBridge {
+                    override fun prepareVpn() = null
+
+                    override fun startVpnTun(spec: TunSpec) = Unit
+
+                    override fun stopVpnTun() = Unit
+
+                    override fun startForegroundService(text: String) = Unit
+
+                    override fun stopForegroundService() = Unit
+
+                    override fun showToast(message: String) = Unit
+
+                    override fun getString(
+                        resId: Int,
+                        vararg formatArgs: Any,
+                    ): String = "res_$resId"
+
+                    override fun currentElapsedRealtimeMs(): Long = 1_000L
+
+                    override fun currentTimeMillis(): Long = 1_000L
+
+                    override fun scheduleIdleSleepAlarm(triggerAtElapsedMs: Long) = Unit
+
+                    override fun cancelIdleSleepAlarm() = Unit
+
+                    override fun scheduleBoundaryAlarm(triggerAtWallClockMs: Long) = Unit
+
+                    override fun cancelBoundaryAlarm() = Unit
+
+                    override fun logD(
+                        tag: String,
+                        msg: String,
+                    ) = Unit
+
+                    override fun logI(
+                        tag: String,
+                        msg: String,
+                    ) = Unit
+
+                    override fun logW(
+                        tag: String,
+                        msg: String,
+                    ) = Unit
+
+                    override fun logE(
+                        tag: String,
+                        msg: String,
+                        throwable: Throwable?,
+                    ) = Unit
+                }
+
+            val controller =
+                VpnController(
+                    engine = engine,
+                    settingsSource =
+                        object : com.easytier.android.data.store.SettingsSource {
+                            override val settings = settingsFlow
+
+                            override suspend fun setServiceDesiredRunning(running: Boolean) {
+                                settingsFlow.value = settingsFlow.value.copy(serviceDesiredRunning = running)
+                            }
+                        },
+                    networksSource =
+                        object : com.easytier.android.data.store.NetworksSource {
+                            override val networks = networksFlow
+                        },
+                    platform = platform,
+                    connectivityMonitorFactory = { _, _ -> connectivityMonitor },
+                    screenSleepMonitorFactory = { _ -> sleepMonitor },
+                    dispatcher = Dispatchers.IO,
+                    startEngineBatch = { entries ->
+                        entries.associate { (net, _) -> net.id to Result.success(Unit) }
+                    },
+                    startEngineInstance = { net, _, _, _ ->
+                        startCount.incrementAndGet()
+                        if (net.id == netFail.id) {
+                            return@VpnController Result.failure(IllegalStateException("start failed"))
+                        }
+                        if (net.id == netA.id && net.config.exitNodes == listOf("10.144.0.5")) {
+                            enteredStart.complete(Unit)
+                            allowFinish.await()
+                            completedOnController.complete(Unit)
+                        }
+                        Result.success(Unit)
+                    },
+                )
+
+            try {
+                // 1. Success path returns Result.success
+                assertTrue(controller.startNetworkAndAwait(netA).isSuccess)
+                assertTrue(controller.runningConfigsSnapshot().containsKey(netA.id))
+
+                // 2. Failure path returns Result.failure with cause
+                val failure = controller.startNetworkAndAwait(netFail)
+                assertTrue(failure.isFailure)
+                assertEquals("start failed", failure.exceptionOrNull()?.message)
+
+                // 3. Cancelling the caller while startNetworkAndAwait is in-flight does not abort the reload
+                val updatedNetA =
+                    netA.copy(config = netA.config.copy(exitNodes = listOf("10.144.0.5")))
+                val callerJob =
+                    launch(Dispatchers.IO) {
+                        controller.startNetworkAndAwait(updatedNetA)
+                    }
+                withTimeout(2_000L) { enteredStart.await() }
+                callerJob.cancel()
+                callerJob.join()
+
+                allowFinish.complete(Unit)
+                withTimeout(2_000L) { completedOnController.await() }
+                withTimeout(2_000L) {
+                    while (controller.runningConfigsSnapshot()[netA.id]?.exitNodes != listOf("10.144.0.5")) {
+                        delay(10L)
+                    }
+                }
+                assertEquals(listOf("10.144.0.5"), controller.runningConfigsSnapshot()[netA.id]?.exitNodes)
+            } finally {
+                if (!allowFinish.isCompleted) allowFinish.complete(Unit)
+                controller.shutdown()
+                engine.shutdown()
+            }
+        }
+
     private suspend fun awaitStartMutexUnlocked(
         controller: VpnController,
         message: String,
