@@ -573,7 +573,7 @@ dependencies {
 
     // TOML 解析（导入配置用）；checker-qual 为 tomlj 编译期注解依赖
     implementation("org.tomlj:tomlj:2.2.0")
-    implementation("org.checkerframework:checker-qual:3.49.5")
+    implementation("org.checkerframework:checker-qual:4.5.0")
 
     // 轻量二维码编解码（纯 Java，无原生 ML 模型）与 CameraX 实时扫码
     implementation("com.google.zxing:core:3.6.0")
