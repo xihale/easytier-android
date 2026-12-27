@@ -7,7 +7,8 @@ plugins {
 // 版本号由 git tag 派生，避免 build.gradle 与 tag 手工同步漂移：
 // versionName = git describe 去 v 前缀——精确打在 tag 上时是干净 semver（如 0.1.2），
 //   tag 之后形如 0.1.2-1-g<sha>，工作区有未提交改动再加 -dirty；
-// versionCode = major*1_000_000 + minor*10_000 + patch*100 + tag 后提交数（封顶 99），单调递增
+// versionCode = major*100_000_000 + minor*1_000_000 + patch*10_000 + preSlot*100 + tag 后提交数（封顶 99），
+//   其中 preSlot：alpha=0..29、beta=30..59、rc=60..89、正式版=90，保证预发布与正式版严格单调递增
 fun runGit(vararg args: String): String? =
     runCatching {
         val execOutput =
@@ -23,29 +24,71 @@ fun runGit(vararg args: String): String? =
             .takeIf { exitCode == 0 }
     }.getOrNull()
 
-val appVersion: Pair<String, Int> =
-    run {
-        // 仅匹配 v* 版本 tag，避免 jni-* 等辅助 tag 遮蔽版本号导致回退 0.0.0
-        val describe = runGit("describe", "--tags", "--match", "v[0-9]*", "--long", "--dirty", "--always")
-        val match =
-            Regex("""^v?(\d+)\.(\d+)\.(\d+)(?:-(?:alpha|beta|rc)(?:\.\d+)?)?(?:-(\d+)-g[0-9a-f]+)?(-dirty)?$""")
-                .find(describe.orEmpty())
-        if (match == null) {
-            logger.warn("无法从 git describe 解析版本号（describe=$describe），回退 0.0.0")
-            "0.0.0" to 1
-        } else {
-            val (major, minor, patch) = match.destructured
-            val commitsAfter = match.groupValues[4].toIntOrNull() ?: 0
-            // 精确在 tag 上时去掉 --long 的 -0-g<sha> 尾巴，发布产物拿到干净 semver
-            val name =
-                describe!!.removePrefix("v").let {
-                    if (commitsAfter == 0) it.replace(Regex("""-0-g[0-9a-f]+"""), "") else it
-                }
-            val code =
-                major.toInt() * 1_000_000 + minor.toInt() * 10_000 +
-                    patch.toInt() * 100 + commitsAfter.coerceAtMost(99)
-            name to code
+object AppVersionParser {
+    private val describeRegex =
+        Regex(
+            """^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(alpha|beta|rc)(?:\.(0|[1-9]\d*))?)?(?:-(\d+)-g[0-9a-f]+)?(-dirty)?$""",
+        )
+
+    fun parseAppVersion(describe: String?): Pair<String, Int>? {
+        val raw = describe?.trim().orEmpty()
+        val match = describeRegex.find(raw) ?: return null
+        val major = match.groupValues[1].toIntOrNull() ?: return null
+        val minor = match.groupValues[2].toIntOrNull() ?: return null
+        val patch = match.groupValues[3].toIntOrNull() ?: return null
+        val preStage = match.groupValues[4]
+        val preNumRaw = match.groupValues[5]
+        val preNum =
+            if (preNumRaw.isEmpty()) {
+                0
+            } else {
+                preNumRaw.toIntOrNull() ?: return null
+            }
+        if (major !in 0..20 || minor !in 0..99 || patch !in 0..99 || preNum !in 0..29) {
+            return null
         }
+        val commitsAfterRaw = match.groupValues[6]
+        val commitsAfter =
+            if (commitsAfterRaw.isEmpty()) {
+                0
+            } else {
+                commitsAfterRaw.toIntOrNull() ?: return null
+            }
+        val preSlot =
+            when (preStage) {
+                "alpha" -> 0 + preNum
+                "beta" -> 30 + preNum
+                "rc" -> 60 + preNum
+                "" -> 90
+                else -> return null
+            }
+        // 精确在 tag 上时去掉 --long 的 -0-g<sha> 尾巴，发布产物拿到干净 semver
+        val name =
+            raw.removePrefix("v").let {
+                if (commitsAfter == 0) it.replace(Regex("""-0-g[0-9a-f]+"""), "") else it
+            }
+        val code =
+            (
+                major * 100_000_000 +
+                    minor * 1_000_000 +
+                    patch * 10_000 +
+                    preSlot * 100 +
+                    commitsAfter.coerceAtMost(99)
+            ).coerceAtLeast(1)
+        return name to code
+    }
+}
+
+fun parseAppVersion(describe: String?): Pair<String, Int>? = AppVersionParser.parseAppVersion(describe)
+
+// 仅匹配 v* 版本 tag，避免 jni-* 等辅助 tag 遮蔽版本号导致回退 0.0.0
+val gitDescribeOutput: String? =
+    runGit("describe", "--tags", "--match", "v[0-9]*", "--long", "--dirty", "--always")
+val parsedAppVersion: Pair<String, Int>? = parseAppVersion(gitDescribeOutput)
+val appVersion: Pair<String, Int> =
+    parsedAppVersion ?: run {
+        logger.warn("无法从 git describe 解析版本号（describe=$gitDescribeOutput），回退 0.0.0")
+        "0.0.0" to 1
     }
 
 // 正式签名必须从环境变量提供；缺失时 release 构建直接失败，不再回退 debug 签名。
@@ -206,17 +249,25 @@ val releaseSigningTaskNames =
         "packageReleaseBundle",
     )
 gradle.taskGraph.whenReady {
-    if (hasReleaseSigning) return@whenReady
     val releaseTask =
         allTasks.firstOrNull { task ->
             task.path.startsWith(projectPathPrefix) &&
                 (task.name in releaseSigningTaskNames || task.name.startsWith("signRelease"))
         }
     if (releaseTask != null) {
-        throw GradleException(
-            "缺少签名环境变量：${missingSigningEnv.joinToString("、")}。" +
-                "release 构建不再回退 debug 签名，请按 README「发布签名」配置后重试。",
-        )
+        if (parsedAppVersion == null) {
+            throw GradleException(
+                "无法从 git describe 解析有效发布版本号（describe=$gitDescribeOutput）。" +
+                    "发布标签必须符合 vMAJOR.MINOR.PATCH[-(alpha|beta|rc)[.N]]，" +
+                    "且满足 major<=20、minor<=99、patch<=99、preNum<=29。",
+            )
+        }
+        if (!hasReleaseSigning) {
+            throw GradleException(
+                "缺少签名环境变量：${missingSigningEnv.joinToString("、")}。" +
+                    "release 构建不再回退 debug 签名，请按 README「发布签名」配置后重试。",
+            )
+        }
     }
 }
 
@@ -420,7 +471,87 @@ val verifyLocalization by tasks.registering(VerifyLocalizationTask::class) {
     uiSourceDir.set(layout.projectDirectory.dir("src/main/java/com/easytier/android/ui"))
 }
 
+abstract class VerifyAppVersionTask : DefaultTask() {
+    @TaskAction
+    fun verify() {
+        val expectedOrdered =
+            listOf(
+                "v0.2.8" to ("0.2.8" to 2_089_000),
+                "v0.3.0-alpha" to ("0.3.0-alpha" to 3_000_000),
+                "v0.3.0-alpha.1" to ("0.3.0-alpha.1" to 3_000_100),
+                "v0.3.0-beta" to ("0.3.0-beta" to 3_003_000),
+                "v0.3.0-beta.1" to ("0.3.0-beta.1" to 3_003_100),
+                "v0.3.0-beta.1-493-g14fa52a" to ("0.3.0-beta.1-493-g14fa52a" to 3_003_199),
+                "v0.3.0-beta.2" to ("0.3.0-beta.2" to 3_003_200),
+                "v0.3.0-rc.1" to ("0.3.0-rc.1" to 3_006_100),
+                "v0.3.0" to ("0.3.0" to 3_009_000),
+                "v0.3.1" to ("0.3.1" to 3_019_000),
+                "v1.0.0" to ("1.0.0" to 100_009_000),
+                "v20.99.99-99-gabcdef0" to ("20.99.99-99-gabcdef0" to 2_099_999_099),
+            )
+
+        var previousCode = 30_099
+        for ((input, expected) in expectedOrdered) {
+            val actual =
+                AppVersionParser.parseAppVersion(input)
+                    ?: throw GradleException("Expected '$input' to parse as $expected, but got null")
+            if (actual != expected) {
+                throw GradleException("parseAppVersion('$input') returned $actual, expected $expected")
+            }
+            if (actual.second <= previousCode) {
+                throw GradleException(
+                    "versionCode must strictly increase: '$input' produced ${actual.second} <= $previousCode",
+                )
+            }
+            previousCode = actual.second
+        }
+
+        val maxSupportedCode = expectedOrdered.last().second.second
+        if (maxSupportedCode >= 2_100_000_000) {
+            throw GradleException("Maximum versionCode $maxSupportedCode must stay below 2100000000")
+        }
+
+        val exactTagDescribe = AppVersionParser.parseAppVersion("v0.3.0-beta.1-0-g14fa52a")
+        if (exactTagDescribe != ("0.3.0-beta.1" to 3_003_100)) {
+            throw GradleException("Expected clean versionName on 0-commit describe, got $exactTagDescribe")
+        }
+
+        val minClamped = AppVersionParser.parseAppVersion("v0.0.0-alpha")
+        if (minClamped != ("0.0.0-alpha" to 1)) {
+            throw GradleException("Expected minimum versionCode clamp to 1, got $minClamped")
+        }
+
+        val invalidInputs =
+            listOf(
+                null,
+                "",
+                "v0.3",
+                "v0.3.0-hotfix.1",
+                "v0.3.0-beta.30",
+                "v21.0.0",
+                "v0.100.0",
+                "v0.0.100",
+                "v01.0.0",
+                "v0.3.0-beta.01",
+            )
+        for (invalid in invalidInputs) {
+            val actual = AppVersionParser.parseAppVersion(invalid)
+            if (actual != null) {
+                throw GradleException("Expected invalid input '$invalid' to return null, but got $actual")
+            }
+        }
+    }
+}
+
+val verifyAppVersion =
+    tasks.register<VerifyAppVersionTask>("verifyAppVersion") {
+        group = "verification"
+        description =
+            "Verifies parseAppVersion prerelease ordering, bounds checks, and invalid-tag fallback behavior."
+    }
+
 tasks.named("check") {
+    dependsOn(verifyAppVersion)
     dependsOn(verifyLocalization)
 }
 

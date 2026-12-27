@@ -16,16 +16,18 @@
   - `fetch-jni` action tests: `bash .github/actions/fetch-jni/test_fetch_jni.sh`
   - Commit-message check regression tests: `bash .github/scripts/test_check_commit_messages.sh`
   - Action-pin check regression tests: `bash .github/scripts/test_check_action_pins.sh`
+  - Release-tag check regression tests: `bash .github/scripts/test_check_release_tag.sh`
   - Workflow action SHA pin verification: `bash .github/scripts/check_action_pins.sh`
   - Commit-message range check: `EVENT_NAME=pull_request PR_BASE_SHA=origin/main PR_HEAD_SHA=HEAD bash .github/scripts/check_commit_messages.sh`
   - Kotlin formatting: `./gradlew spotlessCheck`
+  - App version calculation verification: `./gradlew :app:verifyAppVersion`
   - Localization verification: `./gradlew :app:verifyLocalization`
   - Unit tests: `./gradlew :app:testDebugUnitTest`
   - Android Lint: `./gradlew :app:lintDebug`
   - Debug APK build: `./gradlew :app:assembleDebug`
   - Release R8 and vital lint verification: `./gradlew :app:minifyReleaseWithR8 :app:lintVitalRelease`
 - Note: `.github/workflows/ci.yml` runs these commands automatically on `pull_request` and `push` events targeting `main` across five parallel jobs (`checks`, `unit-tests`, `lint-debug`, `release-check`, and `debug-apk`) plus a final `build` aggregator job that requires all five upstream jobs to succeed:
-  - `checks` runs the shell script tests (`test_fetch_jni.sh`, `test_check_commit_messages.sh`, `test_check_action_pins.sh`), workflow action SHA pin check (`check_action_pins.sh`), commit-message range check (`check_commit_messages.sh`), `./gradlew spotlessCheck`, and `./gradlew :app:verifyLocalization`.
+  - `checks` runs the shell script tests (`test_fetch_jni.sh`, `test_check_commit_messages.sh`, `test_check_action_pins.sh`, `test_check_release_tag.sh`), workflow action SHA pin check (`check_action_pins.sh`), commit-message range check (`check_commit_messages.sh`), `./gradlew spotlessCheck`, `./gradlew :app:verifyAppVersion`, and `./gradlew :app:verifyLocalization`.
   - `unit-tests` runs `./gradlew :app:testDebugUnitTest` without `.github/actions/fetch-jni` and always uploads HTML/XML test reports as `unit-test-reports`.
   - `lint-debug` runs `./gradlew :app:lintDebug` without `.github/actions/fetch-jni` and always uploads HTML/XML lint reports as `lint-debug-reports`.
   - `release-check` runs `./gradlew :app:minifyReleaseWithR8 :app:lintVitalRelease` without `.github/actions/fetch-jni` and always uploads HTML/XML lint reports as `lint-release-reports`.
@@ -50,7 +52,7 @@
 
 ## Release
 
-- Every release tag (`v*`) MUST be an annotated tag with a non-empty release message (`git tag -a vX.Y.Z -m "..."`), never a lightweight tag or an empty annotation.
+- Every release tag (`v*`) MUST be an annotated tag with a non-empty release message (`git tag -a vX.Y.Z -m "..."`), never a lightweight tag or an empty annotation, and MUST match `^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(alpha|beta|rc)(\.(0|[1-9][0-9]*))?)?$` with component limits `major <= 20`, `minor <= 99`, `patch <= 99`, and `preNum <= 29` (validated by `bash .github/scripts/check_release_tag.sh "${TAG}"`).
 - Standard Release Message format:
 
   ```text
@@ -60,5 +62,5 @@
   - <变更要点 2>
   ```
 
-- Pre-release checklist: ensure the working tree is clean, `bash .github/actions/fetch-jni/test_fetch_jni.sh`, `./gradlew spotlessCheck`, `./gradlew :app:verifyLocalization`, `./gradlew testDebugUnitTest`, `./gradlew :app:lintDebug`, and `./gradlew :app:minifyReleaseWithR8 :app:lintVitalRelease` pass, then push both `main` and the annotated tag (`git push origin main vX.Y.Z`).
-- `.github/workflows/release.yml` validates right after checkout that the `v*` ref is an annotated tag object (`git cat-file -t refs/tags/${TAG}` == `tag`) with a non-empty message (failing fast on violations), automatically runs all five verification steps (`bash .github/actions/fetch-jni/test_fetch_jni.sh`, `./gradlew spotlessCheck`, `./gradlew :app:verifyLocalization`, `./gradlew testDebugUnitTest --stacktrace`, and `./gradlew :app:lintDebug`) before decoding the signing keystore and signing the release APK, and publishes the tag message into the GitHub Release notes alongside the changelog link and LGPL-3.0 §4a notice.
+- Pre-release checklist: ensure the working tree is clean, `bash .github/actions/fetch-jni/test_fetch_jni.sh`, `bash .github/scripts/test_check_release_tag.sh`, `./gradlew spotlessCheck`, `./gradlew :app:verifyAppVersion`, `./gradlew :app:verifyLocalization`, `./gradlew testDebugUnitTest`, `./gradlew :app:lintDebug`, and `./gradlew :app:minifyReleaseWithR8 :app:lintVitalRelease` pass, then push both `main` and the annotated tag (`git push origin main vX.Y.Z`).
+- `.github/workflows/release.yml` validates right after checkout that the `v*` ref matches the semver tag format and component limits (`bash .github/scripts/check_release_tag.sh "${TAG}"`) and is an annotated tag object (`git cat-file -t refs/tags/${TAG}` == `tag`) with a non-empty message (failing fast on violations), automatically runs all verification steps (`bash .github/actions/fetch-jni/test_fetch_jni.sh`, `bash .github/scripts/test_check_release_tag.sh`, `./gradlew spotlessCheck`, `./gradlew :app:verifyAppVersion`, `./gradlew :app:verifyLocalization`, `./gradlew testDebugUnitTest --stacktrace`, and `./gradlew :app:lintDebug`) before decoding the signing keystore and signing the release APK, and publishes the tag message into the GitHub Release notes alongside the changelog link and LGPL-3.0 §4a notice.
