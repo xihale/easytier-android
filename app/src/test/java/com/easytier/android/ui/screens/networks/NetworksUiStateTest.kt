@@ -12,6 +12,7 @@ import com.easytier.android.data.model.PeerConnStats
 import com.easytier.android.data.model.PeerInfo
 import com.easytier.android.data.model.Route
 import com.easytier.android.data.model.SavedNetwork
+import com.easytier.android.data.store.NetworkSortMode
 import com.easytier.android.ui.screens.status.ExitNodeEffectiveStatus
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -700,5 +701,113 @@ class NetworksUiStateTest {
         assertEquals(1, singleHosting.size)
         assertTrue(singleHosting.single().isHostingExitNode)
         assertFalse(singleHosting.single().showNetworkName)
+    }
+
+    @Test
+    fun `matchesSearchQuery matches all network fields case-insensitively`() {
+        val net =
+            SavedNetwork(
+                id = "net-office",
+                config =
+                    NetworkConfig(
+                        networkName = "Office-Prod",
+                        hostname = "Workstation-01",
+                        virtualIpv4 = "10.144.0.8",
+                        publicServerUrl = "tcp://relay.example.com:11010",
+                        peerUrls = listOf("udp://peer.homelab.internal:11010"),
+                    ),
+            )
+
+        assertTrue(net.matchesSearchQuery(""))
+        assertTrue(net.matchesSearchQuery("   "))
+        assertTrue(net.matchesSearchQuery("office"))
+        assertTrue(net.matchesSearchQuery("PROD"))
+        assertTrue(net.matchesSearchQuery("workstation"))
+        assertTrue(net.matchesSearchQuery("10.144.0"))
+        assertTrue(net.matchesSearchQuery("RELAY.EXAMPLE.COM"))
+        assertTrue(net.matchesSearchQuery("homelab.internal"))
+        assertFalse(net.matchesSearchQuery("staging"))
+
+        val dhcpNet =
+            SavedNetwork(
+                id = "net-dhcp",
+                config = NetworkConfig(networkName = "dhcp-mesh", virtualIpv4 = null),
+            )
+        assertTrue(dhcpNet.matchesSearchQuery("10.126.9.4", NetworkRowStatus.Running("10.126.9.4")))
+        assertFalse(dhcpNet.matchesSearchQuery("10.126.9.4", NetworkRowStatus.Stopped))
+    }
+
+    @Test
+    fun `filterAndSortNetworks covers all four sort modes with deterministic tie-breaking`() {
+        val n1 =
+            SavedNetwork(
+                id = "id-b",
+                config = NetworkConfig(networkName = "beta"),
+                enabled = false,
+                createdAt = 200L,
+                lastUsedAt = 1000L,
+            )
+        val n2 =
+            SavedNetwork(
+                id = "id-a",
+                config = NetworkConfig(networkName = "Alpha"),
+                enabled = true,
+                createdAt = 200L,
+                lastUsedAt = 3000L,
+            )
+        val n3 =
+            SavedNetwork(
+                id = "id-c",
+                config = NetworkConfig(networkName = "alpha"),
+                enabled = true,
+                createdAt = 100L,
+                lastUsedAt = 0L,
+            )
+        val n4 =
+            SavedNetwork(
+                id = "id-d",
+                config = NetworkConfig(networkName = "gamma"),
+                enabled = true,
+                createdAt = 300L,
+                lastUsedAt = 3000L,
+            )
+        val all = listOf(n1, n2, n3, n4)
+        val statuses =
+            mapOf(
+                "id-b" to NetworkRowStatus.Stopped,
+                "id-a" to NetworkRowStatus.Connecting,
+                "id-c" to NetworkRowStatus.Stopped,
+                "id-d" to NetworkRowStatus.Running("10.144.0.1"),
+            )
+
+        // Created: createdAt asc, then id asc (id-c@100, id-a@200, id-b@200, id-d@300)
+        assertEquals(
+            listOf("id-c", "id-a", "id-b", "id-d"),
+            filterAndSortNetworks(all, "", NetworkSortMode.Created, statuses).map { it.id },
+        )
+
+        // Name: case-insensitive name asc, then createdAt asc, then id asc (alpha@100, Alpha@200, beta, gamma)
+        assertEquals(
+            listOf("id-c", "id-a", "id-b", "id-d"),
+            filterAndSortNetworks(all, "", NetworkSortMode.Name, statuses).map { it.id },
+        )
+
+        // ActiveFirst: Running (id-d) -> Connecting (id-a) -> enabled Stopped (id-c) -> disabled Stopped (id-b)
+        assertEquals(
+            listOf("id-d", "id-a", "id-c", "id-b"),
+            filterAndSortNetworks(all, "", NetworkSortMode.ActiveFirst, statuses).map { it.id },
+        )
+
+        // RecentlyUsed: lastUsedAt desc (id-a@3000 & createdAt 200 before id-d@3000 & createdAt 300), then id-b@1000, id-c@0
+        assertEquals(
+            listOf("id-a", "id-d", "id-b", "id-c"),
+            filterAndSortNetworks(all, "", NetworkSortMode.RecentlyUsed, statuses).map { it.id },
+        )
+
+        // Combined query + sort: only "alpha" networks remain, sorted by RecentlyUsed
+        assertEquals(
+            listOf("id-a", "id-c"),
+            filterAndSortNetworks(all, "  ALPHA ", NetworkSortMode.RecentlyUsed, statuses).map { it.id },
+        )
     }
 }

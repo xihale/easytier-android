@@ -304,6 +304,13 @@ object AppIcons {
         )
     }
 
+    val Sort: ImageVector by lazy {
+        icon(
+            "Sort",
+            "M3 18h6v-2H3v2zM3 6v2h18V6H3zm0 7h12v-2H3v2z",
+        )
+    }
+
     val Speed: ImageVector by lazy {
         icon(
             "Speed",

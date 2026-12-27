@@ -5,7 +5,9 @@ import com.easytier.android.core.engine.InstanceState
 import com.easytier.android.core.vpn.TunRoutePlanner
 import com.easytier.android.data.model.NetworkingMethod
 import com.easytier.android.data.model.SavedNetwork
+import com.easytier.android.data.store.NetworkSortMode
 import com.easytier.android.ui.screens.status.ExitNodeEffectiveStatus
+import java.util.Locale
 
 /**
  * 首页网络列表加载状态：在 DataStore 首次发射前保持 [Loading]，避免冷启动闪现空态。
@@ -282,4 +284,94 @@ fun projectActiveExitNodeBanners(
         }
     }
     return result
+}
+
+/**
+ * 大小写不敏感匹配网络名称、主机名、静态/运行中虚拟 IPv4、公共服务器地址或对等节点 URL。
+ */
+fun SavedNetwork.matchesSearchQuery(
+    query: String,
+    rowStatus: NetworkRowStatus? = null,
+): Boolean {
+    val normalized = query.trim()
+    if (normalized.isEmpty()) return true
+    if (config.networkName.contains(normalized, ignoreCase = true)) return true
+    if (config.hostname?.contains(normalized, ignoreCase = true) == true) return true
+    if (config.virtualIpv4?.contains(normalized, ignoreCase = true) == true) return true
+    if ((rowStatus as? NetworkRowStatus.Running)?.virtualIp?.contains(normalized, ignoreCase = true) == true) {
+        return true
+    }
+    if (config.publicServerUrl?.contains(normalized, ignoreCase = true) == true) return true
+    if (config.peerUrls.any { it.contains(normalized, ignoreCase = true) }) return true
+    return false
+}
+
+private fun activeFirstSortTier(
+    network: SavedNetwork,
+    status: NetworkRowStatus?,
+): Int =
+    when {
+        status is NetworkRowStatus.Running -> 0
+        status === NetworkRowStatus.Starting || status === NetworkRowStatus.Connecting -> 1
+        network.enabled -> 2
+        else -> 3
+    }
+
+/**
+ * 构建确定性排序比较器：主排序键相同时，始终回退到 `createdAt` 升序、再回退到 `id` 升序。
+ */
+fun networkSortComparator(
+    sortMode: NetworkSortMode,
+    rowStatuses: Map<String, NetworkRowStatus>,
+): Comparator<SavedNetwork> =
+    when (sortMode) {
+        NetworkSortMode.Created -> {
+            compareBy<SavedNetwork>({ it.createdAt }, { it.id })
+        }
+
+        NetworkSortMode.Name -> {
+            compareBy<SavedNetwork>(
+                {
+                    it.config.networkName
+                        .trim()
+                        .lowercase(Locale.ROOT)
+                },
+                { it.createdAt },
+                { it.id },
+            )
+        }
+
+        NetworkSortMode.ActiveFirst -> {
+            compareBy<SavedNetwork>(
+                { activeFirstSortTier(it, rowStatuses[it.id]) },
+                { it.createdAt },
+                { it.id },
+            )
+        }
+
+        NetworkSortMode.RecentlyUsed -> {
+            compareByDescending<SavedNetwork> { it.lastUsedAt }
+                .thenBy { it.createdAt }
+                .thenBy { it.id }
+        }
+    }
+
+/**
+ * 组合搜索过滤与持久化排序，供 ViewModel 在 `Dispatchers.Default` 上计算展示列表。
+ */
+fun filterAndSortNetworks(
+    networks: List<SavedNetwork>,
+    query: String,
+    sortMode: NetworkSortMode,
+    rowStatuses: Map<String, NetworkRowStatus>,
+): List<SavedNetwork> {
+    val trimmed = query.trim()
+    val filtered =
+        if (trimmed.isEmpty()) {
+            networks
+        } else {
+            networks.filter { network -> network.matchesSearchQuery(trimmed, rowStatuses[network.id]) }
+        }
+    if (filtered.size <= 1) return filtered
+    return filtered.sortedWith(networkSortComparator(sortMode, rowStatuses))
 }

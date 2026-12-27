@@ -319,4 +319,47 @@ class SettingsRepositoryTest {
             }
             Unit
         }
+
+    @Test
+    fun `networksSortMode defaults to Created, persists changes across instances, and falls back for unknown values`() =
+        runBlocking {
+            assertEquals(NetworkSortMode.Created, NetworkSortMode.fromWireValue(null))
+            assertEquals(NetworkSortMode.Created, NetworkSortMode.fromWireValue("unknown_mode"))
+            assertEquals(NetworkSortMode.ActiveFirst, NetworkSortMode.fromWireValue("active_first"))
+
+            repo.setNetworksSortMode(NetworkSortMode.Created)
+            withTimeout(15_000) { repo.settings.first { it.networksSortMode == NetworkSortMode.Created } }
+            try {
+                repo.setNetworksSortMode(NetworkSortMode.ActiveFirst)
+                val activeFirst =
+                    withTimeout(15_000) {
+                        repo.settings.first { it.networksSortMode == NetworkSortMode.ActiveFirst }
+                    }
+                assertEquals(NetworkSortMode.ActiveFirst, activeFirst.networksSortMode)
+
+                // Fresh repository instance reads the same persisted sort mode from DataStore.
+                val freshScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+                val freshRepo = SettingsRepository(ApplicationProvider.getApplicationContext(), scope = freshScope)
+                try {
+                    val reloaded =
+                        withTimeout(15_000) {
+                            freshRepo.settings.first { it.networksSortMode == NetworkSortMode.ActiveFirst }
+                        }
+                    assertEquals(NetworkSortMode.ActiveFirst, reloaded.networksSortMode)
+                } finally {
+                    freshScope.coroutineContext[Job]?.cancelAndJoin()
+                }
+
+                repo.setNetworksSortMode(NetworkSortMode.RecentlyUsed)
+                val recentlyUsed =
+                    withTimeout(15_000) {
+                        repo.settings.first { it.networksSortMode == NetworkSortMode.RecentlyUsed }
+                    }
+                assertEquals(NetworkSortMode.RecentlyUsed, recentlyUsed.networksSortMode)
+            } finally {
+                repo.setNetworksSortMode(NetworkSortMode.Created)
+                withTimeout(15_000) { repo.settings.first { it.networksSortMode == NetworkSortMode.Created } }
+            }
+            Unit
+        }
 }
