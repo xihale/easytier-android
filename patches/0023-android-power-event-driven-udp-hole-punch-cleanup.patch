@@ -1,8 +1,43 @@
+diff --git a/easytier-core/src/connectivity/hole_punch/udp/binding.rs b/easytier-core/src/connectivity/hole_punch/udp/binding.rs
+index 72691a3..1e4f536 100644
+--- a/easytier-core/src/connectivity/hole_punch/udp/binding.rs
++++ b/easytier-core/src/connectivity/hole_punch/udp/binding.rs
+@@ -18,7 +18,7 @@ use crate::{
+     },
+     proto::peer_rpc::UdpHolePunchRpcServer,
+     socket::{
+-        IpVersion, ListenerConnectionCounter, SocketContext,
++        IpVersion, ListenerConnectionCounter, SocketContext, ZeroConnectionCallback,
+         tcp::VirtualTcpSocketFactory,
+         udp::{
+             UdpBindOptions, UdpSessionLayer, UdpSessionSocket, UdpSessionStunResponder,
+@@ -261,6 +261,12 @@ where
+                 .unwrap_or(0),
+         )
+     }
++
++    fn set_on_zero(&self, callback: Option<ZeroConnectionCallback>) {
++        if let Some(layer) = self.layer.upgrade() {
++            layer.set_on_zero_sessions(callback);
++        }
++    }
+ }
+ 
+ pub struct CoreUdpHolePunchRuntime<H, P>
 diff --git a/easytier-core/src/connectivity/hole_punch/udp/server.rs b/easytier-core/src/connectivity/hole_punch/udp/server.rs
-index 5da74fb..afa759f 100644
+index 5da74fb..785bd46 100644
 --- a/easytier-core/src/connectivity/hole_punch/udp/server.rs
 +++ b/easytier-core/src/connectivity/hole_punch/udp/server.rs
-@@ -348,6 +348,7 @@ where
+@@ -35,6 +35,8 @@ use super::{
+ };
+ 
+ const MAX_K1_FOR_RANDOM_HARD_SYM: u32 = 180;
++const LISTENER_ACTIVE_EXPIRY: Duration = Duration::from_secs(40);
++const LISTENER_SELECT_EXPIRY: Duration = Duration::from_secs(30);
+ 
+ pub struct SelectedUdpPunchListener<S> {
+     /// Kept for listener-selection side effects and tests; production callers
+@@ -348,6 +350,7 @@ where
      listeners: UdpPunchListenerRecords<R::Socket>,
      pending: UdpPunchListenerRecords<R::Socket>,
      retiring: UdpPunchListenerRecords<R::Socket>,
@@ -10,7 +45,7 @@ index 5da74fb..afa759f 100644
      cleanup_task: Mutex<Option<AbortOnDropHandle<()>>>,
  }
  
-@@ -366,6 +367,7 @@ where
+@@ -366,6 +369,7 @@ where
              listeners,
              pending: Arc::new(Mutex::new(Vec::new())),
              retiring: Arc::new(Mutex::new(Vec::new())),
@@ -18,45 +53,93 @@ index 5da74fb..afa759f 100644
              cleanup_task: Mutex::new(None),
          }
      }
-@@ -377,8 +379,28 @@ where
+@@ -377,25 +381,60 @@ where
          }
          let listeners = self.listeners.clone();
          let retiring = self.retiring.clone();
 +        let cleanup_notify = self.cleanup_notify.clone();
          task_slot.replace(AbortOnDropHandle::new(tokio::spawn(async move {
              loop {
-+                let waited = {
-+                    let notified = cleanup_notify.notified();
-+                    tokio::pin!(notified);
-+                    notified.as_mut().enable();
-+                    let empty = {
-+                        let retiring = retiring.lock().await;
-+                        let listeners = listeners.lock().await;
-+                        retiring.is_empty() && listeners.is_empty()
-+                    };
-+                    if empty {
-+                        notified.await;
-+                        true
-+                    } else {
-+                        false
+-                crate::foundation::time::sleep(Duration::from_secs(5)).await;
+-                {
++                let notified = cleanup_notify.notified();
++                tokio::pin!(notified);
++                notified.as_mut().enable();
++
++                let (has_retiring, next_wait) = {
+                     let mut retiring = retiring.lock().await;
+                     let mut listeners = listeners.lock().await;
++                    let now = Instant::now();
++                    let mut earliest_wait: Option<Duration> = None;
+                     let mut index = 0;
+                     while index < listeners.len() {
+                         let listener = &listeners[index];
+-                        let active = listener.last_active_time.load().elapsed().as_secs() < 40
+-                            || listener.last_select_time.load().elapsed().as_secs() < 30;
+-                        if active {
++                        if listener.conn_count() > 0 {
+                             index += 1;
+-                        } else {
++                            continue;
++                        }
++                        let active_expiry =
++                            listener.last_active_time.load() + LISTENER_ACTIVE_EXPIRY;
++                        let select_expiry =
++                            listener.last_select_time.load() + LISTENER_SELECT_EXPIRY;
++                        let expiry = active_expiry.max(select_expiry);
++                        if expiry <= now {
+                             retiring.push(listeners.remove(index));
++                        } else {
++                            let remaining = expiry.saturating_duration_since(now);
++                            earliest_wait = Some(match earliest_wait {
++                                Some(current) => current.min(remaining),
++                                None => remaining,
++                            });
++                            index += 1;
++                        }
 +                    }
++                    (!retiring.is_empty(), earliest_wait)
 +                };
-+                if waited {
++
++                if has_retiring {
++                    drain_retiring_listeners(retiring.as_ref()).await;
 +                    continue;
 +                }
-                 crate::foundation::time::sleep(Duration::from_secs(5)).await;
-                 {
-                     let mut retiring = retiring.lock().await;
-@@ -425,6 +447,8 @@ where
++
++                match next_wait {
++                    None => {
++                        notified.await;
++                    }
++                    Some(wait) => {
++                        tokio::select! {
++                            _ = &mut notified => {}
++                            _ = crate::foundation::time::sleep(wait) => {}
+                         }
+                     }
+                 }
+-                drain_retiring_listeners(retiring.as_ref()).await;
+             }
+         })));
+     }
+@@ -424,7 +463,10 @@ where
+         listeners.push(Arc::new(UdpPunchListenerRecord::new(
              listener,
              self.transport_sink.clone(),
++            self.cleanup_notify.clone(),
          )));
 +        drop(listeners);
 +        self.cleanup_notify.notify_one();
      }
  
      async fn track_pending_listener(
-@@ -441,25 +465,41 @@ where
+@@ -435,31 +477,48 @@ where
+         let listener = Arc::new(UdpPunchListenerRecord::new(
+             listener,
+             self.transport_sink.clone(),
++            self.cleanup_notify.clone(),
+         ));
+         pending.push(listener.clone());
+         listener
      }
  
      async fn promote_pending_listener(&self, listener: Arc<UdpPunchListenerRecord<R::Socket>>) {
@@ -113,7 +196,203 @@ index 5da74fb..afa759f 100644
          }
      }
  
-@@ -1383,4 +1423,51 @@ mod tests {
+@@ -579,6 +638,7 @@ struct UdpPunchListenerRecord<S> {
+     has_port_mapping_lease: bool,
+     _port_mapping_lease: Option<Box<dyn UdpPortMappingLease>>,
+     conn_counter: Arc<dyn ListenerConnectionCounter>,
++    cleanup_notify: Arc<tokio::sync::Notify>,
+ 
+     _listen_time: Instant,
+     last_select_time: AtomicCell<Instant>,
+@@ -589,7 +649,11 @@ impl<S> UdpPunchListenerRecord<S>
+ where
+     S: VirtualUdpSocket + 'static,
+ {
+-    fn new<T>(listener: UdpPunchListener<S>, transport_sink: Arc<T>) -> Self
++    fn new<T>(
++        listener: UdpPunchListener<S>,
++        transport_sink: Arc<T>,
++        cleanup_notify: Arc<tokio::sync::Notify>,
++    ) -> Self
+     where
+         T: UdpHolePunchTransportSink + 'static,
+     {
+@@ -601,14 +665,27 @@ where
+             port_mapping_lease,
+         } = listener;
+ 
++        let now = Instant::now();
++        let last_active_time = Arc::new(AtomicCell::new(now));
++        let last_active_time_on_zero = last_active_time.clone();
++        let cleanup_notify_on_zero = cleanup_notify.clone();
++        conn_counter.set_on_zero(Some(Arc::new(move || {
++            last_active_time_on_zero.store(Instant::now());
++            cleanup_notify_on_zero.notify_one();
++        })));
++
+         let running = Arc::new(AtomicCell::new(true));
+         let running_clone = running.clone();
+         let mut tasks = JoinSet::new();
+         let connection_tasks = Arc::new(Mutex::new(JoinSet::new()));
+         let accept_connection_tasks = connection_tasks.clone();
++        let last_active_time_on_accept = last_active_time.clone();
++        let cleanup_notify_on_accept = cleanup_notify.clone();
+ 
+         tasks.spawn(async move {
+             while let Ok(socket) = acceptor.accept().await {
++                last_active_time_on_accept.store(Instant::now());
++                cleanup_notify_on_accept.notify_one();
+                 tracing::warn!(?socket, "udp hole punching listener got peer connection");
+                 let (connected, requested_url) = socket.into_connected();
+                 let transport_sink = transport_sink.clone();
+@@ -630,18 +707,6 @@ where
+             running_clone.store(false);
+         });
+ 
+-        let last_active_time = Arc::new(AtomicCell::new(Instant::now()));
+-        let conn_counter_clone = conn_counter.clone();
+-        let last_active_time_clone = last_active_time.clone();
+-        tasks.spawn(async move {
+-            loop {
+-                crate::foundation::time::sleep(Duration::from_secs(5)).await;
+-                if conn_counter_clone.get().unwrap_or(0) != 0 {
+-                    last_active_time_clone.store(Instant::now());
+-                }
+-            }
+-        });
+-
+         tracing::warn!(?mapped_addr, "udp hole punching listener started");
+ 
+         Self {
+@@ -653,15 +718,19 @@ where
+             has_port_mapping_lease: port_mapping_lease.is_some(),
+             _port_mapping_lease: port_mapping_lease,
+             conn_counter,
++            cleanup_notify,
+ 
+-            _listen_time: Instant::now(),
+-            last_select_time: AtomicCell::new(Instant::now()),
++            _listen_time: now,
++            last_select_time: AtomicCell::new(now),
+             last_active_time,
+         }
+     }
+ 
+     fn get_socket(&self) -> Arc<S> {
+-        self.last_select_time.store(Instant::now());
++        let now = Instant::now();
++        self.last_select_time.store(now);
++        self.last_active_time.store(now);
++        self.cleanup_notify.notify_one();
+         self.socket.clone()
+     }
+ 
+@@ -670,6 +739,9 @@ where
+     }
+ 
+     fn reuse_state(&self) -> ReusableUdpPunchListener {
++        if self.conn_count() > 0 {
++            self.last_active_time.store(Instant::now());
++        }
+         ReusableUdpPunchListener {
+             running: self.running.load(),
+             mapped_addr: self.mapped_addr,
+@@ -679,6 +751,7 @@ where
+     }
+ 
+     async fn stop(&self) {
++        self.conn_counter.set_on_zero(None);
+         let mut tasks = self.tasks.lock().await;
+         tasks.abort_all();
+         while tasks.join_next().await.is_some() {}
+@@ -993,15 +1066,61 @@ mod tests {
+         }
+     }
+ 
+-    #[derive(Debug, Default)]
++    #[derive(Default)]
+     struct MockCounter {
+         count: AtomicCell<u32>,
++        on_zero: StdMutex<Option<crate::socket::ZeroConnectionCallback>>,
++    }
++
++    impl std::fmt::Debug for MockCounter {
++        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++            f.debug_struct("MockCounter")
++                .field("count", &self.count.load())
++                .finish()
++        }
++    }
++
++    impl MockCounter {
++        fn with_count(count: u32) -> Self {
++            Self {
++                count: AtomicCell::new(count),
++                on_zero: StdMutex::new(None),
++            }
++        }
++
++        fn set_count(&self, count: u32) {
++            let prev = self.count.swap(count);
++            if prev > 0 && count == 0 {
++                let callback = self.on_zero.lock().unwrap().clone();
++                if let Some(callback) = callback {
++                    callback();
++                }
++            }
++        }
+     }
+ 
+     impl ListenerConnectionCounter for MockCounter {
+         fn get(&self) -> Option<u32> {
+             Some(self.count.load())
+         }
++
++        fn set_on_zero(&self, callback: Option<crate::socket::ZeroConnectionCallback>) {
++            *self.on_zero.lock().unwrap() = callback;
++        }
++    }
++
++    struct ChannelAcceptor {
++        rx: tokio::sync::mpsc::UnboundedReceiver<UdpPunchSocket>,
++    }
++
++    #[async_trait]
++    impl UdpPunchAcceptor for ChannelAcceptor {
++        async fn accept(&mut self) -> anyhow::Result<UdpPunchSocket> {
++            match self.rx.recv().await {
++                Some(socket) => Ok(socket),
++                None => std::future::pending().await,
++            }
++        }
+     }
+ 
+     struct MockAcceptor {
+@@ -1130,6 +1249,14 @@ mod tests {
+     }
+ 
+     fn listener(port: u16, sockets: Vec<UdpPunchSocket>) -> UdpPunchListener<MockSocket> {
++        listener_with_counter(port, sockets, Arc::new(MockCounter::default()))
++    }
++
++    fn listener_with_counter(
++        port: u16,
++        sockets: Vec<UdpPunchSocket>,
++        conn_counter: Arc<MockCounter>,
++    ) -> UdpPunchListener<MockSocket> {
+         UdpPunchListener {
+             socket: Arc::new(MockSocket {
+                 local_addr: SocketAddr::from(([127, 0, 0, 1], port)),
+@@ -1137,7 +1264,7 @@ mod tests {
+                 fail_next_send: AtomicUsize::new(0),
+             }),
+             mapped_addr: SocketAddr::from(([203, 0, 113, 1], port)),
+-            conn_counter: Arc::new(MockCounter::default()),
++            conn_counter,
+             acceptor: Box::new(MockAcceptor {
+                 sockets: sockets.into(),
+             }),
+@@ -1383,4 +1510,338 @@ mod tests {
          assert!(busy_response.is_busy);
          assert!(busy_response.base_mapped_addr.is_none());
      }
@@ -154,14 +433,1025 @@ index 5da74fb..afa759f 100644
 +            tokio::task::yield_now().await;
 +        }
 +        let deadline = crate::wasi::time::next_deadline_millis(domain)
-+            .expect("cleanup task should wake and schedule a 5s timer when a listener is added");
++            .expect("cleanup task should wake and schedule an expiry timer for an idle listener");
 +        assert!(
-+            (4_000..=5_500).contains(&deadline),
-+            "expected ~5000ms cleanup deadline, got {deadline}ms"
++            (39_000..=40_500).contains(&deadline),
++            "expected ~40000ms cleanup deadline, got {deadline}ms"
 +        );
 +
 +        server.stop().await;
 +        assert_eq!(crate::wasi::time::next_deadline_millis(domain), None);
 +        crate::wasi::time::clear_domain(domain);
 +    }
++
++    #[tokio::test(flavor = "current_thread")]
++    async fn cleanup_task_parks_when_all_listeners_have_active_connections() {
++        let domain = 9_220_002;
++        crate::wasi::time::clear_domain(domain);
++        let _guard = crate::wasi::time::enter_domain(domain);
++
++        let counter = Arc::new(MockCounter::with_count(1));
++        let runtime = Arc::new(MockRuntime::new(vec![listener_with_counter(
++            10011,
++            Vec::new(),
++            counter.clone(),
++        )]));
++        let sink = Arc::new(MockSink::default());
++        let common = UdpHolePunchServerCommon::new(runtime, mock_stun(), sink);
++
++        common.start().await;
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        assert_eq!(crate::wasi::time::next_deadline_millis(domain), None);
++
++        common.select_listener(false, false).await.unwrap();
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        assert_eq!(
++            crate::wasi::time::next_deadline_millis(domain),
++            None,
++            "cleanup task and listener should schedule no timers while conn_count() > 0"
++        );
++
++        common.stop().await;
++        assert_eq!(crate::wasi::time::next_deadline_millis(domain), None);
++        crate::wasi::time::clear_domain(domain);
++    }
++
++    #[tokio::test(flavor = "current_thread")]
++    async fn zero_connection_transition_wakes_cleanup_schedules_40s_and_retires_on_expiry() {
++        let domain = 9_220_003;
++        crate::wasi::time::clear_domain(domain);
++        let _guard = crate::wasi::time::enter_domain(domain);
++
++        let counter = Arc::new(MockCounter::with_count(2));
++        let runtime = Arc::new(MockRuntime::new(vec![listener_with_counter(
++            10012,
++            Vec::new(),
++            counter.clone(),
++        )]));
++        let sink = Arc::new(MockSink::default());
++        let common = UdpHolePunchServerCommon::new(runtime, mock_stun(), sink);
++
++        common.start().await;
++        common.select_listener(false, false).await.unwrap();
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        assert_eq!(crate::wasi::time::next_deadline_millis(domain), None);
++
++        counter.set_count(1);
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        assert_eq!(crate::wasi::time::next_deadline_millis(domain), None);
++
++        // Transitioning from non-zero to zero should record last_active_time and schedule ~40s.
++        {
++            let listeners = common.listeners.lock().await;
++            let stale = Instant::now() - Duration::from_secs(35);
++            listeners[0].last_active_time.store(stale);
++            listeners[0].last_select_time.store(stale);
++        }
++        counter.set_count(0);
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        let deadline = crate::wasi::time::next_deadline_millis(domain)
++            .expect("zero transition should wake cleanup and schedule ~40s deadline");
++        assert!(
++            (39_000..=40_500).contains(&deadline),
++            "expected ~40000ms deadline after zero transition, got {deadline}ms"
++        );
++
++        // Advance past expiry by backdating timestamps so the listener retires promptly.
++        let record = {
++            let listeners = common.listeners.lock().await;
++            let record = listeners[0].clone();
++            let almost_expired = Instant::now() - LISTENER_ACTIVE_EXPIRY + Duration::from_millis(40);
++            record.last_active_time.store(almost_expired);
++            record.last_select_time.store(almost_expired);
++            record
++        };
++        common.cleanup_notify.notify_one();
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        let short_deadline = crate::wasi::time::next_deadline_millis(domain)
++            .expect("cleanup task should recompute short deadline");
++        assert!(
++            short_deadline <= 200,
++            "expected short deadline <= 200ms, got {short_deadline}ms"
++        );
++
++        tokio::time::sleep(Duration::from_millis(120)).await;
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        assert!(
++            common.listeners.lock().await.is_empty(),
++            "expired listener should be retired once deadline elapses"
++        );
++        assert!(!record.running.load());
++        assert_eq!(crate::wasi::time::next_deadline_millis(domain), None);
++
++        common.stop().await;
++        crate::wasi::time::clear_domain(domain);
++    }
++
++    #[tokio::test(flavor = "current_thread")]
++    async fn select_only_listener_schedules_30s_deadline_and_retires_on_expiry() {
++        let domain = 9_220_004;
++        crate::wasi::time::clear_domain(domain);
++        let _guard = crate::wasi::time::enter_domain(domain);
++
++        let runtime = Arc::new(MockRuntime::new(vec![listener(10013, Vec::new())]));
++        let sink = Arc::new(MockSink::default());
++        let common = UdpHolePunchServerCommon::new(runtime, mock_stun(), sink);
++
++        common.start().await;
++        common.select_listener(false, false).await.unwrap();
++        {
++            let listeners = common.listeners.lock().await;
++            let now = Instant::now();
++            listeners[0]
++                .last_active_time
++                .store(now - LISTENER_ACTIVE_EXPIRY - Duration::from_secs(5));
++            listeners[0].last_select_time.store(now);
++        }
++        common.cleanup_notify.notify_one();
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        let deadline = crate::wasi::time::next_deadline_millis(domain)
++            .expect("select-only listener should schedule ~30s deadline");
++        assert!(
++            (29_000..=30_500).contains(&deadline),
++            "expected ~30000ms deadline, got {deadline}ms"
++        );
++
++        {
++            let listeners = common.listeners.lock().await;
++            let now = Instant::now();
++            listeners[0]
++                .last_select_time
++                .store(now - LISTENER_SELECT_EXPIRY + Duration::from_millis(40));
++        }
++        common.cleanup_notify.notify_one();
++        tokio::time::sleep(Duration::from_millis(120)).await;
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        assert!(common.listeners.lock().await.is_empty());
++        assert_eq!(crate::wasi::time::next_deadline_millis(domain), None);
++
++        common.stop().await;
++        crate::wasi::time::clear_domain(domain);
++    }
++
++    #[tokio::test(flavor = "current_thread")]
++    async fn accept_and_get_socket_reset_expiry_and_prevent_premature_retirement() {
++        let domain = 9_220_005;
++        crate::wasi::time::clear_domain(domain);
++        let _guard = crate::wasi::time::enter_domain(domain);
++
++        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
++        let socket = Arc::new(MockSocket {
++            local_addr: SocketAddr::from(([127, 0, 0, 1], 10014)),
++            sent: tokio::sync::Mutex::new(Vec::new()),
++            fail_next_send: AtomicUsize::new(0),
++        });
++        let mapped_addr = SocketAddr::from(([203, 0, 113, 1], 10014));
++        let punch_listener = UdpPunchListener {
++            socket: socket.clone(),
++            mapped_addr,
++            conn_counter: Arc::new(MockCounter::default()),
++            acceptor: Box::new(ChannelAcceptor { rx }),
++            port_mapping_lease: None,
++        };
++
++        let runtime = Arc::new(MockRuntime::new(vec![punch_listener]));
++        let sink = Arc::new(MockSink::default());
++        let common = UdpHolePunchServerCommon::new(runtime, mock_stun(), sink.clone());
++
++        common.start().await;
++        common.select_listener(false, false).await.unwrap();
++
++        // Push listener close to expiry, then select via find_listener (get_socket).
++        {
++            let listeners = common.listeners.lock().await;
++            let now = Instant::now();
++            listeners[0]
++                .last_active_time
++                .store(now - LISTENER_ACTIVE_EXPIRY + Duration::from_secs(1));
++            listeners[0]
++                .last_select_time
++                .store(now - LISTENER_SELECT_EXPIRY + Duration::from_secs(1));
++        }
++        common.cleanup_notify.notify_one();
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        let near_expiry = crate::wasi::time::next_deadline_millis(domain).unwrap();
++        assert!(near_expiry <= 1_500, "got {near_expiry}ms");
++
++        assert!(common.find_listener(&mapped_addr).await.is_some());
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        let after_select = crate::wasi::time::next_deadline_millis(domain).unwrap();
++        assert!(
++            (39_000..=40_500).contains(&after_select),
++            "get_socket should reset expiry to ~40s, got {after_select}ms"
++        );
++
++        // Push listener close to expiry again, then accept a new connection.
++        {
++            let listeners = common.listeners.lock().await;
++            let now = Instant::now();
++            listeners[0]
++                .last_active_time
++                .store(now - LISTENER_ACTIVE_EXPIRY + Duration::from_secs(1));
++            listeners[0]
++                .last_select_time
++                .store(now - LISTENER_SELECT_EXPIRY + Duration::from_secs(1));
++        }
++        common.cleanup_notify.notify_one();
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        let near_expiry = crate::wasi::time::next_deadline_millis(domain).unwrap();
++        assert!(near_expiry <= 1_500, "got {near_expiry}ms");
++
++        let remote_addr = SocketAddr::from(([127, 0, 0, 1], 20014));
++        let session =
++            UdpSession::identity_standalone(socket, remote_addr, UdpSessionKind::EasyTierMux)
++                .unwrap();
++        tx.send(UdpPunchSocket::new(session, remote_addr, ()))
++            .unwrap();
++        for _ in 0..16 {
++            tokio::task::yield_now().await;
++        }
++        assert_eq!(sink.server_tunnels.load(Ordering::Relaxed), 1);
++        let after_accept = crate::wasi::time::next_deadline_millis(domain).unwrap();
++        assert!(
++            (39_000..=40_500).contains(&after_accept),
++            "accept should reset expiry to ~40s, got {after_accept}ms"
++        );
++        assert_eq!(common.listeners.lock().await.len(), 1);
++
++        common.stop().await;
++        crate::wasi::time::clear_domain(domain);
++    }
++
++    #[tokio::test]
++    async fn reuse_state_refreshes_last_active_time_when_connections_are_active() {
++        let counter = Arc::new(MockCounter::with_count(1));
++        let runtime = Arc::new(MockRuntime::new(vec![listener_with_counter(
++            10015,
++            Vec::new(),
++            counter,
++        )]));
++        let sink = Arc::new(MockSink::default());
++        let common = UdpHolePunchServerCommon::new(runtime, mock_stun(), sink);
++
++        common.select_listener(false, false).await.unwrap();
++        let state = {
++            let listeners = common.listeners.lock().await;
++            let stale = Instant::now() - Duration::from_secs(20);
++            listeners[0].last_active_time.store(stale);
++            listeners[0].reuse_state()
++        };
++        assert!(
++            state.last_active_time.elapsed() < Duration::from_secs(2),
++            "reuse_state should refresh last_active_time when conn_count() > 0"
++        );
++        common.stop().await;
++    }
  }
+diff --git a/easytier-core/src/socket/mod.rs b/easytier-core/src/socket/mod.rs
+index e651f00..cb9b487 100644
+--- a/easytier-core/src/socket/mod.rs
++++ b/easytier-core/src/socket/mod.rs
+@@ -16,8 +16,12 @@ use async_trait::async_trait;
+ use serde::{Deserialize, Serialize};
+ use url::Url;
+ 
++pub type ZeroConnectionCallback = Arc<dyn Fn() + Send + Sync>;
++
+ pub trait ListenerConnectionCounter: Debug + Send + Sync {
+     fn get(&self) -> Option<u32>;
++
++    fn set_on_zero(&self, _callback: Option<ZeroConnectionCallback>) {}
+ }
+ 
+ #[derive(Debug)]
+diff --git a/easytier-core/src/socket/udp/layer.rs b/easytier-core/src/socket/udp/layer.rs
+index ae2ab93..b2b5efa 100644
+--- a/easytier-core/src/socket/udp/layer.rs
++++ b/easytier-core/src/socket/udp/layer.rs
+@@ -12,7 +12,10 @@ use tokio::{
+     task::JoinHandle,
+ };
+ 
+-use crate::packet::{ZCPacket, new_hole_punch_packet};
++use crate::{
++    packet::{ZCPacket, new_hole_punch_packet},
++    socket::ZeroConnectionCallback,
++};
+ 
+ use super::{
+     UDP_SESSION_CONNECT_TIMEOUT, UDP_SESSION_QUEUE_CAPACITY, UDP_SESSION_RESEND_INTERVAL,
+@@ -25,12 +28,12 @@ use super::{
+     session::{
+         ClassifiedUdpSessionAccept, ClassifiedUdpSessionAccepts, ClassifiedUdpSessionKey,
+         ClassifiedUdpSessionRegistry, PendingUdpSessionConnect, PendingUdpSessionConnects,
+-        UdpConnectControl, UdpSession, UdpSessionClose, UdpSessionCodec, UdpSessionConnectError,
+-        UdpSessionConnectRequest, UdpSessionConnector, UdpSessionDatagram, UdpSessionEnqueuePolicy,
+-        UdpSessionKey, UdpSessionKind, UdpSessionLayerControl, UdpSessionProtocol,
+-        UdpSessionRegistry, close_all_classified_udp_sessions, close_all_udp_sessions,
+-        close_classified_udp_session, close_udp_session, create_udp_session_rings,
+-        dispatch_payload_to_session, udp_session_registry_entry,
++        UdpConnectControl, UdpSession, UdpSessionActivityTracker, UdpSessionClose, UdpSessionCodec,
++        UdpSessionConnectError, UdpSessionConnectRequest, UdpSessionConnector, UdpSessionDatagram,
++        UdpSessionEnqueuePolicy, UdpSessionKey, UdpSessionKind, UdpSessionLayerControl,
++        UdpSessionProtocol, UdpSessionRegistry, close_all_classified_udp_sessions,
++        close_all_udp_sessions, close_classified_udp_session, close_udp_session,
++        create_udp_session_rings, dispatch_payload_to_session, udp_session_registry_entry,
+     },
+     virtual_socket::{
+         MAX_UDP_SESSION_DATAGRAM_SIZE, NoopUdpSessionStunResponder, PreferredIpv6Source,
+@@ -47,6 +50,7 @@ pub struct UdpSessionLayer<S, R = NoopUdpSessionStunResponder> {
+     _stun_responder: Arc<R>,
+     pub(super) sessions: Arc<UdpSessionRegistry>,
+     classified_sessions: Arc<ClassifiedUdpSessionRegistry>,
++    activity: Arc<UdpSessionActivityTracker>,
+     pub(super) classified_accepts: Arc<ClassifiedUdpSessionAccepts>,
+     pub(super) pending_connects: Arc<PendingUdpSessionConnects>,
+     mux_accepted_rx: TokioMutex<mpsc::Receiver<UdpSession>>,
+@@ -88,12 +92,13 @@ where
+     pub fn new_with_stun_responder(socket: Arc<S>, stun_responder: Arc<R>) -> Self {
+         let sessions = Arc::new(DashMap::new());
+         let classified_sessions = Arc::new(DashMap::new());
++        let activity = Arc::new(UdpSessionActivityTracker::default());
+         let classified_accepts = create_classified_udp_session_accepts();
+         let pending_connects = Arc::new(DashMap::new());
+         let (mux_accepted_tx, mux_accepted_rx) = mpsc::channel(UDP_SESSION_QUEUE_CAPACITY);
+         let (control_tx, control_rx) = mpsc::channel(UDP_SESSION_QUEUE_CAPACITY);
+         let (session_shutdown_tx, _) = watch::channel(false);
+-        let recv_task = tokio::spawn(udp_session_layer_recv_task(
++        let recv_task = tokio::spawn(udp_session_layer_recv_task_with_activity(
+             socket.clone(),
+             sessions.clone(),
+             classified_sessions.clone(),
+@@ -103,6 +108,7 @@ where
+             control_tx,
+             stun_responder.clone(),
+             session_shutdown_tx.clone(),
++            Some(activity.clone()),
+         ));
+ 
+         Self {
+@@ -110,6 +116,7 @@ where
+             _stun_responder: stun_responder,
+             sessions,
+             classified_sessions,
++            activity,
+             classified_accepts,
+             pending_connects,
+             mux_accepted_rx: TokioMutex::new(mux_accepted_rx),
+@@ -131,6 +138,10 @@ where
+         self.classified_sessions.len()
+     }
+ 
++    pub fn set_on_zero_sessions(&self, callback: Option<ZeroConnectionCallback>) {
++        self.activity.set_on_zero(callback);
++    }
++
+     pub fn open_classified_session(
+         &self,
+         protocol: UdpSessionProtocol,
+@@ -141,7 +152,9 @@ where
+         let rings = create_udp_session_rings();
+         match self.classified_sessions.entry(key) {
+             dashmap::mapref::entry::Entry::Vacant(entry) => {
+-                entry.insert(udp_session_registry_entry(&rings));
++                entry.insert(
++                    udp_session_registry_entry(&rings).with_activity_guard(self.activity.track()),
++                );
+             }
+             dashmap::mapref::entry::Entry::Occupied(_) => {
+                 return Err(io::Error::new(
+@@ -414,6 +427,7 @@ fn move_pending_udp_session_sender(
+     sessions: &UdpSessionRegistry,
+     pending: &PendingUdpSessionConnect,
+     new_key: UdpSessionKey,
++    activity: Option<&Arc<UdpSessionActivityTracker>>,
+ ) -> bool {
+     let mut current_key = pending.session_key.lock().unwrap();
+     if let Some(current_key) = *current_key {
+@@ -422,7 +436,11 @@ fn move_pending_udp_session_sender(
+ 
+     match sessions.entry(new_key) {
+         dashmap::mapref::entry::Entry::Vacant(entry) => {
+-            entry.insert(pending.entry.clone());
++            let mut registry_entry = pending.entry.clone();
++            if let Some(activity) = activity {
++                registry_entry = registry_entry.with_activity_guard(activity.track());
++            }
++            entry.insert(registry_entry);
+             *current_key = Some(new_key);
+             true
+         }
+@@ -431,6 +449,7 @@ fn move_pending_udp_session_sender(
+ }
+ 
+ #[allow(clippy::too_many_arguments)]
++#[cfg_attr(not(test), allow(dead_code))]
+ pub(super) async fn udp_session_layer_recv_task<S, R>(
+     socket: Arc<S>,
+     sessions: Arc<UdpSessionRegistry>,
+@@ -444,6 +463,37 @@ pub(super) async fn udp_session_layer_recv_task<S, R>(
+ ) where
+     S: VirtualUdpSocket,
+     R: UdpSessionStunResponder<S>,
++{
++    udp_session_layer_recv_task_with_activity(
++        socket,
++        sessions,
++        classified_sessions,
++        classified_accepts,
++        pending_connects,
++        mux_accepted,
++        control,
++        stun_responder,
++        session_shutdown_tx,
++        None,
++    )
++    .await;
++}
++
++#[allow(clippy::too_many_arguments)]
++async fn udp_session_layer_recv_task_with_activity<S, R>(
++    socket: Arc<S>,
++    sessions: Arc<UdpSessionRegistry>,
++    classified_sessions: Arc<ClassifiedUdpSessionRegistry>,
++    classified_accepts: Arc<ClassifiedUdpSessionAccepts>,
++    pending_connects: Arc<PendingUdpSessionConnects>,
++    mux_accepted: mpsc::Sender<UdpSession>,
++    control: mpsc::Sender<UdpSessionLayerControl>,
++    stun_responder: Arc<R>,
++    session_shutdown_tx: watch::Sender<bool>,
++    activity: Option<Arc<UdpSessionActivityTracker>>,
++) where
++    S: VirtualUdpSocket,
++    R: UdpSessionStunResponder<S>,
+ {
+     let control_permits = Arc::new(Semaphore::new(UDP_SESSION_QUEUE_CAPACITY));
+     loop {
+@@ -508,6 +558,7 @@ pub(super) async fn udp_session_layer_recv_task<S, R>(
+                     remote_addr,
+                     kind,
+                     UdpSessionDatagram::new(datagram_payload, recv_meta),
++                    activity.as_ref(),
+                 );
+             }
+             UdpDatagramClassification::EasyTier {
+@@ -528,6 +579,7 @@ pub(super) async fn udp_session_layer_recv_task<S, R>(
+                     packet,
+                     recv_meta,
+                     &session_shutdown_tx,
++                    activity.as_ref(),
+                 );
+                 if let Some(packet) = unconsumed {
+                     let datagram = BytesMut::from(packet.into_bytes());
+@@ -540,6 +592,7 @@ pub(super) async fn udp_session_layer_recv_task<S, R>(
+                         remote_addr,
+                         fallback,
+                         UdpSessionDatagram::new(datagram, recv_meta),
++                        activity.as_ref(),
+                     );
+                 }
+             }
+@@ -579,6 +632,7 @@ fn dispatch_easy_tier_udp_datagram<S>(
+     packet: ZCPacket,
+     recv_meta: UdpSocketRecvMeta,
+     session_shutdown: &watch::Sender<bool>,
++    activity: Option<&Arc<UdpSessionActivityTracker>>,
+ ) -> Option<ZCPacket>
+ where
+     S: VirtualUdpSocket,
+@@ -587,7 +641,7 @@ where
+         EasyTierUdpPacketKind::Data => {
+             return dispatch_data_packet(sessions, remote_addr, conn_id, packet, recv_meta).err();
+         }
+-        EasyTierUdpPacketKind::Syn => handle_new_easy_tier_mux_connect(
++        EasyTierUdpPacketKind::Syn => handle_new_easy_tier_mux_connect_with_activity(
+             socket.clone(),
+             sessions.clone(),
+             mux_accepted.clone(),
+@@ -595,10 +649,16 @@ where
+             conn_id,
+             &packet,
+             session_shutdown.subscribe(),
++            activity,
++        ),
++        EasyTierUdpPacketKind::Sack => dispatch_sack_packet_with_activity(
++            sessions,
++            pending_connects,
++            remote_addr,
++            conn_id,
++            &packet,
++            activity,
+         ),
+-        EasyTierUdpPacketKind::Sack => {
+-            dispatch_sack_packet(sessions, pending_connects, remote_addr, conn_id, &packet)
+-        }
+         EasyTierUdpPacketKind::HolePunch => {
+             dispatch_hole_punch_packet(pending_connects, remote_addr)
+         }
+@@ -647,6 +707,7 @@ pub(super) fn dispatch_data_packet(
+     Ok(())
+ }
+ 
++#[allow(clippy::too_many_arguments)]
+ fn dispatch_session_udp_datagram<S>(
+     socket: Arc<S>,
+     classified_sessions: &Arc<ClassifiedUdpSessionRegistry>,
+@@ -655,6 +716,7 @@ fn dispatch_session_udp_datagram<S>(
+     remote_addr: SocketAddr,
+     kind: UdpSessionPacketKind,
+     datagram: UdpSessionDatagram,
++    activity: Option<&Arc<UdpSessionActivityTracker>>,
+ ) where
+     S: VirtualUdpSocket,
+ {
+@@ -667,6 +729,7 @@ fn dispatch_session_udp_datagram<S>(
+             session_shutdown,
+             remote_addr,
+             datagram,
++            activity,
+         ),
+         UdpSessionPacketKind::Unknown => {
+             tracing::trace!(?remote_addr, "unknown udp packet has no session route");
+@@ -674,6 +737,7 @@ fn dispatch_session_udp_datagram<S>(
+     }
+ }
+ 
++#[allow(clippy::too_many_arguments)]
+ fn dispatch_classified_udp_datagram<S>(
+     socket: Arc<S>,
+     classified_sessions: &Arc<ClassifiedUdpSessionRegistry>,
+@@ -682,6 +746,7 @@ fn dispatch_classified_udp_datagram<S>(
+     session_shutdown: watch::Receiver<bool>,
+     remote_addr: SocketAddr,
+     datagram: UdpSessionDatagram,
++    activity: Option<&Arc<UdpSessionActivityTracker>>,
+ ) where
+     S: VirtualUdpSocket,
+ {
+@@ -733,7 +798,11 @@ fn dispatch_classified_udp_datagram<S>(
+     let rings = create_udp_session_rings();
+     match classified_sessions.entry(key) {
+         dashmap::mapref::entry::Entry::Vacant(entry) => {
+-            entry.insert(udp_session_registry_entry(&rings));
++            let mut registry_entry = udp_session_registry_entry(&rings);
++            if let Some(activity) = activity {
++                registry_entry = registry_entry.with_activity_guard(activity.track());
++            }
++            entry.insert(registry_entry);
+         }
+         dashmap::mapref::entry::Entry::Occupied(entry) => {
+             let entry = entry.get().clone();
+@@ -773,6 +842,7 @@ fn dispatch_classified_udp_datagram<S>(
+     accept_permit.send(session);
+ }
+ 
++#[cfg_attr(not(test), allow(dead_code))]
+ pub(super) fn handle_new_easy_tier_mux_connect<S>(
+     socket: Arc<S>,
+     sessions: Arc<UdpSessionRegistry>,
+@@ -782,6 +852,32 @@ pub(super) fn handle_new_easy_tier_mux_connect<S>(
+     packet: &ZCPacket,
+     session_shutdown: watch::Receiver<bool>,
+ ) -> bool
++where
++    S: VirtualUdpSocket,
++{
++    handle_new_easy_tier_mux_connect_with_activity(
++        socket,
++        sessions,
++        mux_accepted,
++        remote_addr,
++        conn_id,
++        packet,
++        session_shutdown,
++        None,
++    )
++}
++
++#[allow(clippy::too_many_arguments)]
++fn handle_new_easy_tier_mux_connect_with_activity<S>(
++    socket: Arc<S>,
++    sessions: Arc<UdpSessionRegistry>,
++    mux_accepted: mpsc::Sender<UdpSession>,
++    remote_addr: SocketAddr,
++    conn_id: u32,
++    packet: &ZCPacket,
++    session_shutdown: watch::Receiver<bool>,
++    activity: Option<&Arc<UdpSessionActivityTracker>>,
++) -> bool
+ where
+     S: VirtualUdpSocket,
+ {
+@@ -825,7 +921,11 @@ where
+         }
+     };
+     let rings = create_udp_session_rings();
+-    sessions.insert(key, udp_session_registry_entry(&rings));
++    let mut registry_entry = udp_session_registry_entry(&rings);
++    if let Some(activity) = activity {
++        registry_entry = registry_entry.with_activity_guard(activity.track());
++    }
++    sessions.insert(key, registry_entry);
+     let close = UdpSessionClose::easy_tier(key, rings.close_tx.clone(), sessions.clone());
+     let session = UdpSession::new(
+         socket.clone(),
+@@ -849,12 +949,31 @@ where
+     true
+ }
+ 
++#[cfg_attr(not(test), allow(dead_code))]
+ pub(super) fn dispatch_sack_packet(
+     sessions: &UdpSessionRegistry,
+     pending_connects: &PendingUdpSessionConnects,
+     recv_addr: SocketAddr,
+     conn_id: u32,
+     packet: &ZCPacket,
++) -> bool {
++    dispatch_sack_packet_with_activity(
++        sessions,
++        pending_connects,
++        recv_addr,
++        conn_id,
++        packet,
++        None,
++    )
++}
++
++fn dispatch_sack_packet_with_activity(
++    sessions: &UdpSessionRegistry,
++    pending_connects: &PendingUdpSessionConnects,
++    recv_addr: SocketAddr,
++    conn_id: u32,
++    packet: &ZCPacket,
++    activity: Option<&Arc<UdpSessionActivityTracker>>,
+ ) -> bool {
+     let payload = packet.udp_payload();
+     if payload.len() != 8 {
+@@ -887,7 +1006,7 @@ pub(super) fn dispatch_sack_packet(
+     };
+ 
+     let new_key = UdpSessionKey::new(recv_addr, conn_id);
+-    if !move_pending_udp_session_sender(sessions, &pending, new_key) {
++    if !move_pending_udp_session_sender(sessions, &pending, new_key, activity) {
+         let _ = pending.control.try_send(UdpConnectControl::InvalidPacket(
+             "udp session already exists".to_owned(),
+         ));
+diff --git a/easytier-core/src/socket/udp/listener.rs b/easytier-core/src/socket/udp/listener.rs
+index 27c4e63..f437086 100644
+--- a/easytier-core/src/socket/udp/listener.rs
++++ b/easytier-core/src/socket/udp/listener.rs
+@@ -8,7 +8,7 @@ use async_trait::async_trait;
+ use serde::{Deserialize, Serialize};
+ use url::Url;
+ 
+-use crate::socket::{ListenerConnectionCounter, SocketListener};
++use crate::socket::{ListenerConnectionCounter, SocketListener, ZeroConnectionCallback};
+ 
+ use super::{
+     UdpBindOptions, UdpSession, UdpSessionLayer, UdpSessionListenRequest, UdpSessionProtocol,
+@@ -50,6 +50,7 @@ where
+     socket: Option<Arc<F::Socket>>,
+     layer: Option<Arc<Layer<F>>>,
+     layer_ref: Arc<StdMutex<Option<Weak<Layer<F>>>>>,
++    on_zero: Arc<StdMutex<Option<ZeroConnectionCallback>>>,
+ }
+ 
+ impl<F> UdpSessionSocketListener<F>
+@@ -77,6 +78,7 @@ where
+             socket: None,
+             layer: None,
+             layer_ref: Arc::new(StdMutex::new(None)),
++            on_zero: Arc::new(StdMutex::new(None)),
+         }
+     }
+ 
+@@ -134,6 +136,10 @@ where
+             layer.enable_classified_accept(protocol)?;
+         }
+ 
++        if let Some(callback) = self.on_zero.lock().unwrap().clone() {
++            layer.set_on_zero_sessions(Some(callback));
++        }
++
+         *self.layer_ref.lock().unwrap() = Some(Arc::downgrade(&layer));
+         self.socket = Some(socket);
+         self.layer = Some(layer);
+@@ -151,6 +157,7 @@ where
+     fn connection_counter(&self) -> Arc<dyn ListenerConnectionCounter> {
+         Arc::new(UdpSessionConnectionCounter {
+             layer: self.layer_ref.clone(),
++            on_zero: self.on_zero.clone(),
+         })
+     }
+ }
+@@ -160,6 +167,7 @@ where
+     F: VirtualUdpSocketFactory,
+ {
+     layer: Arc<StdMutex<Option<Weak<Layer<F>>>>>,
++    on_zero: Arc<StdMutex<Option<ZeroConnectionCallback>>>,
+ }
+ 
+ impl<F> fmt::Debug for UdpSessionConnectionCounter<F>
+@@ -185,6 +193,13 @@ where
+         let active = layer.active_session_count() + layer.active_classified_session_count();
+         Some(active as u32)
+     }
++
++    fn set_on_zero(&self, callback: Option<ZeroConnectionCallback>) {
++        *self.on_zero.lock().unwrap() = callback.clone();
++        if let Some(layer) = self.layer.lock().unwrap().as_ref().and_then(Weak::upgrade) {
++            layer.set_on_zero_sessions(callback);
++        }
++    }
+ }
+ 
+ #[cfg(any(test, feature = "test-utils"))]
+diff --git a/easytier-core/src/socket/udp/session.rs b/easytier-core/src/socket/udp/session.rs
+index 4bc3f52..f8848d4 100644
+--- a/easytier-core/src/socket/udp/session.rs
++++ b/easytier-core/src/socket/udp/session.rs
+@@ -1,7 +1,10 @@
+ use std::{
+     io,
+     net::{IpAddr, SocketAddr, SocketAddrV4, SocketAddrV6},
+-    sync::{Arc, Mutex as StdMutex},
++    sync::{
++        Arc, Mutex as StdMutex,
++        atomic::{AtomicUsize, Ordering},
++    },
+ };
+ 
+ use async_trait::async_trait;
+@@ -16,7 +19,10 @@ use tokio::{
+ 
+ use crate::{
+     packet::{UdpPacketType, ZCPacket, ZCPacketType},
+-    socket::ring::{RingSocket, RingSocketReceiver, RingSocketSendError, RingSocketSender},
++    socket::{
++        ZeroConnectionCallback,
++        ring::{RingSocket, RingSocketReceiver, RingSocketSendError, RingSocketSender},
++    },
+ };
+ 
+ use super::{
+@@ -224,10 +230,65 @@ pub(super) struct ClassifiedUdpSessionAccept {
+     pub(super) accept_enabled: std::sync::atomic::AtomicBool,
+ }
+ 
++#[derive(Default)]
++pub(super) struct UdpSessionActivityTracker {
++    active_count: AtomicUsize,
++    on_zero: StdMutex<Option<ZeroConnectionCallback>>,
++}
++
++impl std::fmt::Debug for UdpSessionActivityTracker {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.debug_struct("UdpSessionActivityTracker")
++            .field("active_count", &self.active_count.load(Ordering::Relaxed))
++            .finish_non_exhaustive()
++    }
++}
++
++impl UdpSessionActivityTracker {
++    pub(super) fn set_on_zero(&self, callback: Option<ZeroConnectionCallback>) {
++        *self.on_zero.lock().unwrap() = callback;
++    }
++
++    pub(super) fn track(self: &Arc<Self>) -> Arc<UdpSessionActivityGuard> {
++        self.active_count.fetch_add(1, Ordering::AcqRel);
++        Arc::new(UdpSessionActivityGuard {
++            tracker: self.clone(),
++        })
++    }
++
++    fn notify_zero(&self) {
++        let callback = self.on_zero.lock().unwrap().clone();
++        if let Some(callback) = callback {
++            callback();
++        }
++    }
++}
++
++#[derive(Debug)]
++pub(super) struct UdpSessionActivityGuard {
++    tracker: Arc<UdpSessionActivityTracker>,
++}
++
++impl Drop for UdpSessionActivityGuard {
++    fn drop(&mut self) {
++        if self.tracker.active_count.fetch_sub(1, Ordering::AcqRel) == 1 {
++            self.tracker.notify_zero();
++        }
++    }
++}
++
+ #[derive(Debug, Clone)]
+ pub(super) struct UdpSessionRegistryEntry {
+     pub(super) incoming: Arc<StdMutex<RingSocketSender<UdpSessionDatagram>>>,
+     pub(super) close: watch::Sender<bool>,
++    pub(super) activity_guard: Option<Arc<UdpSessionActivityGuard>>,
++}
++
++impl UdpSessionRegistryEntry {
++    pub(super) fn with_activity_guard(mut self, guard: Arc<UdpSessionActivityGuard>) -> Self {
++        self.activity_guard = Some(guard);
++        self
++    }
+ }
+ 
+ #[derive(Debug, Clone)]
+@@ -631,6 +692,7 @@ pub(super) fn udp_session_registry_entry(rings: &UdpSessionRingParts) -> UdpSess
+     UdpSessionRegistryEntry {
+         incoming: rings.session_recv_tx.clone(),
+         close: rings.close_tx.clone(),
++        activity_guard: None,
+     }
+ }
+ 
+@@ -650,27 +712,25 @@ pub(super) fn close_classified_udp_session(
+ }
+ 
+ pub(super) fn close_all_udp_sessions(sessions: &UdpSessionRegistry) {
+-    let close_senders = sessions
++    let keys = sessions
+         .iter()
+-        .map(|entry| entry.value().close.clone())
++        .map(|entry| *entry.key())
+         .collect::<Vec<_>>();
+-    for close in close_senders {
+-        let _ = close.send(true);
++    for key in keys {
++        close_udp_session(sessions, key);
+     }
+-    sessions.clear();
+ }
+ 
+ pub(super) fn close_all_classified_udp_sessions(
+     classified_sessions: &ClassifiedUdpSessionRegistry,
+ ) {
+-    let close_senders = classified_sessions
++    let keys = classified_sessions
+         .iter()
+-        .map(|entry| entry.value().close.clone())
++        .map(|entry| *entry.key())
+         .collect::<Vec<_>>();
+-    for close in close_senders {
+-        let _ = close.send(true);
++    for key in keys {
++        close_classified_udp_session(classified_sessions, key);
+     }
+-    classified_sessions.clear();
+ }
+ 
+ fn ring_socket_error_to_io(error: crate::socket::ring::RingSocketError) -> io::Error {
+diff --git a/easytier-core/src/socket/udp/tests.rs b/easytier-core/src/socket/udp/tests.rs
+index 9be9cc3..7707041 100644
+--- a/easytier-core/src/socket/udp/tests.rs
++++ b/easytier-core/src/socket/udp/tests.rs
+@@ -2201,3 +2201,122 @@ fn stun_classifier_requires_cookie_and_stun_bits() {
+     assert!(!is_stun_packet(&stun));
+     assert!(!is_stun_packet(&stun[..UDP_TUNNEL_HEADER_SIZE - 1]));
+ }
++
++#[tokio::test]
++async fn udp_session_connection_counter_notifies_on_zero_transition() {
++    use std::sync::atomic::AtomicUsize;
++
++    struct ChannelUdpSocket {
++        local_addr: SocketAddr,
++        rx: tokio::sync::Mutex<mpsc::UnboundedReceiver<(Vec<u8>, SocketAddr)>>,
++    }
++
++    #[async_trait]
++    impl VirtualUdpSocket for ChannelUdpSocket {
++        fn local_addr(&self) -> io::Result<SocketAddr> {
++            Ok(self.local_addr)
++        }
++
++        async fn send_to(&self, data: &[u8], _addr: SocketAddr) -> io::Result<usize> {
++            Ok(data.len())
++        }
++
++        async fn recv_from(&self, buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
++            let Some((data, remote_addr)) = self.rx.lock().await.recv().await else {
++                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "closed"));
++            };
++            let len = data.len().min(buf.len());
++            buf[..len].copy_from_slice(&data[..len]);
++            Ok((len, remote_addr))
++        }
++    }
++
++    struct ChannelUdpSocketFactory {
++        socket: Arc<ChannelUdpSocket>,
++    }
++
++    #[async_trait]
++    impl VirtualUdpSocketFactory for ChannelUdpSocketFactory {
++        type Socket = ChannelUdpSocket;
++
++        async fn bind_udp(&self, _options: UdpBindOptions) -> anyhow::Result<Arc<Self::Socket>> {
++            Ok(self.socket.clone())
++        }
++    }
++
++    let local_addr = SocketAddr::from(([127, 0, 0, 1], 23010));
++    let peer_addr = SocketAddr::from(([127, 0, 0, 1], 24010));
++    let (tx, rx) = mpsc::unbounded_channel();
++    let socket = Arc::new(ChannelUdpSocket {
++        local_addr,
++        rx: tokio::sync::Mutex::new(rx),
++    });
++    let factory = Arc::new(ChannelUdpSocketFactory {
++        socket: socket.clone(),
++    });
++    let url = url::Url::parse("udp://127.0.0.1:0").unwrap();
++    let mut listener = UdpSessionSocketListener::new(url, local_addr, factory);
++    let counter = listener.connection_counter();
++    let zero_notifications = Arc::new(AtomicUsize::new(0));
++    let zero_notifications_clone = zero_notifications.clone();
++    let counter_clone = counter.clone();
++    counter.set_on_zero(Some(Arc::new(move || {
++        // Verify calling counter.get() inside the callback does not deadlock and sees 0.
++        assert_eq!(counter_clone.get(), Some(0));
++        zero_notifications_clone.fetch_add(1, Ordering::SeqCst);
++    })));
++
++    listener.listen().await.unwrap();
++    tx.send((
++        new_syn_packet(0x1122_3344, 0x5566_7788)
++            .into_bytes()
++            .to_vec(),
++        peer_addr,
++    ))
++    .unwrap();
++    let session = tokio::time::timeout(Duration::from_secs(1), listener.accept_session())
++        .await
++        .unwrap()
++        .unwrap();
++    assert_eq!(counter.get(), Some(1));
++    assert_eq!(zero_notifications.load(Ordering::SeqCst), 0);
++
++    drop(session);
++    assert_eq!(counter.get(), Some(0));
++    assert_eq!(zero_notifications.load(Ordering::SeqCst), 1);
++
++    // Also verify multiple concurrent sessions only fire on the final 1 -> 0 transition.
++    let (_tx2, rx2) = mpsc::unbounded_channel();
++    let layer = UdpSessionLayer::new(Arc::new(ChannelUdpSocket {
++        local_addr,
++        rx: tokio::sync::Mutex::new(rx2),
++    }));
++    let layer_zero_notifications = Arc::new(AtomicUsize::new(0));
++    let layer_zero_clone = layer_zero_notifications.clone();
++    layer.set_on_zero_sessions(Some(Arc::new(move || {
++        layer_zero_clone.fetch_add(1, Ordering::SeqCst);
++    })));
++
++    let s1 = layer
++        .open_classified_session(
++            UdpSessionProtocol::WireGuard,
++            SocketAddr::from(([127, 0, 0, 1], 24001)),
++        )
++        .unwrap();
++    let s2 = layer
++        .open_classified_session(
++            UdpSessionProtocol::WireGuard,
++            SocketAddr::from(([127, 0, 0, 1], 24002)),
++        )
++        .unwrap();
++    assert_eq!(layer.active_classified_session_count(), 2);
++    assert_eq!(layer_zero_notifications.load(Ordering::SeqCst), 0);
++
++    drop(s1);
++    assert_eq!(layer.active_classified_session_count(), 1);
++    assert_eq!(layer_zero_notifications.load(Ordering::SeqCst), 0);
++
++    drop(s2);
++    assert_eq!(layer.active_classified_session_count(), 0);
++    assert_eq!(layer_zero_notifications.load(Ordering::SeqCst), 1);
++}
