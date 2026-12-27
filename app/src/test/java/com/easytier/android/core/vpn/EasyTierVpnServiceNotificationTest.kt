@@ -2,9 +2,11 @@ package com.easytier.android.core.vpn
 
 import android.app.Notification
 import android.app.NotificationManager
+import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.os.Parcel
 import android.os.ParcelFileDescriptor
 import androidx.core.app.NotificationCompat
 import com.easytier.android.EasyTierApp
@@ -16,7 +18,9 @@ import com.easytier.android.core.engine.NativeEngineBridge
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.data.store.AppSettings
+import com.easytier.android.data.store.SplitTunnelMode
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
@@ -212,7 +216,14 @@ class EasyTierVpnServiceNotificationTest {
     @Test
     fun vpnControllerPassesAllActiveNetworkNamesAndRefreshesOnStop() =
         runBlocking {
+            data class NotificationUpdateCall(
+                val displayName: String,
+                val activeNames: List<String>,
+                val exitNodeLabel: String?,
+            )
+
             val startedTunCalls = CopyOnWriteArrayList<Pair<TunSpec, List<String>>>()
+            val notificationUpdates = CopyOnWriteArrayList<NotificationUpdateCall>()
             val netHome = SavedNetwork(id = "n1", enabled = true, config = NetworkConfig(networkName = "home"))
             val netOffice = SavedNetwork(id = "n2", enabled = true, config = NetworkConfig(networkName = "office"))
             val settingsFlow = MutableStateFlow(AppSettings(enableVpn = true))
@@ -272,6 +283,17 @@ class EasyTierVpnServiceNotificationTest {
                         activeExitNodeLabel: String?,
                     ) {
                         startedTunCalls.add(spec to activeNetworkNames)
+                    }
+
+                    override fun updateVpnNotification(
+                        context: Context,
+                        displayName: String,
+                        activeNetworkNames: List<String>,
+                        activeExitNodeLabel: String?,
+                    ) {
+                        notificationUpdates.add(
+                            NotificationUpdateCall(displayName, activeNetworkNames, activeExitNodeLabel),
+                        )
                     }
 
                     override fun stopTun(context: Context) = Unit
@@ -352,18 +374,20 @@ class EasyTierVpnServiceNotificationTest {
                 }
                 assertEquals(listOf("home", "office"), startedTunCalls.last().second)
 
-                // Stopping whichever network is NOT the active TUN owner refreshes active names to the remaining one
+                // Stopping whichever network is NOT the active TUN owner refreshes active names via lightweight notification update
                 val lastOwner = startedTunCalls.last().first.instanceName
                 val nonOwner = if (lastOwner == netHome.id) netOffice else netHome
                 val remainingName = if (lastOwner == netHome.id) "home" else "office"
-                val callsBeforeStop = startedTunCalls.size
+                val tunStartsBeforeStop = startedTunCalls.size
+                val updatesBeforeStop = notificationUpdates.size
                 controller.stopNetwork(nonOwner)
                 withTimeout(5_000) {
-                    while (startedTunCalls.size <= callsBeforeStop) {
+                    while (notificationUpdates.size <= updatesBeforeStop) {
                         delay(10)
                     }
                 }
-                assertEquals(listOf(remainingName), startedTunCalls.last().second)
+                assertEquals(listOf(remainingName), notificationUpdates.last().activeNames)
+                assertEquals(tunStartsBeforeStop, startedTunCalls.size)
             } finally {
                 controller.shutdown()
                 engine.shutdown()
@@ -464,7 +488,14 @@ class EasyTierVpnServiceNotificationTest {
                 val exitNodeLabel: String?,
             )
 
+            data class NotificationEvent(
+                val isTunStart: Boolean,
+                val activeNames: List<String>,
+                val exitNodeLabel: String?,
+            )
+
             val calls = CopyOnWriteArrayList<TunStartCall>()
+            val notificationEvents = CopyOnWriteArrayList<NotificationEvent>()
             val exitPeerIp = "10.144.144.5"
             val exitPeerAddr = ClashRouteGenerator.parseIpv4(exitPeerIp)!!
             val localAddr = ClashRouteGenerator.parseIpv4("10.144.144.2")!!
@@ -590,6 +621,7 @@ class EasyTierVpnServiceNotificationTest {
                         spec: TunSpec,
                     ) {
                         calls.add(TunStartCall(spec, listOf(spec.displayName), null))
+                        notificationEvents.add(NotificationEvent(true, listOf(spec.displayName), null))
                     }
 
                     override fun startVpn(
@@ -599,6 +631,16 @@ class EasyTierVpnServiceNotificationTest {
                         activeExitNodeLabel: String?,
                     ) {
                         calls.add(TunStartCall(spec, activeNetworkNames, activeExitNodeLabel))
+                        notificationEvents.add(NotificationEvent(true, activeNetworkNames, activeExitNodeLabel))
+                    }
+
+                    override fun updateVpnNotification(
+                        context: Context,
+                        displayName: String,
+                        activeNetworkNames: List<String>,
+                        activeExitNodeLabel: String?,
+                    ) {
+                        notificationEvents.add(NotificationEvent(false, activeNetworkNames, activeExitNodeLabel))
                     }
 
                     override fun stopTun(context: Context) = Unit
@@ -674,11 +716,11 @@ class EasyTierVpnServiceNotificationTest {
                 // n1 has hostname "tokyo-gw", n2 has blank hostname -> IP fallback "10.144.145.6", n3 is overridden by manual routes
                 controller.startService(listOf(netHome, netOffice, netManual))
                 withTimeout(5_000) {
-                    while (calls.none { it.exitNodeLabel == "10.144.145.6, tokyo-gw" }) {
+                    while (notificationEvents.none { it.exitNodeLabel == "10.144.145.6, tokyo-gw" }) {
                         delay(10)
                     }
                 }
-                assertEquals("10.144.145.6, tokyo-gw", calls.last().exitNodeLabel)
+                assertEquals("10.144.145.6, tokyo-gw", notificationEvents.last().exitNodeLabel)
 
                 // n2 peer goes offline and n1 peer stops advertising 0.0.0.0/0 -> exit node label clears to null
                 infosJson.set(
@@ -690,11 +732,11 @@ class EasyTierVpnServiceNotificationTest {
                 )
                 engine.refreshStatusNow()
                 withTimeout(5_000) {
-                    while (calls.last().exitNodeLabel != null) {
+                    while (notificationEvents.last().exitNodeLabel != null) {
                         delay(10)
                     }
                 }
-                assertNull(calls.last().exitNodeLabel)
+                assertNull(notificationEvents.last().exitNodeLabel)
 
                 // n1 peer advertises 0.0.0.0/0 again -> label reappears as "tokyo-gw"
                 infosJson.set(
@@ -706,27 +748,233 @@ class EasyTierVpnServiceNotificationTest {
                 )
                 engine.refreshStatusNow()
                 withTimeout(5_000) {
-                    while (calls.last().exitNodeLabel != "tokyo-gw") {
+                    while (notificationEvents.last().exitNodeLabel != "tokyo-gw") {
                         delay(10)
                     }
                 }
-                assertEquals("tokyo-gw", calls.last().exitNodeLabel)
+                assertEquals("tokyo-gw", notificationEvents.last().exitNodeLabel)
 
                 // Deselecting exit node on n1 clears the label to null
                 val netHomeNoExit = netHome.copy(config = netHome.config.copy(exitNodes = emptyList()))
                 networksFlow.value = listOf(netHomeNoExit, netOffice, netManual)
                 controller.startNetwork(netHomeNoExit)
                 withTimeout(5_000) {
-                    while (calls.last().exitNodeLabel != null) {
+                    while (notificationEvents.last().exitNodeLabel != null) {
                         delay(10)
                     }
                 }
-                assertNull(calls.last().exitNodeLabel)
+                assertNull(notificationEvents.last().exitNodeLabel)
             } finally {
                 controller.shutdown()
                 engine.shutdown()
             }
         }
+
+    @Test
+    fun updateNotificationIntentCarriesOnlyDisplayMetadataAndShrinksPayload() {
+        val routes =
+            (1..250).map { i ->
+                ClashRouteGenerator.parseNormalizedCidr("10.${i / 256}.${i % 256}.0/24")!!
+            }
+        val splitApps = (1..80).map { i -> "com.example.splitapp$i" }
+        val spec =
+            TunSpec(
+                instanceName = "home",
+                ipv4Cidr = "10.144.144.1/24",
+                routes = routes,
+                magicDns = true,
+                dnsZone = "et.net",
+                mtu = TunRoutePlanner.DEFAULT_MTU,
+                splitTunnelMode = SplitTunnelMode.Exclude,
+                splitTunnelApps = splitApps,
+                displayName = "home",
+            )
+
+        // Drain any previously started services in ShadowApplication
+        while (shadowOf(app).nextStartedService != null) {
+            // no-op
+        }
+
+        EasyTierVpnService.start(
+            context = app,
+            spec = spec,
+            activeNetworkNames = listOf("home", "office"),
+            exitNodeLabel = "tokyo-gw",
+        )
+        val fullStartIntent = shadowOf(app).nextStartedService
+        assertNotNull(fullStartIntent)
+
+        EasyTierVpnService.updateNotification(
+            context = app,
+            displayName = spec.displayName,
+            activeNetworkNames = listOf("home", "office"),
+            exitNodeLabel = "tokyo-gw",
+        )
+        val lightweightIntent = shadowOf(app).nextStartedService
+        assertNotNull(lightweightIntent)
+
+        assertEquals(EasyTierVpnService.ACTION_UPDATE_NOTIFICATION, lightweightIntent!!.action)
+        assertEquals("home", lightweightIntent.getStringExtra(EasyTierVpnService.EXTRA_DISPLAY_NAME))
+        assertEquals(
+            arrayListOf("home", "office"),
+            lightweightIntent.getStringArrayListExtra(EasyTierVpnService.EXTRA_ACTIVE_NETWORK_NAMES),
+        )
+        assertEquals("tokyo-gw", lightweightIntent.getStringExtra(EasyTierVpnService.EXTRA_EXIT_NODE_LABEL))
+        assertFalse(lightweightIntent.hasExtra(EasyTierVpnService.EXTRA_PACKED_ROUTES))
+        assertFalse(lightweightIntent.hasExtra(EasyTierVpnService.EXTRA_PROXY_CIDRS))
+        assertFalse(lightweightIntent.hasExtra(EasyTierVpnService.EXTRA_SPLIT_TUNNEL_APPS))
+        assertFalse(lightweightIntent.hasExtra(EasyTierVpnService.EXTRA_SPLIT_TUNNEL_MODE))
+        assertFalse(lightweightIntent.hasExtra(EasyTierVpnService.EXTRA_IPV4))
+        assertFalse(lightweightIntent.hasExtra(EasyTierVpnService.EXTRA_INSTANCE_NAME))
+
+        val fullBytes = parcelByteSize(fullStartIntent!!)
+        val lightweightBytes = parcelByteSize(lightweightIntent)
+        assertTrue(
+            "Expected lightweight notification intent ($lightweightBytes B) to be much smaller than full start intent ($fullBytes B)",
+            lightweightBytes * 4 < fullBytes,
+        )
+    }
+
+    @Test
+    fun actionUpdateNotificationUpdatesTextInPlaceWithoutRoutesOrRecreatingTun() {
+        val service = Robolectric.buildService(EasyTierVpnService::class.java).create().get()
+        val pipe = ParcelFileDescriptor.createPipe()
+        val tunFd = pipe[0]
+        val route = ClashRouteGenerator.parseNormalizedCidr("10.144.144.0/24")!!
+        val spec =
+            TunSpec(
+                instanceName = "home",
+                ipv4Cidr = "10.144.144.1/24",
+                routes = listOf(route),
+                magicDns = false,
+                dnsZone = null,
+                mtu = TunRoutePlanner.DEFAULT_MTU,
+                displayName = "home",
+            )
+        try {
+            val vpnInterfaceField = EasyTierVpnService::class.java.getDeclaredField("vpnInterface").apply { isAccessible = true }
+            val appliedSpecField = EasyTierVpnService::class.java.getDeclaredField("appliedSpec").apply { isAccessible = true }
+            val appliedNamesField =
+                EasyTierVpnService::class.java.getDeclaredField("appliedActiveNetworkNames").apply { isAccessible = true }
+            val appliedExitNodeField =
+                EasyTierVpnService::class.java.getDeclaredField("appliedExitNodeLabel").apply { isAccessible = true }
+            val applyJobField = EasyTierVpnService::class.java.getDeclaredField("applyJob").apply { isAccessible = true }
+
+            vpnInterfaceField.set(service, tunFd)
+            appliedSpecField.set(service, spec)
+            appliedNamesField.set(service, listOf("home"))
+            appliedExitNodeField.set(service, null)
+
+            val updateIntent =
+                Intent(app, EasyTierVpnService::class.java)
+                    .setAction(EasyTierVpnService.ACTION_UPDATE_NOTIFICATION)
+                    .putExtra(EasyTierVpnService.EXTRA_DISPLAY_NAME, "home")
+                    .putStringArrayListExtra(EasyTierVpnService.EXTRA_ACTIVE_NETWORK_NAMES, arrayListOf("home", "office"))
+                    .putExtra(EasyTierVpnService.EXTRA_EXIT_NODE_LABEL, "tokyo-gw")
+
+            val result = service.onStartCommand(updateIntent, 0, 1)
+            assertEquals(Service.START_STICKY, result)
+            assertFalse(shadowOf(service).isStoppedBySelf)
+            val updated = shadowOf(service).lastForegroundNotification
+            assertNotNull(updated)
+            assertEquals(
+                app.getString(R.string.vpn_state_running_exit_node, "home, office", "tokyo-gw"),
+                updated!!.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
+            )
+            assertSame(tunFd, vpnInterfaceField.get(service))
+            assertNull(applyJobField.get(service))
+            assertEquals(listOf("home", "office"), appliedNamesField.get(service))
+            assertEquals("tokyo-gw", appliedExitNodeField.get(service))
+        } finally {
+            service.onDestroy()
+            runCatching { pipe[0].close() }
+            runCatching { pipe[1].close() }
+        }
+    }
+
+    @Test
+    fun actionUpdateNotificationAfterStopOrWithoutTunEntersForegroundAndStopsSelf() {
+        val updateIntent =
+            Intent(app, EasyTierVpnService::class.java)
+                .setAction(EasyTierVpnService.ACTION_UPDATE_NOTIFICATION)
+                .putExtra(EasyTierVpnService.EXTRA_DISPLAY_NAME, "home")
+                .putStringArrayListExtra(EasyTierVpnService.EXTRA_ACTIVE_NETWORK_NAMES, arrayListOf("home"))
+                .putExtra(EasyTierVpnService.EXTRA_EXIT_NODE_LABEL, "tokyo-gw")
+
+        // Case 1: arrives before vpnInterface is established and with no active applyJob
+        val idleService = Robolectric.buildService(EasyTierVpnService::class.java).create().get()
+        try {
+            val res = idleService.onStartCommand(updateIntent, 0, 1)
+            assertEquals(Service.START_NOT_STICKY, res)
+            assertNotNull(shadowOf(idleService).lastForegroundNotification)
+            assertTrue(shadowOf(idleService).isStoppedBySelf)
+        } finally {
+            idleService.onDestroy()
+        }
+
+        // Case 2: arrives after stopVpn()
+        val stoppedService = Robolectric.buildService(EasyTierVpnService::class.java).create().get()
+        try {
+            stoppedService.stopVpn()
+            val res = stoppedService.onStartCommand(updateIntent, 0, 2)
+            assertEquals(Service.START_NOT_STICKY, res)
+            assertNotNull(shadowOf(stoppedService).lastForegroundNotification)
+            assertTrue(shadowOf(stoppedService).isStoppedBySelf)
+        } finally {
+            stoppedService.onDestroy()
+        }
+    }
+
+    @Test
+    fun actionUpdateNotificationDuringActiveApplyJobRecordsLatestLabelsWithoutStopping() {
+        val service = Robolectric.buildService(EasyTierVpnService::class.java).create().get()
+        val inFlightJob = Job()
+        try {
+            val applyJobField = EasyTierVpnService::class.java.getDeclaredField("applyJob").apply { isAccessible = true }
+            val appliedNamesField =
+                EasyTierVpnService::class.java.getDeclaredField("appliedActiveNetworkNames").apply { isAccessible = true }
+            val appliedExitNodeField =
+                EasyTierVpnService::class.java.getDeclaredField("appliedExitNodeLabel").apply { isAccessible = true }
+            val versionField =
+                EasyTierVpnService::class.java.getDeclaredField("notificationMetadataVersion").apply { isAccessible = true }
+
+            applyJobField.set(service, inFlightJob)
+            val versionBefore = versionField.getLong(service)
+
+            val updateIntent =
+                Intent(app, EasyTierVpnService::class.java)
+                    .setAction(EasyTierVpnService.ACTION_UPDATE_NOTIFICATION)
+                    .putExtra(EasyTierVpnService.EXTRA_DISPLAY_NAME, "home")
+                    .putStringArrayListExtra(EasyTierVpnService.EXTRA_ACTIVE_NETWORK_NAMES, arrayListOf("home", "office"))
+                    .putExtra(EasyTierVpnService.EXTRA_EXIT_NODE_LABEL, "tokyo-gw")
+
+            val res = service.onStartCommand(updateIntent, 0, 1)
+            assertEquals(Service.START_STICKY, res)
+            assertFalse(shadowOf(service).isStoppedBySelf)
+            val notification = shadowOf(service).lastForegroundNotification
+            assertNotNull(notification)
+            assertEquals(
+                app.getString(R.string.vpn_state_running_exit_node, "home, office", "tokyo-gw"),
+                notification!!.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
+            )
+            assertEquals(listOf("home", "office"), appliedNamesField.get(service))
+            assertEquals("tokyo-gw", appliedExitNodeField.get(service))
+            assertTrue(versionField.getLong(service) > versionBefore)
+        } finally {
+            inFlightJob.cancel()
+            service.onDestroy()
+        }
+    }
+
+    private fun parcelByteSize(intent: Intent): Int {
+        val parcel = Parcel.obtain()
+        return try {
+            intent.writeToParcel(parcel, 0)
+            parcel.dataSize()
+        } finally {
+            parcel.recycle()
+        }
+    }
 
     private fun localizedContext(locale: Locale): Context {
         val config = Configuration(app.resources.configuration)

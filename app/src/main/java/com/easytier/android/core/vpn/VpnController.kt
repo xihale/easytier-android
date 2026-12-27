@@ -80,6 +80,13 @@ internal interface VpnServiceActions {
         activeExitNodeLabel: String? = null,
     ) = startVpn(context, spec)
 
+    fun updateVpnNotification(
+        context: Context,
+        displayName: String,
+        activeNetworkNames: List<String>,
+        activeExitNodeLabel: String? = null,
+    ) = Unit
+
     fun stopTun(context: Context)
 
     fun startForeground(
@@ -102,6 +109,13 @@ private object DefaultVpnServiceActions : VpnServiceActions {
         activeNetworkNames: List<String>,
         activeExitNodeLabel: String?,
     ) = EasyTierVpnService.start(context, spec, activeNetworkNames, activeExitNodeLabel)
+
+    override fun updateVpnNotification(
+        context: Context,
+        displayName: String,
+        activeNetworkNames: List<String>,
+        activeExitNodeLabel: String?,
+    ) = EasyTierVpnService.updateNotification(context, displayName, activeNetworkNames, activeExitNodeLabel)
 
     override fun stopTun(context: Context) = EasyTierVpnService.stopTun(context)
 
@@ -141,6 +155,12 @@ internal interface VpnPlatformBridge : SleepAlarmScheduler {
         activeNetworkNames: List<String>,
         activeExitNodeLabel: String? = null,
     ) = startVpnTun(spec)
+
+    fun updateVpnNotification(
+        displayName: String,
+        activeNetworkNames: List<String>,
+        activeExitNodeLabel: String? = null,
+    ) = Unit
 
     fun stopVpnTun()
 
@@ -201,6 +221,14 @@ internal class AndroidVpnPlatformBridge(
         activeExitNodeLabel: String?,
     ) {
         EasyTierVpnService.start(context, spec, activeNetworkNames, activeExitNodeLabel)
+    }
+
+    override fun updateVpnNotification(
+        displayName: String,
+        activeNetworkNames: List<String>,
+        activeExitNodeLabel: String?,
+    ) {
+        EasyTierVpnService.updateNotification(context, displayName, activeNetworkNames, activeExitNodeLabel)
     }
 
     override fun stopVpnTun() {
@@ -377,6 +405,12 @@ class VpnController internal constructor(
                     activeNetworkNames: List<String>,
                     activeExitNodeLabel: String?,
                 ) = serviceActions.startVpn(context, spec, activeNetworkNames, activeExitNodeLabel)
+
+                override fun updateVpnNotification(
+                    displayName: String,
+                    activeNetworkNames: List<String>,
+                    activeExitNodeLabel: String?,
+                ) = serviceActions.updateVpnNotification(context, displayName, activeNetworkNames, activeExitNodeLabel)
 
                 override fun stopVpnTun() = serviceActions.stopTun(context)
 
@@ -1241,7 +1275,7 @@ class VpnController internal constructor(
         if (activeNames.isEmpty()) return
         val exitNodeLabel = resolveActiveExitNodeLabel(states)
         runCatching {
-            platform.startVpnTun(ownerSpec, activeNames, exitNodeLabel)
+            platform.updateVpnNotification(ownerSpec.displayName, activeNames, exitNodeLabel)
             lastNotifiedExitNodeLabel = exitNodeLabel
         }.onFailure { err ->
             platform.logW(TAG, "刷新 VPN 通知失败: ${err.message}")
