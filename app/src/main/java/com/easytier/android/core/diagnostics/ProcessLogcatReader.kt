@@ -16,6 +16,8 @@ import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.nio.charset.StandardCharsets
 import java.util.Calendar
+import java.util.GregorianCalendar
+import java.util.TimeZone
 import java.util.concurrent.atomic.AtomicLong
 
 /** 诊断日志数据源页签。 */
@@ -32,7 +34,43 @@ enum class LogSourceTab {
  */
 object ProcessLogcatParser {
     private const val ONE_DAY_MS = 24L * 60L * 60L * 1000L
+    private const val ONE_HOUR_MS = 3_600_000L
+    private const val ONE_HOUR_MINUS_ONE_MS = 3_599_999L
+    private const val ONE_MINUTE_MS = 60_000L
+    private const val ONE_SECOND_MS = 1_000L
+    private const val INVALID_YEAR = Int.MIN_VALUE
     private const val FALLBACK_TAG = "logcat"
+
+    private class TimestampResolverState {
+        var timeZone: TimeZone = TimeZone.getDefault()
+        val calendar: Calendar = Calendar.getInstance(timeZone)
+
+        var yearBoundsValid: Boolean = false
+        var cachedYear: Int = 0
+        var cachedYearStartMs: Long = 0L
+        var cachedYearEndMs: Long = 0L
+
+        var hourCacheValid: Boolean = false
+        var cachedHourYear: Int = 0
+        var cachedHourMonth: Int = 0
+        var cachedHourDay: Int = 0
+        var cachedHourOfDay: Int = 0
+        var cachedHourBaseMs: Long = 0L
+
+        fun syncTimeZone(currentTimeZone: TimeZone) {
+            if (timeZone != currentTimeZone) {
+                timeZone = currentTimeZone
+                calendar.timeZone = currentTimeZone
+                yearBoundsValid = false
+                hourCacheValid = false
+            }
+        }
+    }
+
+    private val timestampResolverState =
+        object : ThreadLocal<TimestampResolverState>() {
+            override fun initialValue(): TimestampResolverState = TimestampResolverState()
+        }
 
     // MM-DD HH:MM:SS.mmm PID TID LEVEL TAG: MESSAGE
     private val THREADTIME_REGEX =
@@ -132,17 +170,164 @@ object ProcessLogcatParser {
         if (month !in 1..12 || day !in 1..31 || hour !in 0..23 || minute !in 0..59 || second !in 0..59 || millis !in 0..999) {
             return nowMs
         }
-        val calendar =
-            Calendar.getInstance().apply {
-                timeInMillis = nowMs
-                set(Calendar.MONTH, month - 1)
-                set(Calendar.DAY_OF_MONTH, day)
-                set(Calendar.HOUR_OF_DAY, hour)
-                set(Calendar.MINUTE, minute)
-                set(Calendar.SECOND, second)
-                set(Calendar.MILLISECOND, millis)
-            }
+        val state =
+            timestampResolverState.get()
+                ?: TimestampResolverState().also { timestampResolverState.set(it) }
+        state.syncTimeZone(TimeZone.getDefault())
+
+        val nowYear = resolveNowYear(state, nowMs)
+        if (nowYear == INVALID_YEAR) {
+            return resolveWithCalendar(
+                calendar = state.calendar,
+                month = month,
+                day = day,
+                hour = hour,
+                minute = minute,
+                second = second,
+                millis = millis,
+                nowMs = nowMs,
+            )
+        }
+
+        val candidateMs =
+            resolveInYear(
+                state = state,
+                year = nowYear,
+                month = month,
+                day = day,
+                hour = hour,
+                minute = minute,
+                second = second,
+                millis = millis,
+            )
+
         // 处理跨年场景（如 1 月 1 日读取 12 月 31 日的缓冲区日志）
+        if (candidateMs > nowMs + ONE_DAY_MS) {
+            val calendar = state.calendar
+            calendar.clear()
+            calendar.set(nowYear, month - 1, day, hour, minute, second)
+            calendar.set(Calendar.MILLISECOND, millis)
+            calendar.add(Calendar.YEAR, -1)
+            return calendar.timeInMillis
+        }
+        return candidateMs
+    }
+
+    private fun resolveNowYear(
+        state: TimestampResolverState,
+        nowMs: Long,
+    ): Int {
+        if (state.yearBoundsValid && nowMs >= state.cachedYearStartMs && nowMs < state.cachedYearEndMs) {
+            return state.cachedYear
+        }
+        val calendar = state.calendar
+        calendar.timeInMillis = nowMs
+        if (calendar.get(Calendar.ERA) != GregorianCalendar.AD) {
+            return INVALID_YEAR
+        }
+        val year = calendar.get(Calendar.YEAR)
+        if (year < 1) {
+            return INVALID_YEAR
+        }
+
+        calendar.clear()
+        calendar.set(year, Calendar.JANUARY, 1, 0, 0, 0)
+        calendar.set(Calendar.MILLISECOND, 0)
+        val yearStartMs = calendar.timeInMillis
+
+        calendar.clear()
+        calendar.set(year + 1, Calendar.JANUARY, 1, 0, 0, 0)
+        calendar.set(Calendar.MILLISECOND, 0)
+        val nextYearStartMs = calendar.timeInMillis
+
+        if (nowMs >= yearStartMs && nowMs < nextYearStartMs) {
+            state.cachedYear = year
+            state.cachedYearStartMs = yearStartMs
+            state.cachedYearEndMs = nextYearStartMs
+            state.yearBoundsValid = true
+        } else {
+            state.yearBoundsValid = false
+        }
+        return year
+    }
+
+    private fun resolveInYear(
+        state: TimestampResolverState,
+        year: Int,
+        month: Int,
+        day: Int,
+        hour: Int,
+        minute: Int,
+        second: Int,
+        millis: Int,
+    ): Long {
+        if (
+            state.hourCacheValid &&
+            state.cachedHourYear == year &&
+            state.cachedHourMonth == month &&
+            state.cachedHourDay == day &&
+            state.cachedHourOfDay == hour
+        ) {
+            return state.cachedHourBaseMs +
+                minute * ONE_MINUTE_MS +
+                second * ONE_SECOND_MS +
+                millis
+        }
+
+        val calendar = state.calendar
+        calendar.clear()
+        calendar.set(year, month - 1, day, hour, 0, 0)
+        calendar.set(Calendar.MILLISECOND, 0)
+        val hourBaseMs = calendar.timeInMillis
+
+        val timeZone = state.timeZone
+        val startOffset = timeZone.getOffset(hourBaseMs)
+        val endOffset = timeZone.getOffset(hourBaseMs + ONE_HOUR_MINUS_ONE_MS)
+        val nextHourOffset = timeZone.getOffset(hourBaseMs + ONE_HOUR_MS)
+        val prevOffset = timeZone.getOffset(hourBaseMs - 1L)
+        val isUniformHour =
+            calendar.get(Calendar.HOUR_OF_DAY) == hour &&
+                calendar.get(Calendar.MINUTE) == 0 &&
+                startOffset == endOffset &&
+                startOffset == nextHourOffset &&
+                startOffset == prevOffset
+
+        if (isUniformHour) {
+            state.cachedHourYear = year
+            state.cachedHourMonth = month
+            state.cachedHourDay = day
+            state.cachedHourOfDay = hour
+            state.cachedHourBaseMs = hourBaseMs
+            state.hourCacheValid = true
+            return hourBaseMs +
+                minute * ONE_MINUTE_MS +
+                second * ONE_SECOND_MS +
+                millis
+        }
+
+        calendar.clear()
+        calendar.set(year, month - 1, day, hour, minute, second)
+        calendar.set(Calendar.MILLISECOND, millis)
+        return calendar.timeInMillis
+    }
+
+    private fun resolveWithCalendar(
+        calendar: Calendar,
+        month: Int,
+        day: Int,
+        hour: Int,
+        minute: Int,
+        second: Int,
+        millis: Int,
+        nowMs: Long,
+    ): Long {
+        calendar.timeInMillis = nowMs
+        calendar.set(Calendar.MONTH, month - 1)
+        calendar.set(Calendar.DAY_OF_MONTH, day)
+        calendar.set(Calendar.HOUR_OF_DAY, hour)
+        calendar.set(Calendar.MINUTE, minute)
+        calendar.set(Calendar.SECOND, second)
+        calendar.set(Calendar.MILLISECOND, millis)
         if (calendar.timeInMillis > nowMs + ONE_DAY_MS) {
             calendar.add(Calendar.YEAR, -1)
         }
