@@ -16,6 +16,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.lifecycleScope
 import com.easytier.android.EasyTierApp
+import com.easytier.android.MainActivity
 import com.easytier.android.R
 import com.easytier.android.ui.components.VpnPermissionRecoveryDialog
 import com.easytier.android.ui.components.VpnRecoveryMode
@@ -62,8 +63,7 @@ class VpnGrantTrampolineActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         if (intent?.action == ACTION_SHORTCUT_DISCONNECT) {
-            (application as? EasyTierApp)?.container?.vpnController?.stopService()
-            finish()
+            handleShortcutDisconnect()
             return
         }
 
@@ -149,10 +149,56 @@ class VpnGrantTrampolineActivity : ComponentActivity() {
         outState.putBoolean(STATE_AWAITING_SETTINGS_RETURN, awaitingSettingsReturn)
     }
 
+    private fun isControllerActive(controller: VpnController): Boolean =
+        controller.serviceRunning.value || controller.lifecycleState.value != ServiceLifecycleState.Stopped
+
+    private fun handleShortcutDisconnect() {
+        val app = application as? EasyTierApp
+        val existingController =
+            if (app != null && app.isContainerInitialized && app.container.isVpnControllerInitialized) {
+                app.container.vpnController
+            } else {
+                null
+            }
+        if (existingController != null && isControllerActive(existingController)) {
+            existingController.stopService()
+            Toast
+                .makeText(
+                    applicationContext,
+                    R.string.shortcut_disconnecting,
+                    Toast.LENGTH_SHORT,
+                ).show()
+        } else {
+            Toast
+                .makeText(
+                    applicationContext,
+                    R.string.shortcut_already_disconnected,
+                    Toast.LENGTH_SHORT,
+                ).show()
+        }
+        finish()
+    }
+
     private fun handleShortcutConnect() {
         lifecycleScope.launch {
             val container = (application as? EasyTierApp)?.container
             if (container == null) {
+                finish()
+                return@launch
+            }
+            val existingController =
+                if (container.isVpnControllerInitialized) {
+                    container.vpnController
+                } else {
+                    null
+                }
+            if (existingController != null && isControllerActive(existingController)) {
+                Toast
+                    .makeText(
+                        applicationContext,
+                        R.string.shortcut_already_connected,
+                        Toast.LENGTH_SHORT,
+                    ).show()
                 finish()
                 return@launch
             }
@@ -162,10 +208,15 @@ class VpnGrantTrampolineActivity : ComponentActivity() {
                     .filter { it.enabled }
             if (enabled.isEmpty()) {
                 Toast.makeText(applicationContext, R.string.tile_no_network, Toast.LENGTH_SHORT).show()
+                startActivity(
+                    Intent(this@VpnGrantTrampolineActivity, MainActivity::class.java).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                    },
+                )
                 finish()
                 return@launch
             }
-            val controller = container.vpnController
+            val controller = existingController ?: container.vpnController
             val preconditionError = controller.checkStartPreconditions(enabled)
             if (preconditionError != null) {
                 Toast.makeText(applicationContext, preconditionError, Toast.LENGTH_LONG).show()
@@ -249,14 +300,25 @@ class VpnGrantTrampolineActivity : ComponentActivity() {
                             allNetworks.filter { it.enabled }
                         }
                     }
-            container.vpnController.startService(targets).onFailure { err ->
-                Toast
-                    .makeText(
-                        applicationContext,
-                        err.message ?: getString(R.string.editor_err_start_failed),
-                        Toast.LENGTH_LONG,
-                    ).show()
-            }
+            container.vpnController
+                .startService(targets)
+                .onSuccess {
+                    if (intent?.action == ACTION_SHORTCUT_CONNECT) {
+                        Toast
+                            .makeText(
+                                applicationContext,
+                                R.string.shortcut_connecting,
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                    }
+                }.onFailure { err ->
+                    Toast
+                        .makeText(
+                            applicationContext,
+                            err.message ?: getString(R.string.editor_err_start_failed),
+                            Toast.LENGTH_LONG,
+                        ).show()
+                }
         } finally {
             finish()
         }
