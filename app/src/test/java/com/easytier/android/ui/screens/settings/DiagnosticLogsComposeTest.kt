@@ -28,12 +28,18 @@ import androidx.test.core.app.ApplicationProvider
 import com.easytier.android.core.diagnostics.DiagnosticLogEntry
 import com.easytier.android.core.diagnostics.DiagnosticLogLevel
 import com.easytier.android.core.diagnostics.DiagnosticLogStore
+import com.easytier.android.core.diagnostics.LogSourceTab
+import com.easytier.android.core.diagnostics.ProcessLogcatBuffer
+import com.easytier.android.core.diagnostics.ProcessLogcatReader
 import com.easytier.android.ui.screens.status.StatusScreenContent
 import com.easytier.android.ui.screens.status.StatusUiState
 import com.easytier.android.ui.theme.EasyTierTheme
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -42,6 +48,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(RobolectricTestRunner::class)
@@ -81,8 +88,10 @@ class DiagnosticLogsComposeTest {
         composeRule.onNodeWithText("Instance mesh-a started").assertDoesNotExist()
         composeRule.onNodeWithText("Skipped invalid route").assertDoesNotExist()
 
-        // Clear logs (confirm dialog)
-        composeRule.onNodeWithContentDescription("Clear logs").performClick()
+        // Clear logs via overflow menu (confirm dialog)
+        composeRule.onNodeWithContentDescription("More options").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Clear logs").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Clear diagnostic logs?").assertIsDisplayed()
         composeRule.onNodeWithText("Clear").performClick()
@@ -187,7 +196,9 @@ class DiagnosticLogsComposeTest {
             }
         }
 
-        composeRule.onNodeWithContentDescription("Copy all").performClick()
+        composeRule.onNodeWithContentDescription("More options").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Copy all").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000) { copiedEntry.get() != null }
 
         val mainThread = Looper.getMainLooper().thread
@@ -219,22 +230,35 @@ class DiagnosticLogsComposeTest {
             }
         }
 
-        composeRule.onNodeWithContentDescription("Copy all").assertIsNotEnabled()
+        composeRule.onNodeWithContentDescription("Save to device").assertIsNotEnabled()
         composeRule.onNodeWithContentDescription("Share as file").assertIsNotEnabled()
-        composeRule.onNodeWithContentDescription("Clear logs").assertIsNotEnabled()
+        composeRule.onNodeWithContentDescription("More options").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Copy all").assertIsNotEnabled()
+        composeRule.onNodeWithText("Clear logs").assertIsNotEnabled()
+        composeRule.onNodeWithContentDescription("More options").performClick()
+        composeRule.waitForIdle()
 
         // Add an INFO entry, then filter to Error so visibleEntries is empty while totalCount > 0
         store.append(DiagnosticLogLevel.INFO, "EasyTierEngine", "Started mesh")
         composeRule.waitForIdle()
-        composeRule.onNodeWithContentDescription("Copy all").assertIsEnabled()
+        composeRule.onNodeWithContentDescription("Save to device").assertIsEnabled()
         composeRule.onNodeWithContentDescription("Share as file").assertIsEnabled()
-        composeRule.onNodeWithContentDescription("Clear logs").assertIsEnabled()
+        composeRule.onNodeWithContentDescription("More options").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Copy all").assertIsEnabled()
+        composeRule.onNodeWithText("Clear logs").assertIsEnabled()
+        composeRule.onNodeWithContentDescription("More options").performClick()
+        composeRule.waitForIdle()
 
         composeRule.onNodeWithText("Error").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithContentDescription("Copy all").assertIsNotEnabled()
+        composeRule.onNodeWithContentDescription("Save to device").assertIsNotEnabled()
         composeRule.onNodeWithContentDescription("Share as file").assertIsNotEnabled()
-        composeRule.onNodeWithContentDescription("Clear logs").assertIsEnabled()
+        composeRule.onNodeWithContentDescription("More options").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Copy all").assertIsNotEnabled()
+        composeRule.onNodeWithText("Clear logs").assertIsEnabled()
     }
 
     @Test
@@ -254,7 +278,9 @@ class DiagnosticLogsComposeTest {
             }
         }
 
-        composeRule.onNodeWithContentDescription("Clear logs").performClick()
+        composeRule.onNodeWithContentDescription("More options").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Clear logs").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Clear diagnostic logs?").assertIsDisplayed()
         composeRule.onNodeWithText("This will permanently remove all 2 buffered log entries.").assertIsDisplayed()
@@ -267,7 +293,9 @@ class DiagnosticLogsComposeTest {
         composeRule.onNodeWithText("First entry").assertIsDisplayed()
 
         // Confirm clears buffered entries
-        composeRule.onNodeWithContentDescription("Clear logs").performClick()
+        composeRule.onNodeWithContentDescription("More options").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Clear logs").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Clear").performClick()
         composeRule.waitForIdle()
@@ -414,5 +442,158 @@ class DiagnosticLogsComposeTest {
             clipData.description.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE) == true,
         )
         composeRule.onNodeWithText("Log entry copied").assertIsDisplayed()
+    }
+
+    @Test
+    fun `switching to system logcat streams redacted entries and stops immediately on switch back`() {
+        val store = DiagnosticLogStore()
+        store.append(DiagnosticLogLevel.INFO, "EasyTierEngine", "App event entry")
+        val startedCount = AtomicInteger(0)
+        val cancelledCount = AtomicInteger(0)
+        val fakeReader =
+            object : ProcessLogcatReader {
+                override suspend fun stream(
+                    buffer: ProcessLogcatBuffer,
+                    knownSecretsProvider: () -> Set<String>,
+                    onEntriesUpdated: (List<DiagnosticLogEntry>) -> Unit,
+                ) {
+                    startedCount.incrementAndGet()
+                    buffer.append(
+                        DiagnosticLogEntry(
+                            id = 101L,
+                            timestampMs = 1_700_000_000_000L,
+                            level = DiagnosticLogLevel.ERROR,
+                            tag = "easytier_core",
+                            message = "peer handshake timeout (secret=[REDACTED])",
+                        ),
+                    )
+                    buffer.append(
+                        DiagnosticLogEntry(
+                            id = 102L,
+                            timestampMs = 1_700_000_001_000L,
+                            level = DiagnosticLogLevel.WARN,
+                            tag = "easytier_stun",
+                            message = "STUN probe retry backoff",
+                        ),
+                    )
+                    onEntriesUpdated(buffer.snapshot())
+                    try {
+                        awaitCancellation()
+                    } catch (e: CancellationException) {
+                        cancelledCount.incrementAndGet()
+                        throw e
+                    }
+                }
+            }
+
+        val vm =
+            DiagnosticLogsViewModel(
+                logStore = store,
+                filterDispatcher = Dispatchers.Unconfined,
+                logcatReader = fakeReader,
+            )
+
+        composeRule.setContent {
+            EasyTierTheme {
+                DiagnosticLogsScreen(vm = vm, onBack = {})
+            }
+        }
+
+        // Initially on App events: logcat must NOT start
+        composeRule.onNodeWithText("App events").assertIsSelected()
+        composeRule.onNodeWithText("System logcat").assertIsNotSelected()
+        composeRule.onNodeWithText("App event entry").assertIsDisplayed()
+        assertEquals(0, startedCount.get())
+
+        // Switch to System logcat: reader starts and entries appear
+        composeRule.onNodeWithText("System logcat").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000) { startedCount.get() == 1 }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("System logcat").assertIsSelected()
+        composeRule.onNodeWithText("peer handshake timeout (secret=[REDACTED])").assertIsDisplayed()
+        composeRule.onNodeWithText("STUN probe retry backoff").assertIsDisplayed()
+
+        // Severity filter applies to System logcat tab
+        composeRule.onNodeWithText("Error").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("peer handshake timeout (secret=[REDACTED])").assertIsDisplayed()
+        composeRule.onNodeWithText("STUN probe retry backoff").assertDoesNotExist()
+
+        // Switch back to App events: logcat reader is cancelled immediately
+        composeRule.onNodeWithText("App events").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000) { cancelledCount.get() == 1 }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("App events").assertIsSelected()
+        assertEquals(1, cancelledCount.get())
+        assertFalse(vm.uiState.value.sourceTab == LogSourceTab.SYSTEM_LOGCAT)
+    }
+
+    @Test
+    fun `save to device button invokes callback when visible entries exist`() {
+        val store = DiagnosticLogStore()
+        store.append(DiagnosticLogLevel.WARN, "easytier_core", "Relay fallback active")
+        val vm = DiagnosticLogsViewModel(store, filterDispatcher = Dispatchers.Unconfined)
+        var saveClicked = false
+
+        composeRule.setContent {
+            EasyTierTheme {
+                val uiState by vm.uiState.collectAsState()
+                DiagnosticLogsContent(
+                    uiState = uiState,
+                    onSaveFile = { saveClicked = true },
+                )
+            }
+        }
+
+        composeRule.onNodeWithContentDescription("Save to device").assertIsEnabled().performClick()
+        assertTrue(saveClicked)
+    }
+
+    @Test
+    fun `disposing diagnostic logs screen cancels active system logcat stream immediately`() {
+        val store = DiagnosticLogStore()
+        val startedCount = AtomicInteger(0)
+        val cancelledCount = AtomicInteger(0)
+        val fakeReader =
+            object : ProcessLogcatReader {
+                override suspend fun stream(
+                    buffer: ProcessLogcatBuffer,
+                    knownSecretsProvider: () -> Set<String>,
+                    onEntriesUpdated: (List<DiagnosticLogEntry>) -> Unit,
+                ) {
+                    startedCount.incrementAndGet()
+                    try {
+                        awaitCancellation()
+                    } catch (e: CancellationException) {
+                        cancelledCount.incrementAndGet()
+                        throw e
+                    }
+                }
+            }
+        val vm =
+            DiagnosticLogsViewModel(
+                logStore = store,
+                filterDispatcher = Dispatchers.Unconfined,
+                logcatReader = fakeReader,
+            )
+        val showScreen = MutableStateFlow(true)
+
+        composeRule.setContent {
+            EasyTierTheme {
+                val visible by showScreen.collectAsState()
+                if (visible) {
+                    DiagnosticLogsScreen(vm = vm, onBack = {})
+                }
+            }
+        }
+
+        composeRule.onNodeWithText("System logcat").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000) { startedCount.get() == 1 }
+        assertEquals(0, cancelledCount.get())
+
+        // Leaving DiagnosticLogsScreen disposes the composable and stops logcat immediately
+        showScreen.value = false
+        composeRule.waitUntil(timeoutMillis = 5_000) { cancelledCount.get() == 1 }
+        assertEquals(1, cancelledCount.get())
     }
 }
