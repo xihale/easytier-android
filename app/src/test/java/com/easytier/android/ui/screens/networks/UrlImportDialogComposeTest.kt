@@ -1,0 +1,221 @@
+package com.easytier.android.ui.screens.networks
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
+import androidx.test.core.app.ApplicationProvider
+import com.easytier.android.R
+import com.easytier.android.data.network.RemoteTomlFetchError
+import com.easytier.android.data.network.RemoteTomlFetchResult
+import com.easytier.android.ui.theme.EasyTierTheme
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "en-w411dp-h891dp-xhdpi")
+class UrlImportDialogComposeTest {
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    private val context: Context
+        get() = ApplicationProvider.getApplicationContext()
+
+    @Test
+    fun `dialog opens with focused URL input and disables submit for non-https URL`() {
+        var fetchCalls = 0
+
+        composeRule.setContent {
+            EasyTierTheme {
+                UrlImportDialog(
+                    onDismiss = {},
+                    onFetched = {},
+                    fetchToml = {
+                        fetchCalls++
+                        RemoteTomlFetchResult.Success("")
+                    },
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(context.getString(R.string.url_import_title)).assertIsDisplayed()
+        composeRule.onNodeWithTag("url_import_input").assertIsFocused()
+        composeRule.onNodeWithTag("url_import_submit").assertIsNotEnabled()
+
+        composeRule.onNodeWithTag("url_import_input").performTextInput("http://example.com/net.toml")
+        composeRule.waitForIdle()
+
+        composeRule
+            .onNodeWithText(context.getString(R.string.url_import_error_https_required))
+            .assertIsDisplayed()
+        composeRule.onNodeWithTag("url_import_submit").assertIsNotEnabled()
+        assertEquals(0, fetchCalls)
+    }
+
+    @Test
+    fun `paste button populates URL from clipboard and enables Fetch`() {
+        val clipboardManager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboardManager.setPrimaryClip(
+            ClipData.newPlainText("url", "https://config.example.com/office-mesh.toml"),
+        )
+
+        composeRule.setContent {
+            EasyTierTheme {
+                UrlImportDialog(
+                    onDismiss = {},
+                    onFetched = {},
+                    fetchToml = { RemoteTomlFetchResult.Success("network_name = \"office-mesh\"") },
+                )
+            }
+        }
+
+        composeRule.onNodeWithContentDescription(context.getString(R.string.url_import_paste_cd)).performClick()
+        composeRule.waitForIdle()
+
+        composeRule
+            .onNodeWithTag("url_import_input")
+            .assertTextContains("https://config.example.com/office-mesh.toml")
+        composeRule.onNodeWithTag("url_import_submit").assertIsEnabled()
+    }
+
+    @Test
+    fun `successful fetch passes downloaded TOML to onFetched`() {
+        val fetchedToml = "[network_identity]\nnetwork_name = \"office-mesh\""
+        var receivedToml: String? = null
+        var showDialog by mutableStateOf(true)
+
+        composeRule.setContent {
+            EasyTierTheme {
+                if (showDialog) {
+                    UrlImportDialog(
+                        onDismiss = { showDialog = false },
+                        onFetched = { toml ->
+                            showDialog = false
+                            receivedToml = toml
+                        },
+                        fetchToml = { RemoteTomlFetchResult.Success(fetchedToml) },
+                    )
+                }
+            }
+        }
+
+        composeRule
+            .onNodeWithTag("url_import_input")
+            .performTextInput("https://config.example.com/office-mesh.toml")
+        composeRule.onNodeWithTag("url_import_submit").assertIsEnabled().performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(fetchedToml, receivedToml)
+        assertFalse(showDialog)
+    }
+
+    @Test
+    fun `fetch error keeps dialog open with actionable message and allows retry`() {
+        var attempt = 0
+        var receivedToml: String? = null
+
+        composeRule.setContent {
+            EasyTierTheme {
+                UrlImportDialog(
+                    onDismiss = {},
+                    onFetched = { receivedToml = it },
+                    fetchToml = {
+                        attempt++
+                        if (attempt == 1) {
+                            RemoteTomlFetchResult.Failure(RemoteTomlFetchError.HttpError(502))
+                        } else {
+                            RemoteTomlFetchResult.Success("network_name = \"recovered\"")
+                        }
+                    },
+                )
+            }
+        }
+
+        composeRule
+            .onNodeWithTag("url_import_input")
+            .performTextInput("https://config.example.com/office-mesh.toml")
+        composeRule.onNodeWithTag("url_import_submit").performClick()
+        composeRule.waitForIdle()
+
+        composeRule
+            .onNodeWithText(context.getString(R.string.url_import_error_http, 502))
+            .assertIsDisplayed()
+        composeRule
+            .onNodeWithText(context.getString(R.string.url_import_action_retry))
+            .assertIsDisplayed()
+        assertNull(receivedToml)
+
+        composeRule.onNodeWithTag("url_import_submit").performClick()
+        composeRule.waitForIdle()
+
+        assertEquals("network_name = \"recovered\"", receivedToml)
+        assertEquals(2, attempt)
+    }
+
+    @Test
+    fun `canceling dialog mid-request cancels coroutine and does not invoke onFetched`() {
+        val gate = CompletableDeferred<RemoteTomlFetchResult>()
+        var cancelled = false
+        var receivedToml: String? = null
+        var showDialog by mutableStateOf(true)
+
+        composeRule.setContent {
+            EasyTierTheme {
+                if (showDialog) {
+                    UrlImportDialog(
+                        onDismiss = { showDialog = false },
+                        onFetched = { receivedToml = it },
+                        fetchToml = {
+                            try {
+                                gate.await()
+                            } catch (e: CancellationException) {
+                                cancelled = true
+                                throw e
+                            }
+                        },
+                    )
+                }
+            }
+        }
+
+        composeRule
+            .onNodeWithTag("url_import_input")
+            .performTextInput("https://config.example.com/slow.toml")
+        composeRule.onNodeWithTag("url_import_submit").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("url_import_loading").assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.common_cancel)).performClick()
+        composeRule.waitForIdle()
+
+        gate.complete(RemoteTomlFetchResult.Success("network_name = \"late\""))
+        composeRule.waitForIdle()
+
+        assertFalse(showDialog)
+        assertTrue(cancelled)
+        assertNull(receivedToml)
+    }
+}
