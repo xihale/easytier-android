@@ -607,4 +607,41 @@ class NetworksRepositoryTest {
                 repoScope.cancel()
             }
         }
+
+    @Test
+    fun `legacy SavedNetwork JSON with removed mapped_listeners field decodes cleanly`() =
+        runBlocking {
+            val dataStore = InMemoryPreferencesDataStore()
+            val legacyJson =
+                """
+                {
+                  "id": "legacy-mapped-listeners",
+                  "config": {
+                    "instance_id": "legacy-mapped-listeners",
+                    "network_name": "office-mesh",
+                    "mtu": 1380,
+                    "mapped_listeners": ["tcp://203.0.113.10:11010", "udp://203.0.113.10:11010"]
+                  },
+                  "enabled": true,
+                  "createdAt": 1234,
+                  "updatedAt": 5678
+                }
+                """.trimIndent()
+            dataStore.edit { prefs ->
+                prefs[stringPreferencesKey("legacy-mapped-listeners")] = legacyJson
+            }
+
+            val repoScope = CoroutineScope(SupervisorJob())
+            try {
+                val repo = NetworksRepository(dataStore = dataStore, scope = repoScope)
+                val decoded = repo.get("legacy-mapped-listeners")
+                assertEquals("legacy-mapped-listeners", decoded?.id)
+                assertEquals("office-mesh", decoded?.config?.networkName)
+                assertEquals(1380, decoded?.config?.mtu)
+                assertEquals(true, decoded?.enabled)
+                assertEquals(listOf(decoded), repo.getAll())
+            } finally {
+                repoScope.cancel()
+            }
+        }
 }

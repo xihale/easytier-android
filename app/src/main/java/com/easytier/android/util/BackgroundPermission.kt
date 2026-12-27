@@ -122,17 +122,6 @@ object BackgroundPermission {
             else -> BatteryExemptionStatus.NotWhitelisted
         }
 
-    /** 同步评估当前设备的三态电池豁免状态。 */
-    fun batteryExemptionStatus(
-        context: Context,
-        manufacturer: String = Build.MANUFACTURER.orEmpty(),
-        brand: String = Build.BRAND.orEmpty(),
-    ): BatteryExemptionStatus =
-        evaluateStatus(
-            isIgnoringBatteryOptimizations = isIgnoringBatteryOptimizations(context),
-            hasCustomBatteryPolicy = hasCustomBatteryPolicy(manufacturer, brand),
-        )
-
     /** 在 IO 线程异步评估当前设备的三态电池豁免状态，使用 applicationContext 避免泄漏。 */
     suspend fun batteryExemptionStatusAsync(
         context: Context,
