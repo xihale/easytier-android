@@ -1,0 +1,777 @@
+diff --git a/easytier/src/tunnel/wireguard.rs b/easytier/src/tunnel/wireguard.rs
+index cb39158..ac44558 100644
+--- a/easytier/src/tunnel/wireguard.rs
++++ b/easytier/src/tunnel/wireguard.rs
+@@ -49,6 +49,8 @@ const MAX_PACKET: usize = 2048;
+ const ROUTINE_ACTIVE_INTERVAL: Duration = Duration::from_secs(1);
+ const ROUTINE_IDLE_INTERVAL: Duration = Duration::from_secs(5);
+ const ROUTINE_ACTIVE_WINDOW: Duration = Duration::from_secs(15);
++const PEER_MAP_IDLE_TIMEOUT: Duration = Duration::from_secs(61);
++const PEER_MAP_GC_MIN_INTERVAL: Duration = Duration::from_secs(1);
+ 
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+ enum WgType {
+@@ -159,6 +161,7 @@ struct WgPeerData {
+     created_at: tokio::time::Instant,
+     last_activity_ms: Arc<AtomicU64>,
+     routine_notify: Arc<Notify>,
++    gc_notify: Option<Arc<Notify>>,
+     stopped: Arc<AtomicBool>,
+ }
+ 
+@@ -192,6 +195,9 @@ impl WgPeerData {
+     fn stop(&self) {
+         self.stopped.store(true, Ordering::Release);
+         self.routine_notify.notify_one();
++        if let Some(gc_notify) = &self.gc_notify {
++            gc_notify.notify_one();
++        }
+     }
+ 
+     fn since_last_activity(&self) -> Duration {
+@@ -487,6 +493,7 @@ struct WgPeer {
+     tasks: JoinSet<()>,
+ 
+     access_time: Arc<AtomicCell<Instant>>,
++    gc_notify: Option<Arc<Notify>>,
+ }
+ 
+ impl WgPeer {
+@@ -516,9 +523,15 @@ impl WgPeer {
+             tasks: JoinSet::new(),
+ 
+             access_time: Arc::new(AtomicCell::new(Instant::now())),
++            gc_notify: None,
+         }
+     }
+ 
++    fn with_gc_notify(mut self, gc_notify: Arc<Notify>) -> Self {
++        self.gc_notify = Some(gc_notify);
++        self
++    }
++
+     async fn handle_packet_from_me<S: ZCPacketStream + Unpin>(mut stream: S, data: WgPeerData) {
+         let mut send_buf = vec![0u8; MAX_PACKET];
+         while let Some(Ok(packet)) = stream.next().await {
+@@ -544,6 +557,7 @@ impl WgPeer {
+             created_at: tokio::time::Instant::now(),
+             last_activity_ms: Arc::new(AtomicU64::new(0)),
+             routine_notify: Arc::new(Notify::new()),
++            gc_notify: self.gc_notify.clone(),
+             stopped: Arc::new(AtomicBool::new(false)),
+         };
+ 
+@@ -661,6 +675,58 @@ impl WgTunnelListener {
+         self.socket_mark = socket_mark;
+     }
+ 
++    fn next_peer_map_gc_delay(peer_map: &DashMap<SocketAddr, Arc<WgPeer>>) -> Option<Duration> {
++        let mut min_remaining: Option<Duration> = None;
++        for entry in peer_map.iter() {
++            let peer = entry.value();
++            if peer.stopped() {
++                return Some(Duration::ZERO);
++            }
++            let elapsed = peer.access_time.load().elapsed();
++            let remaining = PEER_MAP_IDLE_TIMEOUT.saturating_sub(elapsed);
++            min_remaining = Some(match min_remaining {
++                Some(cur) => cur.min(remaining),
++                None => remaining,
++            });
++        }
++        min_remaining.map(|delay| delay.max(PEER_MAP_GC_MIN_INTERVAL))
++    }
++
++    async fn peer_map_gc_loop(
++        peer_map: Arc<DashMap<SocketAddr, Arc<WgPeer>>>,
++        gc_notify: Arc<Notify>,
++        #[cfg(test)] gc_passes: Option<Arc<AtomicU64>>,
++    ) {
++        loop {
++            peer_map.retain(|_, peer| {
++                peer.access_time.load().elapsed() < PEER_MAP_IDLE_TIMEOUT && !peer.stopped()
++            });
++            shrink_dashmap(&peer_map, None);
++
++            #[cfg(test)]
++            if let Some(passes) = &gc_passes {
++                passes.fetch_add(1, Ordering::Relaxed);
++            }
++
++            let notified = gc_notify.notified();
++            tokio::pin!(notified);
++            notified.as_mut().enable();
++
++            match Self::next_peer_map_gc_delay(&peer_map) {
++                None => {
++                    notified.await;
++                }
++                Some(Duration::ZERO) => continue,
++                Some(delay) => {
++                    tokio::select! {
++                        _ = tokio::time::sleep(delay) => {}
++                        _ = notified => {}
++                    }
++                }
++            }
++        }
++    }
++
+     async fn accept_udp_sessions(
+         session_listener: Arc<RuntimeUdpSessionSocketListener>,
+         config: WgConfig,
+@@ -668,17 +734,16 @@ impl WgTunnelListener {
+         peer_map: Arc<DashMap<SocketAddr, Arc<WgPeer>>>,
+     ) {
+         let mut tasks = JoinSet::new();
++        let gc_notify = Arc::new(Notify::new());
+ 
+         let peer_map_clone: Arc<DashMap<SocketAddr, Arc<WgPeer>>> = peer_map.clone();
+-        tasks.spawn(async move {
+-            loop {
+-                peer_map_clone.retain(|_, peer| {
+-                    peer.access_time.load().elapsed().as_secs() < 61 && !peer.stopped()
+-                });
+-                shrink_dashmap(&peer_map_clone, None);
+-                tokio::time::sleep(Duration::from_secs(1)).await;
+-            }
+-        });
++        let gc_notify_clone = gc_notify.clone();
++        tasks.spawn(Self::peer_map_gc_loop(
++            peer_map_clone,
++            gc_notify_clone,
++            #[cfg(test)]
++            None,
++        ));
+ 
+         loop {
+             let session = match session_listener.accept_session().await {
+@@ -712,7 +777,8 @@ impl WgTunnelListener {
+                 session,
+                 config.clone(),
+                 addr,
+-            );
++            )
++            .with_gc_notify(gc_notify.clone());
+             let (stream, sink) = wg.start_and_get_tunnel().split();
+             wg.spawn_session_recv_task(None);
+             let tunnel = Box::new(TunnelWrapper::new(
+@@ -734,6 +800,7 @@ impl WgTunnelListener {
+                 break;
+             }
+             peer_map.insert(addr, Arc::new(wg));
++            gc_notify.notify_one();
+         }
+     }
+ 
+@@ -1032,6 +1099,7 @@ pub mod tests {
+                 .unwrap_or_else(tokio::time::Instant::now),
+             last_activity_ms: Arc::new(AtomicU64::new(0)),
+             routine_notify: Arc::new(Notify::new()),
++            gc_notify: None,
+             stopped: Arc::new(AtomicBool::new(false)),
+         };
+ 
+@@ -1130,6 +1198,7 @@ pub mod tests {
+                 created_at: tokio::time::Instant::now(),
+                 last_activity_ms: Arc::new(AtomicU64::new(0)),
+                 routine_notify: Arc::new(Notify::new()),
++                gc_notify: None,
+                 stopped: Arc::new(AtomicBool::new(false)),
+             }
+         };
+@@ -1209,4 +1278,103 @@ pub mod tests {
+             assert_eq!(decrypted.payload(), payload.as_slice());
+         }
+     }
++
++    #[tokio::test]
++    async fn peer_map_gc_loop_parks_when_empty_and_wakes_immediately_on_stop() {
++        use easytier_core::socket::udp::UdpSessionKind;
++
++        struct DummyUdpSession {
++            local: SocketAddr,
++            peer: SocketAddr,
++        }
++
++        #[async_trait]
++        impl UdpSessionSocket for DummyUdpSession {
++            fn kind(&self) -> UdpSessionKind {
++                UdpSessionKind::WireGuard
++            }
++            fn local_addr(&self) -> std::io::Result<SocketAddr> {
++                Ok(self.local)
++            }
++            fn peer_addr(&self) -> std::io::Result<SocketAddr> {
++                Ok(self.peer)
++            }
++            async fn send(&self, data: &[u8]) -> std::io::Result<usize> {
++                Ok(data.len())
++            }
++            async fn recv(&self, _buf: &mut [u8]) -> std::io::Result<usize> {
++                std::future::pending().await
++            }
++        }
++
++        let peer_map: Arc<DashMap<SocketAddr, Arc<WgPeer>>> = Arc::new(DashMap::new());
++        let gc_notify = Arc::new(Notify::new());
++        let gc_passes = Arc::new(AtomicU64::new(0));
++
++        assert_eq!(WgTunnelListener::next_peer_map_gc_delay(&peer_map), None);
++
++        let gc_task = tokio::spawn(WgTunnelListener::peer_map_gc_loop(
++            peer_map.clone(),
++            gc_notify.clone(),
++            Some(gc_passes.clone()),
++        ));
++
++        // Initial pass runs once, then parks indefinitely while peer_map is empty.
++        tokio::time::timeout(Duration::from_millis(200), async {
++            while gc_passes.load(Ordering::Relaxed) == 0 {
++                tokio::time::sleep(Duration::from_millis(5)).await;
++            }
++        })
++        .await
++        .expect("initial GC pass should execute");
++
++        let passes_while_empty = gc_passes.load(Ordering::Relaxed);
++        tokio::time::sleep(Duration::from_millis(1200)).await;
++        assert_eq!(
++            gc_passes.load(Ordering::Relaxed),
++            passes_while_empty,
++            "GC loop must park with zero wakeups while peer_map is empty"
++        );
++
++        // Insert an active peer and notify GC loop.
++        let addr: SocketAddr = "127.0.0.1:42001".parse().unwrap();
++        let session: Arc<dyn UdpSessionSocket> = Arc::new(DummyUdpSession {
++            local: "127.0.0.1:42000".parse().unwrap(),
++            peer: addr,
++        });
++        let mut peer = WgPeer::new(Box::new(()), session, test_wg_config(), addr)
++            .with_gc_notify(gc_notify.clone());
++        let _tunnel = peer.start_and_get_tunnel();
++        let peer_data = peer.data.as_ref().unwrap().clone();
++        peer_map.insert(addr, Arc::new(peer));
++
++        let delay = WgTunnelListener::next_peer_map_gc_delay(&peer_map)
++            .expect("non-empty peer_map should compute expiry delay");
++        assert!(
++            delay >= PEER_MAP_GC_MIN_INTERVAL && delay <= PEER_MAP_IDLE_TIMEOUT,
++            "delay {delay:?} should be clamped between 1s and 61s"
++        );
++
++        gc_notify.notify_one();
++        tokio::time::timeout(Duration::from_millis(200), async {
++            while gc_passes.load(Ordering::Relaxed) <= passes_while_empty {
++                tokio::time::sleep(Duration::from_millis(5)).await;
++            }
++        })
++        .await
++        .expect("GC loop should wake on peer insertion");
++        assert_eq!(peer_map.len(), 1);
++
++        // Stopping the peer must wake the GC loop immediately (not wait 61s) and evict it.
++        peer_data.stop();
++        tokio::time::timeout(Duration::from_millis(300), async {
++            while !peer_map.is_empty() {
++                tokio::time::sleep(Duration::from_millis(5)).await;
++            }
++        })
++        .await
++        .expect("GC loop should wake immediately on peer stop and erase peer");
++
++        gc_task.abort();
++    }
+ }
+diff --git a/easytier/src/vpn_portal/wireguard/engine.rs b/easytier/src/vpn_portal/wireguard/engine.rs
+index a10a71c..084a584 100644
+--- a/easytier/src/vpn_portal/wireguard/engine.rs
++++ b/easytier/src/vpn_portal/wireguard/engine.rs
+@@ -6,7 +6,7 @@ use std::{
+     net::SocketAddr,
+     sync::{
+         Arc, RwLock,
+-        atomic::{AtomicBool, Ordering},
++        atomic::{AtomicBool, AtomicUsize, Ordering},
+     },
+     time::Duration,
+ };
+@@ -24,7 +24,7 @@ use easytier_core::{
+ };
+ use rand::rngs::OsRng;
+ use tokio::{
+-    sync::{Mutex, mpsc, watch},
++    sync::{Mutex, Notify, mpsc, watch},
+     task::JoinSet,
+ };
+ use tokio_util::sync::CancellationToken;
+@@ -35,7 +35,10 @@ const MIN_WIREGUARD_PACKET_CAPACITY: usize = 148;
+ // each Tunn. Doubling the threshold preserves the intended 100 datagrams/s
+ // transition to cookies while retaining the upstream security ordering.
+ const DOUBLE_VERIFY_HANDSHAKE_LIMIT: u64 = 200;
+-const TIMER_INTERVAL: Duration = Duration::from_millis(250);
++const TIMER_ACTIVE_INTERVAL: Duration = Duration::from_secs(1);
++const TIMER_IDLE_INTERVAL: Duration = Duration::from_secs(5);
++const TIMER_ACTIVE_WINDOW: Duration = Duration::from_secs(15);
++const RATE_LIMITER_RESET_INTERVAL: Duration = Duration::from_secs(1);
+ const PORTAL_PACKET_CAPACITY: usize = 128;
+ #[derive(Clone)]
+ pub(super) struct DerivedClient {
+@@ -119,6 +122,13 @@ pub(super) struct PortalEngine {
+     slots: RwLock<EngineSlots>,
+     accepted: mpsc::UnboundedSender<PortalSession>,
+     cancel: CancellationToken,
++    timer_notify: Notify,
++    active_sessions: AtomicUsize,
++    created_at: tokio::time::Instant,
++    last_activity_ms: AtomicU64,
++    last_rate_limit_reset_ms: AtomicU64,
++    #[cfg(test)]
++    timer_ticks: AtomicU64,
+ }
+ 
+ impl PortalEngine {
+@@ -158,9 +168,65 @@ impl PortalEngine {
+             slots: RwLock::new(slots),
+             accepted,
+             cancel: CancellationToken::new(),
++            timer_notify: Notify::new(),
++            active_sessions: AtomicUsize::new(0),
++            created_at: tokio::time::Instant::now(),
++            last_activity_ms: AtomicU64::new(0),
++            last_rate_limit_reset_ms: AtomicU64::new(0),
++            #[cfg(test)]
++            timer_ticks: AtomicU64::new(0),
+         })
+     }
+ 
++    fn elapsed_ms(&self) -> u64 {
++        self.created_at.elapsed().as_millis().min(u64::MAX as u128) as u64
++    }
++
++    fn record_activity(&self) {
++        self.last_activity_ms
++            .store(self.elapsed_ms(), Ordering::Relaxed);
++    }
++
++    fn mark_activity(&self) {
++        let now_ms = self.elapsed_ms();
++        let prev_ms = self.last_activity_ms.swap(now_ms, Ordering::Relaxed);
++        if now_ms.saturating_sub(prev_ms) >= TIMER_ACTIVE_INTERVAL.as_millis() as u64 {
++            self.timer_notify.notify_one();
++        }
++    }
++
++    fn since_last_activity(&self) -> Duration {
++        let now_ms = self.elapsed_ms();
++        let last_ms = self.last_activity_ms.load(Ordering::Relaxed);
++        Duration::from_millis(now_ms.saturating_sub(last_ms))
++    }
++
++    fn timer_sleep_duration(handshake_pending: bool, since_last_activity: Duration) -> Duration {
++        if handshake_pending || since_last_activity < TIMER_ACTIVE_WINDOW {
++            TIMER_ACTIVE_INTERVAL
++        } else {
++            TIMER_IDLE_INTERVAL
++        }
++    }
++
++    fn maybe_reset_rate_limiter(&self) {
++        let now_ms = self.elapsed_ms();
++        let last_ms = self.last_rate_limit_reset_ms.load(Ordering::Relaxed);
++        if now_ms.saturating_sub(last_ms) >= RATE_LIMITER_RESET_INTERVAL.as_millis() as u64
++            && self
++                .last_rate_limit_reset_ms
++                .compare_exchange(last_ms, now_ms, Ordering::AcqRel, Ordering::Relaxed)
++                .is_ok()
++        {
++            self.rate_limiter.reset_count();
++        }
++    }
++
++    fn is_idle(&self) -> bool {
++        self.active_sessions.load(Ordering::Acquire) == 0
++            || self.slots.read().unwrap().by_index.is_empty()
++    }
++
+     pub(super) fn add_client(&self, client: DerivedClient) -> anyhow::Result<()> {
+         let public = *client.wireguard_public.as_bytes();
+         let name = client.config.name.clone();
+@@ -199,7 +265,7 @@ impl PortalEngine {
+             return false;
+         };
+         let expired = slot.session.lock().await.take();
+-        Self::retire_session(expired);
++        self.retire_session(expired);
+         true
+     }
+ 
+@@ -227,6 +293,7 @@ impl PortalEngine {
+         remote: SocketAddr,
+         datagram: &[u8],
+     ) {
++        self.maybe_reset_rate_limiter();
+         let mut cookie = [0u8; 148];
+         let parsed = match self
+             .rate_limiter
+@@ -273,6 +340,9 @@ impl PortalEngine {
+                 return;
+             }
+             *session = Some(self.new_session(&slot, socket.clone(), remote));
++            self.active_sessions.fetch_add(1, Ordering::AcqRel);
++            self.record_activity();
++            self.timer_notify.notify_one();
+         }
+         let current = session.as_mut().expect("created above");
+         let is_data = matches!(&parsed, Packet::PacketData(_));
+@@ -291,6 +361,7 @@ impl PortalEngine {
+         loop {
+             match result {
+                 TunnResult::Done => {
++                    self.mark_activity();
+                     if is_data {
+                         current.update_endpoint(socket.clone(), remote);
+                         self.activate_client(&slot, current);
+@@ -301,11 +372,12 @@ impl PortalEngine {
+                 TunnResult::Err(WireGuardError::ConnectionExpired) => {
+                     let expired = session.take();
+                     drop(session);
+-                    Self::retire_session(expired);
++                    self.retire_session(expired);
+                     return;
+                 }
+                 TunnResult::Err(_) => break,
+                 TunnResult::WriteToNetwork(packet) => {
++                    self.mark_activity();
+                     if (first_result && is_handshake_response && is_transport_data_packet(packet))
+                         || is_handshake_response_packet(packet)
+                     {
+@@ -323,6 +395,7 @@ impl PortalEngine {
+                     result = current.tunnel.decapsulate(None, &[], &mut output);
+                 }
+                 TunnResult::WriteToTunnelV4(packet, _) => {
++                    self.mark_activity();
+                     current.update_endpoint(socket.clone(), remote);
+                     self.activate_client(&slot, current);
+                     match current.from_client.try_send(packet.to_vec()) {
+@@ -441,6 +514,7 @@ impl PortalEngine {
+         };
+         match session.tunnel.encapsulate(payload, &mut output) {
+             TunnResult::WriteToNetwork(packet) => {
++                self.mark_activity();
+                 if is_handshake_initiation(packet) {
+                     session.drain_capacity =
+                         session.drain_capacity.max(payload.len().saturating_add(32));
+@@ -450,6 +524,7 @@ impl PortalEngine {
+                 }
+             }
+             TunnResult::Done => {
++                self.mark_activity();
+                 session.drain_capacity =
+                     session.drain_capacity.max(payload.len().saturating_add(32));
+             }
+@@ -473,11 +548,14 @@ impl PortalEngine {
+                 None
+             }
+         };
+-        Self::retire_session(expired);
++        self.retire_session(expired);
+     }
+ 
+-    fn retire_session(expired: Option<ClientSession>) {
++    fn retire_session(&self, expired: Option<ClientSession>) {
+         if let Some(mut expired) = expired {
++            if self.active_sessions.fetch_sub(1, Ordering::AcqRel) == 1 {
++                self.timer_notify.notify_one();
++            }
+             expired.tasks.abort_all();
+             // Dropping the ring sink atomically disconnects the matching Core
+             // generation. A newer generation, if any, owns a different ring.
+@@ -485,13 +563,31 @@ impl PortalEngine {
+     }
+ 
+     pub(super) async fn run_timers(self: Arc<Self>) {
+-        let mut interval = tokio::time::interval(TIMER_INTERVAL);
+         loop {
+-            tokio::select! {
+-                _ = self.cancel.cancelled() => return,
+-                _ = interval.tick() => {}
++            if self.cancel.is_cancelled() {
++                return;
+             }
+-            self.rate_limiter.reset_count();
++
++            if self.is_idle() {
++                let notified = self.timer_notify.notified();
++                tokio::pin!(notified);
++                notified.as_mut().enable();
++                if self.cancel.is_cancelled() {
++                    return;
++                }
++                if self.is_idle() {
++                    tokio::select! {
++                        _ = self.cancel.cancelled() => return,
++                        _ = notified => {}
++                    }
++                    continue;
++                }
++            }
++
++            #[cfg(test)]
++            self.timer_ticks.fetch_add(1, Ordering::Relaxed);
++
++            self.maybe_reset_rate_limiter();
+             let slots = self
+                 .slots
+                 .read()
+@@ -500,14 +596,21 @@ impl PortalEngine {
+                 .values()
+                 .cloned()
+                 .collect::<Vec<_>>();
++            let mut has_active_session = false;
++            let mut any_handshake_pending = false;
+             for slot in slots {
+                 let mut output = [0u8; 148];
+                 let mut guard = slot.session.lock().await;
+                 let Some(session) = guard.as_mut() else {
+                     continue;
+                 };
++                has_active_session = true;
++                if session.tunnel.time_since_last_handshake().is_none() {
++                    any_handshake_pending = true;
++                }
+                 match session.tunnel.update_timers(&mut output) {
+                     TunnResult::WriteToNetwork(packet) => {
++                        self.record_activity();
+                         if let Some(endpoint) = session.endpoint.clone() {
+                             let _ = endpoint.socket.send_to(packet, endpoint.remote).await;
+                         }
+@@ -515,11 +618,33 @@ impl PortalEngine {
+                     TunnResult::Err(WireGuardError::ConnectionExpired) => {
+                         let expired = guard.take();
+                         drop(guard);
+-                        Self::retire_session(expired);
++                        self.retire_session(expired);
+                     }
+                     _ => {}
+                 }
+             }
++
++            if !has_active_session || self.is_idle() {
++                continue;
++            }
++
++            let notified = self.timer_notify.notified();
++            tokio::pin!(notified);
++            notified.as_mut().enable();
++            if self.cancel.is_cancelled() {
++                return;
++            }
++            if self.is_idle() {
++                continue;
++            }
++
++            let sleep_dur =
++                Self::timer_sleep_duration(any_handshake_pending, self.since_last_activity());
++            tokio::select! {
++                _ = self.cancel.cancelled() => return,
++                _ = tokio::time::sleep(sleep_dur) => {}
++                _ = notified => {}
++            }
+         }
+     }
+ }
+@@ -599,4 +724,192 @@ mod tests {
+         engine.add_client(derived("d", 14)).unwrap();
+         assert_eq!(slot_index(&engine, "d"), Some(3));
+     }
++
++    #[test]
++    fn timer_sleep_duration_adapts_between_active_and_idle_intervals() {
++        assert_eq!(
++            PortalEngine::timer_sleep_duration(true, Duration::from_secs(0)),
++            TIMER_ACTIVE_INTERVAL
++        );
++        assert_eq!(
++            PortalEngine::timer_sleep_duration(true, Duration::from_secs(60)),
++            TIMER_ACTIVE_INTERVAL
++        );
++        assert_eq!(
++            PortalEngine::timer_sleep_duration(false, Duration::from_secs(0)),
++            TIMER_ACTIVE_INTERVAL
++        );
++        assert_eq!(
++            PortalEngine::timer_sleep_duration(false, Duration::from_secs(14)),
++            TIMER_ACTIVE_INTERVAL
++        );
++        assert_eq!(
++            PortalEngine::timer_sleep_duration(false, Duration::from_secs(15)),
++            TIMER_IDLE_INTERVAL
++        );
++        assert_eq!(
++            PortalEngine::timer_sleep_duration(false, Duration::from_secs(120)),
++            TIMER_IDLE_INTERVAL
++        );
++    }
++
++    #[tokio::test]
++    async fn run_timers_parks_with_zero_wakeups_when_idle() {
++        // Case 1: No configured clients at all.
++        let (accepted_empty, _rx_empty) = mpsc::unbounded_channel();
++        let empty_engine = PortalEngine::new([2; 32], Vec::new(), accepted_empty);
++        let empty_task = tokio::spawn(empty_engine.clone().run_timers());
++        tokio::time::sleep(Duration::from_millis(350)).await;
++        assert_eq!(
++            empty_engine.timer_ticks.load(Ordering::Relaxed),
++            0,
++            "run_timers should park with zero ticks when slots are empty"
++        );
++        empty_engine.cancel();
++        tokio::time::timeout(Duration::from_millis(200), empty_task)
++            .await
++            .expect("empty engine run_timers should exit on cancel")
++            .unwrap();
++
++        // Case 2: Configured client, but zero active sessions.
++        let (accepted_cfg, _rx_cfg) = mpsc::unbounded_channel();
++        let cfg_engine = PortalEngine::new([3; 32], vec![derived("idle-client", 20)], accepted_cfg);
++        let cfg_task = tokio::spawn(cfg_engine.clone().run_timers());
++        tokio::time::sleep(Duration::from_millis(350)).await;
++        assert_eq!(
++            cfg_engine.timer_ticks.load(Ordering::Relaxed),
++            0,
++            "run_timers should park with zero ticks when configured clients have no active sessions"
++        );
++        cfg_engine.cancel();
++        tokio::time::timeout(Duration::from_millis(200), cfg_task)
++            .await
++            .expect("configured idle engine run_timers should exit on cancel")
++            .unwrap();
++    }
++
++    #[tokio::test]
++    async fn run_timers_wakes_on_handshake_and_reparks_when_session_retires() {
++        use crate::host_runtime::native_host_runtime;
++        use easytier_core::socket::udp::{UdpBindOptions, VirtualUdpSocketFactory};
++
++        let server_secret = [4; 32];
++        let server_public = PublicKey::from(&StaticSecret::from(server_secret));
++        let client = derived("alice", 30);
++        let client_secret = StaticSecret::from(client.wireguard_private);
++
++        let (accepted, _rx) = mpsc::unbounded_channel();
++        let engine = PortalEngine::new(server_secret, vec![client], accepted);
++        let timer_task = tokio::spawn(engine.clone().run_timers());
++
++        // Remains parked before any handshake arrives.
++        tokio::time::sleep(Duration::from_millis(150)).await;
++        assert_eq!(engine.timer_ticks.load(Ordering::Relaxed), 0);
++
++        let runtime = native_host_runtime();
++        let socket = runtime
++            .bind_udp(UdpBindOptions::port_bound_listener(
++                "127.0.0.1:0".parse().unwrap(),
++            ))
++            .await
++            .unwrap();
++        let peer_socket = runtime
++            .bind_udp(UdpBindOptions::port_bound_listener(
++                "127.0.0.1:0".parse().unwrap(),
++            ))
++            .await
++            .unwrap();
++        let remote = peer_socket.local_addr().unwrap();
++
++        let mut client_tunn = Tunn::new(client_secret, server_public, None, None, 1, None);
++        let mut init_buf = [0u8; 256];
++        let init_packet = match client_tunn.format_handshake_initiation(&mut init_buf, false) {
++            TunnResult::WriteToNetwork(packet) => packet.to_vec(),
++            other => panic!("expected handshake initiation, got {other:?}"),
++        };
++
++        engine
++            .handle_datagram(socket, remote, &init_packet)
++            .await;
++
++        assert_eq!(engine.active_sessions.load(Ordering::Acquire), 1);
++
++        // Wait briefly for run_timers to wake and execute a tick.
++        tokio::time::timeout(Duration::from_millis(500), async {
++            while engine.timer_ticks.load(Ordering::Relaxed) == 0 {
++                tokio::time::sleep(Duration::from_millis(10)).await;
++            }
++        })
++        .await
++        .expect("run_timers should wake on handshake session creation");
++
++        // Retiring the client should drop active_sessions to 0 and re-park run_timers.
++        assert!(engine.remove_client("alice").await);
++        assert_eq!(engine.active_sessions.load(Ordering::Acquire), 0);
++        tokio::time::sleep(Duration::from_millis(50)).await;
++        let ticks_after_retire = engine.timer_ticks.load(Ordering::Relaxed);
++        tokio::time::sleep(Duration::from_millis(350)).await;
++        assert_eq!(
++            engine.timer_ticks.load(Ordering::Relaxed),
++            ticks_after_retire,
++            "run_timers should re-park after the last session retires"
++        );
++
++        engine.cancel();
++        tokio::time::timeout(Duration::from_millis(200), timer_task)
++            .await
++            .expect("run_timers should exit on cancel")
++            .unwrap();
++    }
++
++    #[tokio::test]
++    async fn rate_limiter_resets_lazily_after_idle_period() {
++        let server_secret = [5; 32];
++        let server_public = PublicKey::from(&StaticSecret::from(server_secret));
++        let client = derived("bob", 31);
++        let client_secret = StaticSecret::from(client.wireguard_private);
++
++        let (accepted, _rx) = mpsc::unbounded_channel();
++        let engine = PortalEngine::new(server_secret, vec![client], accepted);
++
++        let mut client_tunn = Tunn::new(client_secret, server_public, None, None, 1, None);
++        let mut init_buf = [0u8; 256];
++        let init_packet = match client_tunn.format_handshake_initiation(&mut init_buf, false) {
++            TunnResult::WriteToNetwork(packet) => packet.to_vec(),
++            other => panic!("expected handshake initiation, got {other:?}"),
++        };
++
++        let remote_ip: std::net::IpAddr = "127.0.0.1".parse().unwrap();
++        let mut cookie = [0u8; 148];
++
++        // Exhaust the rate limiter budget without run_timers running.
++        for _ in 0..DOUBLE_VERIFY_HANDSHAKE_LIMIT {
++            assert!(
++                engine
++                    .rate_limiter
++                    .verify_packet(Some(remote_ip), &init_packet, &mut cookie)
++                    .is_ok()
++            );
++        }
++        assert!(
++            matches!(
++                engine
++                    .rate_limiter
++                    .verify_packet(Some(remote_ip), &init_packet, &mut cookie),
++                Err(TunnResult::WriteToNetwork(_))
++            ),
++            "exceeding handshake limit should enter cookie mode"
++        );
++
++        // Wait past RATE_LIMITER_RESET_INTERVAL while parked, then verify lazy reset recovers.
++        tokio::time::sleep(RATE_LIMITER_RESET_INTERVAL + Duration::from_millis(50)).await;
++        engine.maybe_reset_rate_limiter();
++        assert!(
++            engine
++                .rate_limiter
++                .verify_packet(Some(remote_ip), &init_packet, &mut cookie)
++                .is_ok(),
++            "lazy rate limiter reset should clear cookie mode after idle period"
++        );
++    }
+ }
