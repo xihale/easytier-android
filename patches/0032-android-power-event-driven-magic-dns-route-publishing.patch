@@ -1,0 +1,644 @@
+diff --git a/easytier-core/src/gateway/magic_dns/records.rs b/easytier-core/src/gateway/magic_dns/records.rs
+index 7d44986..fb96ee5 100644
+--- a/easytier-core/src/gateway/magic_dns/records.rs
++++ b/easytier-core/src/gateway/magic_dns/records.rs
+@@ -28,6 +28,14 @@ pub struct MagicDnsRouteAdvertisement {
+ pub trait MagicDnsRouteSource: Send + Sync {
+     async fn snapshot(&self) -> MagicDnsRouteSnapshot;
+     async fn revision(&self) -> Instant;
++
++    fn subscribe_route_updates(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
++        None
++    }
++
++    fn subscribe_runtime_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
++        None
++    }
+ }
+ 
+ fn magic_dns_route_advertisement(
+@@ -74,6 +82,14 @@ impl MagicDnsRouteSource for PeerManagerCore {
+     async fn revision(&self) -> Instant {
+         self.get_route().get_peer_info_last_update_time().await
+     }
++
++    fn subscribe_route_updates(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
++        self.get_route().subscribe_peer_info_updates()
++    }
++
++    fn subscribe_runtime_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
++        self.subscribe_runtime_changes()
++    }
+ }
+ 
+ #[async_trait]
+@@ -92,20 +108,64 @@ where
+     S: MagicDnsRouteSource + ?Sized,
+     P: MagicDnsRoutePublisher + ?Sized,
+ {
++    let mut route_updates = source.subscribe_route_updates();
++    let mut runtime_changes = source.subscribe_runtime_changes();
+     let mut published_revision = None;
++    let mut published_runtime_version = None;
+     publisher.handshake().await?;
+     loop {
+-        publisher.heartbeat().await?;
+-
+-        let snapshot = source.snapshot().await;
+-        if published_revision == Some(snapshot.revision) {
+-            crate::foundation::time::sleep(unchanged_interval).await;
++        if let Some(rx) = route_updates.as_mut() {
++            let _ = *rx.borrow_and_update();
++        }
++        let current_runtime_version = runtime_changes
++            .as_mut()
++            .map(|rx| *rx.borrow_and_update());
++        let current_revision = source.revision().await;
++
++        if published_revision == Some(current_revision)
++            && published_runtime_version == current_runtime_version
++        {
++            if let Some(route_rx) = route_updates.as_mut() {
++                tokio::select! {
++                    res = route_rx.changed() => {
++                        if res.is_err() {
++                            return Ok(());
++                        }
++                    }
++                    res = async {
++                        match runtime_changes.as_mut() {
++                            Some(rx) => rx.changed().await,
++                            None => std::future::pending().await,
++                        }
++                    } => {
++                        if res.is_err() {
++                            return Ok(());
++                        }
++                    }
++                }
++            } else if let Some(runtime_rx) = runtime_changes.as_mut() {
++                tokio::select! {
++                    _ = crate::foundation::time::sleep(unchanged_interval) => {}
++                    res = runtime_rx.changed() => {
++                        if res.is_err() {
++                            return Ok(());
++                        }
++                    }
++                }
++            } else {
++                crate::foundation::time::sleep(unchanged_interval).await;
++            }
+             continue;
+         }
+ 
++        let snapshot = source.snapshot().await;
+         publisher.publish(&snapshot).await?;
+-        if source.revision().await == snapshot.revision {
++        let latest_runtime_version = runtime_changes.as_ref().map(|rx| *rx.borrow());
++        if source.revision().await == snapshot.revision
++            && latest_runtime_version == current_runtime_version
++        {
+             published_revision = Some(snapshot.revision);
++            published_runtime_version = current_runtime_version;
+         }
+     }
+ }
+@@ -234,15 +294,78 @@ mod tests {
+ 
+     struct TestRouteSource {
+         revision: Mutex<Instant>,
++        hostname: Mutex<String>,
++        snapshot_calls: std::sync::atomic::AtomicUsize,
++        revision_calls: std::sync::atomic::AtomicUsize,
++        route_updates_tx: Mutex<Option<tokio::sync::watch::Sender<u64>>>,
++        runtime_changes_tx: Mutex<Option<tokio::sync::watch::Sender<u64>>>,
++    }
++
++    impl TestRouteSource {
++        fn new_polling(revision: Instant) -> Arc<Self> {
++            Arc::new(Self {
++                revision: Mutex::new(revision),
++                hostname: Mutex::new("node-a".to_owned()),
++                snapshot_calls: std::sync::atomic::AtomicUsize::new(0),
++                revision_calls: std::sync::atomic::AtomicUsize::new(0),
++                route_updates_tx: Mutex::new(None),
++                runtime_changes_tx: Mutex::new(None),
++            })
++        }
++
++        fn new_watch(
++            revision: Instant,
++        ) -> (
++            Arc<Self>,
++            tokio::sync::watch::Sender<u64>,
++            tokio::sync::watch::Sender<u64>,
++        ) {
++            let (route_tx, _) = tokio::sync::watch::channel(0u64);
++            let (runtime_tx, _) = tokio::sync::watch::channel(0u64);
++            let source = Arc::new(Self {
++                revision: Mutex::new(revision),
++                hostname: Mutex::new("node-a".to_owned()),
++                snapshot_calls: std::sync::atomic::AtomicUsize::new(0),
++                revision_calls: std::sync::atomic::AtomicUsize::new(0),
++                route_updates_tx: Mutex::new(Some(route_tx.clone())),
++                runtime_changes_tx: Mutex::new(Some(runtime_tx.clone())),
++            });
++            (source, route_tx, runtime_tx)
++        }
++
++        fn bump_revision(&self, delta: Duration) -> Instant {
++            let mut rev = self.revision.lock().unwrap();
++            *rev += delta;
++            let next = *rev;
++            drop(rev);
++            if let Some(tx) = self.route_updates_tx.lock().unwrap().as_ref() {
++                tx.send_modify(|v| *v = v.wrapping_add(1));
++            }
++            next
++        }
++
++        fn set_hostname(&self, hostname: &str) {
++            *self.hostname.lock().unwrap() = hostname.to_owned();
++            if let Some(tx) = self.runtime_changes_tx.lock().unwrap().as_ref() {
++                tx.send_modify(|v| *v = v.wrapping_add(1));
++            }
++        }
++
++        fn close_watchers(&self) {
++            self.route_updates_tx.lock().unwrap().take();
++            self.runtime_changes_tx.lock().unwrap().take();
++        }
+     }
+ 
+     #[async_trait]
+     impl MagicDnsRouteSource for TestRouteSource {
+         async fn snapshot(&self) -> MagicDnsRouteSnapshot {
++            self.snapshot_calls
++                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+             MagicDnsRouteSnapshot {
+                 revision: *self.revision.lock().unwrap(),
+                 routes: vec![MagicDnsRouteAdvertisement {
+-                    hostname: "node-a".to_owned(),
++                    hostname: self.hostname.lock().unwrap().clone(),
+                     ipv4_addr: Some("10.1.0.1/24".parse::<cidr::Ipv4Inet>().unwrap().into()),
+                 }],
+                 zone: "et.net.".to_owned(),
+@@ -250,17 +373,36 @@ mod tests {
+         }
+ 
+         async fn revision(&self) -> Instant {
++            self.revision_calls
++                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+             *self.revision.lock().unwrap()
+         }
++
++        fn subscribe_route_updates(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
++            self.route_updates_tx
++                .lock()
++                .unwrap()
++                .as_ref()
++                .map(|tx| tx.subscribe())
++        }
++
++        fn subscribe_runtime_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
++            self.runtime_changes_tx
++                .lock()
++                .unwrap()
++                .as_ref()
++                .map(|tx| tx.subscribe())
++        }
+     }
+ 
+     struct TestRoutePublisher {
+         source: Arc<TestRouteSource>,
+         heartbeat_calls: usize,
+-        fail_heartbeat_at: usize,
+         change_revision_on_first_publish: bool,
++        fail_publish_at: Option<usize>,
+         handshake_calls: usize,
+         snapshots: Vec<MagicDnsRouteSnapshot>,
++        publish_notify: Option<Arc<tokio::sync::Notify>>,
+     }
+ 
+     #[async_trait]
+@@ -272,16 +414,19 @@ mod tests {
+ 
+         async fn heartbeat(&mut self) -> anyhow::Result<()> {
+             self.heartbeat_calls += 1;
+-            if self.heartbeat_calls == self.fail_heartbeat_at {
+-                anyhow::bail!("stop test publisher");
+-            }
+             Ok(())
+         }
+ 
+         async fn publish(&mut self, snapshot: &MagicDnsRouteSnapshot) -> anyhow::Result<()> {
+             self.snapshots.push(snapshot.clone());
++            if let Some(notify) = &self.publish_notify {
++                notify.notify_waiters();
++            }
+             if self.change_revision_on_first_publish && self.snapshots.len() == 1 {
+-                *self.source.revision.lock().unwrap() = snapshot.revision + Duration::from_secs(1);
++                self.source.bump_revision(Duration::from_secs(1));
++            }
++            if self.fail_publish_at == Some(self.snapshots.len()) {
++                anyhow::bail!("stop test publisher");
+             }
+             Ok(())
+         }
+@@ -291,50 +436,132 @@ mod tests {
+         TestRoutePublisher {
+             source,
+             heartbeat_calls: 0,
+-            fail_heartbeat_at: 3,
+             change_revision_on_first_publish: false,
++            fail_publish_at: None,
+             handshake_calls: 0,
+             snapshots: Vec::new(),
++            publish_notify: None,
+         }
+     }
+ 
+     #[tokio::test]
+-    async fn route_publisher_skips_unchanged_snapshot() {
+-        let source = Arc::new(TestRouteSource {
+-            revision: Mutex::new(Instant::now()),
+-        });
++    async fn route_publisher_skips_unchanged_snapshot_with_watch() {
++        let (source, _route_tx, _runtime_tx) = TestRouteSource::new_watch(Instant::now());
++        let publish_notify = Arc::new(tokio::sync::Notify::new());
+         let mut publisher = test_publisher(source.clone());
++        publisher.publish_notify = Some(publish_notify.clone());
++
++        let source_for_task = source.clone();
++        let task = tokio::spawn(async move {
++            let res = run_magic_dns_route_publisher(
++                source_for_task.as_ref(),
++                &mut publisher,
++                Duration::from_secs(3600),
++            )
++            .await;
++            (res, publisher)
++        });
+ 
+-        let error = run_magic_dns_route_publisher(
+-            source.as_ref(),
+-            &mut publisher,
+-            Duration::from_millis(1),
+-        )
++        tokio::time::timeout(Duration::from_secs(1), async {
++            while source
++                .snapshot_calls
++                .load(std::sync::atomic::Ordering::SeqCst)
++                < 1
++            {
++                publish_notify.notified().await;
++            }
++        })
+         .await
+-        .unwrap_err();
++        .unwrap();
+ 
+-        assert!(error.to_string().contains("stop test publisher"));
++        // While idle, no timer wakeups, no heartbeats, and no extra snapshots occur.
++        tokio::time::sleep(Duration::from_millis(50)).await;
++        assert_eq!(
++            source
++                .snapshot_calls
++                .load(std::sync::atomic::Ordering::SeqCst),
++            1
++        );
++
++        // Sending a route watch notification without changing revision checks revision
++        // and skips snapshot().
++        _route_tx.send_modify(|v| *v = v.wrapping_add(1));
++        tokio::time::sleep(Duration::from_millis(20)).await;
++        assert_eq!(
++            source
++                .snapshot_calls
++                .load(std::sync::atomic::Ordering::SeqCst),
++            1
++        );
++
++        // Updating route revision wakes immediately (despite 1h unchanged_interval) and publishes.
++        let next_rev = source.bump_revision(Duration::from_secs(1));
++        tokio::time::timeout(Duration::from_secs(1), async {
++            while source
++                .snapshot_calls
++                .load(std::sync::atomic::Ordering::SeqCst)
++                < 2
++            {
++                tokio::time::sleep(Duration::from_millis(5)).await;
++            }
++        })
++        .await
++        .unwrap();
++
++        // Updating local runtime identity (hostname) wakes and republishes even with same route revision.
++        source.set_hostname("node-b");
++        tokio::time::timeout(Duration::from_secs(1), async {
++            while source
++                .snapshot_calls
++                .load(std::sync::atomic::Ordering::SeqCst)
++                < 3
++            {
++                tokio::time::sleep(Duration::from_millis(5)).await;
++            }
++        })
++        .await
++        .unwrap();
++
++        // Closing watch senders exits cleanly.
++        source.close_watchers();
++        drop(_route_tx);
++        drop(_runtime_tx);
++
++        let (res, publisher) = tokio::time::timeout(Duration::from_secs(1), task)
++            .await
++            .unwrap()
++            .unwrap();
++        res.unwrap();
+         assert_eq!(publisher.handshake_calls, 1);
+-        assert_eq!(publisher.snapshots.len(), 1);
++        assert_eq!(publisher.heartbeat_calls, 0);
++        assert_eq!(publisher.snapshots.len(), 3);
++        assert_eq!(publisher.snapshots[1].revision, next_rev);
++        assert_eq!(publisher.snapshots[2].routes[0].hostname, "node-b");
+     }
+ 
+     #[tokio::test]
+     async fn route_publisher_retries_change_during_publish() {
+-        let source = Arc::new(TestRouteSource {
+-            revision: Mutex::new(Instant::now()),
+-        });
++        let (source, route_tx, runtime_tx) = TestRouteSource::new_watch(Instant::now());
+         let mut publisher = test_publisher(source.clone());
+         publisher.change_revision_on_first_publish = true;
+-
+-        let error = run_magic_dns_route_publisher(
+-            source.as_ref(),
+-            &mut publisher,
+-            Duration::from_millis(1),
++        publisher.fail_publish_at = Some(2);
++
++        let error = tokio::time::timeout(
++            Duration::from_secs(1),
++            run_magic_dns_route_publisher(
++                source.as_ref(),
++                &mut publisher,
++                Duration::from_secs(3600),
++            ),
+         )
+         .await
++        .unwrap()
+         .unwrap_err();
+ 
++        drop(route_tx);
++        drop(runtime_tx);
+         assert!(error.to_string().contains("stop test publisher"));
++        assert_eq!(publisher.heartbeat_calls, 0);
+         assert_eq!(publisher.snapshots.len(), 2);
+         assert_ne!(
+             publisher.snapshots[0].revision,
+@@ -342,6 +569,60 @@ mod tests {
+         );
+     }
+ 
++    #[tokio::test]
++    async fn route_publisher_falls_back_to_polling_without_watch_receiver() {
++        let source = TestRouteSource::new_polling(Instant::now());
++        let mut publisher = test_publisher(source.clone());
++        publisher.fail_publish_at = Some(2);
++
++        let source_for_task = source.clone();
++        let task = tokio::spawn(async move {
++            let res = run_magic_dns_route_publisher(
++                source_for_task.as_ref(),
++                &mut publisher,
++                Duration::from_millis(5),
++            )
++            .await;
++            (res, publisher)
++        });
++
++        // Wait for multiple polling ticks while revision is unchanged; snapshot() stays at 1.
++        tokio::time::timeout(Duration::from_secs(1), async {
++            while source
++                .revision_calls
++                .load(std::sync::atomic::Ordering::SeqCst)
++                < 4
++            {
++                tokio::time::sleep(Duration::from_millis(5)).await;
++            }
++        })
++        .await
++        .unwrap();
++        assert_eq!(
++            source
++                .snapshot_calls
++                .load(std::sync::atomic::Ordering::SeqCst),
++            1
++        );
++
++        // Changing revision is picked up by fallback polling.
++        source.bump_revision(Duration::from_secs(1));
++        let (res, publisher) = tokio::time::timeout(Duration::from_secs(1), task)
++            .await
++            .unwrap()
++            .unwrap();
++        let error = res.unwrap_err();
++        assert!(error.to_string().contains("stop test publisher"));
++        assert_eq!(publisher.heartbeat_calls, 0);
++        assert_eq!(publisher.snapshots.len(), 2);
++        assert_eq!(
++            source
++                .snapshot_calls
++                .load(std::sync::atomic::Ordering::SeqCst),
++            2
++        );
++    }
++
+     fn route(hostname: &str, addr: [u8; 4]) -> MagicDnsRoute {
+         MagicDnsRoute {
+             hostname: hostname.to_owned(),
+diff --git a/easytier-core/src/instance/packet_plane.rs b/easytier-core/src/instance/packet_plane.rs
+index f9a8194..eef645f 100644
+--- a/easytier-core/src/instance/packet_plane.rs
++++ b/easytier-core/src/instance/packet_plane.rs
+@@ -133,4 +133,12 @@ impl MagicDnsRouteSource for CorePacketPlane {
+     async fn revision(&self) -> quanta::Instant {
+         MagicDnsRouteSource::revision(self.peer_manager.as_ref()).await
+     }
++
++    fn subscribe_route_updates(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
++        MagicDnsRouteSource::subscribe_route_updates(self.peer_manager.as_ref())
++    }
++
++    fn subscribe_runtime_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
++        MagicDnsRouteSource::subscribe_runtime_changes(self.peer_manager.as_ref())
++    }
+ }
+diff --git a/easytier-core/src/peers/peer_manager.rs b/easytier-core/src/peers/peer_manager.rs
+index 68f256e..6b902f0 100644
+--- a/easytier-core/src/peers/peer_manager.rs
++++ b/easytier-core/src/peers/peer_manager.rs
+@@ -1457,6 +1457,10 @@ impl PeerManagerCore {
+         )
+     }
+ 
++    pub(crate) fn subscribe_runtime_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
++        self.context.subscribe_runtime_changes()
++    }
++
+     pub fn p2p_policy_flags(&self) -> P2pPolicyFlags {
+         let flags = self.context.flags();
+         P2pPolicyFlags {
+diff --git a/easytier-core/src/rpc/standalone.rs b/easytier-core/src/rpc/standalone.rs
+index 5c8a93f..0c5e104 100644
+--- a/easytier-core/src/rpc/standalone.rs
++++ b/easytier-core/src/rpc/standalone.rs
+@@ -220,6 +220,7 @@ where
+ pub struct StandAloneClient<C: TunnelDialer> {
+     connector: C,
+     client: Option<BidirectRpcManager>,
++    rx_timeout: Option<Duration>,
+ }
+ 
+ impl<C: TunnelDialer> StandAloneClient<C> {
+@@ -227,9 +228,14 @@ impl<C: TunnelDialer> StandAloneClient<C> {
+         Self {
+             connector,
+             client: None,
++            rx_timeout: Some(Duration::from_secs(60)),
+         }
+     }
+ 
++    pub fn set_rx_timeout(&mut self, timeout: Option<Duration>) {
++        self.rx_timeout = timeout;
++    }
++
+     async fn connect(&mut self) -> Result<Box<dyn Tunnel>, Error> {
+         Ok(self.connector.connect().await.with_context(|| {
+             format!(
+@@ -248,7 +254,7 @@ impl<C: TunnelDialer> StandAloneClient<C> {
+         if client.is_none() || error.is_some() {
+             tracing::info!(?error, "reconnect standalone RPC client");
+             let tunnel = self.connect().await?;
+-            let manager = BidirectRpcManager::new().set_rx_timeout(Some(Duration::from_secs(60)));
++            let manager = BidirectRpcManager::new().set_rx_timeout(self.rx_timeout);
+             manager.run_with_tunnel(tunnel);
+             client = Some(manager);
+         }
+@@ -730,4 +736,89 @@ mod tests {
+         .await
+         .unwrap();
+     }
++
++    #[tokio::test]
++    async fn disabled_rx_timeout_keeps_idle_connection_alive_and_exits_on_server_stop() {
++        let (sender, receiver) = mpsc::channel(2);
++        let accepted = Arc::new(Mutex::new(sender));
++        let connections = Arc::new(AtomicU32::new(0));
++        let dialer = TestDialer {
++            accepted,
++            connections: connections.clone(),
++        };
++        let mut server = StandAloneServer::new(TestListener {
++            accepted: receiver,
++            accept_tracker: None,
++        });
++        server.set_rx_timeout(None);
++        server
++            .registry()
++            .register(PeerCenterRpcServer::new(TestRpcService), "test");
++        server.serve().await.unwrap();
++
++        let mut client = StandAloneClient::new(dialer);
++        client.set_rx_timeout(None);
++        let rpc = client
++            .scoped_client::<PeerCenterRpcClientFactory<BaseController>>("test".to_string())
++            .await
++            .unwrap();
++        let response = rpc
++            .get_global_peer_map(
++                BaseController::default(),
++                GetGlobalPeerMapRequest::default(),
++            )
++            .await
++            .unwrap();
++        assert_eq!(response.digest, Some(42));
++
++        sleep(Duration::from_millis(80)).await;
++        assert_eq!(server.inflight_server(), 1);
++        assert_eq!(connections.load(Ordering::Relaxed), 1);
++
++        let response = rpc
++            .get_global_peer_map(
++                BaseController::default(),
++                GetGlobalPeerMapRequest::default(),
++            )
++            .await
++            .unwrap();
++        assert_eq!(response.digest, Some(42));
++        assert_eq!(connections.load(Ordering::Relaxed), 1);
++
++        drop(server);
++        timeout(Duration::from_secs(1), client.wait())
++            .await
++            .expect("client wait should return promptly when server stops");
++    }
++
++    #[tokio::test]
++    async fn client_rx_timeout_disconnects_idle_connection() {
++        let (sender, receiver) = mpsc::channel(2);
++        let accepted = Arc::new(Mutex::new(sender));
++        let connections = Arc::new(AtomicU32::new(0));
++        let dialer = TestDialer {
++            accepted,
++            connections,
++        };
++        let mut server = StandAloneServer::new(TestListener {
++            accepted: receiver,
++            accept_tracker: None,
++        });
++        server.set_rx_timeout(None);
++        server
++            .registry()
++            .register(PeerCenterRpcServer::new(TestRpcService), "test");
++        server.serve().await.unwrap();
++
++        let mut client = StandAloneClient::new(dialer);
++        client.set_rx_timeout(Some(Duration::from_millis(50)));
++        let _rpc = client
++            .scoped_client::<PeerCenterRpcClientFactory<BaseController>>("test".to_string())
++            .await
++            .unwrap();
++
++        timeout(Duration::from_secs(1), client.wait())
++            .await
++            .expect("client wait should return after rx_timeout expires");
++    }
+ }
+diff --git a/easytier/src/instance/dns_server/client_instance.rs b/easytier/src/instance/dns_server/client_instance.rs
+index a9c7c11..842ae94 100644
+--- a/easytier/src/instance/dns_server/client_instance.rs
++++ b/easytier/src/instance/dns_server/client_instance.rs
+@@ -72,6 +72,7 @@ impl MagicDnsRoutePublisher for RpcMagicDnsRoutePublisher {
+ impl MagicDnsClientInstance {
+     pub(crate) async fn new(route_source: Arc<CorePacketPlane>) -> Result<Self, anyhow::Error> {
+         let mut rpc_client = runtime_rpc_client(MAGIC_DNS_INSTANCE_ADDR.parse().unwrap());
++        rpc_client.set_rx_timeout(None);
+         let rpc_stub = rpc_client
+             .scoped_client::<MagicDnsServerRpcClientFactory<BaseController>>("".to_string())
+             .await?;
+diff --git a/easytier/src/instance/dns_server/server_instance.rs b/easytier/src/instance/dns_server/server_instance.rs
+index e4b841a..368d654 100644
+--- a/easytier/src/instance/dns_server/server_instance.rs
++++ b/easytier/src/instance/dns_server/server_instance.rs
+@@ -366,6 +366,7 @@ impl MagicDnsServerInstance {
+     ) -> Result<Self, anyhow::Error> {
+         let tcp_listener = runtime_rpc_listener(MAGIC_DNS_INSTANCE_SOCKET_ADDR.parse()?);
+         let mut rpc_server = StandAloneServer::new(tcp_listener);
++        rpc_server.set_rx_timeout(None);
+         rpc_server.serve().await?;
+ 
+         let forward_nameservers =
