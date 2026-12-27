@@ -1,0 +1,261 @@
+diff --git a/easytier/src/tunnel/wireguard.rs b/easytier/src/tunnel/wireguard.rs
+index e58f77e..cb39158 100644
+--- a/easytier/src/tunnel/wireguard.rs
++++ b/easytier/src/tunnel/wireguard.rs
+@@ -208,10 +208,13 @@ impl WgPeerData {
+         }
+     }
+ 
+-    #[tracing::instrument]
+-    async fn handle_one_packet_from_me(&self, zc_packet: ZCPacket) -> Result<(), anyhow::Error> {
++    #[tracing::instrument(skip(send_buf))]
++    async fn handle_one_packet_from_me(
++        &self,
++        zc_packet: ZCPacket,
++        send_buf: &mut [u8],
++    ) -> Result<(), anyhow::Error> {
+         self.mark_activity();
+-        let mut send_buf = vec![0u8; MAX_PACKET];
+ 
+         let packet = if self.internal_use {
+             let mut zc_packet = zc_packet.convert_type(ZCPacketType::WG);
+@@ -224,7 +227,7 @@ impl WgPeerData {
+ 
+         let encapsulate_result = {
+             let mut peer = self.tunn.lock().await;
+-            peer.encapsulate(&packet, &mut send_buf)
++            peer.encapsulate(&packet, send_buf)
+         };
+ 
+         tracing::trace!(
+@@ -262,19 +265,19 @@ impl WgPeerData {
+ 
+     /// WireGuard consumption task. Receives encrypted packets from the WireGuard endpoint,
+     /// decapsulates them, and dispatches newly received IP packets.
+-    #[tracing::instrument(skip(sink))]
++    #[tracing::instrument(skip(sink, send_buf))]
+     pub async fn handle_one_packet_from_peer<S: ZCPacketSink + Unpin>(
+         &self,
+         mut sink: S,
+         recv_buf: &[u8],
++        send_buf: &mut [u8],
+     ) {
+         self.access_time.store(Instant::now());
+         self.mark_activity();
+-        let mut send_buf = vec![0u8; MAX_PACKET];
+         let data = recv_buf;
+         let decapsulate_result = {
+             let mut peer = self.tunn.lock().await;
+-            peer.decapsulate(None, data, &mut send_buf)
++            peer.decapsulate(None, data, send_buf)
+         };
+ 
+         tracing::debug!("Decapsulation result: {:?}", decapsulate_result);
+@@ -293,8 +296,7 @@ impl WgPeerData {
+                 };
+                 let mut peer = self.tunn.lock().await;
+                 loop {
+-                    let mut send_buf = vec![0u8; MAX_PACKET];
+-                    match peer.decapsulate(None, &[], &mut send_buf) {
++                    match peer.decapsulate(None, &[], send_buf) {
+                         TunnResult::WriteToNetwork(packet) => {
+                             match self.session.send(packet).await {
+                                 Ok(_) => {}
+@@ -518,8 +520,9 @@ impl WgPeer {
+     }
+ 
+     async fn handle_packet_from_me<S: ZCPacketStream + Unpin>(mut stream: S, data: WgPeerData) {
++        let mut send_buf = vec![0u8; MAX_PACKET];
+         while let Some(Ok(packet)) = stream.next().await {
+-            let ret = data.handle_one_packet_from_me(packet).await;
++            let ret = data.handle_one_packet_from_me(packet, &mut send_buf).await;
+             if let Err(e) = ret {
+                 tracing::error!("Failed to handle packet from me: {}", e);
+             }
+@@ -586,8 +589,10 @@ impl WgPeer {
+         let data = self.data.as_ref().unwrap().clone();
+         let mut sink = self.sink.lock().unwrap().take().unwrap();
+         self.tasks.spawn(async move {
++            let mut send_buf = vec![0u8; MAX_PACKET];
+             if let Some(packet) = first_packet {
+-                data.handle_one_packet_from_peer(&mut sink, &packet).await;
++                data.handle_one_packet_from_peer(&mut sink, &packet, &mut send_buf)
++                    .await;
+             }
+ 
+             let mut buf = vec![0u8; MAX_PACKET];
+@@ -600,7 +605,8 @@ impl WgPeer {
+                         break;
+                     }
+                 };
+-                data.handle_one_packet_from_peer(&mut sink, &buf[..n]).await;
++                data.handle_one_packet_from_peer(&mut sink, &buf[..n], &mut send_buf)
++                    .await;
+             }
+         });
+     }
+@@ -1043,4 +1049,164 @@ pub mod tests {
+             .expect("routine_task should exit immediately when stopped")
+             .unwrap();
+     }
++
++    #[tokio::test]
++    async fn reused_send_buffers_handle_handshake_drain_and_multiple_packets() {
++        use easytier_core::socket::udp::UdpSessionKind;
++
++        struct ChannelUdpSession {
++            local: SocketAddr,
++            peer: SocketAddr,
++            tx: tokio::sync::mpsc::UnboundedSender<Vec<u8>>,
++            rx: Mutex<tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>>,
++        }
++
++        #[async_trait]
++        impl UdpSessionSocket for ChannelUdpSession {
++            fn kind(&self) -> UdpSessionKind {
++                UdpSessionKind::WireGuard
++            }
++
++            fn local_addr(&self) -> std::io::Result<SocketAddr> {
++                Ok(self.local)
++            }
++
++            fn peer_addr(&self) -> std::io::Result<SocketAddr> {
++                Ok(self.peer)
++            }
++
++            async fn send(&self, data: &[u8]) -> std::io::Result<usize> {
++                self.tx
++                    .send(data.to_vec())
++                    .map_err(|_| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "closed"))?;
++                Ok(data.len())
++            }
++
++            async fn recv(&self, buf: &mut [u8]) -> std::io::Result<usize> {
++                let packet = self.rx.lock().await.recv().await.ok_or_else(|| {
++                    std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "closed")
++                })?;
++                buf[..packet.len()].copy_from_slice(&packet);
++                Ok(packet.len())
++            }
++        }
++
++        let client_addr: SocketAddr = "127.0.0.1:41001".parse().unwrap();
++        let server_addr: SocketAddr = "127.0.0.1:41002".parse().unwrap();
++        let (c2s_tx, mut c2s_rx) = unbounded_channel();
++        let (s2c_tx, mut s2c_rx) = unbounded_channel();
++        let (_unused_c_tx, unused_c_rx) = unbounded_channel();
++        let (_unused_s_tx, unused_s_rx) = unbounded_channel();
++
++        let client_session: Arc<dyn UdpSessionSocket> = Arc::new(ChannelUdpSession {
++            local: client_addr,
++            peer: server_addr,
++            tx: c2s_tx,
++            rx: Mutex::new(unused_c_rx),
++        });
++        let server_session: Arc<dyn UdpSessionSocket> = Arc::new(ChannelUdpSession {
++            local: server_addr,
++            peer: client_addr,
++            tx: s2c_tx,
++            rx: Mutex::new(unused_s_rx),
++        });
++
++        let cfg = test_wg_config();
++        let make_peer_data = |session: Arc<dyn UdpSessionSocket>, endpoint: SocketAddr, idx: u32| {
++            let tunn = Tunn::new(
++                StaticSecret::from(<[u8; 32]>::try_from(cfg.my_secret_key()).unwrap()),
++                PublicKey::from(<[u8; 32]>::try_from(cfg.peer_public_key()).unwrap()),
++                None,
++                None,
++                idx,
++                None,
++            );
++            WgPeerData {
++                session,
++                endpoint,
++                tunn: Arc::new(Mutex::new(tunn)),
++                internal_use: true,
++                access_time: Arc::new(AtomicCell::new(Instant::now())),
++                created_at: tokio::time::Instant::now(),
++                last_activity_ms: Arc::new(AtomicU64::new(0)),
++                routine_notify: Arc::new(Notify::new()),
++                stopped: Arc::new(AtomicBool::new(false)),
++            }
++        };
++
++        let client = make_peer_data(client_session, server_addr, 1);
++        let server = make_peer_data(server_session, client_addr, 2);
++
++        let (client_in, _client_out) = create_ring_tunnel_pair();
++        let (_client_stream, mut client_sink) = client_in.split();
++        let (server_in, server_out) = create_ring_tunnel_pair();
++        let (_server_stream, mut server_sink) = server_in.split();
++        let (mut server_app_stream, _server_app_sink) = server_out.split();
++
++        // Pre-fill reused buffers with a non-zero sentinel to ensure stale trailing bytes never leak.
++        let mut client_tx_buf = vec![0xAAu8; MAX_PACKET];
++        let mut client_rx_buf = vec![0x55u8; MAX_PACKET];
++        let mut server_rx_buf = vec![0x33u8; MAX_PACKET];
++
++        // Queue a packet before handshake: triggers handshake initiation in handle_one_packet_from_me
++        // and queues the payload so handle_one_packet_from_peer's drain loop flushes it on response.
++        let queued_payload = b"queued-before-handshake-payload-0123456789".to_vec();
++        client
++            .handle_one_packet_from_me(
++                ZCPacket::new_with_payload(&queued_payload),
++                &mut client_tx_buf,
++            )
++            .await
++            .unwrap();
++
++        let handshake_init = c2s_rx.recv().await.unwrap();
++        server
++            .handle_one_packet_from_peer(&mut server_sink, &handshake_init, &mut server_rx_buf)
++            .await;
++
++        let handshake_resp = s2c_rx.recv().await.unwrap();
++        client
++            .handle_one_packet_from_peer(&mut client_sink, &handshake_resp, &mut client_rx_buf)
++            .await;
++
++        // Drain all wire packets emitted by the client (handshake completion + queued data packet).
++        let mut flushed = 0usize;
++        while let Ok(wire_pkt) = c2s_rx.try_recv() {
++            server
++                .handle_one_packet_from_peer(&mut server_sink, &wire_pkt, &mut server_rx_buf)
++                .await;
++            flushed += 1;
++        }
++        assert!(flushed >= 2, "expected handshake keepalive and queued data packet");
++
++        let received = server_app_stream.next().await.unwrap().unwrap();
++        assert_eq!(received.payload(), queued_payload.as_slice());
++
++        // Send multiple packets of varying sizes (large -> tiny -> medium) using the same buffers.
++        let payloads: Vec<Vec<u8>> = vec![
++            vec![0x7Eu8; 512],
++            b"hi".to_vec(),
++            b"medium-sized-payload-after-short-packet".to_vec(),
++            vec![0x42u8; 1024],
++            b"z".to_vec(),
++        ];
++
++        for payload in &payloads {
++            client
++                .handle_one_packet_from_me(
++                    ZCPacket::new_with_payload(payload),
++                    &mut client_tx_buf,
++                )
++                .await
++                .unwrap();
++
++            let encrypted = c2s_rx.recv().await.unwrap();
++            server
++                .handle_one_packet_from_peer(&mut server_sink, &encrypted, &mut server_rx_buf)
++                .await;
++
++            let decrypted = server_app_stream.next().await.unwrap().unwrap();
++            assert_eq!(decrypted.payload(), payload.as_slice());
++        }
++    }
+ }
