@@ -197,6 +197,15 @@
             </intent-filter>
         </receiver>
 
+        <receiver
+            android:name=".core.vpn.PackageReplacedReceiver"
+            android:enabled="true"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
         <!-- 外部自动化广播接收器（默认禁用，需 CONTROL_VPN 权限与设置页显式开启） -->
         <receiver
             android:name=".core.vpn.AutomationBroadcastReceiver"

@@ -2558,6 +2558,32 @@ class VpnController internal constructor(
         return _serviceRunning.value
     }
 
+    /**
+     * 应用更新替换（MY_PACKAGE_REPLACED）后恢复此前运行中的服务。
+     * 仅在更新前处于期望运行状态、存在启用网络且具备所需权限时恢复，避免误拉起用户已手动断开的服务。
+     */
+    suspend fun recoverFromPackageReplaced(): Boolean {
+        if (_serviceRunning.value) return true
+        val settings = runCatching { settingsSource.settings.first() }.getOrNull() ?: return false
+        val enabled =
+            runCatching { networksSource.networks.first().filter { it.enabled } }
+                .getOrDefault(emptyList())
+        val hasVpnPermission = !settings.enableVpn || needsPermission() == null
+        val shouldRecover =
+            shouldRecoverOnPackageReplaced(
+                serviceDesiredRunning = settings.serviceDesiredRunning,
+                hasEnabledNetworks = enabled.isNotEmpty(),
+                hasVpnPermission = hasVpnPermission,
+            )
+        if (!shouldRecover) return false
+
+        val job =
+            startServiceAsync(enabled, notifyBackgroundError = false, persistentMode = true)
+                ?: return false
+        job.join()
+        return _serviceRunning.value
+    }
+
     fun shouldAutoRecover(): Boolean = _serviceRunning.value || autoRecoverMode
 
     fun isTunEstablished(): Boolean = _serviceRunning.value && vpnEnabled && establishedTunSpecs.isNotEmpty()
@@ -3260,6 +3286,12 @@ class VpnController internal constructor(
             hasEnabledNetworks &&
                 hasVpnPermission &&
                 (isAlwaysOnVpn || serviceDesiredRunning || autoStartOnBoot)
+
+        internal fun shouldRecoverOnPackageReplaced(
+            serviceDesiredRunning: Boolean,
+            hasEnabledNetworks: Boolean,
+            hasVpnPermission: Boolean,
+        ): Boolean = hasEnabledNetworks && hasVpnPermission && serviceDesiredRunning
 
         internal fun shouldAbortOnWatchdog(autoRecoverMode: Boolean): Boolean = !autoRecoverMode
 

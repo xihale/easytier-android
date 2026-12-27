@@ -181,6 +181,38 @@ class VpnConnectionHealthTest {
     }
 
     @Test
+    fun `shouldRecoverOnPackageReplaced requires desired running, enabled networks, and permission`() {
+        assertTrue(
+            VpnController.shouldRecoverOnPackageReplaced(
+                serviceDesiredRunning = true,
+                hasEnabledNetworks = true,
+                hasVpnPermission = true,
+            ),
+        )
+        assertFalse(
+            VpnController.shouldRecoverOnPackageReplaced(
+                serviceDesiredRunning = false,
+                hasEnabledNetworks = true,
+                hasVpnPermission = true,
+            ),
+        )
+        assertFalse(
+            VpnController.shouldRecoverOnPackageReplaced(
+                serviceDesiredRunning = true,
+                hasEnabledNetworks = false,
+                hasVpnPermission = true,
+            ),
+        )
+        assertFalse(
+            VpnController.shouldRecoverOnPackageReplaced(
+                serviceDesiredRunning = true,
+                hasEnabledNetworks = true,
+                hasVpnPermission = false,
+            ),
+        )
+    }
+
+    @Test
     fun `watchdog abort and recovery backoff match persistent mode policy`() {
         assertTrue(VpnController.shouldAbortOnWatchdog(autoRecoverMode = false))
         assertFalse(VpnController.shouldAbortOnWatchdog(autoRecoverMode = true))
