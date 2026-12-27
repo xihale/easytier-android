@@ -236,7 +236,7 @@ class SettingsRepositoryTest {
                 val disabled = withTimeout(15_000) { repo.settings.first { !it.keepAwakeOnWirelessDebugging } }
                 assertFalse(disabled.keepAwakeOnWirelessDebugging)
             } finally {
-                freshScope.cancel()
+                freshScope.coroutineContext[Job]?.cancelAndJoin()
             }
         }
 
