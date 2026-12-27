@@ -653,6 +653,7 @@
     <string name="toml_review_banner_duplicate_name">已存在同名网络，请在下方核对后点击「导入」选择替换或重命名。</string>
     <string name="toml_file_empty">所选文件为空或无法读取</string>
     <string name="toml_file_read_failed">读取文件失败：%1$s</string>
+    <string name="toml_import_uri_blocked">出于安全原因，无法从该位置导入文件</string>
     <string name="toml_write_failed">无法写入所选位置</string>
     <string name="toml_saved">已保存 %1$s</string>
     <string name="toml_save_failed">保存失败：%1$s</string>

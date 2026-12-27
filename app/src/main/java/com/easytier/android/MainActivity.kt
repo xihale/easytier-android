@@ -134,7 +134,7 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun handleExternalImportIntent(incomingIntent: Intent?) {
-        val uri = extractExternalImportUri(incomingIntent) ?: return
+        val uri = extractExternalImportUri(applicationContext, incomingIntent) ?: return
         exportDraftHolder.enqueueExternalImport(uri)
         clearConsumedExternalImportIntent(incomingIntent)
     }
