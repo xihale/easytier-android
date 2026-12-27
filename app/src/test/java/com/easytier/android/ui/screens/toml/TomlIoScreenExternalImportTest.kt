@@ -31,6 +31,7 @@ import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.ui.theme.EasyTierTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -42,6 +43,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper
 import org.robolectric.shadows.ShadowToast
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
@@ -218,10 +220,8 @@ class TomlIoScreenExternalImportTest {
         }
         val latestToast = ShadowToast.getTextOfLatestToast()
         assertNotNull(latestToast)
-        assertTrue(
-            "Expected localized read failure toast, got: $latestToast",
-            latestToast.startsWith(context.getString(R.string.toml_file_read_failed, "").trim()),
-        )
+        assertEquals(context.getString(R.string.toml_file_too_large), latestToast)
+        assertFalse(latestToast.contains(MAX_IMPORT_TOML_BYTES.toString()))
         assertEquals(0, imported.get())
     }
 
@@ -432,11 +432,227 @@ class TomlIoScreenExternalImportTest {
         }
         val latestToast = ShadowToast.getTextOfLatestToast()
         assertNotNull(latestToast)
-        assertTrue(
-            "Expected localized read failure toast, got: $latestToast",
-            latestToast.startsWith(context.getString(R.string.toml_file_read_failed, "").trim()),
-        )
+        assertEquals(context.getString(R.string.toml_shared_text_too_large), latestToast)
+        assertFalse(latestToast.contains(MAX_IMPORT_TOML_BYTES.toString()))
         assertEquals(0, imported.get())
+    }
+
+    @Test
+    fun `blank external plain-text shows localized shared text empty toast and saves nothing`() {
+        ShadowToast.reset()
+        var pendingText by mutableStateOf<String?>("   \n\t  ")
+        var pendingRequestId by mutableLongStateOf(11L)
+        val imported = AtomicInteger(0)
+
+        composeRule.setContent {
+            EasyTierTheme {
+                Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    TomlIoScreen(
+                        networks = emptyList(),
+                        initialMode = TomlIoMode.Import,
+                        lockMode = true,
+                        externalImportText = pendingText,
+                        externalImportRequestId = pendingRequestId,
+                        onConsumeExternalImport = {
+                            pendingText = null
+                            pendingRequestId = 0L
+                        },
+                        onBack = {},
+                        onImported = { imported.incrementAndGet() },
+                    )
+                }
+            }
+        }
+
+        val expectedToast = context.getString(R.string.toml_shared_text_empty)
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            ShadowLooper.idleMainLooper()
+            ShadowToast.getTextOfLatestToast() != null
+        }
+        assertEquals(expectedToast, ShadowToast.getTextOfLatestToast())
+        assertEquals(0, imported.get())
+    }
+
+    @Test
+    fun `corrupt external zip URI shows localized invalid archive toast and saves nothing`() {
+        ShadowToast.reset()
+        val encoded =
+            TomlZipCodec.encode(
+                listOf(SavedNetwork(id = "id-1", config = NetworkConfig(networkName = "office-mesh"))),
+            )
+        val corruptZip =
+            File(tempFolder.root, "corrupt.zip").apply {
+                writeBytes(encoded.zipBytes.copyOf(encoded.zipBytes.size / 2))
+            }
+        var pendingUri by mutableStateOf<Uri?>(Uri.fromFile(corruptZip))
+        var pendingRequestId by mutableLongStateOf(12L)
+        val imported = AtomicInteger(0)
+
+        composeRule.setContent {
+            EasyTierTheme {
+                Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    TomlIoScreen(
+                        networks = emptyList(),
+                        initialMode = TomlIoMode.Import,
+                        lockMode = true,
+                        externalImportUri = pendingUri,
+                        externalImportRequestId = pendingRequestId,
+                        onConsumeExternalImport = {
+                            pendingUri = null
+                            pendingRequestId = 0L
+                        },
+                        onBack = {},
+                        onImported = { imported.incrementAndGet() },
+                    )
+                }
+            }
+        }
+
+        val expectedToast = context.getString(R.string.toml_zip_error_invalid_archive)
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            ShadowLooper.idleMainLooper()
+            ShadowToast.getTextOfLatestToast() != null
+        }
+        assertEquals(expectedToast, ShadowToast.getTextOfLatestToast())
+        assertEquals(0, imported.get())
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "zh-rCN")
+    fun `resolveImportReadErrorMessage maps all import exceptions to localized Chinese without raw messages`() {
+        val resources = context.resources
+        val fileTooLarge = resolveImportReadErrorMessage(resources, ImportFileTooLargeException(MAX_IMPORT_TOML_BYTES))
+        assertEquals("所选文件超过 1 MiB 大小限制", fileTooLarge)
+        assertFalse(fileTooLarge.contains("1048576"))
+
+        val entryCount =
+            resolveImportReadErrorMessage(
+                resources,
+                TomlZipCodec.ZipLimitExceededException(
+                    "ZIP archive exceeds maximum entry limit of 100",
+                    TomlZipCodec.ZipLimitExceededException.LimitReason.ENTRY_COUNT,
+                ),
+            )
+        assertEquals("压缩包内文件数量超过 100 个上限", entryCount)
+
+        val entrySize =
+            resolveImportReadErrorMessage(
+                resources,
+                TomlZipCodec.ZipLimitExceededException(
+                    "ZIP entry 'a.toml' exceeds maximum size of 1048576 bytes",
+                    TomlZipCodec.ZipLimitExceededException.LimitReason.ENTRY_SIZE,
+                ),
+            )
+        assertEquals("压缩包内单个文件超过 1 MiB 大小限制", entrySize)
+
+        val totalSize =
+            resolveImportReadErrorMessage(
+                resources,
+                TomlZipCodec.ZipLimitExceededException(
+                    "ZIP archive exceeds maximum total uncompressed size of 10485760 bytes",
+                    TomlZipCodec.ZipLimitExceededException.LimitReason.TOTAL_SIZE,
+                ),
+            )
+        assertEquals("压缩包解压后总大小超过 10 MiB 限制", totalSize)
+
+        val defaultReasonLimit =
+            resolveImportReadErrorMessage(
+                resources,
+                TomlZipCodec.ZipLimitExceededException("raw limit message"),
+            )
+        assertEquals("读取文件失败", defaultReasonLimit)
+        assertFalse(defaultReasonLimit.contains("raw limit message"))
+
+        val unsafePath =
+            resolveImportReadErrorMessage(
+                resources,
+                TomlZipCodec.ZipSecurityException("Unsafe ZIP entry path rejected: ../evil.toml"),
+            )
+        assertEquals("压缩包包含不安全的文件路径，已拒绝导入", unsafePath)
+        assertFalse(unsafePath.contains("evil.toml"))
+
+        val corruptZip =
+            resolveImportReadErrorMessage(
+                resources,
+                TomlZipCodec.InvalidZipArchiveException("Invalid or corrupted ZIP archive"),
+            )
+        assertEquals("无效或已损坏的 ZIP 压缩包", corruptZip)
+
+        val ioError = resolveImportReadErrorMessage(resources, IOException("Permission denied on /data/x"))
+        assertEquals("读取文件失败", ioError)
+        assertFalse(ioError.contains("Permission denied"))
+
+        val securityError = resolveImportReadErrorMessage(resources, SecurityException("UID 1000 does not have permission"))
+        assertEquals("读取文件失败", securityError)
+        assertFalse(securityError.contains("UID 1000"))
+
+        assertEquals("分享的文本内容为空", resources.getString(R.string.toml_shared_text_empty))
+        assertEquals("分享的文本超过 1 MiB 大小限制", resources.getString(R.string.toml_shared_text_too_large))
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en")
+    fun `resolveImportReadErrorMessage maps all import exceptions to localized English without raw messages`() {
+        val resources = context.resources
+        val fileTooLarge = resolveImportReadErrorMessage(resources, ImportFileTooLargeException(MAX_IMPORT_TOML_BYTES))
+        assertEquals("Selected file exceeds the 1 MiB size limit", fileTooLarge)
+        assertFalse(fileTooLarge.contains("1048576"))
+
+        val entryCount =
+            resolveImportReadErrorMessage(
+                resources,
+                TomlZipCodec.ZipLimitExceededException(
+                    "ZIP archive exceeds maximum entry limit of 100",
+                    TomlZipCodec.ZipLimitExceededException.LimitReason.ENTRY_COUNT,
+                ),
+            )
+        assertEquals("ZIP archive exceeds the 100-entry limit", entryCount)
+
+        val entrySize =
+            resolveImportReadErrorMessage(
+                resources,
+                TomlZipCodec.ZipLimitExceededException(
+                    "ZIP entry 'a.toml' exceeds maximum size of 1048576 bytes",
+                    TomlZipCodec.ZipLimitExceededException.LimitReason.ENTRY_SIZE,
+                ),
+            )
+        assertEquals("A file inside the ZIP archive exceeds the 1 MiB size limit", entrySize)
+
+        val totalSize =
+            resolveImportReadErrorMessage(
+                resources,
+                TomlZipCodec.ZipLimitExceededException(
+                    "ZIP archive exceeds maximum total uncompressed size of 10485760 bytes",
+                    TomlZipCodec.ZipLimitExceededException.LimitReason.TOTAL_SIZE,
+                ),
+            )
+        assertEquals("ZIP archive exceeds the 10 MiB total uncompressed size limit", totalSize)
+
+        val unsafePath =
+            resolveImportReadErrorMessage(
+                resources,
+                TomlZipCodec.ZipSecurityException("Unsafe ZIP entry path rejected: ../evil.toml"),
+            )
+        assertEquals("ZIP archive contains an unsafe file path and was rejected", unsafePath)
+        assertFalse(unsafePath.contains("evil.toml"))
+
+        val corruptZip =
+            resolveImportReadErrorMessage(
+                resources,
+                TomlZipCodec.InvalidZipArchiveException("Invalid or corrupted ZIP archive"),
+            )
+        assertEquals("Invalid or corrupted ZIP archive", corruptZip)
+
+        val ioError = resolveImportReadErrorMessage(resources, IOException("Permission denied on /data/x"))
+        assertEquals("Failed to read file", ioError)
+        assertFalse(ioError.contains("Permission denied"))
+
+        val securityError = resolveImportReadErrorMessage(resources, SecurityException("UID 1000 does not have permission"))
+        assertEquals("Failed to read file", securityError)
+        assertFalse(securityError.contains("UID 1000"))
+
+        assertEquals("Shared text is empty", resources.getString(R.string.toml_shared_text_empty))
+        assertEquals("Shared text exceeds the 1 MiB size limit", resources.getString(R.string.toml_shared_text_too_large))
     }
 
     @Test

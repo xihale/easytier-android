@@ -96,7 +96,14 @@ object TomlZipCodec {
 
     class ZipLimitExceededException(
         message: String,
-    ) : IllegalArgumentException(message)
+        val reason: LimitReason? = null,
+    ) : IllegalArgumentException(message) {
+        enum class LimitReason {
+            ENTRY_COUNT,
+            ENTRY_SIZE,
+            TOTAL_SIZE,
+        }
+    }
 
     class InvalidZipArchiveException(
         message: String,
@@ -220,7 +227,8 @@ object TomlZipCodec {
                             entryCount++
                             if (entryCount > maxEntries) {
                                 throw ZipLimitExceededException(
-                                    "ZIP archive exceeds maximum entry limit of $maxEntries",
+                                    message = "ZIP archive exceeds maximum entry limit of $maxEntries",
+                                    reason = ZipLimitExceededException.LimitReason.ENTRY_COUNT,
                                 )
                             }
 
@@ -373,12 +381,14 @@ object TomlZipCodec {
             if (read == -1) break
             if (read > maxEntryBytes - entryRead) {
                 throw ZipLimitExceededException(
-                    "ZIP entry '$entryName' exceeds maximum size of $maxEntryBytes bytes",
+                    message = "ZIP entry '$entryName' exceeds maximum size of $maxEntryBytes bytes",
+                    reason = ZipLimitExceededException.LimitReason.ENTRY_SIZE,
                 )
             }
             if (read > remainingTotalBytes - entryRead) {
                 throw ZipLimitExceededException(
-                    "ZIP archive exceeds maximum total uncompressed size of $maxTotalBytes bytes",
+                    message = "ZIP archive exceeds maximum total uncompressed size of $maxTotalBytes bytes",
+                    reason = ZipLimitExceededException.LimitReason.TOTAL_SIZE,
                 )
             }
             out.write(buffer, 0, read)

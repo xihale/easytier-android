@@ -3,6 +3,7 @@ package com.easytier.android.ui.screens.toml
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
+import android.content.res.Resources
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -854,7 +855,7 @@ fun TomlIoScreen(
         isImportingFile = false
         if (rawText.isBlank()) {
             haptics.reject()
-            toast(resources.getString(R.string.toml_file_empty))
+            toast(resources.getString(R.string.toml_shared_text_empty))
             return
         }
         if (
@@ -862,12 +863,7 @@ fun TomlIoScreen(
             rawText.toByteArray(Charsets.UTF_8).size > MAX_IMPORT_TOML_BYTES
         ) {
             haptics.reject()
-            toast(
-                resources.getString(
-                    R.string.toml_file_read_failed,
-                    "File exceeds maximum size of $MAX_IMPORT_TOML_BYTES bytes",
-                ),
-            )
+            toast(resources.getString(R.string.toml_shared_text_too_large))
             return
         }
         batchArchive = null
@@ -3314,6 +3310,52 @@ internal suspend fun queryDisplayName(
             throw e
         } catch (_: Exception) {
             uri.lastPathSegment
+        }
+    }
+
+internal class ImportFileTooLargeException(
+    val maxBytes: Int,
+) : IllegalStateException("File exceeds maximum size of $maxBytes bytes")
+
+internal fun resolveImportReadErrorMessage(
+    resources: Resources,
+    throwable: Throwable,
+): String =
+    when (throwable) {
+        is ImportFileTooLargeException -> {
+            resources.getString(R.string.toml_file_too_large)
+        }
+
+        is TomlZipCodec.ZipLimitExceededException -> {
+            when (throwable.reason) {
+                TomlZipCodec.ZipLimitExceededException.LimitReason.ENTRY_COUNT -> {
+                    resources.getString(R.string.toml_zip_error_too_many_entries, TomlZipCodec.MAX_ENTRIES)
+                }
+
+                TomlZipCodec.ZipLimitExceededException.LimitReason.ENTRY_SIZE -> {
+                    resources.getString(R.string.toml_zip_error_entry_too_large)
+                }
+
+                TomlZipCodec.ZipLimitExceededException.LimitReason.TOTAL_SIZE -> {
+                    resources.getString(R.string.toml_zip_error_total_too_large)
+                }
+
+                null -> {
+                    resources.getString(R.string.toml_file_read_failed_generic)
+                }
+            }
+        }
+
+        is TomlZipCodec.ZipSecurityException -> {
+            resources.getString(R.string.toml_zip_error_unsafe_path)
+        }
+
+        is TomlZipCodec.InvalidZipArchiveException -> {
+            resources.getString(R.string.toml_zip_error_invalid_archive)
+        }
+
+        else -> {
+            resources.getString(R.string.toml_file_read_failed_generic)
         }
     }
 

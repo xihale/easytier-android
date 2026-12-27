@@ -706,7 +706,11 @@
     <string name="toml_review_banner_duplicate_name">已存在同名网络，请在下方核对后点击「导入」选择替换或重命名。</string>
     <string name="toml_file_empty">所选文件为空或无法读取</string>
     <string name="toml_file_invalid_utf8_or_binary">所选文件不是有效的 UTF-8 文本配置</string>
+    <string name="toml_file_too_large">所选文件超过 1 MiB 大小限制</string>
     <string name="toml_file_read_failed">读取文件失败：%1$s</string>
+    <string name="toml_file_read_failed_generic">读取文件失败</string>
+    <string name="toml_shared_text_empty">分享的文本内容为空</string>
+    <string name="toml_shared_text_too_large">分享的文本超过 1 MiB 大小限制</string>
     <string name="toml_import_uri_blocked">出于安全原因，无法从该位置导入文件</string>
     <string name="toml_write_failed">无法写入所选位置</string>
     <string name="toml_saved">已保存 %1$s</string>
@@ -756,6 +760,11 @@
     <string name="toml_zip_share_chooser">分享配置压缩包</string>
     <string name="toml_zip_share_failed">分享压缩包失败：%1$s</string>
     <string name="toml_zip_no_configs">压缩包内未找到 .toml 配置文件</string>
+    <string name="toml_zip_error_too_many_entries">压缩包内文件数量超过 %1$d 个上限</string>
+    <string name="toml_zip_error_entry_too_large">压缩包内单个文件超过 1 MiB 大小限制</string>
+    <string name="toml_zip_error_total_too_large">压缩包解压后总大小超过 10 MiB 限制</string>
+    <string name="toml_zip_error_unsafe_path">压缩包包含不安全的文件路径，已拒绝导入</string>
+    <string name="toml_zip_error_invalid_archive">无效或已损坏的 ZIP 压缩包</string>
     <string name="toml_zip_batch_summary">已选 %1$d / %2$d 个可导入网络</string>
     <string name="toml_zip_select_all">全选</string>
     <string name="toml_zip_deselect_all">取消全选</string>

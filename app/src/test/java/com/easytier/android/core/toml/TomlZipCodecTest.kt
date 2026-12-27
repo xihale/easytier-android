@@ -210,10 +210,12 @@ class TomlZipCodecTest {
 
         val result = TomlZipCodec.decode(ByteArrayInputStream(zip))
         assertTrue(result.isFailure)
+        val error = result.exceptionOrNull() as? TomlZipCodec.ZipLimitExceededException
         assertTrue(
             "Expected ZipLimitExceededException, got ${result.exceptionOrNull()}",
-            result.exceptionOrNull() is TomlZipCodec.ZipLimitExceededException,
+            error != null,
         )
+        assertEquals(TomlZipCodec.ZipLimitExceededException.LimitReason.ENTRY_SIZE, error?.reason)
     }
 
     @Test
@@ -225,10 +227,12 @@ class TomlZipCodecTest {
 
         val result = TomlZipCodec.decode(ByteArrayInputStream(zip))
         assertTrue(result.isFailure)
+        val error = result.exceptionOrNull() as? TomlZipCodec.ZipLimitExceededException
         assertTrue(
             "Expected ZipLimitExceededException, got ${result.exceptionOrNull()}",
-            result.exceptionOrNull() is TomlZipCodec.ZipLimitExceededException,
+            error != null,
         )
+        assertEquals(TomlZipCodec.ZipLimitExceededException.LimitReason.TOTAL_SIZE, error?.reason)
     }
 
     @Test
@@ -239,10 +243,13 @@ class TomlZipCodecTest {
 
         val result = TomlZipCodec.decode(ByteArrayInputStream(zip))
         assertTrue(result.isFailure)
+        val error = result.exceptionOrNull() as? TomlZipCodec.ZipLimitExceededException
         assertTrue(
             "Expected ZipLimitExceededException, got ${result.exceptionOrNull()}",
-            result.exceptionOrNull() is TomlZipCodec.ZipLimitExceededException,
+            error != null,
         )
+        assertEquals(TomlZipCodec.ZipLimitExceededException.LimitReason.ENTRY_COUNT, error?.reason)
+        assertNull(TomlZipCodec.ZipLimitExceededException("legacy caller").reason)
     }
 
     @Test

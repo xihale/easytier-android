@@ -705,7 +705,11 @@
     <string name="toml_review_banner_duplicate_name">A network with this name already exists. Review below, then tap Import to replace or rename it.</string>
     <string name="toml_file_empty">Selected file is empty or unreadable</string>
     <string name="toml_file_invalid_utf8_or_binary">Selected file is not valid UTF-8 text</string>
+    <string name="toml_file_too_large">Selected file exceeds the 1 MiB size limit</string>
     <string name="toml_file_read_failed">Failed to read file: %1$s</string>
+    <string name="toml_file_read_failed_generic">Failed to read file</string>
+    <string name="toml_shared_text_empty">Shared text is empty</string>
+    <string name="toml_shared_text_too_large">Shared text exceeds the 1 MiB size limit</string>
     <string name="toml_import_uri_blocked">Importing from this location is blocked for security reasons</string>
     <string name="toml_write_failed">Cannot write to selected location</string>
     <string name="toml_saved">Saved %1$s</string>
@@ -755,6 +759,11 @@
     <string name="toml_zip_share_chooser">Share config archive</string>
     <string name="toml_zip_share_failed">Failed to share archive: %1$s</string>
     <string name="toml_zip_no_configs">No .toml configurations found in archive</string>
+    <string name="toml_zip_error_too_many_entries">ZIP archive exceeds the %1$d-entry limit</string>
+    <string name="toml_zip_error_entry_too_large">A file inside the ZIP archive exceeds the 1 MiB size limit</string>
+    <string name="toml_zip_error_total_too_large">ZIP archive exceeds the 10 MiB total uncompressed size limit</string>
+    <string name="toml_zip_error_unsafe_path">ZIP archive contains an unsafe file path and was rejected</string>
+    <string name="toml_zip_error_invalid_archive">Invalid or corrupted ZIP archive</string>
     <string name="toml_zip_batch_summary">%1$d of %2$d ready networks selected</string>
     <string name="toml_zip_select_all">Select all</string>
     <string name="toml_zip_deselect_all">Deselect all</string>
