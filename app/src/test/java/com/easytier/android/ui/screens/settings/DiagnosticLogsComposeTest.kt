@@ -445,6 +445,12 @@ class DiagnosticLogsComposeTest {
             "Single log row copy must mark EXTRA_IS_SENSITIVE",
             clipData.description.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE) == true,
         )
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            runCatching {
+                composeRule.onNodeWithText("Log entry copied").assertIsDisplayed()
+                true
+            }.getOrDefault(false)
+        }
         composeRule.onNodeWithText("Log entry copied").assertIsDisplayed()
     }
 
