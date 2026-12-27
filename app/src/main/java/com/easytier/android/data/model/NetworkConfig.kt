@@ -56,7 +56,6 @@ data class NetworkConfig(
     @SerialName("socks5_port") val socks5Port: Int? = null,
     @SerialName("disable_udp_hole_punching") val disableUdpHolePunching: Boolean? = null,
     @SerialName("mtu") val mtu: Int? = null,
-    @SerialName("mapped_listeners") val mappedListeners: List<String>? = null,
     // Magic DNS：核心 flag 是 accept_dns（enable_magic_dns 是 GUI 层名字）；默认关闭，
     // 避免 Android VPN 接管全机 DNS 导致内网/Wi-Fi 认证页失灵；按需开启后可用「主机名.后缀」访问设备。
     @SerialName("enable_magic_dns") val enableMagicDns: Boolean = false,
