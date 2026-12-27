@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -1371,4 +1372,413 @@ class VpnControllerLifecycleTest {
                 engine.shutdown()
             }
         }
+
+    @Test
+    fun `startEngineBatch and startEngineInstance release startMutex and clean up orphaned instances after stopService`() =
+        runBlocking {
+            val batchEntered = CompletableDeferred<Unit>()
+            val allowBatchFinish = CompletableDeferred<Unit>()
+            val blockNextBatch = AtomicBoolean(false)
+
+            val singleEntered = CompletableDeferred<Unit>()
+            val allowSingleFinish = CompletableDeferred<Unit>()
+            val blockNextSingle = AtomicBoolean(false)
+
+            val stoppedManyIds = java.util.concurrent.CopyOnWriteArrayList<String>()
+            val stoppedSingleIds = java.util.concurrent.CopyOnWriteArrayList<String>()
+
+            val bridge =
+                object : NativeEngineBridge {
+                    override fun runNetworkInstance(config: String): Int = 0
+
+                    override fun retainNetworkInstance(instanceNames: Array<String>?): Int = 0
+
+                    override fun collectNetworkInfos(maxLength: Int): String? = null
+
+                    override fun getLastError(): String? = null
+                }
+
+            val engine = EasyTierEngine(appContext = null, nativeBridge = bridge, ioDispatcher = Dispatchers.IO)
+            val settingsFlow = MutableStateFlow(AppSettings(enableVpn = false))
+            val netA = sampleNetwork("batch-orphan")
+            val netB = sampleNetwork("single-orphan")
+            val networksFlow = MutableStateFlow(listOf(netA, netB))
+            val connectivityMonitor =
+                object : ConnectivityMonitorPort {
+                    override val hasPhysicalNetwork = MutableStateFlow(true)
+
+                    override fun querySnapshot() =
+                        NetworkConnectivityMonitor.ConnectivitySnapshot(
+                            hasPhysicalNetwork = true,
+                            hasValidatedInternet = true,
+                        )
+
+                    override fun start() = Unit
+
+                    override fun stop() = Unit
+
+                    override fun triggerDiscoveryBurst() = Unit
+
+                    override fun cancelDiscoveryBurst() = Unit
+                }
+            val sleepMonitor =
+                object : ScreenSleepMonitorPort {
+                    @Volatile
+                    override var isStarted: Boolean = false
+                        private set
+
+                    override val screenInteractive: Boolean = true
+
+                    override fun start() {
+                        isStarted = true
+                    }
+
+                    override fun stop() {
+                        isStarted = false
+                    }
+
+                    override fun currentSnapshot() =
+                        ScreenSleepSnapshot(
+                            screenInteractive = true,
+                            isCharging = false,
+                            isWirelessDebugging = false,
+                        )
+
+                    override fun refresh() = currentSnapshot()
+                }
+            val platform =
+                object : VpnPlatformBridge {
+                    override fun prepareVpn() = null
+
+                    override fun startVpnTun(spec: TunSpec) = Unit
+
+                    override fun stopVpnTun() = Unit
+
+                    override fun startForegroundService(text: String) = Unit
+
+                    override fun stopForegroundService() = Unit
+
+                    override fun showToast(message: String) = Unit
+
+                    override fun getString(
+                        resId: Int,
+                        vararg formatArgs: Any,
+                    ): String = "res_$resId"
+
+                    override fun currentElapsedRealtimeMs(): Long = 1_000L
+
+                    override fun currentTimeMillis(): Long = 1_000L
+
+                    override fun scheduleIdleSleepAlarm(triggerAtElapsedMs: Long) = Unit
+
+                    override fun cancelIdleSleepAlarm() = Unit
+
+                    override fun scheduleBoundaryAlarm(triggerAtWallClockMs: Long) = Unit
+
+                    override fun cancelBoundaryAlarm() = Unit
+
+                    override fun logD(
+                        tag: String,
+                        msg: String,
+                    ) = Unit
+
+                    override fun logI(
+                        tag: String,
+                        msg: String,
+                    ) = Unit
+
+                    override fun logW(
+                        tag: String,
+                        msg: String,
+                    ) = Unit
+
+                    override fun logE(
+                        tag: String,
+                        msg: String,
+                        throwable: Throwable?,
+                    ) = Unit
+                }
+
+            val controller =
+                VpnController(
+                    engine = engine,
+                    settingsSource =
+                        object : com.easytier.android.data.store.SettingsSource {
+                            override val settings = settingsFlow
+
+                            override suspend fun setServiceDesiredRunning(running: Boolean) {
+                                settingsFlow.value = settingsFlow.value.copy(serviceDesiredRunning = running)
+                            }
+                        },
+                    networksSource =
+                        object : com.easytier.android.data.store.NetworksSource {
+                            override val networks = networksFlow
+                        },
+                    platform = platform,
+                    connectivityMonitorFactory = { _, _ -> connectivityMonitor },
+                    screenSleepMonitorFactory = { _ -> sleepMonitor },
+                    dispatcher = Dispatchers.IO,
+                    startEngineBatch = { entries ->
+                        if (blockNextBatch.compareAndSet(true, false)) {
+                            batchEntered.complete(Unit)
+                            allowBatchFinish.await()
+                        }
+                        entries.associate { (net, _) -> net.id to Result.success(Unit) }
+                    },
+                    startEngineInstance = { _, _, _, _ ->
+                        if (blockNextSingle.compareAndSet(true, false)) {
+                            singleEntered.complete(Unit)
+                            allowSingleFinish.await()
+                        }
+                        Result.success(Unit)
+                    },
+                    stopManyEngineInstances = { ids ->
+                        stoppedManyIds.addAll(ids)
+                    },
+                    stopEngineInstance = { id ->
+                        stoppedSingleIds.add(id)
+                    },
+                )
+
+            try {
+                // Part 1: Block startEngineBatch, assert startMutex is unlocked, stopService completes immediately,
+                // and orphaned batch instance is cleaned up once unblocked.
+                blockNextBatch.set(true)
+                assertTrue(controller.startService(listOf(netA)).isSuccess)
+                withTimeout(2_000L) { batchEntered.await() }
+                awaitStartMutexUnlocked(controller, "startMutex must be released before startEngineBatch()")
+
+                withTimeout(2_000L) { controller.stopServiceAndAwait() }
+                assertFalse(controller.serviceRunning.value)
+                assertEquals(ServiceLifecycleState.Stopped, controller.lifecycleState.value)
+
+                allowBatchFinish.complete(Unit)
+                withTimeout(2_000L) {
+                    while (!stoppedManyIds.contains(netA.id)) {
+                        delay(10L)
+                    }
+                }
+                assertTrue(controller.runningConfigsSnapshot().isEmpty())
+                assertEquals(ServiceLifecycleState.Stopped, controller.lifecycleState.value)
+
+                // Part 2: Start service normally, then block startEngineInstance on a second network,
+                // assert startMutex is unlocked, stopService completes immediately, and orphan is stopped.
+                assertTrue(controller.startServiceAndAwait(listOf(netA)).isSuccess)
+                assertEquals(setOf(netA.id), controller.runningConfigsSnapshot().keys)
+
+                blockNextSingle.set(true)
+                controller.startNetwork(netB)
+                withTimeout(2_000L) { singleEntered.await() }
+                awaitStartMutexUnlocked(controller, "startMutex must be released before startEngineInstance()")
+
+                withTimeout(2_000L) { controller.stopServiceAndAwait() }
+                assertFalse(controller.serviceRunning.value)
+                assertEquals(ServiceLifecycleState.Stopped, controller.lifecycleState.value)
+
+                allowSingleFinish.complete(Unit)
+                withTimeout(2_000L) {
+                    while (!stoppedSingleIds.contains(netB.id)) {
+                        delay(10L)
+                    }
+                }
+                assertTrue(controller.runningConfigsSnapshot().isEmpty())
+                assertEquals(ServiceLifecycleState.Stopped, controller.lifecycleState.value)
+            } finally {
+                if (!allowBatchFinish.isCompleted) allowBatchFinish.complete(Unit)
+                if (!allowSingleFinish.isCompleted) allowSingleFinish.complete(Unit)
+                controller.shutdown()
+                engine.shutdown()
+            }
+        }
+
+    @Test
+    fun `stale slow startNetwork does not overwrite newer stopNetwork and cleans up orphan`() =
+        runBlocking {
+            val singleEntered = CompletableDeferred<Unit>()
+            val allowSingleFinish = CompletableDeferred<Unit>()
+            val stoppedSingleIds = java.util.concurrent.CopyOnWriteArrayList<String>()
+
+            val bridge =
+                object : NativeEngineBridge {
+                    override fun runNetworkInstance(config: String): Int = 0
+
+                    override fun retainNetworkInstance(instanceNames: Array<String>?): Int = 0
+
+                    override fun collectNetworkInfos(maxLength: Int): String? = null
+
+                    override fun getLastError(): String? = null
+                }
+
+            val engine = EasyTierEngine(appContext = null, nativeBridge = bridge, ioDispatcher = Dispatchers.IO)
+            val settingsFlow = MutableStateFlow(AppSettings(enableVpn = false))
+            val netA = sampleNetwork("keep-running")
+            val netB = sampleNetwork("racy-toggle")
+            val networksFlow = MutableStateFlow(listOf(netA, netB))
+            val connectivityMonitor =
+                object : ConnectivityMonitorPort {
+                    override val hasPhysicalNetwork = MutableStateFlow(true)
+
+                    override fun querySnapshot() =
+                        NetworkConnectivityMonitor.ConnectivitySnapshot(
+                            hasPhysicalNetwork = true,
+                            hasValidatedInternet = true,
+                        )
+
+                    override fun start() = Unit
+
+                    override fun stop() = Unit
+
+                    override fun triggerDiscoveryBurst() = Unit
+
+                    override fun cancelDiscoveryBurst() = Unit
+                }
+            val sleepMonitor =
+                object : ScreenSleepMonitorPort {
+                    override val isStarted: Boolean = true
+                    override val screenInteractive: Boolean = true
+
+                    override fun start() = Unit
+
+                    override fun stop() = Unit
+
+                    override fun currentSnapshot() =
+                        ScreenSleepSnapshot(
+                            screenInteractive = true,
+                            isCharging = false,
+                            isWirelessDebugging = false,
+                        )
+
+                    override fun refresh() = currentSnapshot()
+                }
+            val platform =
+                object : VpnPlatformBridge {
+                    override fun prepareVpn() = null
+
+                    override fun startVpnTun(spec: TunSpec) = Unit
+
+                    override fun stopVpnTun() = Unit
+
+                    override fun startForegroundService(text: String) = Unit
+
+                    override fun stopForegroundService() = Unit
+
+                    override fun showToast(message: String) = Unit
+
+                    override fun getString(
+                        resId: Int,
+                        vararg formatArgs: Any,
+                    ): String = "res_$resId"
+
+                    override fun currentElapsedRealtimeMs(): Long = 1_000L
+
+                    override fun currentTimeMillis(): Long = 1_000L
+
+                    override fun scheduleIdleSleepAlarm(triggerAtElapsedMs: Long) = Unit
+
+                    override fun cancelIdleSleepAlarm() = Unit
+
+                    override fun scheduleBoundaryAlarm(triggerAtWallClockMs: Long) = Unit
+
+                    override fun cancelBoundaryAlarm() = Unit
+
+                    override fun logD(
+                        tag: String,
+                        msg: String,
+                    ) = Unit
+
+                    override fun logI(
+                        tag: String,
+                        msg: String,
+                    ) = Unit
+
+                    override fun logW(
+                        tag: String,
+                        msg: String,
+                    ) = Unit
+
+                    override fun logE(
+                        tag: String,
+                        msg: String,
+                        throwable: Throwable?,
+                    ) = Unit
+                }
+
+            val controller =
+                VpnController(
+                    engine = engine,
+                    settingsSource =
+                        object : com.easytier.android.data.store.SettingsSource {
+                            override val settings = settingsFlow
+
+                            override suspend fun setServiceDesiredRunning(running: Boolean) {
+                                settingsFlow.value = settingsFlow.value.copy(serviceDesiredRunning = running)
+                            }
+                        },
+                    networksSource =
+                        object : com.easytier.android.data.store.NetworksSource {
+                            override val networks = networksFlow
+                        },
+                    platform = platform,
+                    connectivityMonitorFactory = { _, _ -> connectivityMonitor },
+                    screenSleepMonitorFactory = { _ -> sleepMonitor },
+                    dispatcher = Dispatchers.IO,
+                    startEngineBatch = { entries ->
+                        entries.associate { (net, _) -> net.id to Result.success(Unit) }
+                    },
+                    startEngineInstance = { net, _, _, _ ->
+                        if (net.id == netB.id) {
+                            singleEntered.complete(Unit)
+                            allowSingleFinish.await()
+                        }
+                        Result.success(Unit)
+                    },
+                    stopEngineInstance = { id ->
+                        stoppedSingleIds.add(id)
+                    },
+                )
+
+            try {
+                assertTrue(controller.startServiceAndAwait(listOf(netA)).isSuccess)
+                controller.startNetwork(netB)
+                withTimeout(2_000L) { singleEntered.await() }
+                awaitStartMutexUnlocked(controller, "startMutex must be released before startEngineInstance()")
+
+                // Stop netB while its slow startNetwork is still in flight.
+                controller.stopNetwork(netB)
+                withTimeout(2_000L) {
+                    while (!stoppedSingleIds.contains(netB.id)) {
+                        delay(10L)
+                    }
+                }
+                val stopsAfterStopNetwork = stoppedSingleIds.count { it == netB.id }
+
+                // Unblock the stale slow startNetwork; generation guard must prevent map mutation and stop orphan.
+                allowSingleFinish.complete(Unit)
+                withTimeout(2_000L) {
+                    while (stoppedSingleIds.count { it == netB.id } <= stopsAfterStopNetwork) {
+                        delay(10L)
+                    }
+                }
+                assertEquals(setOf(netA.id), controller.runningConfigsSnapshot().keys)
+            } finally {
+                if (!allowSingleFinish.isCompleted) allowSingleFinish.complete(Unit)
+                controller.shutdown()
+                engine.shutdown()
+            }
+        }
+
+    private suspend fun awaitStartMutexUnlocked(
+        controller: VpnController,
+        message: String,
+        timeoutMs: Long = 2_000L,
+    ) {
+        val unlocked =
+            withTimeoutOrNull(timeoutMs) {
+                while (controller.isStartMutexLocked()) {
+                    delay(5L)
+                }
+                true
+            } ?: false
+        assertTrue(message, unlocked)
+    }
 }
