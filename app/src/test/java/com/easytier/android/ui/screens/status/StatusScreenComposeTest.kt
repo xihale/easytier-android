@@ -787,7 +787,7 @@ class StatusScreenComposeTest {
                         isNetworkAvailable = true,
                         rxRateHistory = rxHistory,
                         txRateHistory = txHistory,
-                        onSelectExitNode = { net, ip -> selections.add(net to ip) },
+                        onSelectExitNode = { _, net, ip -> selections.add(net to ip) },
                     )
                 }
             }
@@ -2183,7 +2183,7 @@ class StatusScreenComposeTest {
                         isNetworkAvailable = true,
                         rxRateHistory = rxHistory,
                         txRateHistory = txHistory,
-                        onSelectExitNode = { net, ip -> selections.add(net to ip) },
+                        onSelectExitNode = { _, net, ip -> selections.add(net to ip) },
                     )
                 }
             }
@@ -2628,7 +2628,6 @@ class StatusScreenComposeTest {
             }
         }
         composeRule.waitForIdle()
-
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         val blockedHostingMsg = ctx.getString(R.string.status_exit_node_toast_hosting_blocked_by_remote)
         val blockedSubnetMsg = ctx.getString(R.string.status_subnet_routes_toast_manual_routes)
@@ -2818,6 +2817,70 @@ class StatusScreenComposeTest {
         }
         assertEquals(listOf("reload boom"), feedback.toList())
         assertEquals(1, reloadCalls.get())
+    }
+
+    @Test
+    fun `exitNodePickerSheet disables remote candidates while hosting, shows guidance, re-enables after stop, and passes savedNetworkId`() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val selections = mutableListOf<Triple<String?, String, String?>>()
+        var isHosting by mutableStateOf(true)
+
+        val candidate =
+            ExitNodeCandidateUiModel(
+                key = "mesh-10.144.0.5",
+                network = "mesh",
+                peerId = 5L,
+                hostname = "tokyo-gw-01",
+                ip = "10.144.0.5",
+                isExitCapable = true,
+                isSelected = false,
+                isDirect = true,
+                latencyBadge = peerLatencyBadge(12L, 0L),
+            )
+
+        composeRule.setContent {
+            EasyTierTheme {
+                ExitNodePickerSheet(
+                    exitNodes =
+                        listOf(
+                            NetworkExitNodeUiModel(
+                                network = "mesh",
+                                savedNetworkId = "saved-id-42",
+                                activePeerHostname = null,
+                                activePeerIp = null,
+                                configuredExitNodes = emptyList(),
+                                manualRoutesActive = false,
+                                candidates = listOf(candidate),
+                                isHostingExitNode = isHosting,
+                            ),
+                        ),
+                    allowLanAccess = false,
+                    onToggleAllowLanAccess = {},
+                    onSelect = { savedId, net, ip -> selections.add(Triple(savedId, net, ip)) },
+                    onDismiss = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // While hosting: guidance notice is shown and remote candidate is disabled
+        val noticeText = ctx.getString(R.string.status_exit_node_hosting_blocks_remote_notice)
+        composeRule.onNodeWithText(noticeText).assertIsDisplayed()
+        composeRule.onNodeWithText("tokyo-gw-01").assertIsNotEnabled()
+        assertTrue(selections.isEmpty())
+
+        // After hosting stops: guidance disappears and remote candidate becomes selectable with savedNetworkId
+        isHosting = false
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText(noticeText).assertDoesNotExist()
+        composeRule
+            .onNodeWithText("tokyo-gw-01")
+            .assertIsEnabled()
+            .performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+
+        assertEquals(listOf(Triple("saved-id-42", "mesh", "10.144.0.5")), selections)
     }
 }
 

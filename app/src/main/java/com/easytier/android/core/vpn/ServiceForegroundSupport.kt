@@ -101,6 +101,7 @@ internal fun Context.buildOngoingNotification(
             .setSmallIcon(R.drawable.ic_stat_vpn)
             .setContentTitle(getString(R.string.app_name))
             .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setContentIntent(contentIntent)
             .addAction(0, getString(R.string.vpn_action_stop), stopIntent)
             .setOngoing(true)

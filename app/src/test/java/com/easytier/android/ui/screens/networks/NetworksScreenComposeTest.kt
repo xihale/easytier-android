@@ -873,6 +873,79 @@ class NetworksScreenComposeTest {
     }
 
     @Test
+    fun `active exit node banner renders local hosting warning badge and one-tap Stop button`() {
+        val snackbar = SnackbarHostState()
+        val saved =
+            NetworksRepository.newNetwork(
+                NetworkConfig(
+                    networkName = "host-mesh",
+                    publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+                    enableExitNode = true,
+                ),
+            )
+        var activeExitNodes by mutableStateOf(
+            listOf(
+                ActiveExitNodeBanner(
+                    savedNetworkId = saved.id,
+                    networkName = "host-mesh",
+                    peerHostname = null,
+                    peerIp = "",
+                    status = ExitNodeEffectiveStatus.NONE,
+                    isHostingExitNode = true,
+                ),
+            ),
+        )
+        val stopHostingCalls = mutableListOf<Pair<String?, String>>()
+
+        composeRule.setContent {
+            EasyTierTheme {
+                NetworksScreenContent(
+                    networksState = NetworksListState.Loaded(listOf(saved)),
+                    rowStatuses = mapOf(saved.id to NetworkRowStatus.Running("10.144.144.12")),
+                    snackbar = snackbar,
+                    heroContent = {
+                        ServiceHeroCard(
+                            lifecycleState = ServiceLifecycleState.Running,
+                            statusText = context.getString(R.string.networks_hero_running, 1, 1),
+                            headline = "10.144.144.12",
+                            stats = listOf("4 nodes", "18.4 MB", "142.6 MB"),
+                            onToggle = {},
+                            onClick = {},
+                        )
+                    },
+                    onOpenAddSheet = {},
+                    onToggleEnabled = { _, _ -> },
+                    onEditNetwork = {},
+                    onRequestDelete = {},
+                    activeExitNodes = activeExitNodes,
+                    allowLanAccess = true,
+                    onStopHostingExitNode = { id, name ->
+                        stopHostingCalls.add(id to name)
+                        activeExitNodes = emptyList()
+                    },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("networks_active_exit_node_banner").assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.status_exit_node_hosting_badge)).assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.status_exit_node_hosting_title)).assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.status_exit_node_hosting_caution)).assertIsDisplayed()
+        // LAN allowed badge should not appear when only hosting locally
+        composeRule.onAllNodesWithText(context.getString(R.string.status_exit_node_lan_allowed_badge)).assertCountEquals(0)
+
+        composeRule
+            .onNodeWithTag("networks_exit_node_stop_hosting")
+            .assertIsDisplayed()
+            .performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(listOf(saved.id to "host-mesh"), stopHostingCalls)
+        composeRule.onAllNodesWithTag("networks_active_exit_node_banner").assertCountEquals(0)
+    }
+
+    @Test
     fun `buildDuplicatedNetwork creates disabled copy with fresh instanceId and unique name suffix`() {
         val override = SplitTunnelOverride(mode = SplitTunnelMode.Include, apps = setOf("com.example.app"))
         val source =

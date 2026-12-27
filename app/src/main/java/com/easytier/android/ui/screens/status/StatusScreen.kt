@@ -767,6 +767,8 @@ internal sealed interface ExitNodeMutationResult {
 
     data object BlockedByRemoteExitNode : ExitNodeMutationResult
 
+    data object BlockedByHostingExitNode : ExitNodeMutationResult
+
     data class ReloadFailed(
         val message: String? = null,
     ) : ExitNodeMutationResult
@@ -801,6 +803,9 @@ internal suspend fun applyExitNodeSelection(
             ?: return ExitNodeMutationResult.NoOp
     if (current.config.enableManualRoutes == true && !current.config.routes.isNullOrEmpty()) {
         return ExitNodeMutationResult.ManualRoutesActive
+    }
+    if (normalizedIp != null && current.config.enableExitNode == true) {
+        return ExitNodeMutationResult.BlockedByHostingExitNode
     }
     val newExitNodes = normalizedIp?.let { listOf(it) }
     val currentNormalized =
@@ -1244,7 +1249,10 @@ class StatusViewModel(
                             if (peerIp.isNullOrBlank()) {
                                 container.appContext.getString(R.string.status_exit_node_toast_cleared)
                             } else {
-                                val group = uiState.value.exitNodes.firstOrNull { it.network == networkName }
+                                val group =
+                                    uiState.value.exitNodes.firstOrNull {
+                                        if (resolvedId != null) it.savedNetworkId == resolvedId else it.network == networkName
+                                    }
                                 val candidate =
                                     group?.candidates?.firstOrNull { it.ip.equals(peerIp.trim(), ignoreCase = true) }
                                 if (candidate?.isExitCapable == true) {
@@ -1264,6 +1272,10 @@ class StatusViewModel(
 
                     ExitNodeMutationResult.ManualRoutesActive -> {
                         onFeedback(container.appContext.getString(R.string.status_exit_node_toast_manual_routes))
+                    }
+
+                    ExitNodeMutationResult.BlockedByHostingExitNode -> {
+                        onFeedback(container.appContext.getString(R.string.status_exit_node_toast_remote_blocked_by_hosting))
                     }
 
                     ExitNodeMutationResult.InvalidAddress -> {
@@ -1290,11 +1302,14 @@ class StatusViewModel(
     /** 一键关闭当前出口节点，或在清空态下快速恢复上次记忆的出口节点。 */
     fun toggleExitNode(
         networkName: String,
+        savedNetworkId: String? = null,
         onFeedback: ((String) -> Unit)? = null,
     ) {
         val summary =
             uiState.value.exitNodeSummaries.items
-                .firstOrNull { it.network == networkName } ?: return
+                .firstOrNull {
+                    if (savedNetworkId != null) it.savedNetworkId == savedNetworkId else it.network == networkName
+                } ?: return
         if (summary.manualRoutesActive) {
             onFeedback?.invoke(container.appContext.getString(R.string.status_exit_node_toast_manual_routes))
             return
@@ -1308,7 +1323,7 @@ class StatusViewModel(
         selectExitNode(
             networkName = networkName,
             peerIp = targetIp,
-            savedNetworkId = summary.savedNetworkId,
+            savedNetworkId = savedNetworkId ?: summary.savedNetworkId,
             onFeedback = onFeedback,
         )
     }
@@ -1686,16 +1701,16 @@ fun StatusScreen(
         exitNodeSheetSnackbarHostState = exitNodeSheetSnackbarHostState,
         subnetRoutesSheetSnackbarHostState = subnetRoutesSheetSnackbarHostState,
         pendingExitNodeNetworks = pendingExitNodeNetworks,
-        onSelectExitNode = { networkName, peerIp ->
-            vm.selectExitNode(networkName, peerIp) { msg ->
+        onSelectExitNode = { savedNetworkId, networkName, peerIp ->
+            vm.selectExitNode(networkName, peerIp, savedNetworkId) { msg ->
                 scope.launch {
                     snackbarHostState.currentSnackbarData?.dismiss()
                     snackbarHostState.showSnackbar(msg)
                 }
             }
         },
-        onToggleExitNode = { networkName ->
-            vm.toggleExitNode(networkName) { msg ->
+        onToggleExitNode = { savedNetworkId, networkName ->
+            vm.toggleExitNode(networkName, savedNetworkId) { msg ->
                 scope.launch {
                     snackbarHostState.currentSnackbarData?.dismiss()
                     snackbarHostState.showSnackbar(msg)
@@ -1766,8 +1781,8 @@ internal fun StatusScreenContent(
     exitNodeSheetSnackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
     subnetRoutesSheetSnackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
     pendingExitNodeNetworks: Set<String> = emptySet(),
-    onSelectExitNode: (networkName: String, peerIp: String?) -> Unit = { _, _ -> },
-    onToggleExitNode: ((networkName: String) -> Unit)? = null,
+    onSelectExitNode: (savedNetworkId: String?, networkName: String, peerIp: String?) -> Unit = { _, _, _ -> },
+    onToggleExitNode: ((savedNetworkId: String?, networkName: String) -> Unit)? = null,
     onSetRunAsExitNode: (savedNetworkId: String?, networkName: String, enable: Boolean) -> Unit = { _, _, _ -> },
     onToggleRunAsExitNodeInSheet: ((savedNetworkId: String?, networkName: String, enable: Boolean) -> Unit)? = null,
     allowLanAccess: Boolean = false,
@@ -2007,7 +2022,7 @@ internal fun StatusScreenContent(
                                     onClick = openExitNodePicker,
                                     onToggleExitNode = { entry ->
                                         if (onToggleExitNode != null) {
-                                            onToggleExitNode(entry.network)
+                                            onToggleExitNode(entry.savedNetworkId, entry.network)
                                         } else {
                                             val targetIp =
                                                 if (entry.configuredExitNodes.isNotEmpty()) {
@@ -2016,7 +2031,7 @@ internal fun StatusScreenContent(
                                                     entry.lastUsedExitNode
                                                 }
                                             if (entry.configuredExitNodes.isNotEmpty() || targetIp != null) {
-                                                onSelectExitNode(entry.network, targetIp)
+                                                onSelectExitNode(entry.savedNetworkId, entry.network, targetIp)
                                             }
                                         }
                                     },
@@ -2336,10 +2351,10 @@ internal fun StatusScreenContent(
         if (showExitNodePicker && uiState.exitNodes.isNotEmpty()) {
             val handleSelectExitNode =
                 remember(onSelectExitNode, exitNodeSheetSnackbarHostState) {
-                    { networkName: String, peerIp: String? ->
+                    { savedNetworkId: String?, networkName: String, peerIp: String? ->
                         exitNodeSheetSnackbarHostState.currentSnackbarData?.dismiss()
                         showExitNodePicker = false
-                        onSelectExitNode(networkName, peerIp)
+                        onSelectExitNode(savedNetworkId, networkName, peerIp)
                     }
                 }
             val handleDismissExitNodePicker =
@@ -3945,7 +3960,7 @@ internal fun ExitNodePickerSheet(
     exitNodes: List<NetworkExitNodeUiModel>,
     allowLanAccess: Boolean,
     onToggleAllowLanAccess: (Boolean) -> Unit,
-    onSelect: (networkName: String, peerIp: String?) -> Unit,
+    onSelect: (savedNetworkId: String?, networkName: String, peerIp: String?) -> Unit,
     onToggleRunAsExitNode: (savedNetworkId: String?, networkName: String, enable: Boolean) -> Unit = { _, _, _ -> },
     onDismiss: () -> Unit,
     pendingExitNodeNetworks: Set<String> = emptySet(),
@@ -3957,6 +3972,7 @@ internal fun ExitNodePickerSheet(
     val noneSubtitle = stringResource(R.string.status_exit_node_none_subtitle)
     val capableBadge = stringResource(R.string.status_exit_node_capable_badge)
     val manualNotice = stringResource(R.string.status_exit_node_manual_routes_notice)
+    val hostingBlocksRemoteNotice = stringResource(R.string.status_exit_node_hosting_blocks_remote_notice)
     val emptyPeersHint = stringResource(R.string.status_exit_node_empty_peers)
     val notAdvertisedLabel = stringResource(R.string.status_exit_node_not_advertised)
     val runAsExitNodeTitle = stringResource(R.string.status_exit_node_run_as_exit_node)
@@ -4027,24 +4043,26 @@ internal fun ExitNodePickerSheet(
             }
 
             exitNodes.forEachIndexed { groupIndex, group ->
+                val groupKey = group.savedNetworkId ?: "${group.network}-$groupIndex"
                 val isGroupPending =
                     exitNodePendingKey(group.savedNetworkId, group.network) in pendingExitNodeNetworks
                 val enabled = !group.manualRoutesActive && !isGroupPending
+                val remoteSelectionEnabled = enabled && !group.isHostingExitNode
                 val isNoneSelected = group.configuredExitNodes.isEmpty()
 
                 if (groupIndex > 0) {
-                    item(key = "group-spacer-${group.network}", contentType = "group_spacer") {
+                    item(key = "group-spacer-$groupKey", contentType = "group_spacer") {
                         Spacer(Modifier.height(20.dp))
                     }
                 }
 
                 if (multiNetwork) {
-                    item(key = "group-title-${group.network}", contentType = "group_title") {
+                    item(key = "group-title-$groupKey", contentType = "group_title") {
                         SheetSectionTitle(group.network)
                     }
                 }
 
-                item(key = "run-as-exit-${group.network}", contentType = "run_as_exit") {
+                item(key = "run-as-exit-$groupKey", contentType = "run_as_exit") {
                     val hasRemoteExitNode = group.configuredExitNodes.isNotEmpty()
                     val runAsExitEnabled = (group.isHostingExitNode || !hasRemoteExitNode) && !isGroupPending
                     Surface(
@@ -4086,7 +4104,7 @@ internal fun ExitNodePickerSheet(
                 }
 
                 if (group.manualRoutesActive) {
-                    item(key = "group-manual-${group.network}", contentType = "manual_routes_notice") {
+                    item(key = "group-manual-$groupKey", contentType = "manual_routes_notice") {
                         Surface(
                             color = statusColors.warningContainer,
                             shape = RoundedCornerShape(12.dp),
@@ -4103,12 +4121,30 @@ internal fun ExitNodePickerSheet(
                             )
                         }
                     }
+                } else if (group.isHostingExitNode) {
+                    item(key = "group-hosting-$groupKey", contentType = "hosting_blocks_remote_notice") {
+                        Surface(
+                            color = statusColors.warningContainer,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 12.dp),
+                        ) {
+                            Text(
+                                hostingBlocksRemoteNotice,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = statusColors.onWarningContainer,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            )
+                        }
+                    }
                 }
 
-                item(key = "none-${group.network}", contentType = "exit_node_option") {
+                item(key = "none-$groupKey", contentType = "exit_node_option") {
                     val onSelectNone =
-                        remember(onSelect, group.network) {
-                            { onSelect(group.network, null) }
+                        remember(onSelect, group.savedNetworkId, group.network) {
+                            { onSelect(group.savedNetworkId, group.network, null) }
                         }
                     ExitNodeOptionRow(
                         observationKey = "none-${group.network}",
@@ -4122,7 +4158,7 @@ internal fun ExitNodePickerSheet(
                 }
 
                 if (group.candidates.isEmpty()) {
-                    item(key = "empty-${group.network}", contentType = "empty_hint") {
+                    item(key = "empty-$groupKey", contentType = "empty_hint") {
                         Text(
                             emptyPeersHint,
                             style = MaterialTheme.typography.bodySmall,
@@ -4133,7 +4169,7 @@ internal fun ExitNodePickerSheet(
                 } else {
                     items(
                         items = group.candidates,
-                        key = { candidate -> "candidate-${candidate.key}" },
+                        key = { candidate -> "candidate-$groupKey-${candidate.key}" },
                         contentType = { "exit_node_option" },
                     ) { candidate ->
                         val latencyText =
@@ -4142,8 +4178,8 @@ internal fun ExitNodePickerSheet(
                                 ?.latencyMs
                                 ?.let { latencyFmt.format(it) }
                         val onSelectCandidate =
-                            remember(onSelect, group.network, candidate.ip) {
-                                { onSelect(group.network, candidate.ip) }
+                            remember(onSelect, group.savedNetworkId, group.network, candidate.ip) {
+                                { onSelect(group.savedNetworkId, group.network, candidate.ip) }
                             }
                         ExitNodeOptionRow(
                             observationKey = candidate.key,
@@ -4155,7 +4191,7 @@ internal fun ExitNodePickerSheet(
                                     "${candidate.ip} · $notAdvertisedLabel"
                                 },
                             selected = candidate.isSelected,
-                            enabled = enabled && candidate.isExitCapable,
+                            enabled = remoteSelectionEnabled && candidate.isExitCapable,
                             monospaceSubtitle = candidate.isExitCapable,
                             badgeText = if (candidate.isExitCapable) capableBadge else null,
                             dotColor = if (candidate.isDirect) statusColors.success else statusColors.warning,

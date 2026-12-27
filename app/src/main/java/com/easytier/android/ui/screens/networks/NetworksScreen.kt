@@ -140,7 +140,9 @@ import com.easytier.android.ui.screens.status.ExitNodeEffectiveStatus
 import com.easytier.android.ui.screens.status.ExitNodeInlineToggleButton
 import com.easytier.android.ui.screens.status.ExitNodeMutationResult
 import com.easytier.android.ui.screens.status.ExitNodeStatusBadge
+import com.easytier.android.ui.screens.status.ExitNodeStopHostingButton
 import com.easytier.android.ui.screens.status.applyExitNodeSelection
+import com.easytier.android.ui.screens.status.applyRunAsExitNode
 import com.easytier.android.ui.screens.status.exitNodePendingKey
 import com.easytier.android.ui.screens.toml.IMPORT_DOCUMENT_MIME_TYPES
 import com.easytier.android.ui.screens.toml.LocalConfigImportPipeline
@@ -429,6 +431,28 @@ class NetworksViewModel(
                 }
             } finally {
                 releaseExitNodePending(pendingKey)
+            }
+        }
+    }
+
+    /** 一键停止指定网络的本机出口节点托管，并仅重载该单个实例。 */
+    fun stopHostingExitNode(
+        savedNetworkId: String?,
+        networkName: String,
+        onStopped: (() -> Unit)? = null,
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val applied =
+                applyRunAsExitNode(
+                    networkName = networkName,
+                    enable = false,
+                    savedNetworkId = savedNetworkId,
+                    loadSavedNetworks = { container.networksRepository.networks.first() },
+                    saveNetwork = { updated -> container.networksRepository.save(updated) },
+                    reloadNetwork = { updated -> container.vpnController.startNetwork(updated) },
+                )
+            if (applied && onStopped != null) {
+                onStopped()
             }
         }
     }
@@ -906,6 +930,11 @@ fun NetworksScreen(
             )
         },
         isImportingFile = isImportingFile,
+        onStopHostingExitNode = { savedNetworkId, networkName ->
+            vm.stopHostingExitNode(savedNetworkId, networkName) {
+                showSnack(resources.getString(R.string.status_exit_node_toast_hosting_stopped))
+            }
+        },
         isSelectionMode = selectionModeActive,
         selectedIds = selectedIds,
         onEnterSelectionMode = { networkId ->
@@ -1128,6 +1157,7 @@ internal fun NetworksScreenContent(
     pendingExitNodeNetworks: Set<String> = emptySet(),
     onDisableExitNode: (savedNetworkId: String?, networkName: String) -> Unit = { _, _ -> },
     isImportingFile: Boolean = false,
+    onStopHostingExitNode: (savedNetworkId: String?, networkName: String) -> Unit = { _, _ -> },
     isSelectionMode: Boolean = false,
     selectedIds: Set<String> = emptySet(),
     onEnterSelectionMode: (String) -> Unit = {},
@@ -1238,6 +1268,7 @@ internal fun NetworksScreenContent(
                                         allowLanAccess = allowLanAccess,
                                         pendingExitNodeNetworks = pendingExitNodeNetworks,
                                         onDisable = onDisableExitNode,
+                                        onStopHosting = onStopHostingExitNode,
                                     )
                                     Spacer(Modifier.height(20.dp))
                                 }
@@ -1681,17 +1712,20 @@ private fun NetworksHeroItem(
     )
 }
 
-/** 首页活跃出口节点横幅：展示当前生效的出口节点主机名、IP、状态标签与一键关闭按钮。 */
+/** 首页活跃出口节点横幅：展示当前生效的远端出口节点或本机出口节点托管状态与一键关闭/停止按钮。 */
 @Composable
 private fun ActiveExitNodeBannerCard(
     entries: List<ActiveExitNodeBanner>,
     allowLanAccess: Boolean,
     pendingExitNodeNetworks: Set<String> = emptySet(),
     onDisable: (savedNetworkId: String?, networkName: String) -> Unit,
+    onStopHosting: (savedNetworkId: String?, networkName: String) -> Unit = { _, _ -> },
 ) {
+    val statusColors = LocalStatusColors.current
     val single = entries.singleOrNull()
+    val hostingBadgeLabel = stringResource(R.string.status_exit_node_hosting_badge)
     val showLanAllowedBadge =
-        allowLanAccess && entries.any { it.status == ExitNodeEffectiveStatus.ACTIVE }
+        allowLanAccess && entries.any { !it.isHostingExitNode && it.status == ExitNodeEffectiveStatus.ACTIVE }
     AppCard(
         modifier = Modifier.testTag("networks_active_exit_node_banner"),
     ) {
@@ -1736,7 +1770,15 @@ private fun ActiveExitNodeBannerCard(
                         )
                     }
                     if (single != null) {
-                        ExitNodeStatusBadge(status = single.status)
+                        if (single.isHostingExitNode) {
+                            PillBadge(
+                                text = hostingBadgeLabel,
+                                containerColor = statusColors.warningContainer,
+                                labelColor = statusColors.onWarningContainer,
+                            )
+                        } else {
+                            ExitNodeStatusBadge(status = single.status)
+                        }
                     }
                 }
             }
@@ -1748,25 +1790,50 @@ private fun ActiveExitNodeBannerCard(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        if (entry.showNetworkName) {
+                        if (entry.showNetworkName || single == null) {
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.padding(bottom = 2.dp),
                             ) {
-                                Text(
-                                    text = entry.networkName,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                if (entry.showNetworkName) {
+                                    Text(
+                                        text = entry.networkName,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                                 if (single == null) {
-                                    ExitNodeStatusBadge(status = entry.status)
+                                    if (entry.isHostingExitNode) {
+                                        PillBadge(
+                                            text = hostingBadgeLabel,
+                                            containerColor = statusColors.warningContainer,
+                                            labelColor = statusColors.onWarningContainer,
+                                        )
+                                    } else {
+                                        ExitNodeStatusBadge(status = entry.status)
+                                    }
                                 }
                             }
                         }
-                        if (entry.peerHostname != null) {
+                        if (entry.isHostingExitNode) {
+                            Text(
+                                text = stringResource(R.string.status_exit_node_hosting_title),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = stringResource(R.string.status_exit_node_hosting_caution),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = statusColors.onWarningContainer,
+                                modifier = Modifier.padding(top = 2.dp),
+                            )
+                        } else if (entry.peerHostname != null) {
                             Text(
                                 text = entry.peerHostname,
                                 style = MaterialTheme.typography.titleMedium,
@@ -1803,19 +1870,33 @@ private fun ActiveExitNodeBannerCard(
                     }
                     val isEntryPending =
                         exitNodePendingKey(entry.savedNetworkId, entry.networkName) in pendingExitNodeNetworks
-                    ExitNodeInlineToggleButton(
-                        isActive = true,
-                        enabled = !isEntryPending,
-                        onClick = { onDisable(entry.savedNetworkId, entry.networkName) },
-                        modifier =
-                            Modifier.testTag(
-                                if (single != null) {
-                                    "networks_exit_node_disable"
-                                } else {
-                                    "networks_exit_node_disable_${entry.networkName}"
-                                },
-                            ),
-                    )
+                    if (entry.isHostingExitNode) {
+                        ExitNodeStopHostingButton(
+                            onClick = { onStopHosting(entry.savedNetworkId, entry.networkName) },
+                            modifier =
+                                Modifier.testTag(
+                                    if (single != null) {
+                                        "networks_exit_node_stop_hosting"
+                                    } else {
+                                        "networks_exit_node_stop_hosting_${entry.networkName}"
+                                    },
+                                ),
+                        )
+                    } else {
+                        ExitNodeInlineToggleButton(
+                            isActive = true,
+                            enabled = !isEntryPending,
+                            onClick = { onDisable(entry.savedNetworkId, entry.networkName) },
+                            modifier =
+                                Modifier.testTag(
+                                    if (single != null) {
+                                        "networks_exit_node_disable"
+                                    } else {
+                                        "networks_exit_node_disable_${entry.networkName}"
+                                    },
+                                ),
+                        )
+                    }
                 }
             }
         }
