@@ -349,7 +349,7 @@ class EasyTierVpnService : VpnService() {
         )
     }
 
-    private fun formatRunningNotificationText(
+    internal fun formatRunningNotificationText(
         activeNetworkNames: Collection<String>,
         fallbackInstanceName: String,
         exitNodeLabel: String? = null,

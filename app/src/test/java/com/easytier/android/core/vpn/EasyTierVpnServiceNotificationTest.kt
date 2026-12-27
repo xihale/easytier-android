@@ -966,6 +966,245 @@ class EasyTierVpnServiceNotificationTest {
         }
     }
 
+    @Test
+    fun buildOngoingNotificationAttachesBigTextStyleForLongMultiNetworkLabels() {
+        val longText =
+            app.getString(
+                R.string.vpn_state_running_exit_node,
+                "office-mesh, home-mesh, staging-mesh",
+                "tokyo-gw-01, " + app.getString(R.string.vpn_state_exit_node_hosting_label, "home-mesh"),
+            )
+        val notification =
+            app.buildOngoingNotification(
+                channelId = "easytier_vpn",
+                text = longText,
+                stopActionIntent = Intent(app, EasyTierVpnService::class.java).setAction(EasyTierVpnService.ACTION_STOP),
+            )
+
+        assertEquals(longText, notification.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString())
+        assertEquals(longText, notification.extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString())
+    }
+
+    @Test
+    fun vpnControllerReportsLocalHostingInTunAndNoTunNotificationsAndForegroundServiceRecovery() =
+        runBlocking {
+            val hostingNet =
+                SavedNetwork(
+                    id = "n-host",
+                    enabled = true,
+                    config = NetworkConfig(networkName = "home", enableExitNode = true),
+                )
+            val remoteNet =
+                SavedNetwork(
+                    id = "n-remote",
+                    enabled = true,
+                    config = NetworkConfig(networkName = "office", exitNodes = listOf("10.144.144.5")),
+                )
+            val settingsFlow = MutableStateFlow(AppSettings(enableVpn = false))
+            val networksFlow = MutableStateFlow(listOf(hostingNet, remoteNet))
+            val fgTexts = CopyOnWriteArrayList<String>()
+            val fakeBridge =
+                object : NativeEngineBridge {
+                    override fun runNetworkInstance(config: String): Int = 0
+
+                    override fun retainNetworkInstance(instanceNames: Array<String>?): Int = 0
+
+                    override fun collectNetworkInfos(maxLength: Int): String =
+                        """
+                        {
+                          "map": {
+                            "n-host": {
+                              "running": true,
+                              "my_node_info": {
+                                "virtual_ipv4": {
+                                  "address": { "addr": 177246210 },
+                                  "network_length": 24
+                                }
+                              },
+                              "routes": [],
+                              "peers": []
+                            },
+                            "n-remote": {
+                              "running": true,
+                              "my_node_info": {
+                                "virtual_ipv4": {
+                                  "address": { "addr": 177246211 },
+                                  "network_length": 24
+                                }
+                              },
+                              "routes": [
+                                {
+                                  "peer_id": 7,
+                                  "ipv4_addr": {
+                                    "address": { "addr": 177246213 },
+                                    "network_length": 24
+                                  },
+                                  "hostname": "tokyo-gw",
+                                  "proxy_cidrs": ["0.0.0.0/0"]
+                                }
+                              ],
+                              "peers": []
+                            }
+                          }
+                        }
+                        """.trimIndent()
+
+                    override fun getLastError(): String? = null
+                }
+            val engine = EasyTierEngine(appContext = app, nativeBridge = fakeBridge, ioDispatcher = Dispatchers.IO)
+            val serviceActions =
+                object : VpnServiceActions {
+                    override fun startVpn(
+                        context: Context,
+                        spec: TunSpec,
+                    ) = Unit
+
+                    override fun stopTun(context: Context) = Unit
+
+                    override fun startForeground(
+                        context: Context,
+                        text: String,
+                    ) {
+                        fgTexts.add(text)
+                    }
+
+                    override fun stopForeground(context: Context) = Unit
+                }
+            val connectivityBridge =
+                object : NetworkConnectivityMonitor.SystemBridge {
+                    private val lock =
+                        object : NetworkConnectivityMonitor.MulticastLockHandle {
+                            override val isHeld: Boolean = false
+
+                            override fun acquire() = Unit
+
+                            override fun release() = Unit
+                        }
+
+                    override fun querySystemConnectivity() =
+                        NetworkConnectivityMonitor.ConnectivitySnapshot(
+                            hasPhysicalNetwork = true,
+                            hasValidatedInternet = true,
+                        )
+
+                    override fun registerNetworkCallback(callback: android.net.ConnectivityManager.NetworkCallback) = Unit
+
+                    override fun unregisterNetworkCallback(callback: android.net.ConnectivityManager.NetworkCallback) = Unit
+
+                    override fun isScreenInteractive(): Boolean = true
+
+                    override fun createMulticastLock(): NetworkConnectivityMonitor.MulticastLockHandle = lock
+                }
+            val sleepMonitor =
+                object : ScreenSleepController {
+                    override var isStarted: Boolean = false
+                    override val screenInteractive: Boolean = true
+
+                    override fun start() {
+                        isStarted = true
+                    }
+
+                    override fun stop() {
+                        isStarted = false
+                    }
+
+                    override fun currentSnapshot() =
+                        ScreenSleepSnapshot(
+                            screenInteractive = true,
+                            isCharging = false,
+                            isWirelessDebugging = false,
+                        )
+
+                    override fun refresh() = currentSnapshot()
+                }
+            val controller =
+                VpnController(
+                    context = app,
+                    engine = engine,
+                    settingsFlow = settingsFlow,
+                    networksFlow = networksFlow,
+                    setServiceDesiredRunning = {},
+                    ioDispatcher = Dispatchers.IO,
+                    connectivityBridge = connectivityBridge,
+                    sleepMonitorFactory = { _, _ -> sleepMonitor },
+                    serviceActions = serviceActions,
+                )
+
+            try {
+                assertTrue(controller.startService(listOf(hostingNet, remoteNet)).isSuccess)
+                withTimeout(5_000L) {
+                    while (controller.resolveHostingExitNodeDisplayNames().isEmpty()) {
+                        delay(20L)
+                    }
+                }
+                assertEquals(listOf("home"), controller.resolveHostingExitNodeDisplayNames())
+
+                val expectedHostingLabel = app.getString(R.string.vpn_state_exit_node_hosting_label, "home")
+                withTimeout(5_000L) {
+                    while (controller.resolveActiveExitNodeLabel() != "tokyo-gw, $expectedHostingLabel") {
+                        delay(20L)
+                    }
+                }
+                assertEquals("tokyo-gw, $expectedHostingLabel", controller.resolveActiveExitNodeLabel())
+
+                val expectedNoTunHosting =
+                    app.getString(R.string.fg_state_no_tun_networks_hosting, "home, office", "home")
+                assertEquals(expectedNoTunHosting, controller.currentNoTunNotificationText())
+
+                withTimeout(5_000L) {
+                    while (fgTexts.none { it == expectedNoTunHosting }) {
+                        delay(20L)
+                    }
+                }
+
+                // Verify EasyTierVpnService.formatRunningNotificationText formats local hosting label
+                val vpnService = Robolectric.buildService(EasyTierVpnService::class.java).create().get()
+                try {
+                    val formatted =
+                        vpnService.formatRunningNotificationText(
+                            activeNetworkNames = listOf("home"),
+                            fallbackInstanceName = "home",
+                            exitNodeLabel = expectedHostingLabel,
+                        )
+                    assertEquals(
+                        app.getString(R.string.vpn_state_running_exit_node, "home", expectedHostingLabel),
+                        formatted,
+                    )
+                } finally {
+                    vpnService.onDestroy()
+                }
+
+                // Verify no-TUN hosting strings avoid raw TUN tokens in both locales
+                val enContext = localizedContext(Locale.ENGLISH)
+                val zhContext = localizedContext(Locale.SIMPLIFIED_CHINESE)
+                listOf(
+                    enContext.getString(R.string.fg_state_no_tun_hosting, "home"),
+                    enContext.getString(R.string.fg_state_no_tun_networks_hosting, "home, office", "home"),
+                    zhContext.getString(R.string.fg_state_no_tun_hosting, "home"),
+                    zhContext.getString(R.string.fg_state_no_tun_networks_hosting, "home, office", "home"),
+                ).forEach { assertNoRawTechnicalTokens(it) }
+            } finally {
+                controller.shutdown()
+            }
+        }
+
+    @Test
+    fun foregroundServiceNullTextFallbackUsesBigTextStyle() {
+        val fgService = Robolectric.buildService(EasyTierForegroundService::class.java).create().get()
+        try {
+            val intent = Intent(app, EasyTierForegroundService::class.java)
+            fgService.onStartCommand(intent, 0, 1)
+            val notification = shadowOf(fgService).lastForegroundNotification
+            assertNotNull(notification)
+            val text = notification!!.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
+            val bigText = notification.extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
+            assertNotNull(text)
+            assertEquals(text, bigText)
+        } finally {
+            fgService.onDestroy()
+        }
+    }
+
     private fun parcelByteSize(intent: Intent): Int {
         val parcel = Parcel.obtain()
         return try {

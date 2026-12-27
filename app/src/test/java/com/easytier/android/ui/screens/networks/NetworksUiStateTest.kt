@@ -562,4 +562,143 @@ class NetworksUiStateTest {
         assertEquals(1, singleRunning.size)
         assertFalse(singleRunning.single().showNetworkName)
     }
+
+    @Test
+    fun `projectActiveExitNodeBanners includes local hosting, legacy dual-exit, manual routes + hosting, and stays poll-invariant`() {
+        val hostingOnlyNet =
+            SavedNetwork(
+                id = "id-hosting",
+                config = NetworkConfig(networkName = "host-mesh", enableExitNode = true),
+            )
+        val hostingWithManualRoutesNet =
+            SavedNetwork(
+                id = "id-host-manual",
+                config =
+                    NetworkConfig(
+                        networkName = "manual-host-mesh",
+                        enableExitNode = true,
+                        enableManualRoutes = true,
+                        routes = listOf("192.168.10.0/24"),
+                        exitNodes = listOf("10.144.144.1"),
+                    ),
+            )
+        val legacyDualExitNet =
+            SavedNetwork(
+                id = "id-dual",
+                config =
+                    NetworkConfig(
+                        networkName = "dual-mesh",
+                        enableExitNode = true,
+                        exitNodes = listOf("10.144.144.1"),
+                    ),
+            )
+        val stoppedHostingNet =
+            SavedNetwork(
+                id = "id-stopped-host",
+                config = NetworkConfig(networkName = "stopped-host", enableExitNode = true),
+            )
+
+        fun buildStates(
+            rxBytes: String,
+            latencyUs: String,
+        ): Map<String, InstanceState> =
+            mapOf(
+                "id-hosting" to
+                    InstanceState.Running(
+                        NetworkInstanceRunningInfo(
+                            running = true,
+                            peers =
+                                listOf(
+                                    PeerInfo(
+                                        peerId = 10L,
+                                        conns = listOf(PeerConnInfo(stats = PeerConnStats(rxBytes, "10", latencyUs))),
+                                    ),
+                                ),
+                        ),
+                    ),
+                "id-host-manual" to InstanceState.Running(NetworkInstanceRunningInfo(running = true)),
+                "id-dual" to
+                    InstanceState.Running(
+                        NetworkInstanceRunningInfo(
+                            running = true,
+                            routes =
+                                listOf(
+                                    Route(
+                                        peerId = 1L,
+                                        ipv4Addr = ipv4(10, 144, 144, 1),
+                                        hostname = "tokyo-gw-01",
+                                        proxyCidrs = listOf("0.0.0.0/0"),
+                                    ),
+                                ),
+                        ),
+                    ),
+                "id-stopped-host" to InstanceState.Stopped,
+            )
+
+        val networks = listOf(hostingOnlyNet, hostingWithManualRoutesNet, legacyDualExitNet, stoppedHostingNet)
+        val tick1 = projectActiveExitNodeBanners(networks, buildStates(rxBytes = "100", latencyUs = "5000"))
+        val tick2 = projectActiveExitNodeBanners(networks, buildStates(rxBytes = "888888", latencyUs = "95000"))
+
+        assertEquals(tick1, tick2)
+        // Expected: hostingOnly (1), hostingWithManualRoutes (hosting only, remote skipped -> 1), legacyDualExit (remote + hosting -> 2)
+        assertEquals(4, tick1.size)
+        assertEquals(
+            ActiveExitNodeBanner(
+                savedNetworkId = "id-hosting",
+                networkName = "host-mesh",
+                peerHostname = null,
+                peerIp = "",
+                status = ExitNodeEffectiveStatus.NONE,
+                showNetworkName = true,
+                isHostingExitNode = true,
+            ),
+            tick1[0],
+        )
+        assertEquals(
+            ActiveExitNodeBanner(
+                savedNetworkId = "id-host-manual",
+                networkName = "manual-host-mesh",
+                peerHostname = null,
+                peerIp = "",
+                status = ExitNodeEffectiveStatus.NONE,
+                showNetworkName = true,
+                isHostingExitNode = true,
+            ),
+            tick1[1],
+        )
+        assertEquals(
+            ActiveExitNodeBanner(
+                savedNetworkId = "id-dual",
+                networkName = "dual-mesh",
+                peerHostname = "tokyo-gw-01",
+                peerIp = "10.144.144.1",
+                status = ExitNodeEffectiveStatus.ACTIVE,
+                showNetworkName = true,
+                isHostingExitNode = false,
+            ),
+            tick1[2],
+        )
+        assertEquals(
+            ActiveExitNodeBanner(
+                savedNetworkId = "id-dual",
+                networkName = "dual-mesh",
+                peerHostname = null,
+                peerIp = "",
+                status = ExitNodeEffectiveStatus.NONE,
+                showNetworkName = true,
+                isHostingExitNode = true,
+            ),
+            tick1[3],
+        )
+
+        // Single running network hosting locally omits showNetworkName
+        val singleHosting =
+            projectActiveExitNodeBanners(
+                listOf(hostingOnlyNet),
+                mapOf("id-hosting" to buildStates("100", "5000").getValue("id-hosting")),
+            )
+        assertEquals(1, singleHosting.size)
+        assertTrue(singleHosting.single().isHostingExitNode)
+        assertFalse(singleHosting.single().showNetworkName)
+    }
 }

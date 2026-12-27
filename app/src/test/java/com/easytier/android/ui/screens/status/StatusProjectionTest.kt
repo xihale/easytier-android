@@ -1838,6 +1838,87 @@ class StatusProjectionTest {
         }
 
     @Test
+    fun `applyExitNodeSelection blocks remote while hosting, allows null clear, and resolves savedNetworkId`() =
+        runBlocking {
+            val reloaded = mutableListOf<SavedNetwork>()
+
+            // 1. Selecting a remote exit node while local hosting is enabled -> rejected
+            var hostingNet =
+                SavedNetwork(
+                    id = "host-1",
+                    config = NetworkConfig(networkName = "mesh", enableExitNode = true, exitNodes = null),
+                )
+            assertFalse(
+                applyExitNodeSelection(
+                    networkName = "mesh",
+                    peerIp = "10.144.0.5",
+                    savedNetworkId = "host-1",
+                    loadSavedNetworks = { listOf(hostingNet) },
+                    saveNetwork = { hostingNet = it },
+                    reloadNetwork = { reloaded.add(it) },
+                ),
+            )
+            assertNull(hostingNet.config.exitNodes)
+            assertTrue(reloaded.isEmpty())
+
+            // 2. Clearing a legacy dual-exit config (peerIp == null while enableExitNode == true) -> allowed
+            var legacyDual =
+                SavedNetwork(
+                    id = "dual-1",
+                    config =
+                        NetworkConfig(
+                            networkName = "legacy-mesh",
+                            enableExitNode = true,
+                            exitNodes = listOf("10.144.0.5"),
+                        ),
+                )
+            assertTrue(
+                applyExitNodeSelection(
+                    networkName = "legacy-mesh",
+                    peerIp = null,
+                    savedNetworkId = "dual-1",
+                    loadSavedNetworks = { listOf(legacyDual) },
+                    saveNetwork = { legacyDual = it },
+                    reloadNetwork = { reloaded.add(it) },
+                ),
+            )
+            assertNull(legacyDual.config.exitNodes)
+            assertEquals(true, legacyDual.config.enableExitNode)
+            assertEquals("10.144.0.5", legacyDual.lastUsedExitNode)
+            assertEquals(1, reloaded.size)
+
+            // 3. Duplicate network names resolve strictly by savedNetworkId
+            var firstSameName =
+                SavedNetwork(
+                    id = "dup-1",
+                    config = NetworkConfig(networkName = "shared-mesh", exitNodes = null),
+                )
+            var secondSameName =
+                SavedNetwork(
+                    id = "dup-2",
+                    config = NetworkConfig(networkName = "shared-mesh", exitNodes = null),
+                )
+            assertTrue(
+                applyExitNodeSelection(
+                    networkName = "shared-mesh",
+                    peerIp = "10.144.0.9",
+                    savedNetworkId = "dup-2",
+                    loadSavedNetworks = { listOf(firstSameName, secondSameName) },
+                    saveNetwork = { updated ->
+                        when (updated.id) {
+                            "dup-1" -> firstSameName = updated
+                            "dup-2" -> secondSameName = updated
+                        }
+                    },
+                    reloadNetwork = { reloaded.add(it) },
+                ),
+            )
+            assertNull(firstSameName.config.exitNodes)
+            assertEquals(listOf("10.144.0.9"), secondSameName.config.exitNodes)
+            assertEquals("dup-2", reloaded.last().id)
+        }
+
+    @Test
     fun `peerPinKey derives stable network-scoped keys from hostname or IPv4 and returns null when both are missing`() {
         assertEquals("mesh|host|home-nas", peerPinKey("mesh", "  Home-NAS  ", "10.126.126.2"))
         assertEquals("mesh|ip|10.126.126.2", peerPinKey("mesh", "   ", "10.126.126.2"))

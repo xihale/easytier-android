@@ -436,7 +436,10 @@ class VpnController internal constructor(
                 override fun getString(
                     resId: Int,
                     vararg formatArgs: Any,
-                ): String = stringProvider(resId)
+                ): String {
+                    val template = stringProvider(resId)
+                    return if (formatArgs.isEmpty()) template else String.format(template, *formatArgs)
+                }
 
                 override fun currentElapsedRealtimeMs(): Long = delegate.currentElapsedRealtimeMs()
 
@@ -703,6 +706,7 @@ class VpnController internal constructor(
     /** 最近一次同步到 VPN 前台通知的生效出口节点标签，用于在拓扑变化时按需刷新通知。 */
     @Volatile
     private var lastNotifiedExitNodeLabel: String? = null
+    private var lastNotifiedNoTunText: String? = null
 
     /** 上次规划 TUN 的拓扑输入快照：避免 2s 流量计数刷新时反复执行 [TunRoutePlanner.plan]。 */
     private val lastTunPlanInputs = ConcurrentHashMap<String, TunPlanInputSnapshot>()
@@ -859,10 +863,13 @@ class VpnController internal constructor(
                             lastNotifiedExitNodeLabel = null
                             platform.stopVpnTun()
                             if (_serviceRunning.value) {
-                                platform.startForegroundService(noTunText(runningDisplayNames()))
+                                val text = currentNoTunNotificationText()
+                                lastNotifiedNoTunText = text
+                                platform.startForegroundService(text)
                             }
                             publishTileRuntimeContext()
                         } else if (_serviceRunning.value) {
+                            lastNotifiedNoTunText = null
                             engine.states.value.forEach { (name, state) ->
                                 (state as? InstanceState.Running)?.info?.let { reconcileTunLocked(name, it) }
                             }
@@ -977,7 +984,9 @@ class VpnController internal constructor(
                                     expectedEpoch = reloadEpoch,
                                 )
                             if (!vpnEnabled && isServiceActive() && lifecycleEpoch.get() == reloadEpoch && startedCount > 0) {
-                                platform.startForegroundService(noTunText(runningDisplayNames()))
+                                val text = currentNoTunNotificationText()
+                                lastNotifiedNoTunText = text
+                                platform.startForegroundService(text)
                             }
                         }
                 }
@@ -1084,7 +1093,17 @@ class VpnController internal constructor(
                     vpnEnabled &&
                         activeTunOwner != null &&
                         resolveActiveExitNodeLabel(states) != lastNotifiedExitNodeLabel
-                if (!hasFailedRunning && updates == null && !needsLifecycleReconcile && !exitNodeLabelChanged) return@collect
+                val noTunNotificationChanged =
+                    !vpnEnabled &&
+                        !_isSleeping.value &&
+                        isServiceActive() &&
+                        lastNotifiedNoTunText != null &&
+                        currentNoTunNotificationText(states) != lastNotifiedNoTunText
+                if (!hasFailedRunning && updates == null && !needsLifecycleReconcile && !exitNodeLabelChanged &&
+                    !noTunNotificationChanged
+                ) {
+                    return@collect
+                }
 
                 val teardownPlan =
                     startMutex.withLock {
@@ -1122,6 +1141,12 @@ class VpnController internal constructor(
                         }
                         if (vpnEnabled && activeTunOwner != null && resolveActiveExitNodeLabel(states) != lastNotifiedExitNodeLabel) {
                             refreshVpnNotificationLocked(states)
+                        } else if (!vpnEnabled && !_isSleeping.value && runningConfigs.isNotEmpty() && lastNotifiedNoTunText != null) {
+                            val nextNoTunText = currentNoTunNotificationText(states)
+                            if (nextNoTunText != lastNotifiedNoTunText) {
+                                lastNotifiedNoTunText = nextNoTunText
+                                platform.startForegroundService(nextNoTunText)
+                            }
                         }
                         reconcileLifecycleStateLocked(states)
                         null
@@ -1302,8 +1327,18 @@ class VpnController internal constructor(
 
     private fun activeVpnNetworkNamesLocked(): List<String> = runningDisplayNames().sorted()
 
+    internal fun resolveHostingExitNodeDisplayNames(states: Map<String, InstanceState> = engine.states.value): List<String> =
+        runningConfigs
+            .asSequence()
+            .filter { (name, config) ->
+                config.enableExitNode == true && states[name] is InstanceState.Running
+            }.map { (name, _) -> displayNameFor(name) }
+            .distinct()
+            .sorted()
+            .toList()
+
     internal fun resolveActiveExitNodeLabel(states: Map<String, InstanceState> = engine.states.value): String? {
-        var labels: MutableList<String>? = null
+        var remoteLabels: MutableList<String>? = null
         for ((name, config) in runningConfigs) {
             if (config.noTun == true) continue
             if (config.enableManualRoutes == true && !config.routes.isNullOrEmpty()) continue
@@ -1329,17 +1364,26 @@ class VpnController internal constructor(
                             ?.trim()
                             ?.takeIf { it.isNotEmpty() }
                         ?: continue
-                (labels ?: ArrayList<String>(2).also { labels = it }).add(label)
+                (remoteLabels ?: ArrayList<String>(2).also { remoteLabels = it }).add(label)
                 break
             }
         }
-        val resolved = labels ?: return null
-        return resolved
-            .asSequence()
-            .distinct()
-            .sorted()
-            .joinToString(", ")
-            .takeIf { it.isNotEmpty() }
+        val hostingNames = resolveHostingExitNodeDisplayNames(states)
+        val parts = ArrayList<String>(3)
+        remoteLabels
+            ?.asSequence()
+            ?.distinct()
+            ?.sorted()
+            ?.forEach { parts.add(it) }
+        if (hostingNames.isNotEmpty()) {
+            parts.add(
+                platform.getString(
+                    R.string.vpn_state_exit_node_hosting_label,
+                    hostingNames.joinToString(", "),
+                ),
+            )
+        }
+        return parts.joinToString(", ").takeIf { it.isNotEmpty() }
     }
 
     private fun refreshVpnNotificationLocked(states: Map<String, InstanceState> = engine.states.value) {
@@ -1634,7 +1678,7 @@ class VpnController internal constructor(
                 scheduleConnectWatchdog(id, plan.finalConfig)
                 val fgText =
                     if (!vpnEnabled && isServiceActive()) {
-                        noTunText(runningDisplayNames())
+                        currentNoTunNotificationText().also { lastNotifiedNoTunText = it }
                     } else {
                         if (plan.alreadyRunning && vpnEnabled && !_isSleeping.value && isServiceActive()) {
                             (engine.states.value[id] as? InstanceState.Running)?.info?.let { info ->
@@ -2073,7 +2117,7 @@ class VpnController internal constructor(
         }
         val startForegroundText =
             if (!vpnEnabled && runningConfigs.isNotEmpty()) {
-                noTunText(runningDisplayNames())
+                currentNoTunNotificationText().also { lastNotifiedNoTunText = it }
             } else {
                 if (!wasActiveTunOwner && runningConfigs.isNotEmpty()) {
                     refreshVpnNotificationLocked()
@@ -2251,7 +2295,15 @@ class VpnController internal constructor(
                     return@withLock prepareTeardownServiceResourcesLocked(clearDesiredRunning = true)
                 }
                 if (!vpnEnabled) {
-                    startForegroundText = noTunText(enabledNetworks.map { it.config.networkName })
+                    val activeNames =
+                        runningDisplayNames()
+                            .sorted()
+                            .ifEmpty { enabledNetworks.map { it.config.networkName }.sorted() }
+                    startForegroundText =
+                        noTunText(
+                            names = activeNames,
+                            hostingNames = resolveHostingExitNodeDisplayNames(),
+                        ).also { lastNotifiedNoTunText = it }
                 } else {
                     // 已在跑且拿到 IP 的直接补 TUN；尚在等待 DHCP 分配虚拟 IP 期间先挂轻量前台保活，
                     // 防止弱网/开机自启等待 IP 的数秒内被定制系统冻结进程（TUN 建立后会自动关闭）
@@ -3016,6 +3068,7 @@ class VpnController internal constructor(
         establishedTunSpecs.clear()
         activeTunOwner = null
         lastNotifiedExitNodeLabel = null
+        lastNotifiedNoTunText = null
         lastTunPlanInputs.clear()
         publishTileRuntimeContext()
     }
@@ -3033,13 +3086,47 @@ class VpnController internal constructor(
             .invokeOnCompletion { scope.cancel() }
     }
 
+    /** 当前无 TUN 模式的前台通知文案（含运行中网络与本机出口节点托管状态）。 */
+    internal fun currentNoTunNotificationText(states: Map<String, InstanceState> = engine.states.value): String =
+        noTunText(
+            names = runningDisplayNames().sorted(),
+            hostingNames = resolveHostingExitNodeDisplayNames(states),
+        )
+
     /** 无 TUN 模式的前台通知文案（随应用语言本地化）。 */
-    private fun noTunText(names: Collection<String>): String =
-        if (names.isEmpty()) {
-            platform.getString(R.string.fg_state_no_tun)
-        } else {
-            platform.getString(R.string.fg_state_no_tun_networks, names.joinToString(", "))
+    internal fun noTunText(
+        names: Collection<String>,
+        hostingNames: Collection<String> = emptyList(),
+    ): String {
+        val normalizedNames = names.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val normalizedHosting =
+            hostingNames
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .sorted()
+        return when {
+            normalizedNames.isEmpty() && normalizedHosting.isEmpty() -> {
+                platform.getString(R.string.fg_state_no_tun)
+            }
+
+            normalizedNames.isEmpty() -> {
+                platform.getString(R.string.fg_state_no_tun_hosting, normalizedHosting.joinToString(", "))
+            }
+
+            normalizedHosting.isEmpty() -> {
+                platform.getString(R.string.fg_state_no_tun_networks, normalizedNames.joinToString(", "))
+            }
+
+            else -> {
+                platform.getString(
+                    R.string.fg_state_no_tun_networks_hosting,
+                    normalizedNames.joinToString(", "),
+                    normalizedHosting.joinToString(", "),
+                )
+            }
         }
+    }
 
     internal enum class ConnectionFailureReason(
         val messageRes: Int,

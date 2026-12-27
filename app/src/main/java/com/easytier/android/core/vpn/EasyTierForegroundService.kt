@@ -74,13 +74,13 @@ class EasyTierForegroundService : Service() {
                 return START_NOT_STICKY
             }
             if (controller != null && controller.serviceRunning.value) {
-                val textRes =
+                val text =
                     if (controller.isSleeping.value) {
-                        controller.currentSleepNotificationTextRes()
+                        getString(controller.currentSleepNotificationTextRes())
                     } else {
-                        R.string.fg_state_running_default
+                        controller.currentNoTunNotificationText()
                     }
-                enterForeground(getString(textRes))
+                enterForeground(text)
                 return START_STICKY
             }
             enterForeground(getString(R.string.vpn_state_starting))
@@ -102,6 +102,16 @@ class EasyTierForegroundService : Service() {
         recoveryJob = null
         val text =
             intent.getStringExtra(EXTRA_TEXT)
+                ?: runCatching { EasyTierApp.get().container.vpnController }
+                    .getOrNull()
+                    ?.takeIf { it.serviceRunning.value }
+                    ?.let { controller ->
+                        if (controller.isSleeping.value) {
+                            getString(controller.currentSleepNotificationTextRes())
+                        } else {
+                            controller.currentNoTunNotificationText()
+                        }
+                    }
                 ?: getString(R.string.fg_state_running_default)
         enterForeground(text)
         return START_STICKY

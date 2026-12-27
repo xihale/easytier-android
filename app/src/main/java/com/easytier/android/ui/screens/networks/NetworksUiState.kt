@@ -69,6 +69,7 @@ data class ActiveExitNodeBanner(
     val peerIp: String,
     val status: ExitNodeEffectiveStatus,
     val showNetworkName: Boolean = false,
+    val isHostingExitNode: Boolean = false,
 )
 
 /**
@@ -196,9 +197,10 @@ fun projectNetworkRowStatuses(
 }
 
 /**
- * 投影当前运行中且启用了出口节点的网络横幅列表：
+ * 投影当前运行中且启用了远端出口节点或本机作为出口节点托管的网络横幅列表：
  * - 仅包含运行中的网络；
- * - 跳过手动路由覆盖（manualRoutesActive）与未配置 exitNodes 的网络；
+ * - 远端出口节点跳过手动路由覆盖（manualRoutesActive）与未配置 exitNodes 的网络；
+ * - 本机托管（enableExitNode == true）不受 manualRoutesActive 影响，始终投影；
  * - 不读取连接流量与延迟字段，确保前景轮询稳态下结构相等。
  */
 fun projectActiveExitNodeBanners(
@@ -212,52 +214,72 @@ fun projectActiveExitNodeBanners(
     for (network in networks) {
         val running = states[network.id] as? InstanceState.Running ?: continue
         val config = network.config
+        val isHosting = config.enableExitNode == true
         val manualRoutesActive = config.enableManualRoutes == true && !config.routes.isNullOrEmpty()
-        if (manualRoutesActive) continue
         val configuredExitNodes =
-            config.exitNodes
-                .orEmpty()
-                .map { it.trim() }
-                .filter { it.isNotEmpty() }
-        if (configuredExitNodes.isEmpty()) continue
+            if (manualRoutesActive) {
+                emptyList()
+            } else {
+                config.exitNodes
+                    .orEmpty()
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+            }
 
-        val exitNodeIndex = TunRoutePlanner.ExitNodeIndex.from(configuredExitNodes)
-        var matchedHostname: String? = null
-        var matchedIp: String? = null
-        var isExitCapable = false
-        for (route in running.info.routes) {
-            val peerIpv4Addr = route.ipv4Addr?.address?.addr ?: continue
-            if ((peerIpv4Addr and 0xFFFFFFFFL) == 0L) continue
-            if (!TunRoutePlanner.matchesExitNode(route, exitNodeIndex)) continue
-            val peerIp = route.ipv4Addr.toIpString() ?: continue
-            val routeExitCapable =
-                route.proxyCidrs.any { proxy ->
-                    val parsed = TunRoutePlanner.parseTargetCidr(proxy)
-                    parsed != null && TunRoutePlanner.isDefaultRouteCidr(parsed)
+        if (configuredExitNodes.isNotEmpty()) {
+            val exitNodeIndex = TunRoutePlanner.ExitNodeIndex.from(configuredExitNodes)
+            var matchedHostname: String? = null
+            var matchedIp: String? = null
+            var isExitCapable = false
+            for (route in running.info.routes) {
+                val peerIpv4Addr = route.ipv4Addr?.address?.addr ?: continue
+                if ((peerIpv4Addr and 0xFFFFFFFFL) == 0L) continue
+                if (!TunRoutePlanner.matchesExitNode(route, exitNodeIndex)) continue
+                val peerIp = route.ipv4Addr.toIpString() ?: continue
+                val routeExitCapable =
+                    route.proxyCidrs.any { proxy ->
+                        val parsed = TunRoutePlanner.parseTargetCidr(proxy)
+                        parsed != null && TunRoutePlanner.isDefaultRouteCidr(parsed)
+                    }
+                if (matchedIp == null || (routeExitCapable && !isExitCapable)) {
+                    matchedHostname = route.hostname.takeIf { it.isNotBlank() } ?: "peer-${route.peerId}"
+                    matchedIp = peerIp
+                    isExitCapable = routeExitCapable
+                    if (isExitCapable) break
                 }
-            if (matchedIp == null || (routeExitCapable && !isExitCapable)) {
-                matchedHostname = route.hostname.takeIf { it.isNotBlank() } ?: "peer-${route.peerId}"
-                matchedIp = peerIp
-                isExitCapable = routeExitCapable
-                if (isExitCapable) break
             }
+            val status =
+                when {
+                    matchedIp == null -> ExitNodeEffectiveStatus.OFFLINE
+                    isExitCapable -> ExitNodeEffectiveStatus.ACTIVE
+                    else -> ExitNodeEffectiveStatus.WAITING_ADVERTISE
+                }
+            result.add(
+                ActiveExitNodeBanner(
+                    savedNetworkId = network.id,
+                    networkName = config.networkName,
+                    peerHostname = matchedHostname,
+                    peerIp = matchedIp ?: configuredExitNodes.first(),
+                    status = status,
+                    showNetworkName = showNetworkName,
+                    isHostingExitNode = false,
+                ),
+            )
         }
-        val status =
-            when {
-                matchedIp == null -> ExitNodeEffectiveStatus.OFFLINE
-                isExitCapable -> ExitNodeEffectiveStatus.ACTIVE
-                else -> ExitNodeEffectiveStatus.WAITING_ADVERTISE
-            }
-        result.add(
-            ActiveExitNodeBanner(
-                savedNetworkId = network.id,
-                networkName = config.networkName,
-                peerHostname = matchedHostname,
-                peerIp = matchedIp ?: configuredExitNodes.first(),
-                status = status,
-                showNetworkName = showNetworkName,
-            ),
-        )
+
+        if (isHosting) {
+            result.add(
+                ActiveExitNodeBanner(
+                    savedNetworkId = network.id,
+                    networkName = config.networkName,
+                    peerHostname = null,
+                    peerIp = "",
+                    status = ExitNodeEffectiveStatus.NONE,
+                    showNetworkName = showNetworkName,
+                    isHostingExitNode = true,
+                ),
+            )
+        }
     }
     return result
 }

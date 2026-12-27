@@ -235,6 +235,8 @@
     <string name="status_exit_node_toast_hosting_enabled">Running as exit node; reloading network</string>
     <string name="status_exit_node_toast_hosting_stopped">Stopped running as exit node; reloading network</string>
     <string name="status_exit_node_toast_hosting_blocked_by_remote">Disable the current exit node before running this device as an exit node</string>
+    <string name="status_exit_node_toast_remote_blocked_by_hosting">Stop running this device as an exit node before selecting a remote exit node</string>
+    <string name="status_exit_node_hosting_blocks_remote_notice">This device is running as an exit node. Turn off the switch above before selecting a remote exit node.</string>
     <string name="status_a11y_pick_exit_node">Select exit node</string>
     <string name="status_subnet_routes">Subnet routes</string>
     <string name="status_subnet_routes_off">Off</string>
@@ -789,6 +791,7 @@
     <string name="vpn_state_stopping">Stopping</string>
     <string name="vpn_state_running">Running · %1$s</string>
     <string name="vpn_state_running_exit_node">Running · %1$s · Exit node: %2$s</string>
+    <string name="vpn_state_exit_node_hosting_label">Hosting (%1$s)</string>
     <string name="vpn_action_stop">Stop</string>
     <string name="vpn_alert_channel_name">Connection errors</string>
     <string name="vpn_alert_channel_desc">Errors that require attention, such as VPN setup failures</string>
@@ -822,6 +825,8 @@
     <string name="fg_state_sleeping">Sleeping · resumes on unlock</string>
     <string name="fg_state_no_tun">Running (Engine-only mode)</string>
     <string name="fg_state_no_tun_networks">Running (Engine-only mode) · %1$s</string>
+    <string name="fg_state_no_tun_hosting">Running (Engine-only mode) · Exit node: Hosting (%1$s)</string>
+    <string name="fg_state_no_tun_networks_hosting">Running (Engine-only mode) · %1$s · Exit node: Hosting (%2$s)</string>
 
     <!-- Diagnostic logs -->
     <string name="settings_diagnostic_logs">Diagnostic logs</string>

@@ -453,7 +453,7 @@ class AccessibilityContractTest {
                     rxRateHistory = MutableStateFlow(listOf(0L, 1024L)),
                     txRateHistory = MutableStateFlow(listOf(0L, 512L)),
                     snackbarHostState = SnackbarHostState(),
-                    onSelectExitNode = { _, _ -> },
+                    onSelectExitNode = { _, _, _ -> },
                     allowLanAccess = false,
                     onToggleAllowLanAccess = {},
                     onToggleAcceptPeerSubnets = { _, _, _ -> },
@@ -546,7 +546,7 @@ class AccessibilityContractTest {
                         ),
                     allowLanAccess = false,
                     onToggleAllowLanAccess = {},
-                    onSelect = { _, _ -> },
+                    onSelect = { _, _, _ -> },
                     onDismiss = {},
                 )
             }
@@ -949,7 +949,7 @@ class AccessibilityContractTest {
                     rxRateHistory = MutableStateFlow(listOf(0L, 1024L)),
                     txRateHistory = MutableStateFlow(listOf(0L, 512L)),
                     snackbarHostState = SnackbarHostState(),
-                    onSelectExitNode = { _, _ -> },
+                    onSelectExitNode = { _, _, _ -> },
                     allowLanAccess = false,
                     onToggleAllowLanAccess = {},
                     onToggleAcceptPeerSubnets = { _, _, _ -> },
