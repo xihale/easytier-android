@@ -1,5 +1,7 @@
 package com.easytier.android.data.network
 
+import com.easytier.android.core.toml.TomlUtf8DecodeResult
+import com.easytier.android.core.toml.TomlUtf8Decoder
 import com.easytier.android.ui.screens.toml.MAX_IMPORT_TOML_BYTES
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -18,9 +20,6 @@ import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.URL
-import java.nio.ByteBuffer
-import java.nio.charset.CharacterCodingException
-import java.nio.charset.CodingErrorAction
 import java.util.concurrent.atomic.AtomicBoolean
 
 internal sealed interface RemoteTomlUrlValidationError {
@@ -280,30 +279,20 @@ internal class RemoteTomlFetcher(
         return out.toByteArray()
     }
 
-    private fun decodeAndValidateTomlBytes(bytes: ByteArray): RemoteTomlFetchResult {
-        if (bytes.isEmpty()) {
-            return RemoteTomlFetchResult.Failure(RemoteTomlFetchError.EmptyResponse)
-        }
-        if (bytes.any { it == 0.toByte() }) {
-            return RemoteTomlFetchResult.Failure(RemoteTomlFetchError.InvalidUtf8OrBinary)
-        }
-        val decoded =
-            try {
-                Charsets.UTF_8
-                    .newDecoder()
-                    .onMalformedInput(CodingErrorAction.REPORT)
-                    .onUnmappableCharacter(CodingErrorAction.REPORT)
-                    .decode(ByteBuffer.wrap(bytes))
-                    .toString()
-            } catch (_: CharacterCodingException) {
-                return RemoteTomlFetchResult.Failure(RemoteTomlFetchError.InvalidUtf8OrBinary)
+    private fun decodeAndValidateTomlBytes(bytes: ByteArray): RemoteTomlFetchResult =
+        when (val decoded = TomlUtf8Decoder.decode(bytes)) {
+            is TomlUtf8DecodeResult.Success -> {
+                RemoteTomlFetchResult.Success(decoded.text)
             }
-        val normalized = decoded.removePrefix("\uFEFF")
-        if (normalized.isBlank()) {
-            return RemoteTomlFetchResult.Failure(RemoteTomlFetchError.EmptyResponse)
+
+            TomlUtf8DecodeResult.Empty -> {
+                RemoteTomlFetchResult.Failure(RemoteTomlFetchError.EmptyResponse)
+            }
+
+            TomlUtf8DecodeResult.InvalidUtf8OrBinary -> {
+                RemoteTomlFetchResult.Failure(RemoteTomlFetchError.InvalidUtf8OrBinary)
+            }
         }
-        return RemoteTomlFetchResult.Success(normalized)
-    }
 
     private class RemoteTomlFetchException(
         val error: RemoteTomlFetchError,

@@ -253,6 +253,9 @@ internal fun TomlQrScannerDialog(
     onDismiss: () -> Unit,
     onDecodedToml: (String) -> Unit,
     hostLifecycleOwner: LifecycleOwner = LocalLifecycleOwner.current,
+    decodeQrFromUri: suspend (Context, Uri) -> Result<String?> = { ctx, uri ->
+        TomlQrImageHelper.decodeQrFromUri(ctx, uri)
+    },
     cameraPreview: @Composable (
         hasCompleted: AtomicBoolean,
         onCameraError: () -> Unit,
@@ -334,12 +337,12 @@ internal fun TomlQrScannerDialog(
         rememberLauncherForActivityResult(
             ActivityResultContracts.PickVisualMedia(),
         ) { uri ->
-            if (uri == null) return@rememberLauncherForActivityResult
+            if (uri == null || isDecodingImage || hasCompleted.get()) return@rememberLauncherForActivityResult
             inlineError = null
             isDecodingImage = true
             coroutineScope.launch {
                 try {
-                    val rawResult = TomlQrImageHelper.decodeQrFromUri(context, uri)
+                    val rawResult = decodeQrFromUri(context, uri)
                     if (!isActive || hasCompleted.get()) return@launch
                     rawResult.fold(
                         onSuccess = { raw ->
@@ -392,6 +395,7 @@ internal fun TomlQrScannerDialog(
     }
 
     fun launchGalleryPicker() {
+        if (isDecodingImage || hasCompleted.get()) return
         pickImageLauncher.launch(
             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
         )
@@ -511,6 +515,7 @@ internal fun TomlQrScannerDialog(
                     Spacer(Modifier.height(24.dp))
                     Button(
                         onClick = ::launchGalleryPicker,
+                        enabled = !isDecodingImage,
                         shape = RoundedCornerShape(12.dp),
                         modifier =
                             Modifier
@@ -653,12 +658,15 @@ internal fun TomlQrScannerDialog(
                     Spacer(Modifier.height(14.dp))
                     Button(
                         onClick = ::launchGalleryPicker,
+                        enabled = !isDecodingImage,
                         shape = RoundedCornerShape(14.dp),
                         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
                         colors =
                             ButtonDefaults.buttonColors(
                                 containerColor = Color.White.copy(alpha = 0.18f),
                                 contentColor = Color.White,
+                                disabledContainerColor = Color.White.copy(alpha = 0.08f),
+                                disabledContentColor = Color.White.copy(alpha = 0.45f),
                             ),
                     ) {
                         Icon(

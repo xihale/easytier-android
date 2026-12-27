@@ -1,6 +1,7 @@
 package com.easytier.android.ui.screens.toml
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.net.Uri
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
@@ -24,6 +25,7 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import com.easytier.android.R
+import com.easytier.android.core.toml.TomlQrCodec
 import com.easytier.android.core.toml.TomlZipCodec
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.SavedNetwork
@@ -539,5 +541,95 @@ class TomlIoScreenExternalImportTest {
 
         assertEquals(1, consumeCount.get())
         composeRule.onNodeWithText("edited-text-net", substring = true).assertIsDisplayed()
+    }
+
+    @Test
+    fun `external QR PNG URI decodes QR payload into editor on TomlIoScreen`() {
+        val rawToml =
+            """
+            [network_identity]
+            network_name = "qr-from-toml-screen"
+            network_secret = "s3cr3t"
+            dhcp = true
+            """.trimIndent()
+        val qrPayload = (TomlQrCodec.encode(rawToml) as TomlQrCodec.EncodeResult.Success).payload
+        val bitmap = TomlQrImageHelper.renderQrBitmap(qrPayload, sizePx = 320).getOrThrow()
+        val qrFile =
+            File(tempFolder.root, "config-qr.png").apply {
+                outputStream().use { out ->
+                    assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out))
+                }
+            }
+        bitmap.recycle()
+
+        var pendingUri by mutableStateOf<Uri?>(Uri.fromFile(qrFile))
+        var pendingRequestId by mutableLongStateOf(11L)
+        val importedAction = AtomicReference<TomlImportAction?>(null)
+
+        composeRule.setContent {
+            EasyTierTheme {
+                Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    TomlIoScreen(
+                        networks = emptyList(),
+                        initialMode = TomlIoMode.Import,
+                        lockMode = true,
+                        externalImportUri = pendingUri,
+                        externalImportRequestId = pendingRequestId,
+                        onConsumeExternalImport = {
+                            pendingUri = null
+                            pendingRequestId = 0L
+                        },
+                        onBack = {},
+                        onImported = { importedAction.set(it) },
+                    )
+                }
+            }
+        }
+
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("qr-from-toml-screen", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+        assertEquals(null, importedAction.get())
+    }
+
+    @Test
+    fun `binary or NUL-containing file is rejected on TomlIoScreen with localized error toast`() {
+        ShadowToast.reset()
+        val binaryFile =
+            File(tempFolder.root, "document.pdf").apply {
+                writeBytes(byteArrayOf(0x25, 0x50, 0x44, 0x46, 0x00, 0xFF.toByte(), 0xFE.toByte()))
+            }
+        var pendingUri by mutableStateOf<Uri?>(Uri.fromFile(binaryFile))
+        var pendingRequestId by mutableLongStateOf(12L)
+        val imported = AtomicInteger(0)
+
+        composeRule.setContent {
+            EasyTierTheme {
+                Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    TomlIoScreen(
+                        networks = emptyList(),
+                        initialMode = TomlIoMode.Import,
+                        lockMode = true,
+                        externalImportUri = pendingUri,
+                        externalImportRequestId = pendingRequestId,
+                        onConsumeExternalImport = {
+                            pendingUri = null
+                            pendingRequestId = 0L
+                        },
+                        onBack = {},
+                        onImported = { imported.incrementAndGet() },
+                    )
+                }
+            }
+        }
+
+        val expectedToast = context.getString(R.string.toml_file_invalid_utf8_or_binary)
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            ShadowLooper.idleMainLooper()
+            ShadowToast.getTextOfLatestToast() == expectedToast
+        }
+        composeRule.waitForIdle()
+        assertEquals(0, imported.get())
     }
 }
