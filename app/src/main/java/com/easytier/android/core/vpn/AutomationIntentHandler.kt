@@ -317,6 +317,7 @@ class AutomationIntentHandler internal constructor(
                 if (isNetworkRunning(updated.config.networkName)) {
                     reloadNetwork(updated)
                 }
+                Result.success(Unit)
             },
         )
 

@@ -446,72 +446,113 @@ class StatusProjectionTest {
             val reloaded = mutableListOf<SavedNetwork>()
 
             // 1. Select valid IPv4 -> persists listOf(ip) and reloads single network.
-            assertTrue(
+            assertEquals(
+                ExitNodeMutationResult.Applied(previousExitNode = null),
                 applyExitNodeSelection(
                     networkName = "mesh",
                     peerIp = "10.144.144.5",
                     loadSavedNetworks = { listOf(stored) },
                     saveNetwork = { stored = it },
-                    reloadNetwork = { reloaded.add(it) },
+                    reloadNetwork = {
+                        reloaded.add(it)
+                        Result.success(Unit)
+                    },
                 ),
             )
             assertEquals(listOf("10.144.144.5"), stored.config.exitNodes)
             assertEquals(1, reloaded.size)
 
             // 2. Selecting same IPv4 again is a no-op.
-            assertFalse(
+            assertEquals(
+                ExitNodeMutationResult.NoOp,
                 applyExitNodeSelection(
                     networkName = "mesh",
                     peerIp = "10.144.144.5",
                     loadSavedNetworks = { listOf(stored) },
                     saveNetwork = { stored = it },
-                    reloadNetwork = { reloaded.add(it) },
+                    reloadNetwork = {
+                        reloaded.add(it)
+                        Result.success(Unit)
+                    },
                 ),
             )
             assertEquals(1, reloaded.size)
 
             // 3. Invalid IPv4 is rejected without touching repository or controller.
-            assertFalse(
+            assertEquals(
+                ExitNodeMutationResult.InvalidAddress,
                 applyExitNodeSelection(
                     networkName = "mesh",
                     peerIp = "not-an-ip",
                     loadSavedNetworks = { listOf(stored) },
                     saveNetwork = { stored = it },
-                    reloadNetwork = { reloaded.add(it) },
+                    reloadNetwork = {
+                        reloaded.add(it)
+                        Result.success(Unit)
+                    },
                 ),
             )
             assertEquals(listOf("10.144.144.5"), stored.config.exitNodes)
             assertEquals(1, reloaded.size)
 
-            // 4. Selecting null (None) clears exitNodes and reloads.
-            assertTrue(
+            // 4. Selecting null (None) clears exitNodes, returns previousExitNode, and reloads.
+            assertEquals(
+                ExitNodeMutationResult.Applied(previousExitNode = "10.144.144.5"),
                 applyExitNodeSelection(
                     networkName = "mesh",
                     peerIp = null,
                     loadSavedNetworks = { listOf(stored) },
                     saveNetwork = { stored = it },
-                    reloadNetwork = { reloaded.add(it) },
+                    reloadNetwork = {
+                        reloaded.add(it)
+                        Result.success(Unit)
+                    },
                 ),
             )
             assertNull(stored.config.exitNodes)
             assertEquals(2, reloaded.size)
 
-            // 5. Manual routes override blocks automatic switching.
-            stored =
-                stored.copy(
-                    config = stored.config.copy(enableManualRoutes = true, routes = listOf("192.168.1.0/24")),
-                )
-            assertFalse(
+            // 5. Reload failure surfaces ReloadFailed instead of Applied.
+            assertEquals(
+                ExitNodeMutationResult.ReloadFailed("engine boom"),
                 applyExitNodeSelection(
                     networkName = "mesh",
                     peerIp = "10.144.144.5",
                     loadSavedNetworks = { listOf(stored) },
                     saveNetwork = { stored = it },
-                    reloadNetwork = { reloaded.add(it) },
+                    reloadNetwork = {
+                        reloaded.add(it)
+                        Result.failure(IllegalStateException("engine boom"))
+                    },
+                ),
+            )
+            assertEquals(3, reloaded.size)
+
+            // 6. Manual routes override blocks automatic switching.
+            stored =
+                stored.copy(
+                    config =
+                        stored.config.copy(
+                            exitNodes = null,
+                            enableManualRoutes = true,
+                            routes = listOf("192.168.1.0/24"),
+                        ),
+                )
+            assertEquals(
+                ExitNodeMutationResult.ManualRoutesActive,
+                applyExitNodeSelection(
+                    networkName = "mesh",
+                    peerIp = "10.144.144.5",
+                    loadSavedNetworks = { listOf(stored) },
+                    saveNetwork = { stored = it },
+                    reloadNetwork = {
+                        reloaded.add(it)
+                        Result.success(Unit)
+                    },
                 ),
             )
             assertNull(stored.config.exitNodes)
-            assertEquals(2, reloaded.size)
+            assertEquals(3, reloaded.size)
         }
 
     @Test
@@ -1565,42 +1606,54 @@ class StatusProjectionTest {
             val reloaded = mutableListOf<SavedNetwork>()
 
             // Selecting an exit node saves it into both exitNodes and lastUsedExitNode.
-            assertTrue(
+            assertEquals(
+                ExitNodeMutationResult.Applied(previousExitNode = null),
                 applyExitNodeSelection(
                     networkName = "mesh",
                     peerIp = "10.144.144.5",
                     savedNetworkId = "net-1",
                     loadSavedNetworks = { listOf(stored) },
                     saveNetwork = { stored = it },
-                    reloadNetwork = { reloaded.add(it) },
+                    reloadNetwork = {
+                        reloaded.add(it)
+                        Result.success(Unit)
+                    },
                 ),
             )
             assertEquals(listOf("10.144.144.5"), stored.config.exitNodes)
             assertEquals("10.144.144.5", stored.lastUsedExitNode)
 
             // Clearing (peerIp = null) clears exitNodes while keeping lastUsedExitNode intact.
-            assertTrue(
+            assertEquals(
+                ExitNodeMutationResult.Applied(previousExitNode = "10.144.144.5"),
                 applyExitNodeSelection(
                     networkName = "mesh",
                     peerIp = null,
                     savedNetworkId = "net-1",
                     loadSavedNetworks = { listOf(stored) },
                     saveNetwork = { stored = it },
-                    reloadNetwork = { reloaded.add(it) },
+                    reloadNetwork = {
+                        reloaded.add(it)
+                        Result.success(Unit)
+                    },
                 ),
             )
             assertNull(stored.config.exitNodes)
             assertEquals("10.144.144.5", stored.lastUsedExitNode)
 
             // Resuming with lastUsedExitNode restores exitNodes and reloads.
-            assertTrue(
+            assertEquals(
+                ExitNodeMutationResult.Applied(previousExitNode = null),
                 applyExitNodeSelection(
                     networkName = "mesh",
                     peerIp = stored.lastUsedExitNode,
                     savedNetworkId = "net-1",
                     loadSavedNetworks = { listOf(stored) },
                     saveNetwork = { stored = it },
-                    reloadNetwork = { reloaded.add(it) },
+                    reloadNetwork = {
+                        reloaded.add(it)
+                        Result.success(Unit)
+                    },
                 ),
             )
             assertEquals(listOf("10.144.144.5"), stored.config.exitNodes)
@@ -1614,14 +1667,18 @@ class StatusProjectionTest {
                     config = NetworkConfig(networkName = "legacy", exitNodes = listOf("10.144.144.9")),
                     lastUsedExitNode = null,
                 )
-            assertTrue(
+            assertEquals(
+                ExitNodeMutationResult.Applied(previousExitNode = "10.144.144.9"),
                 applyExitNodeSelection(
                     networkName = "legacy",
                     peerIp = null,
                     savedNetworkId = "legacy-1",
                     loadSavedNetworks = { listOf(legacy) },
                     saveNetwork = { legacy = it },
-                    reloadNetwork = { reloaded.add(it) },
+                    reloadNetwork = {
+                        reloaded.add(it)
+                        Result.success(Unit)
+                    },
                 ),
             )
             assertNull(legacy.config.exitNodes)
@@ -1757,45 +1814,74 @@ class StatusProjectionTest {
             val reloaded = mutableListOf<SavedNetwork>()
 
             // Enable hosting -> persists true and reloads
-            assertTrue(
+            assertEquals(
+                ExitNodeMutationResult.Applied(),
                 applyRunAsExitNode(
                     networkName = "mesh",
                     enable = true,
                     savedNetworkId = "net-1",
                     loadSavedNetworks = { listOf(stored) },
                     saveNetwork = { stored = it },
-                    reloadNetwork = { reloaded.add(it) },
+                    reloadNetwork = {
+                        reloaded.add(it)
+                        Result.success(Unit)
+                    },
                 ),
             )
             assertEquals(true, stored.config.enableExitNode)
             assertEquals(1, reloaded.size)
 
-            // No-op when already enabled -> returns false without saving or reloading
-            assertFalse(
+            // No-op when already enabled -> returns NoOp without saving or reloading
+            assertEquals(
+                ExitNodeMutationResult.NoOp,
                 applyRunAsExitNode(
                     networkName = "mesh",
                     enable = true,
                     savedNetworkId = "net-1",
                     loadSavedNetworks = { listOf(stored) },
                     saveNetwork = { stored = it },
-                    reloadNetwork = { reloaded.add(it) },
+                    reloadNetwork = {
+                        reloaded.add(it)
+                        Result.success(Unit)
+                    },
                 ),
             )
             assertEquals(1, reloaded.size)
 
             // Disable hosting -> persists false and reloads
-            assertTrue(
+            assertEquals(
+                ExitNodeMutationResult.Applied(),
                 applyRunAsExitNode(
                     networkName = "mesh",
                     enable = false,
                     savedNetworkId = "net-1",
                     loadSavedNetworks = { listOf(stored) },
                     saveNetwork = { stored = it },
-                    reloadNetwork = { reloaded.add(it) },
+                    reloadNetwork = {
+                        reloaded.add(it)
+                        Result.success(Unit)
+                    },
                 ),
             )
             assertEquals(false, stored.config.enableExitNode)
             assertEquals(2, reloaded.size)
+
+            // Reload failure surfaces ReloadFailed instead of Applied
+            assertEquals(
+                ExitNodeMutationResult.ReloadFailed("hosting reload failed"),
+                applyRunAsExitNode(
+                    networkName = "mesh",
+                    enable = true,
+                    savedNetworkId = "net-1",
+                    loadSavedNetworks = { listOf(stored) },
+                    saveNetwork = { stored = it },
+                    reloadNetwork = {
+                        reloaded.add(it)
+                        Result.failure(IllegalStateException("hosting reload failed"))
+                    },
+                ),
+            )
+            assertEquals(3, reloaded.size)
 
             // Enabling while a remote exit node is configured -> rejected
             var withRemote =
@@ -1803,18 +1889,22 @@ class StatusProjectionTest {
                     id = "net-2",
                     config = NetworkConfig(networkName = "remote-mesh", exitNodes = listOf("10.144.0.5"), enableExitNode = false),
                 )
-            assertFalse(
+            assertEquals(
+                ExitNodeMutationResult.BlockedByRemoteExitNode,
                 applyRunAsExitNode(
                     networkName = "remote-mesh",
                     enable = true,
                     savedNetworkId = "net-2",
                     loadSavedNetworks = { listOf(withRemote) },
                     saveNetwork = { withRemote = it },
-                    reloadNetwork = { reloaded.add(it) },
+                    reloadNetwork = {
+                        reloaded.add(it)
+                        Result.success(Unit)
+                    },
                 ),
             )
             assertEquals(false, withRemote.config.enableExitNode)
-            assertEquals(2, reloaded.size)
+            assertEquals(3, reloaded.size)
 
             // Stopping hosting when BOTH enableExitNode and remote exitNodes were set in editor -> allowed
             var bothEnabled =
@@ -1822,19 +1912,23 @@ class StatusProjectionTest {
                     id = "net-3",
                     config = NetworkConfig(networkName = "both-mesh", exitNodes = listOf("10.144.0.5"), enableExitNode = true),
                 )
-            assertTrue(
+            assertEquals(
+                ExitNodeMutationResult.Applied(),
                 applyRunAsExitNode(
                     networkName = "both-mesh",
                     enable = false,
                     savedNetworkId = "net-3",
                     loadSavedNetworks = { listOf(bothEnabled) },
                     saveNetwork = { bothEnabled = it },
-                    reloadNetwork = { reloaded.add(it) },
+                    reloadNetwork = {
+                        reloaded.add(it)
+                        Result.success(Unit)
+                    },
                 ),
             )
             assertEquals(false, bothEnabled.config.enableExitNode)
             assertEquals(listOf("10.144.0.5"), bothEnabled.config.exitNodes)
-            assertEquals(3, reloaded.size)
+            assertEquals(4, reloaded.size)
         }
 
     @Test

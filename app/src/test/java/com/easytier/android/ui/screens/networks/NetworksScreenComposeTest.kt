@@ -49,6 +49,7 @@ import com.easytier.android.ui.screens.status.ExitNodeEffectiveStatus
 import com.easytier.android.ui.screens.toml.TomlIoMode
 import com.easytier.android.ui.screens.toml.TomlIoScreen
 import com.easytier.android.ui.theme.EasyTierTheme
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -1076,5 +1077,213 @@ class NetworksScreenComposeTest {
         }
         val remaining = runBlocking { app.container.networksRepository.getAll() }
         assertEquals(listOf(netA.id), remaining.map { it.id })
+    }
+
+    @Test
+    fun `active exit node banner disable button has 48dp target, respects pending state, and supports Undo snackbar`() {
+        val snackbar = SnackbarHostState()
+        val saved =
+            NetworksRepository.newNetwork(
+                NetworkConfig(
+                    networkName = "office-mesh",
+                    exitNodes = listOf("10.144.0.5"),
+                    publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+                ),
+            )
+        val banner =
+            ActiveExitNodeBanner(
+                savedNetworkId = saved.id,
+                networkName = "office-mesh",
+                peerHostname = "tokyo-gw",
+                peerIp = "10.144.0.5",
+                status = ExitNodeEffectiveStatus.ACTIVE,
+                showNetworkName = false,
+            )
+        var activeBanners by mutableStateOf(listOf(banner))
+        var pending by mutableStateOf<Set<String>>(emptySet())
+        val restored = mutableListOf<Triple<String?, String, String>>()
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main.immediate)
+
+        composeRule.setContent {
+            EasyTierTheme {
+                NetworksScreenContent(
+                    networksState = NetworksListState.Loaded(listOf(saved)),
+                    rowStatuses = mapOf(saved.id to NetworkRowStatus.Stopped),
+                    snackbar = snackbar,
+                    heroContent = {
+                        ServiceHeroCard(
+                            lifecycleState = ServiceLifecycleState.Running,
+                            statusText = context.getString(R.string.networks_hero_not_running, 1),
+                            headline = null,
+                            stats = emptyList(),
+                            onToggle = {},
+                            onClick = {},
+                        )
+                    },
+                    onOpenAddSheet = {},
+                    onToggleEnabled = { _, _ -> },
+                    onEditNetwork = {},
+                    onRequestDelete = {},
+                    activeExitNodes = activeBanners,
+                    allowLanAccess = true,
+                    pendingExitNodeNetworks = pending,
+                    onDisableExitNode = { savedId, networkName ->
+                        activeBanners = emptyList()
+                        scope.launch {
+                            val res =
+                                snackbar.showSnackbar(
+                                    message = context.getString(R.string.status_exit_node_toast_cleared),
+                                    actionLabel = context.getString(R.string.common_undo),
+                                    duration = androidx.compose.material3.SnackbarDuration.Long,
+                                )
+                            if (res == androidx.compose.material3.SnackbarResult.ActionPerformed) {
+                                restored.add(Triple(savedId, networkName, "10.144.0.5"))
+                                activeBanners = listOf(banner)
+                            }
+                        }
+                    },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        val disableBtn = composeRule.onNodeWithTag("networks_exit_node_disable")
+        disableBtn
+            .assertIsDisplayed()
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
+            .assertIsEnabled()
+
+        // Pending state disables the button
+        pending = setOf(saved.id)
+        composeRule.waitForIdle()
+        disableBtn.assertIsNotEnabled()
+
+        pending = emptySet()
+        composeRule.waitForIdle()
+        disableBtn.assertIsEnabled().performClick()
+        composeRule.waitForIdle()
+
+        // Banner clears and Undo snackbar appears; tapping Undo restores the cleared exit node
+        composeRule.onNodeWithText(context.getString(R.string.status_exit_node_toast_cleared)).assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.common_undo)).assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(listOf(Triple(saved.id, "office-mesh", "10.144.0.5")), restored)
+        composeRule.onNodeWithTag("networks_exit_node_disable").assertIsDisplayed()
+    }
+
+    @Test
+    fun `NetworksViewModel guards concurrent exit node reloads, returns clearedPeerIp, and restores on Undo`() {
+        val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
+        val saved =
+            NetworksRepository.newNetwork(
+                NetworkConfig(
+                    networkName = "home-undo-mesh",
+                    exitNodes = listOf("10.144.0.5"),
+                    publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+                ),
+            )
+        runBlocking {
+            app.container.networksRepository
+                .getAll()
+                .forEach { app.container.networksRepository.delete(it.id) }
+            app.container.networksRepository.save(saved)
+        }
+
+        val disableStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val releaseDisable = kotlinx.coroutines.CompletableDeferred<Result<Unit>>()
+        val reloadCount =
+            java.util.concurrent.atomic
+                .AtomicInteger(0)
+        var nextResult: Result<Unit> = Result.success(Unit)
+        val viewModel =
+            NetworksViewModel(
+                container = app.container,
+                reloadNetwork = {
+                    val call = reloadCount.incrementAndGet()
+                    if (call == 1) {
+                        disableStarted.complete(Unit)
+                        releaseDisable.await()
+                    } else {
+                        nextResult
+                    }
+                },
+            )
+
+        val disabledIps = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val errors = java.util.concurrent.CopyOnWriteArrayList<String>()
+        viewModel.disableExitNode(
+            savedNetworkId = saved.id,
+            networkName = "home-undo-mesh",
+            onDisabled = { disabledIps.add(it) },
+            onError = { errors.add(it) },
+        )
+        runBlocking {
+            kotlinx.coroutines.withTimeout(5_000) { disableStarted.await() }
+        }
+
+        // Duplicate tap while pending is ignored and callback hasn't fired yet.
+        assertTrue(saved.id in viewModel.pendingExitNodeNetworks.value)
+        assertTrue(disabledIps.isEmpty())
+        viewModel.disableExitNode(
+            savedNetworkId = saved.id,
+            networkName = "home-undo-mesh",
+            onDisabled = { disabledIps.add(it) },
+            onError = { errors.add(it) },
+        )
+        assertEquals(1, reloadCount.get())
+
+        // Complete reload -> callback receives clearedPeerIp and pending clears.
+        releaseDisable.complete(Result.success(Unit))
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            saved.id !in viewModel.pendingExitNodeNetworks.value && disabledIps.isNotEmpty()
+        }
+        assertEquals(listOf("10.144.0.5"), disabledIps.toList())
+        assertTrue(errors.isEmpty())
+        val afterDisable =
+            runBlocking {
+                app.container.networksRepository
+                    .getAll()
+                    .first { it.id == saved.id }
+            }
+        assertTrue(afterDisable.config.exitNodes.isNullOrEmpty())
+
+        // Undo restores the cleared peer IP and reloads.
+        val restoredDone =
+            java.util.concurrent.atomic
+                .AtomicBoolean(false)
+        viewModel.restoreExitNode(
+            savedNetworkId = saved.id,
+            networkName = "home-undo-mesh",
+            peerIp = "10.144.0.5",
+            onRestored = { restoredDone.set(true) },
+            onError = { errors.add(it) },
+        )
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            restoredDone.get() && saved.id !in viewModel.pendingExitNodeNetworks.value
+        }
+        val afterRestore =
+            runBlocking {
+                app.container.networksRepository
+                    .getAll()
+                    .first { it.id == saved.id }
+            }
+        assertEquals(listOf("10.144.0.5"), afterRestore.config.exitNodes)
+        assertEquals(2, reloadCount.get())
+
+        // Reload failure reports error via onError instead of onDisabled.
+        nextResult = Result.failure(IllegalStateException("vpn reload failed"))
+        viewModel.disableExitNode(
+            savedNetworkId = saved.id,
+            networkName = "home-undo-mesh",
+            onDisabled = { disabledIps.add(it) },
+            onError = { errors.add(it) },
+        )
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            errors.isNotEmpty() && saved.id !in viewModel.pendingExitNodeNetworks.value
+        }
+        assertEquals(listOf("vpn reload failed"), errors.toList())
+        assertEquals(listOf("10.144.0.5"), disabledIps.toList())
     }
 }

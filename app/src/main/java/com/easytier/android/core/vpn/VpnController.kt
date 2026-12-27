@@ -26,6 +26,7 @@ import com.easytier.android.data.store.NetworksSource
 import com.easytier.android.data.store.SettingsRepository
 import com.easytier.android.data.store.SettingsSource
 import com.easytier.android.data.store.SplitTunnelMode
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -33,6 +34,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -1438,26 +1440,58 @@ class VpnController internal constructor(
     fun startNetwork(network: SavedNetwork) {
         val startEpoch = lifecycleEpoch.get()
         scope.launch {
-            if (lifecycleEpoch.get() != startEpoch) return@launch
-            if (requiresPhysicalNetworkConfigs(listOf(network.config)) &&
-                !connectivityMonitor.querySnapshot().hasPhysicalNetwork
-            ) {
-                if (lifecycleEpoch.get() != startEpoch) return@launch
-                val msg = platform.getString(R.string.error_no_network)
-                startMutex.withLock {
-                    if (lifecycleEpoch.get() != startEpoch) return@withLock
-                    displayNames[network.id] = network.config.networkName
-                    engine.updateDisplayName(network.id, network.config.networkName)
-                    engine.failInstance(network.id, msg)
-                    emitServiceError(msg)
-                }
-                return@launch
+            startNetworkInternal(network, startEpoch)
+        }
+    }
+
+    /**
+     * 在控制器自有 [scope] 上启动或重载单个网络实例并等待结果。
+     * 即使调用方（例如 ViewModel）协程被取消，控制器内的重载流程仍会继续完成。
+     */
+    suspend fun startNetworkAndAwait(network: SavedNetwork): Result<Unit> {
+        val startEpoch = lifecycleEpoch.get()
+        val deferred =
+            scope.async {
+                startNetworkInternal(network, startEpoch)
             }
+        return deferred.await()
+    }
+
+    private suspend fun startNetworkInternal(
+        network: SavedNetwork,
+        startEpoch: Long,
+    ): Result<Unit> {
+        if (lifecycleEpoch.get() != startEpoch) {
+            return Result.failure(IllegalStateException(platform.getString(R.string.editor_err_start_failed)))
+        }
+        if (requiresPhysicalNetworkConfigs(listOf(network.config)) &&
+            !connectivityMonitor.querySnapshot().hasPhysicalNetwork
+        ) {
+            if (lifecycleEpoch.get() != startEpoch) {
+                return Result.failure(IllegalStateException(platform.getString(R.string.editor_err_start_failed)))
+            }
+            val msg = platform.getString(R.string.error_no_network)
+            startMutex.withLock {
+                if (lifecycleEpoch.get() != startEpoch) {
+                    return Result.failure(IllegalStateException(platform.getString(R.string.editor_err_start_failed)))
+                }
+                displayNames[network.id] = network.config.networkName
+                engine.updateDisplayName(network.id, network.config.networkName)
+                engine.failInstance(network.id, msg)
+                emitServiceError(msg)
+            }
+            return Result.failure(IllegalStateException(msg))
+        }
+        return try {
             startNetworkUnlocked(
                 network = network,
                 expectedEpoch = startEpoch,
                 requireServiceActive = false,
             )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Result.failure(t)
         }
     }
 
@@ -1488,19 +1522,29 @@ class VpnController internal constructor(
         isBackgroundRecovery: Boolean = false,
         expectedEpoch: Long? = null,
         requireServiceActive: Boolean = false,
-    ) {
-        if (requireServiceActive && !isServiceActive()) return
-        if (expectedEpoch != null && lifecycleEpoch.get() != expectedEpoch) return
+    ): Result<Unit> {
+        val abortedResult = {
+            Result.failure<Unit>(IllegalStateException(platform.getString(R.string.editor_err_start_failed)))
+        }
+        if (requireServiceActive && !isServiceActive()) return abortedResult()
+        if (expectedEpoch != null && lifecycleEpoch.get() != expectedEpoch) return abortedResult()
         val settings = settingsSource.settings.first()
-        if (requireServiceActive && !isServiceActive()) return
-        if (expectedEpoch != null && lifecycleEpoch.get() != expectedEpoch) return
+        if (requireServiceActive && !isServiceActive()) return abortedResult()
+        if (expectedEpoch != null && lifecycleEpoch.get() != expectedEpoch) return abortedResult()
 
         val id = network.id
+        var earlyResult: Result<Unit>? = null
         val plan =
             startMutex.withLock {
-                if (requireServiceActive && !isServiceActive()) return@withLock null
+                if (requireServiceActive && !isServiceActive()) {
+                    earlyResult = abortedResult()
+                    return@withLock null
+                }
                 val epoch = expectedEpoch ?: lifecycleEpoch.get()
-                if (lifecycleEpoch.get() != epoch) return@withLock null
+                if (lifecycleEpoch.get() != epoch) {
+                    earlyResult = abortedResult()
+                    return@withLock null
+                }
                 val resolved =
                     resolveNetworkConfig(
                         network = network,
@@ -1527,6 +1571,7 @@ class VpnController internal constructor(
                         reconcileTunLocked(id, info)
                     }
                     publishTileRuntimeContext()
+                    earlyResult = Result.success(Unit)
                     return@withLock null
                 }
                 if (!alreadyRunning || configChanged) {
@@ -1563,9 +1608,10 @@ class VpnController internal constructor(
                         }
                     }
                     publishTileRuntimeContext()
+                    earlyResult = Result.success(Unit)
                     null
                 }
-            } ?: return
+            } ?: return earlyResult ?: Result.success(Unit)
 
         val result =
             try {
@@ -1589,6 +1635,7 @@ class VpnController internal constructor(
                 throw t
             }
 
+        var finalResult: Result<Unit> = Result.success(Unit)
         val action =
             startMutex.withLock {
                 if (inFlightStartGenerations[id] == plan.opGen) {
@@ -1600,6 +1647,7 @@ class VpnController internal constructor(
                         (!requireServiceActive || isServiceActive())
                 val genValid = networkOpGenerations[id] == plan.opGen
                 if (!epochValid || !genValid) {
+                    finalResult = abortedResult()
                     val shouldStopOrphan =
                         result.isSuccess &&
                             !runningConfigs.containsKey(id) &&
@@ -1610,6 +1658,10 @@ class VpnController internal constructor(
                 }
                 if (result.isFailure) {
                     val err = result.exceptionOrNull()
+                    finalResult =
+                        Result.failure(
+                            err ?: IllegalStateException(platform.getString(R.string.editor_err_start_failed)),
+                        )
                     runningNetworks.remove(id)
                     if (plan.alreadyRunning) {
                         runningConfigs.remove(id)
@@ -1663,6 +1715,7 @@ class VpnController internal constructor(
                 platform.startForegroundService(text)
             }
         }
+        return finalResult
     }
 
     private data class ResolvedNetworkConfig(

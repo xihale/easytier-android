@@ -236,6 +236,7 @@
     <string name="status_exit_node_toast_hosting_enabled">已开启作为出口节点，正在重载网络</string>
     <string name="status_exit_node_toast_hosting_stopped">已停止作为出口节点，正在重载网络</string>
     <string name="status_exit_node_toast_hosting_blocked_by_remote">请先关闭当前出口节点，再将本机作为出口节点运行</string>
+    <string name="status_exit_node_toast_reload_failed">出口节点配置已保存，但重载网络失败</string>
     <string name="status_a11y_pick_exit_node">切换出口节点</string>
     <string name="status_subnet_routes">子网路由</string>
     <string name="status_subnet_routes_off">已关闭</string>

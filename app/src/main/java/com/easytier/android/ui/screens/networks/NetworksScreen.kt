@@ -134,8 +134,10 @@ import com.easytier.android.ui.components.rememberWithVpnPermission
 import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.ui.screens.status.ExitNodeEffectiveStatus
 import com.easytier.android.ui.screens.status.ExitNodeInlineToggleButton
+import com.easytier.android.ui.screens.status.ExitNodeMutationResult
 import com.easytier.android.ui.screens.status.ExitNodeStatusBadge
 import com.easytier.android.ui.screens.status.applyExitNodeSelection
+import com.easytier.android.ui.screens.status.exitNodePendingKey
 import com.easytier.android.ui.screens.toml.OpenedImportFile
 import com.easytier.android.ui.screens.toml.QrDecodeOutcome
 import com.easytier.android.ui.screens.toml.TomlQrImageHelper
@@ -149,8 +151,10 @@ import com.easytier.android.util.Format
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
@@ -158,6 +162,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.InputStream
@@ -234,6 +239,9 @@ internal fun buildDuplicatedNetwork(
 /** 首页 ViewModel：网络列表 + 投影状态 + 服务开关状态。 */
 class NetworksViewModel(
     val container: AppContainer,
+    private val reloadNetwork: suspend (SavedNetwork) -> Result<Unit> = { updated ->
+        container.vpnController.startNetworkAndAwait(updated)
+    },
 ) : ViewModel() {
     val networksState: StateFlow<NetworksListState> =
         container.networksRepository.networks
@@ -282,6 +290,21 @@ class NetworksViewModel(
     /** 异步启动/连接异常事件流。 */
     val serviceErrors = container.vpnController.serviceErrors
 
+    private val _pendingExitNodeNetworks = MutableStateFlow<Set<String>>(emptySet())
+    val pendingExitNodeNetworks: StateFlow<Set<String>> = _pendingExitNodeNetworks.asStateFlow()
+
+    private fun tryAcquireExitNodePending(key: String): Boolean {
+        while (true) {
+            val current = _pendingExitNodeNetworks.value
+            if (key in current) return false
+            if (_pendingExitNodeNetworks.compareAndSet(current, current + key)) return true
+        }
+    }
+
+    private fun releaseExitNodePending(key: String) {
+        _pendingExitNodeNetworks.update { it - key }
+    }
+
     /** 勾选/取消勾选网络：持久化 + 服务运行中同步引擎。 */
     fun setEnabled(
         network: SavedNetwork,
@@ -302,24 +325,102 @@ class NetworksViewModel(
             }
         }
 
-    /** 一键关闭指定网络的出口节点，保留上次使用的节点以便后续快速恢复，并仅重载该单个实例。 */
+    /** 一键关闭指定网络的出口节点，保留上次使用的节点以便后续快速恢复，并等待该单个实例重载完成。 */
     fun disableExitNode(
         savedNetworkId: String?,
         networkName: String,
-        onDisabled: (() -> Unit)? = null,
+        onDisabled: ((clearedPeerIp: String?) -> Unit)? = null,
+        onError: ((String) -> Unit)? = null,
     ) {
+        val pendingKey = exitNodePendingKey(savedNetworkId, networkName)
+        if (!tryAcquireExitNodePending(pendingKey)) return
         viewModelScope.launch(Dispatchers.IO) {
-            val applied =
-                applyExitNodeSelection(
-                    networkName = networkName,
-                    peerIp = null,
-                    savedNetworkId = savedNetworkId,
-                    loadSavedNetworks = { container.networksRepository.networks.first() },
-                    saveNetwork = { updated -> container.networksRepository.save(updated) },
-                    reloadNetwork = { updated -> container.vpnController.startNetwork(updated) },
-                )
-            if (applied && onDisabled != null) {
-                onDisabled()
+            try {
+                when (
+                    val result =
+                        applyExitNodeSelection(
+                            networkName = networkName,
+                            peerIp = null,
+                            savedNetworkId = savedNetworkId,
+                            loadSavedNetworks = { container.networksRepository.networks.first() },
+                            saveNetwork = { updated -> container.networksRepository.save(updated) },
+                            reloadNetwork = reloadNetwork,
+                        )
+                ) {
+                    is ExitNodeMutationResult.Applied -> {
+                        onDisabled?.invoke(result.previousExitNode)
+                    }
+
+                    is ExitNodeMutationResult.ReloadFailed -> {
+                        onError?.invoke(
+                            result.message?.takeIf { it.isNotBlank() }
+                                ?: container.appContext.getString(R.string.status_exit_node_toast_reload_failed),
+                        )
+                    }
+
+                    ExitNodeMutationResult.ManualRoutesActive -> {
+                        onError?.invoke(container.appContext.getString(R.string.status_exit_node_toast_manual_routes))
+                    }
+
+                    ExitNodeMutationResult.InvalidAddress,
+                    ExitNodeMutationResult.BlockedByRemoteExitNode,
+                    ExitNodeMutationResult.NoOp,
+                    -> {}
+                }
+            } finally {
+                releaseExitNodePending(pendingKey)
+            }
+        }
+    }
+
+    /** 撤销首页关闭出口节点操作：重新应用被清除的 [peerIp] 并等待该单个实例重载完成。 */
+    fun restoreExitNode(
+        savedNetworkId: String?,
+        networkName: String,
+        peerIp: String,
+        onRestored: (() -> Unit)? = null,
+        onError: ((String) -> Unit)? = null,
+    ) {
+        val pendingKey = exitNodePendingKey(savedNetworkId, networkName)
+        if (!tryAcquireExitNodePending(pendingKey)) return
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                when (
+                    val result =
+                        applyExitNodeSelection(
+                            networkName = networkName,
+                            peerIp = peerIp,
+                            savedNetworkId = savedNetworkId,
+                            loadSavedNetworks = { container.networksRepository.networks.first() },
+                            saveNetwork = { updated -> container.networksRepository.save(updated) },
+                            reloadNetwork = reloadNetwork,
+                        )
+                ) {
+                    is ExitNodeMutationResult.Applied -> {
+                        onRestored?.invoke()
+                    }
+
+                    is ExitNodeMutationResult.ReloadFailed -> {
+                        onError?.invoke(
+                            result.message?.takeIf { it.isNotBlank() }
+                                ?: container.appContext.getString(R.string.status_exit_node_toast_reload_failed),
+                        )
+                    }
+
+                    ExitNodeMutationResult.ManualRoutesActive -> {
+                        onError?.invoke(container.appContext.getString(R.string.status_exit_node_toast_manual_routes))
+                    }
+
+                    ExitNodeMutationResult.InvalidAddress -> {
+                        onError?.invoke(container.appContext.getString(R.string.status_exit_node_toast_invalid))
+                    }
+
+                    ExitNodeMutationResult.BlockedByRemoteExitNode,
+                    ExitNodeMutationResult.NoOp,
+                    -> {}
+                }
+            } finally {
+                releaseExitNodePending(pendingKey)
             }
         }
     }
@@ -716,6 +817,7 @@ fun NetworksScreen(
     }.collectAsStateWithLifecycle(initialValue = container.settingsRepository.initialSettings().allowLanAccess)
 
     val activeExitNodes by vm.activeExitNodes.collectAsStateWithLifecycle()
+    val pendingExitNodeNetworks by vm.pendingExitNodeNetworks.collectAsStateWithLifecycle()
 
     val defaultRequestNotification = rememberFirstStartNotificationRequester(container.settingsRepository)
     val requestNotificationPermission = onRequestNotificationPermission ?: defaultRequestNotification
@@ -819,10 +921,38 @@ fun NetworksScreen(
         onRequestDelete = { pendingDelete = it },
         activeExitNodes = activeExitNodes,
         allowLanAccess = allowLanAccess,
+        pendingExitNodeNetworks = pendingExitNodeNetworks,
         onDisableExitNode = { savedNetworkId, networkName ->
-            vm.disableExitNode(savedNetworkId, networkName) {
-                showSnack(resources.getString(R.string.status_exit_node_toast_cleared))
-            }
+            vm.disableExitNode(
+                savedNetworkId = savedNetworkId,
+                networkName = networkName,
+                onDisabled = { clearedPeerIp ->
+                    scope.launch {
+                        snackbar.currentSnackbarData?.dismiss()
+                        val result =
+                            snackbar.showSnackbar(
+                                message = resources.getString(R.string.status_exit_node_toast_cleared),
+                                actionLabel = clearedPeerIp?.let { resources.getString(R.string.common_undo) },
+                                duration = if (clearedPeerIp != null) SnackbarDuration.Long else SnackbarDuration.Short,
+                            )
+                        if (result == SnackbarResult.ActionPerformed && clearedPeerIp != null) {
+                            vm.restoreExitNode(
+                                savedNetworkId = savedNetworkId,
+                                networkName = networkName,
+                                peerIp = clearedPeerIp,
+                                onError = { error ->
+                                    haptics.reject()
+                                    showSnack(error)
+                                },
+                            )
+                        }
+                    }
+                },
+                onError = { error ->
+                    haptics.reject()
+                    showSnack(error)
+                },
+            )
         },
         isSelectionMode = selectionModeActive,
         selectedIds = selectedIds,
@@ -1033,6 +1163,7 @@ internal fun NetworksScreenContent(
     onOpenGuide: () -> Unit = {},
     activeExitNodes: List<ActiveExitNodeBanner> = emptyList(),
     allowLanAccess: Boolean = false,
+    pendingExitNodeNetworks: Set<String> = emptySet(),
     onDisableExitNode: (savedNetworkId: String?, networkName: String) -> Unit = { _, _ -> },
     isSelectionMode: Boolean = false,
     selectedIds: Set<String> = emptySet(),
@@ -1135,6 +1266,7 @@ internal fun NetworksScreenContent(
                                 ActiveExitNodeBannerCard(
                                     entries = activeExitNodes,
                                     allowLanAccess = allowLanAccess,
+                                    pendingExitNodeNetworks = pendingExitNodeNetworks,
                                     onDisable = onDisableExitNode,
                                 )
                                 Spacer(Modifier.height(20.dp))
@@ -1555,6 +1687,7 @@ private fun NetworksHeroItem(
 private fun ActiveExitNodeBannerCard(
     entries: List<ActiveExitNodeBanner>,
     allowLanAccess: Boolean,
+    pendingExitNodeNetworks: Set<String> = emptySet(),
     onDisable: (savedNetworkId: String?, networkName: String) -> Unit,
 ) {
     val single = entries.singleOrNull()
@@ -1669,8 +1802,11 @@ private fun ActiveExitNodeBannerCard(
                             )
                         }
                     }
+                    val isEntryPending =
+                        exitNodePendingKey(entry.savedNetworkId, entry.networkName) in pendingExitNodeNetworks
                     ExitNodeInlineToggleButton(
                         isActive = true,
+                        enabled = !isEntryPending,
                         onClick = { onDisable(entry.savedNetworkId, entry.networkName) },
                         modifier =
                             Modifier.testTag(
