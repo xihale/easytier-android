@@ -1,0 +1,317 @@
+diff --git a/easytier-core/src/gateway/dataplane/tests.rs b/easytier-core/src/gateway/dataplane/tests.rs
+index 83b2c39..6012cf2 100644
+--- a/easytier-core/src/gateway/dataplane/tests.rs
++++ b/easytier-core/src/gateway/dataplane/tests.rs
+@@ -32,6 +32,7 @@ fn test_gateway() -> Arc<DataPlaneRuntime<TestHost>> {
+         host: host.clone(),
+         socket_context: SocketContext::default(),
+         runtime_tasks: Arc::new(std::sync::Mutex::new(JoinSet::new())),
++        runtime_tasks_reaper: JoinSetReaper::new(),
+         packet_sender,
+         packet_recv: Arc::new(Mutex::new(packet_recv)),
+         net: Arc::new(Mutex::new(None)),
+diff --git a/easytier-core/src/gateway/port_forward.rs b/easytier-core/src/gateway/port_forward.rs
+index a01645b..6bfbc6d 100644
+--- a/easytier-core/src/gateway/port_forward.rs
++++ b/easytier-core/src/gateway/port_forward.rs
+@@ -14,7 +14,7 @@ use dashmap::DashMap;
+ use quanta::Instant;
+ use tokio::{
+     select,
+-    sync::{Mutex, OwnedMutexGuard, OwnedSemaphorePermit, Semaphore},
++    sync::{Mutex, Notify, OwnedMutexGuard, OwnedSemaphorePermit, Semaphore},
+     task::JoinSet,
+ };
+ use tokio_util::{
+@@ -110,6 +110,7 @@ where
+     cancel_tokens: Arc<DashMap<PortForwardConfig, DropGuard>>,
+     udp_clients: Arc<DashMap<UdpClientKey, Arc<UdpClientInfo<H>>>>,
+     udp_response_tasks: Arc<DashMap<UdpClientKey, AbortOnDropHandle<()>>>,
++    udp_reaper_notify: Arc<Notify>,
+     udp_client_admission: Arc<Mutex<()>>,
+     udp_client_slots: Arc<Semaphore>,
+     consumer_lease: Mutex<Option<DataPlaneConsumerLease>>,
+@@ -139,6 +140,7 @@ where
+             cancel_tokens: Arc::new(DashMap::new()),
+             udp_clients: Arc::new(DashMap::new()),
+             udp_response_tasks: Arc::new(DashMap::new()),
++            udp_reaper_notify: Arc::new(Notify::new()),
+             udp_client_admission: Arc::new(Mutex::new(())),
+             udp_client_slots: Arc::new(Semaphore::new(MAX_ACTIVE_UDP_CLIENTS)),
+             consumer_lease: Mutex::new(None),
+@@ -334,6 +336,7 @@ where
+         let socket_context = self.socket_context.clone();
+         let udp_clients = self.udp_clients.clone();
+         let response_tasks = self.udp_response_tasks.clone();
++        let udp_reaper_notify = self.udp_reaper_notify.clone();
+         let client_admission = self.udp_client_admission.clone();
+         let client_slots = self.udp_client_slots.clone();
+         spawn_reapable(
+@@ -434,6 +437,7 @@ where
+                             })),
+                         );
+                         drop(admission);
++                        udp_reaper_notify.notify_one();
+                         client
+                     }
+                 };
+@@ -450,21 +454,32 @@ where
+     fn start_udp_reaper(&self) {
+         let udp_clients = self.udp_clients.clone();
+         let response_tasks = self.udp_response_tasks.clone();
++        let udp_reaper_notify = self.udp_reaper_notify.clone();
+         spawn_reapable(
+             &mut self.tasks.lock().unwrap(),
+             &self.tasks_reaper.signal(),
+             async move {
+                 loop {
++                    if udp_clients.is_empty() && response_tasks.is_empty() {
++                        let notified = udp_reaper_notify.notified();
++                        tokio::pin!(notified);
++                        notified.as_mut().enable();
++                        if udp_clients.is_empty() && response_tasks.is_empty() {
++                            notified.await;
++                            continue;
++                        }
++                    }
+                     crate::foundation::time::sleep(Duration::from_secs(30)).await;
+-                let now = Instant::now();
+-                udp_clients.retain(|_, client| {
+-                    now.duration_since(client.last_active.load()).as_secs() < 600
+-                });
+-                response_tasks.retain(|key, _| udp_clients.contains_key(key));
+-                udp_clients.shrink_to_fit();
+-                response_tasks.shrink_to_fit();
+-            }
+-        });
++                    let now = Instant::now();
++                    udp_clients.retain(|_, client| {
++                        now.duration_since(client.last_active.load()).as_secs() < 600
++                    });
++                    response_tasks.retain(|key, _| udp_clients.contains_key(key));
++                    udp_clients.shrink_to_fit();
++                    response_tasks.shrink_to_fit();
++                }
++            },
++        );
+     }
+ 
+     async fn stop_inner(&self) {
+@@ -931,4 +946,94 @@ mod tests {
+         tokio::task::yield_now().await;
+         assert_eq!(slots.available_permits(), 1);
+     }
++
++    #[tokio::test(flavor = "current_thread")]
++    async fn udp_reaper_parks_when_idle_and_wakes_on_client_insert() {
++        let runtime = crate::config::peers::PeerRuntimeSnapshot::default().runtime;
++        let peer_config = crate::peers::peer_manager::PortablePeerManagerConfig::new(runtime);
++        let runtime_config = CoreRuntimeConfigStore::new(
++            crate::config::runtime::CoreRuntimeConfig::default(),
++            Arc::new(peer_config.snapshot.clone()),
++        );
++        let (packet_sender, _packet_receiver) = crate::host::packet::host_packet_channel();
++        let peer_manager = Arc::new(
++            crate::peers::peer_manager::PeerManagerCore::new_portable_for_test(
++                peer_config,
++                packet_sender,
++            )
++            .expect("build portable peer manager"),
++        );
++        let host = Arc::new(TestHost::default());
++        let data_plane = DataPlaneRuntime::new(
++            runtime_config.clone(),
++            peer_manager.clone(),
++            None,
++            host.clone(),
++            SocketContext::default(),
++        );
++        let adapter = PortForwardAdapter::new(
++            runtime_config,
++            data_plane,
++            host,
++            SocketContext::default(),
++            Arc::new(()),
++        );
++        peer_manager.clear_resources().await;
++        drop(peer_manager);
++        tokio::task::yield_now().await;
++
++        let domain = 9_310_001;
++        crate::wasi::time::clear_domain(domain);
++        let _domain = crate::wasi::time::enter_domain(domain);
++
++        adapter.start().await.unwrap();
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        assert_eq!(
++            crate::wasi::time::next_deadline_millis(domain),
++            None,
++            "idle UDP reaper must schedule zero timers"
++        );
++
++        let key = udp_client_key(40100);
++        let client = udp_client(&adapter.udp_client_slots, Instant::now());
++        adapter.udp_clients.insert(key.clone(), client.clone());
++        adapter
++            .udp_response_tasks
++            .insert(key, pending_response_task(client._slot.clone()));
++        adapter.udp_reaper_notify.notify_one();
++
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        let deadline_ms = crate::wasi::time::next_deadline_millis(domain)
++            .expect("UDP client insertion must schedule a 30s reaper timer");
++        assert!(
++            (28_000..=30_500).contains(&deadline_ms),
++            "expected ~30000ms UDP reaper timer, got {deadline_ms}ms"
++        );
++
++        adapter.stop().await;
++        assert!(adapter.udp_clients.is_empty());
++        assert!(adapter.udp_response_tasks.is_empty());
++        assert_eq!(
++            crate::wasi::time::next_deadline_millis(domain),
++            None,
++            "stopping adapter must cancel UDP reaper timer"
++        );
++
++        adapter.start().await.unwrap();
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        assert_eq!(
++            crate::wasi::time::next_deadline_millis(domain),
++            None,
++            "UDP reaper must return to zero timers after maps are cleared"
++        );
++
++        adapter.stop().await;
++        crate::wasi::time::clear_domain(domain);
++    }
+ }
+diff --git a/easytier-core/src/peers/foreign_network/mod.rs b/easytier-core/src/peers/foreign_network/mod.rs
+index 0d9966a..d6aae13 100644
+--- a/easytier-core/src/peers/foreign_network/mod.rs
++++ b/easytier-core/src/peers/foreign_network/mod.rs
+@@ -559,10 +559,20 @@ impl ForeignNetworkEntry {
+ 
+     async fn run_relay_session_gc_routine(&self) {
+         let relay_peer_map = self.relay_peer_map.clone();
++        let gc_notify = relay_peer_map.gc_notify();
+         self.tasks.lock().await.spawn(async move {
+             loop {
+-                relay_peer_map.evict_idle_sessions(std::time::Duration::from_secs(60));
++                if !relay_peer_map.has_gc_candidates() {
++                    let notified = gc_notify.notified();
++                    tokio::pin!(notified);
++                    notified.as_mut().enable();
++                    if !relay_peer_map.has_gc_candidates() {
++                        notified.await;
++                        continue;
++                    }
++                }
+                 crate::foundation::time::sleep(std::time::Duration::from_secs(30)).await;
++                relay_peer_map.evict_idle_sessions(std::time::Duration::from_secs(60));
+             }
+         });
+     }
+@@ -1699,4 +1709,96 @@ mod tests {
+             64
+         );
+     }
++
++    #[tokio::test(flavor = "current_thread")]
++    async fn foreign_relay_session_gc_routine_parks_when_idle_and_wakes_on_state() {
++        let parent_config = CoreRuntimeConfigStore::new(
++            CoreRuntimeConfig::default(),
++            Arc::new(PeerRuntimeSnapshot::default()),
++        );
++        let parent = Arc::new(CorePeerContext::new(
++            parent_config,
++            Arc::new(()),
++            CorePeerContextAdapters {
++                stun_info_source: None,
++                events: Arc::new(()),
++                credential_storage: None,
++            },
++        ));
++        let network = NetworkIdentity {
++            network_name: "foreign-relay-gc-net".to_owned(),
++            network_secret: Some("secret".to_owned()),
++            network_secret_digest: None,
++        };
++        let (pm_packet_sender, _pm_packet_recv) = super::super::create_packet_recv_chan();
++        let entry = super::ForeignNetworkEntry::new(
++            network,
++            1,
++            Arc::new(()),
++            parent,
++            FlagsInConfig::default(),
++            true,
++            Arc::new(crate::peers::conn::peer_session::PeerSessionStore::new()),
++            pm_packet_sender,
++        );
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++
++        let domain = 9_310_002;
++        crate::wasi::time::clear_domain(domain);
++        let _domain = crate::wasi::time::enter_domain(domain);
++
++        entry.run_relay_session_gc_routine().await;
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        assert_eq!(
++            crate::wasi::time::next_deadline_millis(domain),
++            None,
++            "idle foreign relay session GC routine must schedule zero timers"
++        );
++
++        let _ = entry
++            .relay_peer_map
++            .send_msg(
++                crate::peers::ZCPacket::new_with_payload(b"ping"),
++                99,
++                crate::peers::route::NextHopPolicy::LeastHop,
++            )
++            .await;
++        assert!(entry.relay_peer_map.has_state(99));
++
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        let deadline_ms = crate::wasi::time::next_deadline_millis(domain)
++            .expect("foreign relay state insertion must schedule a 30s GC timer");
++        assert!(
++            (28_000..=30_500).contains(&deadline_ms),
++            "expected ~30000ms foreign relay GC timer, got {deadline_ms}ms"
++        );
++
++        {
++            let mut tasks = entry.tasks.lock().await;
++            tasks.abort_all();
++            while tasks.join_next().await.is_some() {}
++        }
++        entry
++            .relay_peer_map
++            .evict_idle_sessions(std::time::Duration::ZERO);
++        assert!(!entry.relay_peer_map.has_gc_candidates());
++        entry.run_relay_session_gc_routine().await;
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        assert_eq!(
++            crate::wasi::time::next_deadline_millis(domain),
++            None,
++            "foreign relay session GC routine must return to zero timers after state is evicted"
++        );
++
++        entry.stop().await;
++        crate::wasi::time::clear_domain(domain);
++    }
+ }
