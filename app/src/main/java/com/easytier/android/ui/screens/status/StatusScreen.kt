@@ -3323,6 +3323,7 @@ internal fun ExitNodeInlineToggleButton(
     isActive: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     Surface(
         shape = CircleShape,
@@ -3334,7 +3335,7 @@ internal fun ExitNodeInlineToggleButton(
         modifier =
             modifier
                 .clip(CircleShape)
-                .clickable(role = Role.Button, onClick = onClick),
+                .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
     ) {
         Text(
             text =

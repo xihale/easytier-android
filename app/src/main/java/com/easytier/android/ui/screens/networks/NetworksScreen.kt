@@ -798,6 +798,25 @@ fun NetworksScreen(
         }
     }
 
+    val duplicateNetwork: (SavedNetwork) -> Unit = { target ->
+        scope.launch {
+            val duplicated = vm.duplicate(target)
+            val result =
+                snackbar.showSnackbar(
+                    message =
+                        resources.getString(
+                            R.string.networks_duplicated,
+                            duplicated.config.networkName,
+                        ),
+                    actionLabel = resources.getString(R.string.common_edit),
+                    duration = SnackbarDuration.Long,
+                )
+            if (result == SnackbarResult.ActionPerformed) {
+                onEditNetwork(duplicated.id)
+            }
+        }
+    }
+
     NetworksScreenContent(
         networksState = networksState,
         rowStatuses = rowStatuses,
@@ -816,6 +835,8 @@ fun NetworksScreen(
         onOpenGuide = openGuide,
         onToggleEnabled = { network, enabled -> vm.setEnabled(network, enabled) },
         onEditNetwork = onEditNetwork,
+        onDuplicateNetwork = duplicateNetwork,
+        onExportNetwork = { target -> onExportNetworks?.invoke(listOf(target.id)) },
         onRequestDelete = { pendingDelete = it },
         activeExitNodes = activeExitNodes,
         allowLanAccess = allowLanAccess,
@@ -852,22 +873,7 @@ fun NetworksScreen(
             val target = loadedNetworks.firstOrNull { it.id in selectedIds }
             if (selectedIds.size == 1 && target != null) {
                 exitSelectionMode()
-                scope.launch {
-                    val duplicated = vm.duplicate(target)
-                    val result =
-                        snackbar.showSnackbar(
-                            message =
-                                resources.getString(
-                                    R.string.networks_duplicated,
-                                    duplicated.config.networkName,
-                                ),
-                            actionLabel = resources.getString(R.string.common_edit),
-                            duration = SnackbarDuration.Long,
-                        )
-                    if (result == SnackbarResult.ActionPerformed) {
-                        onEditNetwork(duplicated.id)
-                    }
-                }
+                duplicateNetwork(target)
             }
         },
         onExportSelected = {
@@ -922,100 +928,163 @@ fun NetworksScreen(
 
     // 左滑删除需确认，误滑可撤销（不落库）
     pendingDelete?.let { target ->
-        AlertDialog(
-            onDismissRequest = { pendingDelete = null },
-            shape = MaterialTheme.shapes.large,
-            containerColor = MaterialTheme.colorScheme.surface,
-            tonalElevation = 0.dp,
-            title = {
-                Text(
-                    text = stringResource(R.string.networks_delete_title),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            },
-            text = {
-                Text(
-                    text = stringResource(R.string.networks_delete_message, target.config.networkName),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        pendingDelete = null
-                        vm.delete(target)
-                        showSnack(resources.getString(R.string.networks_deleted, target.config.networkName))
-                    },
-                ) {
-                    Text(
-                        text = stringResource(R.string.common_delete),
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingDelete = null }) {
-                    Text(
-                        text = stringResource(R.string.common_cancel),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+        DeleteNetworkConfirmDialog(
+            target = target,
+            isActive = rowStatuses[target.id].isActiveConnection(),
+            onDismiss = { pendingDelete = null },
+            onConfirm = {
+                pendingDelete = null
+                vm.delete(target)
+                showSnack(resources.getString(R.string.networks_deleted, target.config.networkName))
             },
         )
     }
     pendingBulkDelete?.let { targets ->
-        AlertDialog(
-            onDismissRequest = { pendingBulkDelete = null },
-            properties = DialogProperties(usePlatformDefaultWidth = false),
-            modifier =
-                Modifier
-                    .padding(horizontal = 24.dp)
-                    .fillMaxWidth()
-                    .widthIn(max = 560.dp),
-            shape = MaterialTheme.shapes.large,
-            containerColor = MaterialTheme.colorScheme.surface,
-            tonalElevation = 0.dp,
-            title = {
-                Text(
-                    text = stringResource(R.string.networks_delete_bulk_title),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            },
-            text = {
-                Text(
-                    text = stringResource(R.string.networks_delete_bulk_message, targets.size),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        pendingBulkDelete = null
-                        exitSelectionMode()
-                        vm.deleteAll(targets)
-                        showSnack(resources.getString(R.string.networks_deleted_bulk, targets.size))
-                    },
-                ) {
-                    Text(
-                        text = stringResource(R.string.common_delete),
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingBulkDelete = null }) {
-                    Text(
-                        text = stringResource(R.string.common_cancel),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+        BulkDeleteNetworksConfirmDialog(
+            targets = targets,
+            activeCount = targets.count { rowStatuses[it.id].isActiveConnection() },
+            onDismiss = { pendingBulkDelete = null },
+            onConfirm = {
+                pendingBulkDelete = null
+                exitSelectionMode()
+                vm.deleteAll(targets)
+                showSnack(resources.getString(R.string.networks_deleted_bulk, targets.size))
             },
         )
     }
+}
+
+internal fun NetworkRowStatus?.isActiveConnection(): Boolean =
+    this is NetworkRowStatus.Running ||
+        this === NetworkRowStatus.Starting ||
+        this === NetworkRowStatus.Connecting
+
+@Composable
+internal fun DeleteNetworkConfirmDialog(
+    target: SavedNetwork,
+    isActive: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = MaterialTheme.shapes.large,
+        containerColor = MaterialTheme.colorScheme.surface,
+        tonalElevation = 0.dp,
+        title = {
+            Text(
+                text = stringResource(R.string.networks_delete_title),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+        },
+        text = {
+            Text(
+                text =
+                    stringResource(
+                        if (isActive) {
+                            R.string.networks_delete_active_message
+                        } else {
+                            R.string.networks_delete_message
+                        },
+                        target.config.networkName,
+                    ),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text(
+                    text =
+                        stringResource(
+                            if (isActive) {
+                                R.string.networks_delete_confirm_stop_and_delete
+                            } else {
+                                R.string.common_delete
+                            },
+                        ),
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(
+                    text = stringResource(R.string.common_cancel),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+    )
+}
+
+@Composable
+internal fun BulkDeleteNetworksConfirmDialog(
+    targets: List<SavedNetwork>,
+    activeCount: Int,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val hasActive = activeCount > 0
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+        modifier =
+            Modifier
+                .padding(horizontal = 24.dp)
+                .fillMaxWidth()
+                .widthIn(max = 560.dp),
+        shape = MaterialTheme.shapes.large,
+        containerColor = MaterialTheme.colorScheme.surface,
+        tonalElevation = 0.dp,
+        title = {
+            Text(
+                text = stringResource(R.string.networks_delete_bulk_title),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+        },
+        text = {
+            Text(
+                text =
+                    if (hasActive) {
+                        stringResource(
+                            R.string.networks_delete_bulk_active_message,
+                            targets.size,
+                            activeCount,
+                        )
+                    } else {
+                        stringResource(R.string.networks_delete_bulk_message, targets.size)
+                    },
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text(
+                    text =
+                        stringResource(
+                            if (hasActive) {
+                                R.string.networks_delete_confirm_stop_and_delete
+                            } else {
+                                R.string.common_delete
+                            },
+                        ),
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(
+                    text = stringResource(R.string.common_cancel),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+    )
 }
 
 @Composable
@@ -1028,6 +1097,8 @@ internal fun NetworksScreenContent(
     onToggleEnabled: (SavedNetwork, Boolean) -> Unit,
     onEditNetwork: (String) -> Unit,
     onRequestDelete: (SavedNetwork) -> Unit,
+    onDuplicateNetwork: (SavedNetwork) -> Unit = {},
+    onExportNetwork: (SavedNetwork) -> Unit = {},
     onScanQr: () -> Unit = {},
     onImportFile: () -> Unit = {},
     onOpenGuide: () -> Unit = {},
@@ -1132,11 +1203,21 @@ internal fun NetworksScreenContent(
                         }
                         if (activeExitNodes.isNotEmpty()) {
                             item(key = "active_exit_node") {
-                                ActiveExitNodeBannerCard(
-                                    entries = activeExitNodes,
-                                    allowLanAccess = allowLanAccess,
-                                    onDisable = onDisableExitNode,
-                                )
+                                Box(
+                                    modifier =
+                                        Modifier
+                                            .testTag("networks_active_exit_node_banner_wrapper")
+                                            .graphicsLayer {
+                                                alpha = if (isSelectionMode) 0.55f else 1f
+                                            },
+                                ) {
+                                    ActiveExitNodeBannerCard(
+                                        entries = activeExitNodes,
+                                        allowLanAccess = allowLanAccess,
+                                        onDisable = onDisableExitNode,
+                                        interactive = !isSelectionMode,
+                                    )
+                                }
                                 Spacer(Modifier.height(20.dp))
                             }
                         }
@@ -1175,6 +1256,8 @@ internal fun NetworksScreenContent(
                                 }
                             val currentNetwork by rememberUpdatedState(network)
                             val currentOnToggleEnabled by rememberUpdatedState(onToggleEnabled)
+                            val currentOnDuplicateNetwork by rememberUpdatedState(onDuplicateNetwork)
+                            val currentOnExportNetwork by rememberUpdatedState(onExportNetwork)
                             val currentOnRequestDelete by rememberUpdatedState(onRequestDelete)
                             val currentOnEnterSelectionMode by rememberUpdatedState(onEnterSelectionMode)
                             val currentOnToggleSelection by rememberUpdatedState(onToggleSelection)
@@ -1185,6 +1268,14 @@ internal fun NetworksScreenContent(
                             val onEdit =
                                 remember(network.id, onEditNetwork) {
                                     { onEditNetwork(network.id) }
+                                }
+                            val onDuplicate =
+                                remember(network.id) {
+                                    { currentOnDuplicateNetwork(currentNetwork) }
+                                }
+                            val onExport =
+                                remember(network.id) {
+                                    { currentOnExportNetwork(currentNetwork) }
                                 }
                             val onDelete =
                                 remember(network.id) {
@@ -1208,6 +1299,8 @@ internal fun NetworksScreenContent(
                                     status = rowStatuses[network.id] ?: NetworkRowStatus.Stopped,
                                     onToggleEnabled = onToggle,
                                     onEdit = onEdit,
+                                    onDuplicate = onDuplicate,
+                                    onExport = onExport,
                                     onDelete = onDelete,
                                     isSelectionMode = isSelectionMode,
                                     isSelected = isSelected,
@@ -1556,6 +1649,7 @@ private fun ActiveExitNodeBannerCard(
     entries: List<ActiveExitNodeBanner>,
     allowLanAccess: Boolean,
     onDisable: (savedNetworkId: String?, networkName: String) -> Unit,
+    interactive: Boolean = true,
 ) {
     val single = entries.singleOrNull()
     val showLanAllowedBadge =
@@ -1671,7 +1765,11 @@ private fun ActiveExitNodeBannerCard(
                     }
                     ExitNodeInlineToggleButton(
                         isActive = true,
-                        onClick = { onDisable(entry.savedNetworkId, entry.networkName) },
+                        enabled = interactive,
+                        onClick = {
+                            if (!interactive) return@ExitNodeInlineToggleButton
+                            onDisable(entry.savedNetworkId, entry.networkName)
+                        },
                         modifier =
                             Modifier.testTag(
                                 if (single != null) {
@@ -1699,6 +1797,8 @@ private fun NetworkRow(
     onToggleEnabled: (Boolean) -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
+    onDuplicate: () -> Unit = {},
+    onExport: () -> Unit = {},
     isSelectionMode: Boolean = false,
     isSelected: Boolean = false,
     rowBackgroundColor: Color = MaterialTheme.colorScheme.surfaceContainerLowest,
@@ -1708,6 +1808,9 @@ private fun NetworkRow(
     val statusColors = LocalStatusColors.current
     val haptics = rememberHaptics()
     val editAction = stringResource(R.string.networks_a11y_edit)
+    val duplicateAction = stringResource(R.string.networks_a11y_duplicate)
+    val exportAction = stringResource(R.string.networks_a11y_export)
+    val selectAction = stringResource(R.string.networks_a11y_select)
     val deleteAction = stringResource(R.string.networks_a11y_delete)
     val swipeDeleteLabel = stringResource(R.string.networks_a11y_swipe_delete)
     val moreActionsLabel = stringResource(R.string.networks_row_more_actions, network.config.networkName)
@@ -1783,6 +1886,18 @@ private fun NetworkRow(
                             listOf(
                                 CustomAccessibilityAction(editAction) {
                                     onEdit()
+                                    true
+                                },
+                                CustomAccessibilityAction(duplicateAction) {
+                                    onDuplicate()
+                                    true
+                                },
+                                CustomAccessibilityAction(exportAction) {
+                                    onExport()
+                                    true
+                                },
+                                CustomAccessibilityAction(selectAction) {
+                                    onLongPress()
                                     true
                                 },
                                 CustomAccessibilityAction(deleteAction) {
@@ -1931,6 +2046,48 @@ private fun NetworkRow(
                                 onClick = {
                                     menuExpanded = false
                                     onEdit()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.networks_selection_duplicate)) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = AppIcons.ContentCopy,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onDuplicate()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.common_export)) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = AppIcons.IosShare,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onExport()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.networks_row_select)) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = AppIcons.SelectAll,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onLongPress()
                                 },
                             )
                             DropdownMenuItem(

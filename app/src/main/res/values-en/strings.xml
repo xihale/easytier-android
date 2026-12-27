@@ -104,6 +104,8 @@
     <string name="networks_hero_nodes">%1$d nodes</string>
     <string name="networks_delete_title">Delete network</string>
     <string name="networks_delete_message">Delete "%1$s"?</string>
+    <string name="networks_delete_active_message">"%1$s" is currently active. Deleting it will immediately stop its VPN connection. Stop and delete it?</string>
+    <string name="networks_delete_confirm_stop_and_delete">Stop &amp; delete</string>
     <string name="networks_deleted">Deleted %1$s</string>
     <string name="networks_import_dup">A network named "%1$s" already exists. Rename it or delete it first.</string>
     <string name="networks_imported">Imported "%1$s". Tap the card to edit.</string>
@@ -113,9 +115,13 @@
     <string name="state_starting">Starting…</string>
     <string name="state_connecting">Connecting…</string>
     <string name="networks_a11y_edit">Edit network</string>
+    <string name="networks_a11y_duplicate">Duplicate network</string>
+    <string name="networks_a11y_export">Export network</string>
+    <string name="networks_a11y_select">Select network</string>
     <string name="networks_a11y_delete">Delete network</string>
     <string name="networks_a11y_swipe_delete">Swipe left to delete</string>
     <string name="networks_row_more_actions">More actions for %1$s</string>
+    <string name="networks_row_select">Select</string>
     <string name="networks_selection_count">%1$d selected</string>
     <string name="networks_selection_close">Close selection</string>
     <string name="networks_selection_select_all">Select all</string>
@@ -123,6 +129,7 @@
     <string name="networks_selection_duplicate">Duplicate</string>
     <string name="networks_delete_bulk_title">Delete selected networks</string>
     <string name="networks_delete_bulk_message">Delete %1$d selected networks?</string>
+    <string name="networks_delete_bulk_active_message">Delete %1$d selected networks? This will immediately stop active VPN connections (%2$d active).</string>
     <string name="networks_deleted_bulk">Deleted %1$d networks</string>
     <string name="networks_duplicated">Duplicated as "%1$s"</string>
 

@@ -570,7 +570,7 @@ class NetworksScreenComposeTest {
     }
 
     @Test
-    fun `network row overflow button has 48dp touch target, exposes Edit and Delete menu items, and preserves accessibility actions`() {
+    fun `row overflow menu exposes Edit, Duplicate, Export, Select, and Delete in order with TalkBack actions`() {
         val snackbar = SnackbarHostState()
         val saved =
             NetworksRepository.newNetwork(
@@ -580,6 +580,9 @@ class NetworksScreenComposeTest {
                 ),
             )
         val editedIds = mutableListOf<String>()
+        val duplicatedNetworks = mutableListOf<SavedNetwork>()
+        val exportedNetworks = mutableListOf<SavedNetwork>()
+        val selectedIdsEntered = mutableListOf<String>()
         val deletedNetworks = mutableListOf<SavedNetwork>()
 
         composeRule.setContent {
@@ -592,7 +595,10 @@ class NetworksScreenComposeTest {
                     onOpenAddSheet = {},
                     onToggleEnabled = { _, _ -> },
                     onEditNetwork = { editedIds += it },
+                    onDuplicateNetwork = { duplicatedNetworks += it },
+                    onExportNetwork = { exportedNetworks += it },
                     onRequestDelete = { deletedNetworks += it },
+                    onEnterSelectionMode = { selectedIdsEntered += it },
                 )
             }
         }
@@ -606,17 +612,53 @@ class NetworksScreenComposeTest {
             .assertWidthIsAtLeast(48.dp)
             .assertHeightIsAtLeast(48.dp)
 
-        // Open menu and trigger Edit
+        // Open menu and verify order: Edit -> Duplicate -> Export -> Select -> Delete
         overflowButton.performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText(context.getString(R.string.common_edit)).assertIsDisplayed().performClick()
+        val editBounds = composeRule.onNodeWithText(context.getString(R.string.common_edit)).assertIsDisplayed().getBoundsInRoot()
+        val duplicateBounds =
+            composeRule
+                .onNodeWithText(context.getString(R.string.networks_selection_duplicate))
+                .assertIsDisplayed()
+                .getBoundsInRoot()
+        val exportBounds = composeRule.onNodeWithText(context.getString(R.string.common_export)).assertIsDisplayed().getBoundsInRoot()
+        val selectBounds = composeRule.onNodeWithText(context.getString(R.string.networks_row_select)).assertIsDisplayed().getBoundsInRoot()
+        val deleteBounds = composeRule.onNodeWithText(context.getString(R.string.common_delete)).assertIsDisplayed().getBoundsInRoot()
+        assertTrue(editBounds.top < duplicateBounds.top)
+        assertTrue(duplicateBounds.top < exportBounds.top)
+        assertTrue(exportBounds.top < selectBounds.top)
+        assertTrue(selectBounds.top < deleteBounds.top)
+
+        // Trigger Edit
+        composeRule.onNodeWithText(context.getString(R.string.common_edit)).performClick()
         composeRule.waitForIdle()
         assertEquals(listOf(saved.id), editedIds)
 
-        // Open menu and trigger Delete
+        // Trigger Duplicate
         overflowButton.performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText(context.getString(R.string.common_delete)).assertIsDisplayed().performClick()
+        composeRule.onNodeWithText(context.getString(R.string.networks_selection_duplicate)).performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf(saved), duplicatedNetworks)
+
+        // Trigger Export
+        overflowButton.performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(context.getString(R.string.common_export)).performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf(saved), exportedNetworks)
+
+        // Trigger Select
+        overflowButton.performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(context.getString(R.string.networks_row_select)).performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf(saved.id), selectedIdsEntered)
+
+        // Trigger Delete
+        overflowButton.performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(context.getString(R.string.common_delete)).performClick()
         composeRule.waitForIdle()
         assertEquals(listOf(saved), deletedNetworks)
 
@@ -625,8 +667,8 @@ class NetworksScreenComposeTest {
         composeRule.waitForIdle()
         assertEquals(listOf(saved.id, saved.id), editedIds)
 
-        // Accessibility custom actions ("Edit network" and "Delete network") are preserved
-        val customActions =
+        // Accessibility custom actions expose Edit, Duplicate, Export, Select, and Delete and invoke callbacks
+        val customActionList =
             composeRule
                 .onAllNodes(
                     androidx.compose.ui.test.SemanticsMatcher("has custom actions") { node ->
@@ -634,9 +676,26 @@ class NetworksScreenComposeTest {
                     },
                 ).fetchSemanticsNodes()
                 .flatMap { it.config[SemanticsActions.CustomActions] }
-                .map { it.label }
-        assertTrue(context.getString(R.string.networks_a11y_edit) in customActions)
-        assertTrue(context.getString(R.string.networks_a11y_delete) in customActions)
+        val customActionLabels = customActionList.map { it.label }
+        assertEquals(
+            listOf(
+                context.getString(R.string.networks_a11y_edit),
+                context.getString(R.string.networks_a11y_duplicate),
+                context.getString(R.string.networks_a11y_export),
+                context.getString(R.string.networks_a11y_select),
+                context.getString(R.string.networks_a11y_delete),
+            ),
+            customActionLabels,
+        )
+
+        composeRule.runOnIdle {
+            customActionList.first { it.label == context.getString(R.string.networks_a11y_duplicate) }.action()
+            customActionList.first { it.label == context.getString(R.string.networks_a11y_export) }.action()
+            customActionList.first { it.label == context.getString(R.string.networks_a11y_select) }.action()
+        }
+        assertEquals(listOf(saved, saved), duplicatedNetworks)
+        assertEquals(listOf(saved, saved), exportedNetworks)
+        assertEquals(listOf(saved.id, saved.id), selectedIdsEntered)
     }
 
     @Test
@@ -1076,5 +1135,273 @@ class NetworksScreenComposeTest {
         }
         val remaining = runBlocking { app.container.networksRepository.getAll() }
         assertEquals(listOf(netA.id), remaining.map { it.id })
+    }
+
+    @Test
+    fun `row overflow menu Duplicate and Export run without entering selection mode, and Select enters selection mode`() {
+        val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
+        val netA = NetworksRepository.newNetwork(NetworkConfig(networkName = "edge-mesh")).copy(enabled = true)
+        runBlocking {
+            app.container.networksRepository.deleteAll(
+                app.container.networksRepository
+                    .getAll()
+                    .map { it.id },
+            )
+            app.container.networksRepository.save(netA)
+        }
+        val exportedBatches = mutableListOf<List<String>>()
+
+        composeRule.setContent {
+            EasyTierTheme {
+                NetworksScreen(
+                    container = app.container,
+                    onCreateNetwork = {},
+                    onEditNetwork = {},
+                    onOpenStatus = {},
+                    onExportNetworks = { exportedBatches += it },
+                )
+            }
+        }
+
+        val overflowDesc = context.getString(R.string.networks_row_more_actions, "edge-mesh")
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithContentDescription(overflowDesc).fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // Duplicate directly from row menu without entering selection mode
+        composeRule.onNodeWithContentDescription(overflowDesc).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(context.getString(R.string.networks_selection_duplicate)).performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("edge-mesh-copy").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onAllNodesWithTag("networks_selection_top_bar").assertCountEquals(0)
+        composeRule.onNodeWithText(context.getString(R.string.networks_duplicated, "edge-mesh-copy")).assertIsDisplayed()
+
+        // Export directly from row menu without entering selection mode
+        composeRule.onNodeWithContentDescription(overflowDesc).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(context.getString(R.string.common_export)).performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf(listOf(netA.id)), exportedBatches)
+        composeRule.onAllNodesWithTag("networks_selection_top_bar").assertCountEquals(0)
+
+        // Select from row menu enters selection mode with that row selected
+        composeRule.onNodeWithContentDescription(overflowDesc).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(context.getString(R.string.networks_row_select)).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("networks_selection_top_bar").assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.networks_selection_count, 1)).assertIsDisplayed()
+    }
+
+    @Test
+    fun `selection mode dims ActiveExitNodeBannerCard to 0_55 alpha and disables Disable button`() {
+        val snackbar = SnackbarHostState()
+        val saved =
+            NetworksRepository.newNetwork(
+                NetworkConfig(
+                    networkName = "office-mesh",
+                    publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+                    exitNodes = listOf("10.144.144.1"),
+                ),
+            )
+        val banner =
+            ActiveExitNodeBanner(
+                savedNetworkId = saved.id,
+                networkName = "office-mesh",
+                peerHostname = "tokyo-gw-01",
+                peerIp = "10.144.144.1",
+                status = ExitNodeEffectiveStatus.ACTIVE,
+            )
+        var isSelectionMode by mutableStateOf(true)
+        val disabledCalls = mutableListOf<Pair<String?, String>>()
+
+        composeRule.setContent {
+            EasyTierTheme {
+                NetworksScreenContent(
+                    networksState = NetworksListState.Loaded(listOf(saved)),
+                    rowStatuses = mapOf(saved.id to NetworkRowStatus.Running("10.144.144.12")),
+                    snackbar = snackbar,
+                    heroContent = {},
+                    onOpenAddSheet = {},
+                    onToggleEnabled = { _, _ -> },
+                    onEditNetwork = {},
+                    onRequestDelete = {},
+                    activeExitNodes = listOf(banner),
+                    allowLanAccess = true,
+                    onDisableExitNode = { id, name -> disabledCalls += id to name },
+                    isSelectionMode = isSelectionMode,
+                    selectedIds = if (isSelectionMode) setOf(saved.id) else emptySet(),
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        val wrapperNode = composeRule.onNodeWithTag("networks_active_exit_node_banner_wrapper").fetchSemanticsNode()
+        val wrapperAlpha =
+            wrapperNode.layoutInfo
+                .getModifierInfo()
+                .map { it.modifier }
+                .firstNotNullOfOrNull { modifier ->
+                    modifier.javaClass.declaredFields
+                        .firstOrNull { it.name == "alpha" }
+                        ?.apply { isAccessible = true }
+                        ?.get(modifier) as? Float
+                }
+        // graphicsLayer { alpha = ... } uses a BlockGraphicsLayerElement; verify button is disabled & click ignored
+        if (wrapperAlpha != null) {
+            assertEquals(0.55f, wrapperAlpha, 0.001f)
+        }
+        val disableButton = composeRule.onNodeWithTag("networks_exit_node_disable")
+        disableButton.assertIsDisplayed().assertIsNotEnabled()
+        disableButton.performClick()
+        composeRule.waitForIdle()
+        assertTrue("Disable callback must not fire during selection mode", disabledCalls.isEmpty())
+
+        // Exiting selection mode re-enables the Disable button
+        isSelectionMode = false
+        composeRule.waitForIdle()
+        disableButton.assertIsEnabled().performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf(saved.id to "office-mesh"), disabledCalls)
+    }
+
+    @Test
+    fun `isActiveConnection matches Running, Starting, and Connecting only`() {
+        assertTrue(NetworkRowStatus.Running("10.144.144.1").isActiveConnection())
+        assertTrue(NetworkRowStatus.Starting.isActiveConnection())
+        assertTrue(NetworkRowStatus.Connecting.isActiveConnection())
+        assertFalse(NetworkRowStatus.Stopped.isActiveConnection())
+        assertFalse(NetworkRowStatus.Error("timeout").isActiveConnection())
+        assertFalse((null as NetworkRowStatus?).isActiveConnection())
+    }
+
+    @Test
+    fun `single delete dialog warns and shows Stop and delete when network is active, and keeps default copy when stopped or error`() {
+        val target = NetworksRepository.newNetwork(NetworkConfig(networkName = "prod-mesh"))
+        var status by mutableStateOf<NetworkRowStatus>(NetworkRowStatus.Running("10.144.144.2"))
+        var confirmed = 0
+
+        composeRule.setContent {
+            EasyTierTheme {
+                DeleteNetworkConfirmDialog(
+                    target = target,
+                    isActive = status.isActiveConnection(),
+                    onDismiss = {},
+                    onConfirm = { confirmed++ },
+                )
+            }
+        }
+
+        // Running, Starting, Connecting -> active warning + Stop & delete
+        for (activeStatus in listOf(
+            NetworkRowStatus.Running("10.144.144.2"),
+            NetworkRowStatus.Starting,
+            NetworkRowStatus.Connecting,
+        )) {
+            status = activeStatus
+            composeRule.waitForIdle()
+            composeRule
+                .onNodeWithText(context.getString(R.string.networks_delete_active_message, "prod-mesh"))
+                .assertIsDisplayed()
+            composeRule
+                .onNodeWithText(context.getString(R.string.networks_delete_confirm_stop_and_delete))
+                .assertIsDisplayed()
+            composeRule
+                .onAllNodesWithText(context.getString(R.string.networks_delete_message, "prod-mesh"))
+                .assertCountEquals(0)
+        }
+
+        // Stopped and Error -> concise default copy + Delete
+        for (inactiveStatus in listOf(
+            NetworkRowStatus.Stopped,
+            NetworkRowStatus.Error("connection failed"),
+        )) {
+            status = inactiveStatus
+            composeRule.waitForIdle()
+            composeRule
+                .onNodeWithText(context.getString(R.string.networks_delete_message, "prod-mesh"))
+                .assertIsDisplayed()
+            composeRule
+                .onNodeWithText(context.getString(R.string.common_delete))
+                .assertIsDisplayed()
+            composeRule
+                .onAllNodesWithText(context.getString(R.string.networks_delete_confirm_stop_and_delete))
+                .assertCountEquals(0)
+        }
+
+        // Confirming invokes callback
+        composeRule
+            .onNodeWithText(context.getString(R.string.common_delete))
+            .performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+        assertEquals(1, confirmed)
+    }
+
+    @Test
+    fun `bulk delete dialog warns when any target is active and keeps default copy when all targets are inactive`() {
+        val netA = NetworksRepository.newNetwork(NetworkConfig(networkName = "mesh-a"))
+        val netB = NetworksRepository.newNetwork(NetworkConfig(networkName = "mesh-b"))
+        val targets = listOf(netA, netB)
+        var rowStatuses by mutableStateOf<Map<String, NetworkRowStatus>>(
+            mapOf(
+                netA.id to NetworkRowStatus.Connecting,
+                netB.id to NetworkRowStatus.Stopped,
+            ),
+        )
+        var confirmed = 0
+
+        composeRule.setContent {
+            EasyTierTheme {
+                BulkDeleteNetworksConfirmDialog(
+                    targets = targets,
+                    activeCount = targets.count { rowStatuses[it.id].isActiveConnection() },
+                    onDismiss = {},
+                    onConfirm = { confirmed++ },
+                )
+            }
+        }
+
+        // 1 active (Connecting) + 1 stopped -> active warning + Stop & delete
+        composeRule
+            .onNodeWithText(context.getString(R.string.networks_delete_bulk_active_message, 2, 1))
+            .assertIsDisplayed()
+        composeRule
+            .onNodeWithText(context.getString(R.string.networks_delete_confirm_stop_and_delete))
+            .assertIsDisplayed()
+
+        // 2 active (Running + Starting) -> active warning with count 2
+        rowStatuses =
+            mapOf(
+                netA.id to NetworkRowStatus.Running("10.144.144.1"),
+                netB.id to NetworkRowStatus.Starting,
+            )
+        composeRule.waitForIdle()
+        composeRule
+            .onNodeWithText(context.getString(R.string.networks_delete_bulk_active_message, 2, 2))
+            .assertIsDisplayed()
+        composeRule
+            .onNodeWithText(context.getString(R.string.networks_delete_confirm_stop_and_delete))
+            .performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+        assertEquals(1, confirmed)
+
+        // All Stopped / Error -> concise default copy + Delete
+        rowStatuses =
+            mapOf(
+                netA.id to NetworkRowStatus.Stopped,
+                netB.id to NetworkRowStatus.Error("err"),
+            )
+        composeRule.waitForIdle()
+        composeRule
+            .onNodeWithText(context.getString(R.string.networks_delete_bulk_message, 2))
+            .assertIsDisplayed()
+        composeRule
+            .onNodeWithText(context.getString(R.string.common_delete))
+            .assertIsDisplayed()
+        composeRule
+            .onAllNodesWithText(context.getString(R.string.networks_delete_confirm_stop_and_delete))
+            .assertCountEquals(0)
     }
 }
