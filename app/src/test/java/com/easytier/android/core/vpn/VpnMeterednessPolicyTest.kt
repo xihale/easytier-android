@@ -1,5 +1,6 @@
 package com.easytier.android.core.vpn
 
+import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -8,16 +9,20 @@ import android.os.ParcelFileDescriptor
 import com.easytier.android.core.vpn.EasyTierVpnService.Companion.AppliedUnderlyingState
 import com.easytier.android.core.vpn.EasyTierVpnService.Companion.PhysicalNetworkCapabilities
 import com.easytier.android.core.vpn.EasyTierVpnService.Companion.UnderlyingNetworkAction
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.isActive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
+import org.robolectric.android.controller.ServiceController
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
@@ -28,6 +33,7 @@ import org.robolectric.shadows.ShadowNetworkCapabilities
 import org.robolectric.shadows.ShadowVpnService
 import org.robolectric.util.ReflectionHelpers
 import java.io.File
+import java.util.concurrent.Executor
 
 @RunWith(RobolectricTestRunner::class)
 @Config(
@@ -58,6 +64,8 @@ class VpnMeterednessPolicyTest {
             private set
         var networkCapabilitiesQueryCount: Int = 0
             private set
+        val unregisteredCallbacks = mutableListOf<ConnectivityManager.NetworkCallback>()
+        var onUnregisterNetworkCallback: ((ConnectivityManager.NetworkCallback) -> Unit)? = null
 
         fun resetQueryCounts() {
             activeNetworkQueryCount = 0
@@ -79,28 +87,77 @@ class VpnMeterednessPolicyTest {
             networkCapabilitiesQueryCount++
             return super.getNetworkCapabilities(network)
         }
+
+        @Implementation
+        override fun unregisterNetworkCallback(networkCallback: ConnectivityManager.NetworkCallback) {
+            unregisteredCallbacks += networkCallback
+            onUnregisterNetworkCallback?.invoke(networkCallback)
+            super.unregisterNetworkCallback(networkCallback)
+        }
+    }
+
+    private class QueuedExecutor : Executor {
+        private val pending = ArrayDeque<Runnable>()
+
+        val pendingCount: Int
+            get() = pending.size
+
+        override fun execute(command: Runnable) {
+            pending.addLast(command)
+        }
+
+        fun drainAll() {
+            while (pending.isNotEmpty()) {
+                pending.removeFirst().run()
+            }
+        }
+    }
+
+    private class TrackingParcelFileDescriptor(
+        wrapped: ParcelFileDescriptor,
+        private val onClose: () -> Unit = {},
+    ) : ParcelFileDescriptor(wrapped) {
+        var closeCount: Int = 0
+            private set
+
+        override fun close() {
+            closeCount++
+            onClose()
+            super.close()
+        }
     }
 
     private fun createServiceHarness(): ServiceHarness {
-        val service = Robolectric.buildService(EasyTierVpnService::class.java).create().get()
+        val controller = Robolectric.buildService(EasyTierVpnService::class.java).create()
+        val service = controller.get()
+        val teardownExecutor = QueuedExecutor()
+        service.teardownExecutor = teardownExecutor
         val vpnShadow = Shadow.extract<RecordingVpnServiceShadow>(service)
         val cm = service.getSystemService(ConnectivityManager::class.java)
         val cmShadow = Shadow.extract<ControllableConnectivityManagerShadow>(cm)
         cmShadow.useActiveNetworkOverride = true
-        return ServiceHarness(service, vpnShadow, cmShadow)
+        return ServiceHarness(controller, service, vpnShadow, cmShadow, teardownExecutor)
     }
 
     private class ServiceHarness(
+        val controller: ServiceController<EasyTierVpnService>,
         val service: EasyTierVpnService,
         val vpnShadow: RecordingVpnServiceShadow,
         val cmShadow: ControllableConnectivityManagerShadow,
+        val teardownExecutor: QueuedExecutor,
     ) {
         private val tempFiles = mutableListOf<File>()
 
-        fun activateTun(): ConnectivityManager.NetworkCallback {
+        fun activateTun(): ConnectivityManager.NetworkCallback = activateTunWithTracking().first
+
+        fun activateTunWithTracking(onClose: () -> Unit = {}): Pair<ConnectivityManager.NetworkCallback, TrackingParcelFileDescriptor> {
             ReflectionHelpers.setField(service, "stopped", false)
             val tmp = File.createTempFile("easytier-tun-test", ".tmp").also { tempFiles += it }
-            val pfd = ParcelFileDescriptor.open(tmp, ParcelFileDescriptor.MODE_READ_ONLY)
+            val pfd =
+                TrackingParcelFileDescriptor(
+                    wrapped = ParcelFileDescriptor.open(tmp, ParcelFileDescriptor.MODE_READ_ONLY),
+                    onClose = onClose,
+                )
             ReflectionHelpers.setField(service, "vpnInterface", pfd)
             assertTrue(service.registerDefaultNetworkCallbackIfNeeded())
             val callback =
@@ -109,11 +166,12 @@ class VpnMeterednessPolicyTest {
                     "defaultNetworkCallback",
                 )
             assertNotNull(callback)
-            return callback
+            return callback to pfd
         }
 
         fun close() {
             service.stopVpn()
+            teardownExecutor.drainAll()
             tempFiles.forEach { it.delete() }
         }
     }
@@ -545,6 +603,178 @@ class VpnMeterednessPolicyTest {
             assertEquals(1, harness.cmShadow.activeNetworkQueryCount)
             assertEquals(1, harness.cmShadow.networkCapabilitiesQueryCount)
             assertEquals(listOf(listOf(wifi), listOf(cellular)), harness.vpnShadow.calls)
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun `stopVpn offloads unregisterNetworkCallback before close without main-thread blocking`() {
+        val harness = createServiceHarness()
+        try {
+            val events = mutableListOf<String>()
+            harness.cmShadow.onUnregisterNetworkCallback = { events += "unregister" }
+            val (callback, pfd) = harness.activateTunWithTracking(onClose = { events += "close" })
+
+            harness.service.stopVpn()
+
+            assertTrue(ReflectionHelpers.getField<Boolean>(harness.service, "stopped"))
+            assertNull(ReflectionHelpers.getField<ParcelFileDescriptor?>(harness.service, "vpnInterface"))
+            assertNull(
+                ReflectionHelpers.getField<ConnectivityManager.NetworkCallback?>(
+                    harness.service,
+                    "defaultNetworkCallback",
+                ),
+            )
+            assertTrue(harness.cmShadow.unregisteredCallbacks.isEmpty())
+            assertEquals(0, pfd.closeCount)
+            assertTrue(events.isEmpty())
+            assertEquals(1, harness.teardownExecutor.pendingCount)
+
+            harness.teardownExecutor.drainAll()
+
+            assertEquals(listOf(callback), harness.cmShadow.unregisteredCallbacks)
+            assertEquals(1, pfd.closeCount)
+            assertEquals(listOf("unregister", "close"), events)
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun `unregisterDefaultNetworkCallback offloads unregisterNetworkCallback off calling thread`() {
+        val harness = createServiceHarness()
+        try {
+            val (callback, pfd) = harness.activateTunWithTracking()
+
+            harness.service.unregisterDefaultNetworkCallback()
+
+            assertNull(
+                ReflectionHelpers.getField<ConnectivityManager.NetworkCallback?>(
+                    harness.service,
+                    "defaultNetworkCallback",
+                ),
+            )
+            assertTrue(harness.cmShadow.unregisteredCallbacks.isEmpty())
+            assertEquals(0, pfd.closeCount)
+            assertEquals(1, harness.teardownExecutor.pendingCount)
+
+            harness.teardownExecutor.drainAll()
+
+            assertEquals(listOf(callback), harness.cmShadow.unregisteredCallbacks)
+            assertEquals(0, pfd.closeCount)
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun `onStartCommand ACTION_STOP offloads teardown IPC and close off main thread`() {
+        val harness = createServiceHarness()
+        try {
+            val events = mutableListOf<String>()
+            harness.cmShadow.onUnregisterNetworkCallback = { events += "unregister" }
+            val (callback, pfd) = harness.activateTunWithTracking(onClose = { events += "close" })
+
+            val stopIntent = Intent(harness.service, EasyTierVpnService::class.java).setAction(EasyTierVpnService.ACTION_STOP)
+            harness.service.onStartCommand(stopIntent, 0, 1)
+
+            assertTrue(harness.cmShadow.unregisteredCallbacks.isEmpty())
+            assertEquals(0, pfd.closeCount)
+            assertTrue(events.isEmpty())
+            assertEquals(1, harness.teardownExecutor.pendingCount)
+
+            harness.teardownExecutor.drainAll()
+
+            assertEquals(listOf(callback), harness.cmShadow.unregisteredCallbacks)
+            assertEquals(1, pfd.closeCount)
+            assertEquals(listOf("unregister", "close"), events)
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun `onRevoke offloads teardown IPC and close off main thread`() {
+        val harness = createServiceHarness()
+        try {
+            val events = mutableListOf<String>()
+            harness.cmShadow.onUnregisterNetworkCallback = { events += "unregister" }
+            val (callback, pfd) = harness.activateTunWithTracking(onClose = { events += "close" })
+
+            harness.service.onRevoke()
+
+            assertTrue(harness.cmShadow.unregisteredCallbacks.isEmpty())
+            assertEquals(0, pfd.closeCount)
+            assertTrue(events.isEmpty())
+            assertEquals(1, harness.teardownExecutor.pendingCount)
+
+            harness.teardownExecutor.drainAll()
+
+            assertEquals(listOf(callback), harness.cmShadow.unregisteredCallbacks)
+            assertEquals(1, pfd.closeCount)
+            assertEquals(listOf("unregister", "close"), events)
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun `onDestroy offloads teardown and completes unregister before close after scope cancellation`() {
+        val harness = createServiceHarness()
+        try {
+            val events = mutableListOf<String>()
+            harness.cmShadow.onUnregisterNetworkCallback = { events += "unregister" }
+            val (callback, pfd) = harness.activateTunWithTracking(onClose = { events += "close" })
+
+            harness.controller.destroy()
+
+            val scope = ReflectionHelpers.getField<CoroutineScope>(harness.service, "scope")
+            assertFalse(scope.isActive)
+            assertTrue(harness.cmShadow.unregisteredCallbacks.isEmpty())
+            assertEquals(0, pfd.closeCount)
+            assertTrue(events.isEmpty())
+            assertEquals(1, harness.teardownExecutor.pendingCount)
+
+            harness.teardownExecutor.drainAll()
+
+            assertEquals(listOf(callback), harness.cmShadow.unregisteredCallbacks)
+            assertEquals(1, pfd.closeCount)
+            assertEquals(listOf("unregister", "close"), events)
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun `rapid stop then start resets state synchronously and queued cleanup only closes old session`() {
+        val harness = createServiceHarness()
+        try {
+            val (wifi, wifiCaps) = createPhysicalNetwork(1101, unmetered = true, harness.cmShadow)
+            val (firstCallback, firstPfd) = harness.activateTunWithTracking()
+            firstCallback.onCapabilitiesChanged(wifi, wifiCaps)
+            assertEquals(listOf(listOf(wifi)), harness.vpnShadow.calls)
+
+            harness.service.stopVpn()
+            assertTrue(ReflectionHelpers.getField<Boolean>(harness.service, "stopped"))
+            assertEquals(0, firstPfd.closeCount)
+            assertTrue(harness.cmShadow.unregisteredCallbacks.isEmpty())
+            assertEquals(1, harness.teardownExecutor.pendingCount)
+
+            val (secondCallback, secondPfd) = harness.activateTunWithTracking()
+            assertSame(secondCallback, ReflectionHelpers.getField(harness.service, "defaultNetworkCallback"))
+            assertSame(secondPfd, ReflectionHelpers.getField(harness.service, "vpnInterface"))
+
+            harness.teardownExecutor.drainAll()
+
+            assertEquals(listOf(firstCallback), harness.cmShadow.unregisteredCallbacks)
+            assertEquals(1, firstPfd.closeCount)
+            assertEquals(0, secondPfd.closeCount)
+            assertSame(secondCallback, ReflectionHelpers.getField(harness.service, "defaultNetworkCallback"))
+            assertSame(secondPfd, ReflectionHelpers.getField(harness.service, "vpnInterface"))
+
+            secondCallback.onCapabilitiesChanged(wifi, wifiCaps)
+            assertEquals(listOf(listOf(wifi), listOf(wifi)), harness.vpnShadow.calls)
         } finally {
             harness.close()
         }

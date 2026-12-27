@@ -27,12 +27,14 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.Executor
 
 /**
  * EasyTier VPN 前台服务。
@@ -64,6 +66,7 @@ class EasyTierVpnService : VpnService() {
     private var applyJob: Job? = null
     private var recoveryJob: Job? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    internal var teardownExecutor: Executor = defaultTeardownExecutor
 
     @Volatile
     private var stopped = false
@@ -508,15 +511,10 @@ class EasyTierVpnService : VpnService() {
                 appliedExitNodeLabel = null
                 vpnInterface.also { vpnInterface = null }
             }
-        synchronized(networkCallbackLock) {
-            activePhysicalNetwork = null
-            appliedUnderlyingState = AppliedUnderlyingState.Unset
-            underlyingStateEpoch++
-        }
-        unregisterDefaultNetworkCallback()
+        val callback = detachDefaultNetworkCallback()
         applyJob?.cancel()
         applyJob = null
-        runCatching { old?.close() }
+        scheduleTeardownCleanup(callback = callback, tunInterface = old)
     }
 
     private fun connectivityManager(): ConnectivityManager? = runCatching { getSystemService(ConnectivityManager::class.java) }.getOrNull()
@@ -594,19 +592,46 @@ class EasyTierVpnService : VpnService() {
         return true
     }
 
-    internal fun unregisterDefaultNetworkCallback() {
-        val callback =
-            synchronized(networkCallbackLock) {
-                activePhysicalNetwork = null
-                appliedUnderlyingState = AppliedUnderlyingState.Unset
-                underlyingStateEpoch++
-                defaultNetworkCallback.also { defaultNetworkCallback = null }
-            } ?: return
-        runCatching {
-            connectivityManager()?.unregisterNetworkCallback(callback)
-        }.onFailure { err ->
-            Log.w(TAG, "注销默认网络回调失败: ${err.message}")
+    private fun detachDefaultNetworkCallback(): ConnectivityManager.NetworkCallback? =
+        synchronized(networkCallbackLock) {
+            activePhysicalNetwork = null
+            appliedUnderlyingState = AppliedUnderlyingState.Unset
+            underlyingStateEpoch++
+            defaultNetworkCallback.also { defaultNetworkCallback = null }
         }
+
+    private fun scheduleTeardownCleanup(
+        callback: ConnectivityManager.NetworkCallback?,
+        tunInterface: ParcelFileDescriptor?,
+    ) {
+        if (callback == null && tunInterface == null) return
+        val cm = if (callback != null) connectivityManager() else null
+        val executor = teardownExecutor
+        runCatching {
+            executor.execute {
+                if (callback != null) {
+                    runCatching {
+                        cm?.unregisterNetworkCallback(callback)
+                    }.onFailure { err ->
+                        Log.w(TAG, "注销默认网络回调失败: ${err.message}")
+                    }
+                }
+                if (tunInterface != null) {
+                    runCatching {
+                        tunInterface.close()
+                    }.onFailure { err ->
+                        Log.w(TAG, "关闭 TUN 接口失败: ${err.message}")
+                    }
+                }
+            }
+        }.onFailure { err ->
+            Log.w(TAG, "调度 VPN 资源回收失败: ${err.message}")
+        }
+    }
+
+    internal fun unregisterDefaultNetworkCallback() {
+        val callback = detachDefaultNetworkCallback() ?: return
+        scheduleTeardownCleanup(callback = callback, tunInterface = null)
     }
 
     private fun createDefaultNetworkCallback(): ConnectivityManager.NetworkCallback =
@@ -782,7 +807,6 @@ class EasyTierVpnService : VpnService() {
         stopped = true
         scope.cancel()
         stopVpn()
-        unregisterDefaultNetworkCallback()
         runCatching {
             getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
         }
@@ -858,6 +882,7 @@ class EasyTierVpnService : VpnService() {
         private const val RECOVER_ALARM_REQUEST_CODE = 1001
 
         private val startGate = ForegroundStartGate()
+        private val defaultTeardownExecutor: Executor = Dispatchers.IO.limitedParallelism(1).asExecutor()
 
         internal enum class VpnSetupFailureReason {
             PERMISSION_OR_CONFLICT,
