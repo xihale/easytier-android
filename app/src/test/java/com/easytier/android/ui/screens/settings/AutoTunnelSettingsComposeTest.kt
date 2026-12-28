@@ -1,7 +1,12 @@
 package com.easytier.android.ui.screens.settings
 
+import android.Manifest
 import android.content.Context
 import android.os.Looper
+import androidx.activity.compose.LocalActivityResultRegistryOwner
+import androidx.activity.result.ActivityResultRegistry
+import androidx.activity.result.ActivityResultRegistryOwner
+import androidx.activity.result.contract.ActivityResultContract
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -15,6 +20,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
+import androidx.core.app.ActivityOptionsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
@@ -462,6 +468,210 @@ class AutoTunnelSettingsComposeTest {
             assertEquals(0, mainThreadCalls.get())
         } finally {
             blockLookupRelease.get()?.countDown()
+            repoScope.cancel()
+            bgDispatcher.close()
+            bgExecutor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `foreground-only and location-off states show consistent non-watching subtitles and location action`() {
+        var permissionState by mutableStateOf(WifiLocationPermissionState.FOREGROUND_ONLY)
+        var locationSettingsClicks = 0
+        var permissionRequestClicks = 0
+
+        composeRule.setContent {
+            EasyTierTheme {
+                AutoTunnelSettingsContent(
+                    settings = AppSettings(autoTunnelEnabled = true),
+                    permissionState = permissionState,
+                    currentWifiSsid = null,
+                    onToggleEnabled = {},
+                    onRequestLocationPermission = { permissionRequestClicks++ },
+                    onOpenAppSettings = {},
+                    onOpenLocationSettings = { locationSettingsClicks++ },
+                    onAddCurrentWifi = {},
+                    onAddManualSsid = {},
+                    onRemoveSsid = {},
+                    onToggleUntrustedWifi = {},
+                    onToggleMobileData = {},
+                    onToggleEthernet = {},
+                    onSelectWifiStopDelay = {},
+                    onToggleStopOnNoInternet = {},
+                    onTogglePauseOnCaptivePortal = {},
+                    onAddQuickSettingsTile = {},
+                    onBack = {},
+                )
+            }
+        }
+
+        // FOREGROUND_ONLY must not show "Watching Wi-Fi SSIDs".
+        composeRule
+            .onNodeWithText("Background location needed · Mobile data & Ethernet only")
+            .assertIsDisplayed()
+        composeRule.onNodeWithText("Foreground only").assertIsDisplayed()
+        composeRule.onNodeWithText("Allow all the time").performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, permissionRequestClicks)
+
+        // LOCATION_SERVICES_OFF shows location-off copy and direct Location settings action.
+        composeRule.runOnIdle {
+            permissionState = WifiLocationPermissionState.LOCATION_SERVICES_OFF
+        }
+        composeRule.waitForIdle()
+        composeRule
+            .onNodeWithText("System Location is off · Mobile data & Ethernet only")
+            .assertIsDisplayed()
+        composeRule.onNodeWithText("Location off").assertIsDisplayed()
+        composeRule.onNodeWithText("Open Location settings").performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, locationSettingsClicks)
+    }
+
+    @Test
+    fun `add current wifi when location services are off shows location-off snackbar with direct settings action`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val lifecycleOwner = TestLifecycleOwner(Lifecycle.State.STARTED)
+        val ssidReads = AtomicInteger(0)
+        val locationSettingsOpened = AtomicInteger(0)
+        val bgExecutor = Executors.newSingleThreadExecutor()
+        val bgDispatcher = bgExecutor.asCoroutineDispatcher()
+        val repoScope = CoroutineScope(SupervisorJob() + bgDispatcher)
+        val repo = SettingsRepository(context, scope = repoScope, ioDispatcher = bgDispatcher)
+
+        try {
+            val vm = createTestViewModel(repo, bgDispatcher)
+            composeRule.setContent {
+                EasyTierTheme {
+                    CompositionLocalProvider(LocalLifecycleOwner provides lifecycleOwner) {
+                        AutoTunnelSettingsScreen(
+                            vm = vm,
+                            onBack = {},
+                            ioDispatcher = bgDispatcher,
+                            readPermissionState = { WifiLocationPermissionState.LOCATION_SERVICES_OFF },
+                            readCurrentWifiSsid = {
+                                ssidReads.incrementAndGet()
+                                "Home_WiFi"
+                            },
+                            openLocationSettings = { locationSettingsOpened.incrementAndGet() },
+                        )
+                    }
+                }
+            }
+
+            composeRule.onNodeWithText("+ Add current Wi-Fi").performScrollTo().performClick()
+            val locationOffMsg = context.getString(R.string.auto_tunnel_snackbar_location_off)
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithText(locationOffMsg).fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithText(locationOffMsg).assertIsDisplayed()
+            assertEquals(0, ssidReads.get())
+
+            // Snackbar action opens Android Location settings directly.
+            val actionNodes =
+                composeRule.onAllNodesWithText(context.getString(R.string.auto_tunnel_perm_action_location_settings))
+            actionNodes[actionNodes.fetchSemanticsNodes().lastIndex].performClick()
+            composeRule.waitForIdle()
+            assertEquals(1, locationSettingsOpened.get())
+        } finally {
+            repoScope.cancel()
+            bgDispatcher.close()
+            bgExecutor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `permanent denial on foreground and background permission requests shows actionable app settings fallback`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val lifecycleOwner = TestLifecycleOwner(Lifecycle.State.STARTED)
+        val permissionRef = AtomicReference(WifiLocationPermissionState.DENIED)
+        val appSettingsOpened = AtomicInteger(0)
+        val bgExecutor = Executors.newSingleThreadExecutor()
+        val bgDispatcher = bgExecutor.asCoroutineDispatcher()
+        val repoScope = CoroutineScope(SupervisorJob() + bgDispatcher)
+        val repo = SettingsRepository(context, scope = repoScope, ioDispatcher = bgDispatcher)
+
+        val deniedRegistryOwner =
+            object : ActivityResultRegistryOwner {
+                override val activityResultRegistry =
+                    object : ActivityResultRegistry() {
+                        override fun <I, O> onLaunch(
+                            requestCode: Int,
+                            contract: ActivityResultContract<I, O>,
+                            input: I,
+                            options: ActivityOptionsCompat?,
+                        ) {
+                            @Suppress("UNCHECKED_CAST")
+                            val result: O =
+                                when (input) {
+                                    is Array<*> -> {
+                                        mapOf(
+                                            Manifest.permission.ACCESS_FINE_LOCATION to false,
+                                            Manifest.permission.ACCESS_COARSE_LOCATION to false,
+                                        ) as O
+                                    }
+
+                                    else -> {
+                                        false as O
+                                    }
+                                }
+                            dispatchResult(requestCode, result)
+                        }
+                    }
+            }
+
+        try {
+            val vm = createTestViewModel(repo, bgDispatcher)
+            composeRule.setContent {
+                EasyTierTheme {
+                    CompositionLocalProvider(
+                        LocalLifecycleOwner provides lifecycleOwner,
+                        LocalActivityResultRegistryOwner provides deniedRegistryOwner,
+                    ) {
+                        AutoTunnelSettingsScreen(
+                            vm = vm,
+                            onBack = {},
+                            ioDispatcher = bgDispatcher,
+                            readPermissionState = { permissionRef.get() },
+                            readCurrentWifiSsid = { null },
+                            openAppSettings = { appSettingsOpened.incrementAndGet() },
+                            shouldShowPermissionRationale = { _, _ -> false },
+                        )
+                    }
+                }
+            }
+
+            // 1. Foreground permanent denial shows actionable snackbar and opens app settings on action click.
+            composeRule.onNodeWithText("Grant location access").performClick()
+            val blockedMsg = context.getString(R.string.auto_tunnel_snackbar_permission_permanently_denied)
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithText(blockedMsg).fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithText(blockedMsg).assertIsDisplayed()
+            val settingsActionNodes =
+                composeRule.onAllNodesWithText(context.getString(R.string.auto_tunnel_perm_action_settings))
+            settingsActionNodes[settingsActionNodes.fetchSemanticsNodes().lastIndex].performClick()
+            composeRule.waitForIdle()
+            assertEquals(1, appSettingsOpened.get())
+
+            // 2. Background permanent denial also shows actionable snackbar and opens app settings.
+            permissionRef.set(WifiLocationPermissionState.FOREGROUND_ONLY)
+            composeRule.runOnIdle {
+                lifecycleOwner.handleEvent(Lifecycle.Event.ON_RESUME)
+            }
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithText("Allow all the time").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithText("Allow all the time").performClick()
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithText(blockedMsg).fetchSemanticsNodes().isNotEmpty()
+            }
+            val bgSettingsActionNodes =
+                composeRule.onAllNodesWithText(context.getString(R.string.auto_tunnel_perm_action_settings))
+            bgSettingsActionNodes[bgSettingsActionNodes.fetchSemanticsNodes().lastIndex].performClick()
+            composeRule.waitForIdle()
+            assertEquals(2, appSettingsOpened.get())
+        } finally {
             repoScope.cancel()
             bgDispatcher.close()
             bgExecutor.shutdownNow()

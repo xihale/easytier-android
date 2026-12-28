@@ -3,42 +3,61 @@ package com.easytier.android.core.vpn
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.location.LocationManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
 import android.os.Build
 import androidx.core.content.ContextCompat
+import androidx.core.location.LocationManagerCompat
 import com.easytier.android.util.runIgnoringExceptions
 
-/** 位置权限状态（仅用于向 Android 读取当前 Wi-Fi SSID，不采集 GPS）。 */
+/** Wi-Fi SSID 就绪状态（仅用于向 Android 读取当前 Wi-Fi SSID，不采集 GPS）。 */
 internal enum class WifiLocationPermissionState {
     /** 未授予精确定位权限（降级为仅传输层模式）。 */
     DENIED,
 
+    /** 系统定位服务已关闭（无法读取 Wi-Fi SSID，降级为仅传输层模式）。 */
+    LOCATION_SERVICES_OFF,
+
     /** 仅授予前台定位权限（Android 10+ 后台读取 SSID 需始终允许）。 */
     FOREGROUND_ONLY,
 
-    /** 已授予所需定位权限（Android 10+ 含后台定位，Android 9 及以下含精确定位）。 */
+    /** 已授予所需定位权限且系统定位服务已开启（Android 10+ 含后台定位，Android 9 及以下含精确定位）。 */
     GRANTED,
+    ;
+
+    /** 是否已具备后台自动隧道完整读取 Wi-Fi SSID 的条件。 */
+    val isReady: Boolean
+        get() = this == GRANTED
+
+    /** 是否可在前台设置页读取当前 Wi-Fi SSID（需精确定位权限且系统定位服务开启）。 */
+    val canReadInForeground: Boolean
+        get() = this == GRANTED || this == FOREGROUND_ONLY
 }
 
 /**
- * Wi-Fi SSID 读取与定位权限检查工具。
+ * Wi-Fi SSID 读取与定位就绪状态检查工具。
  *
  * 隐私约束：绝不请求 GPS/FusedLocation 位置更新，绝不向日志或外部服务器输出 SSID。
  */
 internal object WifiSsidHelper {
+    fun isLocationServicesEnabled(context: Context): Boolean =
+        runCatching {
+            val targetContext = context.applicationContext ?: context
+            val locationManager =
+                targetContext.getSystemService(LocationManager::class.java) ?: return false
+            LocationManagerCompat.isLocationEnabled(locationManager)
+        }.getOrDefault(false)
+
     fun permissionState(
         context: Context,
         sdkInt: Int = Build.VERSION.SDK_INT,
+        isLocationEnabled: (Context) -> Boolean = ::isLocationServicesEnabled,
     ): WifiLocationPermissionState {
-        val fineGranted =
-            ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.ACCESS_FINE_LOCATION,
-            ) == PackageManager.PERMISSION_GRANTED
-        if (!fineGranted) return WifiLocationPermissionState.DENIED
+        if (!hasFineLocationPermission(context)) return WifiLocationPermissionState.DENIED
+        if (!isLocationEnabled(context)) return WifiLocationPermissionState.LOCATION_SERVICES_OFF
 
         if (sdkInt >= Build.VERSION_CODES.Q) {
             val bgGranted =
@@ -76,14 +95,15 @@ internal object WifiSsidHelper {
     /**
      * 按需读取当前连接的 Wi-Fi SSID（优先 Android 12+ `ConnectivityManager` + `WifiInfo`，
      * 兼容旧版本回退到 `WifiManager.connectionInfo`）。
-     * 未授予精确定位权限时直接返回 `null`。
+     * 未授予精确定位权限或系统定位服务已关闭时直接返回 `null`。
      */
     fun readCurrentWifiSsid(
         context: Context,
         sdkInt: Int = Build.VERSION.SDK_INT,
+        isLocationEnabled: (Context) -> Boolean = ::isLocationServicesEnabled,
     ): String? {
-        if (!hasFineLocationPermission(context)) return null
-        val appContext = context.applicationContext
+        if (!hasFineLocationPermission(context) || !isLocationEnabled(context)) return null
+        val appContext = context.applicationContext ?: context
 
         if (sdkInt >= Build.VERSION_CODES.S) {
             val cm = appContext.getSystemService(ConnectivityManager::class.java)

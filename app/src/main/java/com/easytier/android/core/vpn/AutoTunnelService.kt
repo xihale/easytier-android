@@ -3,8 +3,11 @@ package com.easytier.android.core.vpn
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.location.LocationManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -13,7 +16,9 @@ import android.net.VpnService
 import android.os.Build
 import android.os.IBinder
 import android.util.Log
+import androidx.annotation.StringRes
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.easytier.android.EasyTierApp
 import com.easytier.android.MainActivity
 import com.easytier.android.R
@@ -260,6 +265,16 @@ internal class ForegroundNotificationTextCache {
     }
 }
 
+/** 根据 Wi-Fi 就绪状态映射前台常驻通知文案资源。 */
+@StringRes
+internal fun watchingNotificationTextRes(readiness: WifiLocationPermissionState): Int =
+    when (readiness) {
+        WifiLocationPermissionState.GRANTED -> R.string.auto_tunnel_notification_watching
+        WifiLocationPermissionState.LOCATION_SERVICES_OFF -> R.string.auto_tunnel_notification_location_off
+        WifiLocationPermissionState.FOREGROUND_ONLY -> R.string.auto_tunnel_notification_foreground_only
+        WifiLocationPermissionState.DENIED -> R.string.auto_tunnel_notification_transport_only
+    }
+
 /** 将全局 [AppSettings] 投影为去重后的 [AutoTunnelConfig] 流。 */
 internal fun Flow<AppSettings>.distinctAutoTunnelConfig(): Flow<AutoTunnelConfig> =
     map { AutoTunnelConfig.fromAppSettings(it) }.distinctUntilChanged()
@@ -286,6 +301,8 @@ class AutoTunnelService : Service() {
     private var physicalCallback: ConnectivityManager.NetworkCallback? = null
     private var vpnCallback: ConnectivityManager.NetworkCallback? = null
     private var callbacksRegistered = false
+    private var locationReceiver: BroadcastReceiver? = null
+    private var locationReceiverRegistered = false
     private val foregroundTextCache = ForegroundNotificationTextCache()
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -340,12 +357,8 @@ class AutoTunnelService : Service() {
         return START_STICKY
     }
 
-    private fun buildWatchingNotificationText(locationGranted: Boolean = WifiSsidHelper.hasFineLocationPermission(this)): String =
-        if (locationGranted) {
-            getString(R.string.auto_tunnel_notification_watching)
-        } else {
-            getString(R.string.auto_tunnel_notification_transport_only)
-        }
+    private fun buildWatchingNotificationText(readiness: WifiLocationPermissionState = WifiSsidHelper.permissionState(this)): String =
+        getString(watchingNotificationTextRes(readiness))
 
     private fun enterForeground(
         text: String,
@@ -395,15 +408,15 @@ class AutoTunnelService : Service() {
                 AutoTunnelNetworkPipeline(
                     scope = scope,
                     ioDispatcher = Dispatchers.IO,
-                    hasLocationPermission = { WifiSsidHelper.hasFineLocationPermission(this) },
+                    hasLocationPermission = { WifiSsidHelper.permissionState(this).isReady },
                     isOwnTunEstablished = {
                         app.isContainerInitialized &&
                             app.container.isVpnControllerInitialized &&
                             app.container.vpnController.isTunEstablished()
                     },
                     readFallbackWifiSsid = { WifiSsidHelper.readCurrentWifiSsid(this) },
-                    onLocationPermissionEvaluated = { granted ->
-                        enterForeground(buildWatchingNotificationText(granted))
+                    onLocationPermissionEvaluated = { _ ->
+                        enterForeground(buildWatchingNotificationText())
                     },
                     onSnapshot = { snapshot ->
                         activeCoordinator.updateNetworkState(snapshot)
@@ -456,6 +469,10 @@ class AutoTunnelService : Service() {
         if (!callbacksRegistered) {
             registerNetworkCallbacks()
             activePipeline.requestRefresh()
+        }
+
+        if (!locationReceiverRegistered) {
+            registerLocationStateReceiver()
         }
     }
 
@@ -540,6 +557,43 @@ class AutoTunnelService : Service() {
             callbacksRegistered = true
         }.onFailure { err ->
             Log.w(TAG, "注册自动隧道网络监听失败: ${err.message}")
+        }
+    }
+
+    private fun registerLocationStateReceiver() {
+        val receiver =
+            object : BroadcastReceiver() {
+                override fun onReceive(
+                    context: Context?,
+                    intent: Intent?,
+                ) {
+                    val action = intent?.action ?: return
+                    val isLocationStateAction =
+                        action == LocationManager.PROVIDERS_CHANGED_ACTION ||
+                            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && action == LocationManager.MODE_CHANGED_ACTION)
+                    if (!isLocationStateAction) return
+                    enterForeground(buildWatchingNotificationText())
+                    networkPipeline?.requestRefresh()
+                }
+            }
+        val filter =
+            IntentFilter().apply {
+                addAction(LocationManager.PROVIDERS_CHANGED_ACTION)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    addAction(LocationManager.MODE_CHANGED_ACTION)
+                }
+            }
+        runCatching {
+            ContextCompat.registerReceiver(
+                this,
+                receiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+            locationReceiver = receiver
+            locationReceiverRegistered = true
+        }.onFailure { err ->
+            Log.w(TAG, "注册系统定位服务状态广播失败: ${err.message}")
         }
     }
 
@@ -655,6 +709,13 @@ class AutoTunnelService : Service() {
             }
             physicalCallback = null
             vpnCallback = null
+        }
+        if (locationReceiverRegistered) {
+            locationReceiverRegistered = false
+            locationReceiver?.let { receiver ->
+                runIgnoringExceptions { unregisterReceiver(receiver) }
+            }
+            locationReceiver = null
         }
         networkPipeline?.close()
         networkPipeline = null
