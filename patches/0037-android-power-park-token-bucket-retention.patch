@@ -1,0 +1,159 @@
+diff --git a/easytier-core/src/foundation/token_bucket.rs b/easytier-core/src/foundation/token_bucket.rs
+index 583aa56..5efd423 100644
+--- a/easytier-core/src/foundation/token_bucket.rs
++++ b/easytier-core/src/foundation/token_bucket.rs
+@@ -207,6 +207,7 @@ impl ByteLimiter for TokenBucket {
+ 
+ pub struct TokenBucketManager {
+     buckets: Arc<DashMap<String, Arc<TokenBucket>>>,
++    retain_notify: Arc<Notify>,
+     retain_task: StdMutex<Option<AbortOnDropHandle<()>>>,
+ }
+ 
+@@ -220,36 +221,58 @@ impl TokenBucketManager {
+     /// Creates a new TokenBucketManager
+     pub fn new() -> Self {
+         let buckets = Arc::new(DashMap::new());
++        let retain_notify = Arc::new(Notify::new());
+ 
+         let buckets_clone = buckets.clone();
++        let retain_notify_clone = retain_notify.clone();
+         let retain_task = tokio::spawn(async move {
+             loop {
++                if buckets_clone.is_empty() {
++                    let notified = retain_notify_clone.notified();
++                    tokio::pin!(notified);
++                    notified.as_mut().enable();
++                    if buckets_clone.is_empty() {
++                        notified.await;
++                        continue;
++                    }
++                }
++                // Sleep for a while before next retention check
++                time::sleep(Duration::from_secs(5)).await;
+                 // Retain only buckets that are still in use
+                 let old_len = buckets_clone.len();
+                 buckets_clone.retain(|_, bucket| Arc::<TokenBucket>::strong_count(bucket) > 1);
+-                buckets_clone.shrink_to_fit();
+-                // Sleep for a while before next retention check
+-                time::sleep(Duration::from_secs(5)).await;
+-                tracing::info!(
+-                    "Retained buckets: {} ({} dropped)",
+-                    buckets_clone.len(),
+-                    old_len.saturating_sub(buckets_clone.len())
+-                );
++                let new_len = buckets_clone.len();
++                let dropped = old_len.saturating_sub(new_len);
++                if dropped > 0 {
++                    buckets_clone.shrink_to_fit();
++                    tracing::debug!("Retained buckets: {} ({} dropped)", new_len, dropped);
++                } else {
++                    tracing::trace!("Retained buckets: {} (0 dropped)", new_len);
++                }
+             }
+         });
+ 
+         Self {
+             buckets,
++            retain_notify,
+             retain_task: StdMutex::new(Some(AbortOnDropHandle::new(retain_task))),
+         }
+     }
+ 
+     /// Get or create a token bucket for the given key
+     pub fn get_or_create(&self, key: &str, cfg: BucketConfig) -> Arc<TokenBucket> {
+-        self.buckets
+-            .entry(key.to_string())
+-            .or_insert_with(|| TokenBucket::new_from_cfg(cfg))
+-            .clone()
++        let mut inserted = false;
++        let bucket = {
++            let entry = self.buckets.entry(key.to_string()).or_insert_with(|| {
++                inserted = true;
++                TokenBucket::new_from_cfg(cfg)
++            });
++            entry.clone()
++        };
++        if inserted {
++            self.retain_notify.notify_one();
++        }
++        bucket
+     }
+ 
+     pub async fn stop(&self) {
+@@ -509,4 +532,75 @@ mod tests {
+         assert_eq!(state.available_tokens, 112);
+         assert_eq!(state.refill_remainder, 340_000_000);
+     }
++
++    #[tokio::test(flavor = "current_thread")]
++    async fn retain_task_parks_when_idle_and_wakes_on_bucket_insert() {
++        let domain = 9_370_001;
++        crate::wasi::time::clear_domain(domain);
++        let _domain = crate::wasi::time::enter_domain(domain);
++
++        let manager = TokenBucketManager::new();
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        assert_eq!(
++            crate::wasi::time::next_deadline_millis(domain),
++            None,
++            "idle token bucket retention task must schedule zero timers"
++        );
++
++        let bucket = manager.get_or_create("peer-a", BucketConfig::new(1_000, 1_000));
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        let deadline_ms = crate::wasi::time::next_deadline_millis(domain)
++            .expect("bucket insertion must schedule a 5s retention timer");
++        assert!(
++            (4_500..=5_500).contains(&deadline_ms),
++            "expected ~5000ms token bucket retention timer, got {deadline_ms}ms"
++        );
++
++        let same_bucket = manager.get_or_create("peer-a", BucketConfig::new(1_000, 1_000));
++        assert!(Arc::ptr_eq(&bucket, &same_bucket));
++        drop(same_bucket);
++        drop(bucket);
++
++        timeout(Duration::from_secs(6), async {
++            while !manager.buckets.is_empty() {
++                sleep(Duration::from_millis(50)).await;
++            }
++        })
++        .await
++        .expect("dropped bucket should be evicted after retention interval");
++
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        assert_eq!(
++            crate::wasi::time::next_deadline_millis(domain),
++            None,
++            "token bucket retention task must return to zero timers once empty"
++        );
++
++        let _active = manager.get_or_create("peer-b", BucketConfig::new(1_000, 1_000));
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        let deadline_ms = crate::wasi::time::next_deadline_millis(domain)
++            .expect("re-inserting a bucket must reschedule the 5s retention timer");
++        assert!(
++            (4_500..=5_500).contains(&deadline_ms),
++            "expected ~5000ms token bucket retention timer after re-insert, got {deadline_ms}ms"
++        );
++
++        manager.stop().await;
++        assert!(manager.buckets.is_empty());
++        assert_eq!(
++            crate::wasi::time::next_deadline_millis(domain),
++            None,
++            "stopping manager must cancel retention timer"
++        );
++
++        crate::wasi::time::clear_domain(domain);
++    }
+ }
