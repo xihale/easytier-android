@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import com.easytier.android.EasyTierApp
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -22,6 +23,10 @@ class PackageReplacedReceiver : BroadcastReceiver() {
         app.applicationScope.launch {
             try {
                 withTimeoutOrNull(PACKAGE_REPLACED_TIMEOUT_MS) {
+                    val settings =
+                        app.container.settingsRepository.settings
+                            .first()
+                    if (!settings.serviceDesiredRunning) return@withTimeoutOrNull
                     app.container.vpnController.recoverFromPackageReplaced()
                 }
             } finally {
