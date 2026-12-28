@@ -68,6 +68,8 @@
     <string name="networks_search_empty_hint">Try a different name, hostname, virtual IP, or server URL</string>
     <string name="networks_search_reset">Reset search</string>
     <string name="networks_sort">Sort networks</string>
+    <string name="networks_sort_cd">Sort networks: %1$s</string>
+    <string name="networks_selection_filter_indicator">Filtered: %1$s</string>
     <string name="networks_sort_created">Created</string>
     <string name="networks_sort_name">Name</string>
     <string name="networks_sort_active_first">Active first</string>
