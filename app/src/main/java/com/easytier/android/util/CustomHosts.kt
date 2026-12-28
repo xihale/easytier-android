@@ -9,6 +9,7 @@ package com.easytier.android.util
 object CustomHosts {
     private val DOMAIN_REGEX = Regex("^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*\\.?$")
     private val IPV4_REGEX = Regex("^(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})$")
+    private val WHITESPACE_REGEX = Regex("\\s+")
 
     /** 输入框占位示例。 */
     const val PLACEHOLDER_ENTRY = "192.168.1.10 nas.local"
@@ -96,7 +97,7 @@ object CustomHosts {
         val trimmed = raw.trim()
         val body = trimmed.substringBefore('#').trim()
         if (body.isEmpty()) return null
-        val parts = body.split(Regex("\\s+"))
+        val parts = body.split(WHITESPACE_REGEX)
         if (parts.size < 2) return null
         val ip = parts[0]
         if (!isValidIp(ip)) return null

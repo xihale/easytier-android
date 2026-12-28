@@ -188,92 +188,106 @@ class SettingsRepository(
     }
 
     override val settings: Flow<AppSettings> =
-        context.settingsDataStore.data
-            .catch { e ->
-                if (e is IOException) emit(emptyPreferences()) else throw e
-            }.map { p ->
-                AppSettings(
-                    themeMode = p[Keys.THEME] ?: "system",
-                    networksSortMode = NetworkSortMode.fromWireValue(p[Keys.NETWORKS_SORT_MODE]),
-                    enableVpn = p[Keys.ENABLE_VPN] ?: true,
-                    splitTunnelMode = SplitTunnelMode.fromWireValue(p[Keys.SPLIT_TUNNEL_MODE]),
-                    splitTunnelApps =
-                        p[Keys.SPLIT_TUNNEL_APPS]
-                            .orEmpty()
-                            .mapNotNull { it.trim().takeIf(String::isNotEmpty) }
-                            .toSet(),
-                    pinnedPeers =
-                        p[Keys.PINNED_PEERS]
-                            .orEmpty()
-                            .mapNotNull { it.trim().takeIf(String::isNotEmpty) }
-                            .toSet(),
-                    allowLanAccess = p[Keys.ALLOW_LAN_ACCESS] ?: false,
-                    autoStartOnBoot = p[Keys.AUTO_START] ?: false,
-                    allowAutomationIntents = p[Keys.ALLOW_AUTOMATION_INTENTS] ?: false,
-                    serviceDesiredRunning = p[Keys.SERVICE_DESIRED_RUNNING] ?: false,
-                    notificationPermissionPrompted = p[Keys.NOTIFICATION_PERMISSION_PROMPTED] ?: false,
-                    batteryOptimizationPrompted = p[Keys.BATTERY_OPTIMIZATION_PROMPTED] ?: false,
-                    quickTileAdded = p[Keys.QUICK_TILE_ADDED] ?: false,
-                    autoTunnelEnabled = p[Keys.AUTO_TUNNEL_ENABLED] ?: false,
-                    trustedWifiSsids =
-                        p[Keys.TRUSTED_WIFI_SSIDS]
-                            .orEmpty()
-                            .mapNotNull(::normalizeWifiSsid)
-                            .toSet(),
-                    autoTunnelOnUntrustedWifi = p[Keys.AUTO_TUNNEL_UNTRUSTED_WIFI] ?: true,
-                    autoTunnelOnMobileData = p[Keys.AUTO_TUNNEL_MOBILE_DATA] ?: true,
-                    autoTunnelOnEthernet = p[Keys.AUTO_TUNNEL_ETHERNET] ?: false,
-                    autoTunnelStopOnNoInternet = p[Keys.AUTO_TUNNEL_STOP_NO_INTERNET] ?: true,
-                    autoTunnelPauseOnCaptivePortal = p[Keys.AUTO_TUNNEL_PAUSE_CAPTIVE_PORTAL] ?: true,
-                    autoTunnelWifiStopDelaySec =
-                        (p[Keys.AUTO_TUNNEL_WIFI_STOP_DELAY_SEC] ?: AutoTunnelConfig.DEFAULT_WIFI_STOP_DELAY_SEC)
-                            .coerceIn(AutoTunnelConfig.MIN_WIFI_STOP_DELAY_SEC..AutoTunnelConfig.MAX_WIFI_STOP_DELAY_SEC),
-                    autoTunnelTileAdded = p[Keys.AUTO_TUNNEL_TILE_ADDED] ?: false,
-                    idleSleepMinutes = (p[Keys.IDLE_SLEEP_MIN] ?: 10).coerceIn(0..240),
-                    sleepScheduleEnabled = p[Keys.SLEEP_SCHEDULE_ENABLED] ?: false,
-                    sleepScheduleStartMinutes = (p[Keys.SLEEP_SCHEDULE_START_MIN] ?: (23 * 60)).coerceIn(0 until 1440),
-                    sleepScheduleEndMinutes = (p[Keys.SLEEP_SCHEDULE_END_MIN] ?: (7 * 60)).coerceIn(0 until 1440),
-                    keepAwakeWhileCharging = p[Keys.KEEP_AWAKE_CHARGING] ?: true,
-                    keepAwakeOnWirelessDebugging = p[Keys.KEEP_AWAKE_WIRELESS_DEBUGGING] ?: false,
-                    enableSocks5 = p[Keys.SOCKS5_ENABLED] ?: false,
-                    socks5Port = p[Keys.SOCKS5_PORT] ?: 1080,
-                    // 键缺失 = 用默认双 DoT 上游；键存在但为空串 = 用户显式清空，用核心内置回退
-                    dnsServers =
-                        p[Keys.DNS_SERVERS].let { raw ->
-                            when (raw) {
-                                null -> DnsServers.DEFAULT_SERVERS
-                                else -> raw.split('\n').filter { it.isNotBlank() }
+        run {
+            var cachedRawCustomHosts: String? = null
+            var cachedCustomHosts: List<String> = emptyList()
+            context.settingsDataStore.data
+                .catch { e ->
+                    if (e is IOException) emit(emptyPreferences()) else throw e
+                }.map { p ->
+                    val rawCustomHosts = p[Keys.CUSTOM_HOSTS]
+                    val parsedCustomHosts =
+                        if (rawCustomHosts == cachedRawCustomHosts) {
+                            cachedCustomHosts
+                        } else {
+                            val parsed =
+                                rawCustomHosts
+                                    ?.split('\n')
+                                    ?.map { it.trim() }
+                                    ?.filter { it.isNotEmpty() }
+                                    ?: emptyList()
+                            cachedRawCustomHosts = rawCustomHosts
+                            cachedCustomHosts = parsed
+                            parsed
+                        }
+                    AppSettings(
+                        themeMode = p[Keys.THEME] ?: "system",
+                        networksSortMode = NetworkSortMode.fromWireValue(p[Keys.NETWORKS_SORT_MODE]),
+                        enableVpn = p[Keys.ENABLE_VPN] ?: true,
+                        splitTunnelMode = SplitTunnelMode.fromWireValue(p[Keys.SPLIT_TUNNEL_MODE]),
+                        splitTunnelApps =
+                            p[Keys.SPLIT_TUNNEL_APPS]
+                                .orEmpty()
+                                .mapNotNull { it.trim().takeIf(String::isNotEmpty) }
+                                .toSet(),
+                        pinnedPeers =
+                            p[Keys.PINNED_PEERS]
+                                .orEmpty()
+                                .mapNotNull { it.trim().takeIf(String::isNotEmpty) }
+                                .toSet(),
+                        allowLanAccess = p[Keys.ALLOW_LAN_ACCESS] ?: false,
+                        autoStartOnBoot = p[Keys.AUTO_START] ?: false,
+                        allowAutomationIntents = p[Keys.ALLOW_AUTOMATION_INTENTS] ?: false,
+                        serviceDesiredRunning = p[Keys.SERVICE_DESIRED_RUNNING] ?: false,
+                        notificationPermissionPrompted = p[Keys.NOTIFICATION_PERMISSION_PROMPTED] ?: false,
+                        batteryOptimizationPrompted = p[Keys.BATTERY_OPTIMIZATION_PROMPTED] ?: false,
+                        quickTileAdded = p[Keys.QUICK_TILE_ADDED] ?: false,
+                        autoTunnelEnabled = p[Keys.AUTO_TUNNEL_ENABLED] ?: false,
+                        trustedWifiSsids =
+                            p[Keys.TRUSTED_WIFI_SSIDS]
+                                .orEmpty()
+                                .mapNotNull(::normalizeWifiSsid)
+                                .toSet(),
+                        autoTunnelOnUntrustedWifi = p[Keys.AUTO_TUNNEL_UNTRUSTED_WIFI] ?: true,
+                        autoTunnelOnMobileData = p[Keys.AUTO_TUNNEL_MOBILE_DATA] ?: true,
+                        autoTunnelOnEthernet = p[Keys.AUTO_TUNNEL_ETHERNET] ?: false,
+                        autoTunnelStopOnNoInternet = p[Keys.AUTO_TUNNEL_STOP_NO_INTERNET] ?: true,
+                        autoTunnelPauseOnCaptivePortal = p[Keys.AUTO_TUNNEL_PAUSE_CAPTIVE_PORTAL] ?: true,
+                        autoTunnelWifiStopDelaySec =
+                            (p[Keys.AUTO_TUNNEL_WIFI_STOP_DELAY_SEC] ?: AutoTunnelConfig.DEFAULT_WIFI_STOP_DELAY_SEC)
+                                .coerceIn(AutoTunnelConfig.MIN_WIFI_STOP_DELAY_SEC..AutoTunnelConfig.MAX_WIFI_STOP_DELAY_SEC),
+                        autoTunnelTileAdded = p[Keys.AUTO_TUNNEL_TILE_ADDED] ?: false,
+                        idleSleepMinutes = (p[Keys.IDLE_SLEEP_MIN] ?: 10).coerceIn(0..240),
+                        sleepScheduleEnabled = p[Keys.SLEEP_SCHEDULE_ENABLED] ?: false,
+                        sleepScheduleStartMinutes = (p[Keys.SLEEP_SCHEDULE_START_MIN] ?: (23 * 60)).coerceIn(0 until 1440),
+                        sleepScheduleEndMinutes = (p[Keys.SLEEP_SCHEDULE_END_MIN] ?: (7 * 60)).coerceIn(0 until 1440),
+                        keepAwakeWhileCharging = p[Keys.KEEP_AWAKE_CHARGING] ?: true,
+                        keepAwakeOnWirelessDebugging = p[Keys.KEEP_AWAKE_WIRELESS_DEBUGGING] ?: false,
+                        enableSocks5 = p[Keys.SOCKS5_ENABLED] ?: false,
+                        socks5Port = p[Keys.SOCKS5_PORT] ?: 1080,
+                        // 键缺失 = 用默认双 DoT 上游；键存在但为空串 = 用户显式清空，用核心内置回退
+                        dnsServers =
+                            p[Keys.DNS_SERVERS].let { raw ->
+                                when (raw) {
+                                    null -> DnsServers.DEFAULT_SERVERS
+                                    else -> raw.split('\n').filter { it.isNotBlank() }
+                                }
+                            },
+                        customHosts = parsedCustomHosts,
+                        updateCheckInterval = p[Keys.UPDATE_INTERVAL] ?: "off",
+                        lastUpdateCheckAt = p[Keys.LAST_UPDATE_CHECK] ?: 0L,
+                        pendingUpdateVersion = p[Keys.PENDING_VERSION] ?: "",
+                        pendingUpdateUrl = p[Keys.PENDING_URL] ?: "",
+                        pendingUpdateNotes = p[Keys.PENDING_NOTES] ?: "",
+                        pendingUpdateApkUrl = p[Keys.PENDING_APK_URL] ?: "",
+                        pendingUpdateApkSize = p[Keys.PENDING_APK_SIZE] ?: 0L,
+                        pendingUpdateApkSha256 = p[Keys.PENDING_APK_SHA256] ?: "",
+                        pendingUpdateApkChecksumUrl = p[Keys.PENDING_APK_CHECKSUM_URL] ?: "",
+                    )
+                }.distinctUntilChanged()
+                .onEach { snapshot ->
+                    latestSnapshot = snapshot
+                    synchronized(bootCacheLock) {
+                        if (!disableBootCacheSyncForTest) {
+                            cachedBootThemeMode = snapshot.themeMode
+                            if (bootPrefs.getString(BOOT_THEME_KEY, DEFAULT_THEME_MODE) != snapshot.themeMode) {
+                                bootPrefs.edit().putString(BOOT_THEME_KEY, snapshot.themeMode).apply()
                             }
-                        },
-                    customHosts =
-                        p[Keys.CUSTOM_HOSTS]
-                            ?.split('\n')
-                            ?.map { it.trim() }
-                            ?.filter { it.isNotEmpty() }
-                            ?: emptyList(),
-                    updateCheckInterval = p[Keys.UPDATE_INTERVAL] ?: "off",
-                    lastUpdateCheckAt = p[Keys.LAST_UPDATE_CHECK] ?: 0L,
-                    pendingUpdateVersion = p[Keys.PENDING_VERSION] ?: "",
-                    pendingUpdateUrl = p[Keys.PENDING_URL] ?: "",
-                    pendingUpdateNotes = p[Keys.PENDING_NOTES] ?: "",
-                    pendingUpdateApkUrl = p[Keys.PENDING_APK_URL] ?: "",
-                    pendingUpdateApkSize = p[Keys.PENDING_APK_SIZE] ?: 0L,
-                    pendingUpdateApkSha256 = p[Keys.PENDING_APK_SHA256] ?: "",
-                    pendingUpdateApkChecksumUrl = p[Keys.PENDING_APK_CHECKSUM_URL] ?: "",
-                )
-            }.distinctUntilChanged()
-            .onEach { snapshot ->
-                latestSnapshot = snapshot
-                synchronized(bootCacheLock) {
-                    if (!disableBootCacheSyncForTest) {
-                        cachedBootThemeMode = snapshot.themeMode
-                        if (bootPrefs.getString(BOOT_THEME_KEY, DEFAULT_THEME_MODE) != snapshot.themeMode) {
-                            bootPrefs.edit().putString(BOOT_THEME_KEY, snapshot.themeMode).apply()
                         }
                     }
-                }
-            }.flowOn(ioDispatcher)
-            .shareIn(scope, SharingStarted.Eagerly, replay = 1)
+                }.flowOn(ioDispatcher)
+                .shareIn(scope, SharingStarted.Eagerly, replay = 1)
+        }
 
     /**
      * 非阻塞获取首帧初始设置：优先内存最新快照，其次后台 IO 预热的主题模式缓存，
