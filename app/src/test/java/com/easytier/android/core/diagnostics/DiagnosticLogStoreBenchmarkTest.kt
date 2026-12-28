@@ -1,11 +1,24 @@
 package com.easytier.android.core.diagnostics
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.io.OutputStream
+import java.nio.charset.StandardCharsets
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 class DiagnosticLogStoreBenchmarkTest {
     @Test
@@ -189,4 +202,130 @@ class DiagnosticLogStoreBenchmarkTest {
                 "${"%.2f".format(missElapsedMs)}ms (${"%.3f".format(missElapsedMs / benchmarkIterations)}ms/call)",
         )
     }
+
+    @Test
+    fun `benchmark active-subscriber burst append coalescing on 500 entries`() =
+        runBlocking {
+            val burstCount = DiagnosticLogStore.MAX_ENTRIES
+            val store = DiagnosticLogStore()
+            val subscribed = CompletableDeferred<Unit>()
+            val burstDelivered = CompletableDeferred<List<DiagnosticLogEntry>>()
+            val emissionCount = AtomicInteger(0)
+            val copiedEntries = AtomicLong(0L)
+
+            val collectorJob =
+                launch(Dispatchers.Default) {
+                    store.entries.collect { snapshot ->
+                        if (!subscribed.isCompleted) {
+                            subscribed.complete(Unit)
+                            return@collect
+                        }
+                        emissionCount.incrementAndGet()
+                        copiedEntries.addAndGet(snapshot.size.toLong())
+                        DiagnosticLogStore.filterEntries(snapshot, LogSeverityFilter.ALL, "handshake")
+                        if (snapshot.size == burstCount && snapshot.last().message.endsWith("seq=${burstCount - 1}")) {
+                            burstDelivered.complete(snapshot)
+                        }
+                    }
+                }
+
+            withTimeout(5_000) { subscribed.await() }
+
+            val appendStartNs = System.nanoTime()
+            repeat(burstCount) { i ->
+                store.append(
+                    level = DiagnosticLogLevel.INFO,
+                    tag = "BurstBench",
+                    message = "Peer 10.144.144.2 handshake ok seq=$i",
+                    timestampMs = 1_700_000_000_000L + i,
+                )
+            }
+            val appendElapsedMs = (System.nanoTime() - appendStartNs) / 1_000_000.0
+
+            val finalSnapshot = withTimeout(5_000) { burstDelivered.await() }
+            collectorJob.cancel()
+            collectorJob.join()
+
+            val emissions = emissionCount.get()
+            assertEquals(burstCount, finalSnapshot.size)
+            assertTrue("Expected coalesced emissions (<= 3), got $emissions", emissions in 1..3)
+
+            println(
+                "BENCHMARK_RESULT: active_subscriber_burst_${burstCount}_append=${"%.2f".format(appendElapsedMs)}ms, " +
+                    "emissions=$emissions, total_copied_entries=${copiedEntries.get()}",
+            )
+        }
+
+    @Test
+    fun `benchmark 4000-line ProcessLogcatReader initial burst coalescing`() =
+        runBlocking {
+            val lineCount = ProcessLogcatBuffer.DEFAULT_MAX_LINES
+            val payload =
+                buildString(lineCount * 64) {
+                    repeat(lineCount) { idx ->
+                        val ms = (idx % 1000).toString().padStart(3, '0')
+                        append("12-26 14:22:08.")
+                        append(ms)
+                        append("  4242  4243 I easytier_core: bench-line-")
+                        append(idx)
+                        append('\n')
+                    }
+                }
+            val payloadBytes = payload.toByteArray(StandardCharsets.UTF_8)
+            val process =
+                object : Process() {
+                    private val input = ByteArrayInputStream(payloadBytes)
+
+                    override fun getOutputStream(): OutputStream = ByteArrayOutputStream()
+
+                    override fun getInputStream(): InputStream = input
+
+                    override fun getErrorStream(): InputStream = ByteArrayInputStream(ByteArray(0))
+
+                    override fun waitFor(): Int = 0
+
+                    override fun exitValue(): Int = 0
+
+                    override fun destroy() {
+                        input.close()
+                    }
+                }
+            val dispatcher =
+                Executors
+                    .newSingleThreadExecutor { r -> Thread(r, "logcat-bench").apply { isDaemon = true } }
+                    .asCoroutineDispatcher()
+            val callbackCount = AtomicInteger(0)
+            val totalCopiedRefs = AtomicLong(0L)
+            try {
+                val reader =
+                    DefaultProcessLogcatReader(
+                        pidProvider = { 4242 },
+                        processStarter = { process },
+                        ioDispatcher = dispatcher,
+                    )
+                val buffer = ProcessLogcatBuffer(maxEntries = lineCount)
+
+                val startNs = System.nanoTime()
+                reader.stream(
+                    buffer = buffer,
+                    knownSecretsProvider = { emptySet() },
+                    onEntriesUpdated = { snapshot ->
+                        callbackCount.incrementAndGet()
+                        totalCopiedRefs.addAndGet(snapshot.size.toLong())
+                    },
+                )
+                val elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0
+
+                val callbacks = callbackCount.get()
+                assertTrue("Expected at most 2 callbacks for 4000-line burst, got $callbacks", callbacks in 1..2)
+                assertEquals(lineCount, buffer.snapshot().size)
+
+                println(
+                    "BENCHMARK_RESULT: logcat_4000_burst=${"%.2f".format(elapsedMs)}ms, " +
+                        "callbacks=$callbacks, copied_refs=${totalCopiedRefs.get()}",
+                )
+            } finally {
+                dispatcher.close()
+            }
+        }
 }

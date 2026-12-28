@@ -703,7 +703,7 @@ class ProcessLogcatReaderTest {
         }
 
     @Test
-    fun `batchSize burst flushes immediately without waiting for flushIntervalMs`() =
+    fun `batchSize burst drains into buffer without stalling and flushes on flushIntervalMs`() =
         runBlocking {
             val harness = createPipeProcessHarness()
             val dispatcher = newSingleThreadTestDispatcher("logcat-burst-test")
@@ -716,7 +716,7 @@ class ProcessLogcatReaderTest {
                         processStarter = { harness.process },
                         ioDispatcher = dispatcher,
                         batchSize = 8,
-                        flushIntervalMs = 10_000L,
+                        flushIntervalMs = 120L,
                     )
                 val buffer = ProcessLogcatBuffer(maxEntries = 100)
 
@@ -727,23 +727,27 @@ class ProcessLogcatReaderTest {
                             knownSecretsProvider = { emptySet() },
                             onEntriesUpdated = { entries ->
                                 callbackCount.incrementAndGet()
-                                if (entries.size >= 8) {
+                                if (entries.size >= 32) {
                                     batchDelivered.complete(entries)
                                 }
                             },
                         )
                     }
 
+                val startNanos = System.nanoTime()
                 val burst =
-                    (0 until 8).joinToString(separator = "\n", postfix = "\n") { idx ->
-                        "12-26 14:22:08.41$idx  4242  4243 I easytier_core: burst-$idx"
+                    (0 until 32).joinToString(separator = "\n", postfix = "\n") { idx ->
+                        val ms = idx.toString().padStart(3, '0')
+                        "12-26 14:22:08.$ms  4242  4243 I easytier_core: burst-$idx"
                     }
                 harness.writeRaw(burst)
 
                 val entries = withTimeout(2_000L) { batchDelivered.await() }
+                val elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L
                 assertEquals(1, callbackCount.get())
-                assertEquals(8, entries.size)
-                assertEquals((0..7).map { "burst-$it" }, entries.map { it.message })
+                assertEquals(32, entries.size)
+                assertEquals((0 until 32).map { "burst-$it" }, entries.map { it.message })
+                assertTrue("Expected interval-paced flush, got ${elapsedMs}ms", elapsedMs >= 80L)
 
                 job.cancel(CancellationException("done"))
                 job.join()
@@ -751,6 +755,75 @@ class ProcessLogcatReaderTest {
                 assertTrue(harness.streamClosed.get())
             } finally {
                 harness.close()
+                dispatcher.close()
+            }
+        }
+
+    @Test
+    fun `4000-line burst with default settings triggers at most 2 callbacks and preserves order`() =
+        runBlocking {
+            val lineCount = ProcessLogcatBuffer.DEFAULT_MAX_LINES
+            val payload =
+                buildString(lineCount * 64) {
+                    repeat(lineCount) { idx ->
+                        val ms = (idx % 1000).toString().padStart(3, '0')
+                        append("12-26 14:22:08.")
+                        append(ms)
+                        append("  4242  4243 I easytier_core: initial-dump-")
+                        append(idx)
+                        append('\n')
+                    }
+                }
+            val process =
+                object : Process() {
+                    private val input = ByteArrayInputStream(payload.toByteArray(StandardCharsets.UTF_8))
+
+                    override fun getOutputStream(): OutputStream = ByteArrayOutputStream()
+
+                    override fun getInputStream(): InputStream = input
+
+                    override fun getErrorStream(): InputStream = ByteArrayInputStream(ByteArray(0))
+
+                    override fun waitFor(): Int = 0
+
+                    override fun exitValue(): Int = 0
+
+                    override fun destroy() {
+                        input.close()
+                    }
+                }
+            val dispatcher = newSingleThreadTestDispatcher("logcat-4000-burst-test")
+            val callbackCount = AtomicInteger(0)
+            val lastSnapshot = AtomicReference<List<DiagnosticLogEntry>>(emptyList())
+            try {
+                val reader =
+                    DefaultProcessLogcatReader(
+                        pidProvider = { 4242 },
+                        processStarter = { process },
+                        ioDispatcher = dispatcher,
+                    )
+                val buffer = ProcessLogcatBuffer(maxEntries = lineCount)
+
+                reader.stream(
+                    buffer = buffer,
+                    knownSecretsProvider = { emptySet() },
+                    onEntriesUpdated = { entries ->
+                        callbackCount.incrementAndGet()
+                        lastSnapshot.set(entries)
+                    },
+                )
+
+                val callbacks = callbackCount.get()
+                val entries = lastSnapshot.get()
+                assertTrue(
+                    "Expected at most 2 callbacks for 4000-line burst, got $callbacks",
+                    callbacks in 1..2,
+                )
+                assertEquals(lineCount, entries.size)
+                assertEquals("initial-dump-0", entries.first().message)
+                assertEquals("initial-dump-${lineCount - 1}", entries.last().message)
+                assertEquals(entries.map { it.id }.sorted(), entries.map { it.id })
+            } finally {
                 dispatcher.close()
             }
         }

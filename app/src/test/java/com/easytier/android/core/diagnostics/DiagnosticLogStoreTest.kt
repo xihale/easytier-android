@@ -492,4 +492,125 @@ class DiagnosticLogStoreTest {
         assertFalse(mixedOut.toString().contains("raw-secret-3"))
         assertFalse(mixedOut.toString().contains("tok.en.val"))
     }
+
+    @Test
+    fun `active subscriber burst appends coalesce snapshots within coalescing window`() =
+        runBlocking {
+            val store = DiagnosticLogStore(coalesceWindowMs = 100L)
+            val subscribed = CompletableDeferred<Unit>()
+            val burstDone = CompletableDeferred<List<DiagnosticLogEntry>>()
+            var emissionCount = 0
+
+            val collectorJob =
+                launch(Dispatchers.Default) {
+                    store.entries.collect { list ->
+                        if (!subscribed.isCompleted) {
+                            subscribed.complete(Unit)
+                            return@collect
+                        }
+                        emissionCount++
+                        if (list.size == DiagnosticLogStore.MAX_ENTRIES && list.last().message == "burst-500") {
+                            burstDone.complete(list)
+                        }
+                    }
+                }
+
+            withTimeout(5_000) { subscribed.await() }
+
+            for (i in 1..DiagnosticLogStore.MAX_ENTRIES) {
+                store.append(
+                    level = DiagnosticLogLevel.INFO,
+                    tag = "Burst",
+                    message = "burst-$i",
+                    timestampMs = i.toLong(),
+                )
+            }
+
+            // entries.value and snapshot() are immediately consistent before the coalesced emission arrives
+            assertEquals(DiagnosticLogStore.MAX_ENTRIES, store.entries.value.size)
+            assertEquals(
+                "burst-500",
+                store.entries.value
+                    .last()
+                    .message,
+            )
+            assertEquals(store.snapshot(), store.entries.value)
+
+            val delivered = withTimeout(5_000) { burstDone.await() }
+            collectorJob.cancel()
+            collectorJob.join()
+
+            assertEquals(DiagnosticLogStore.MAX_ENTRIES, delivered.size)
+            assertEquals("burst-1", delivered.first().message)
+            assertEquals("burst-500", delivered.last().message)
+            assertTrue(
+                "Expected coalesced burst emissions (<= 3), but got $emissionCount",
+                emissionCount in 1..3,
+            )
+        }
+
+    @Test
+    fun `clear and retroactive updateKnownSecrets publish immediately during active coalescing window`() =
+        runBlocking {
+            // Use a large coalescing window so an un-bypassed wait would clearly exceed the assertion budget
+            val store = DiagnosticLogStore(coalesceWindowMs = 5_000L)
+            val subscribed = CompletableDeferred<Unit>()
+            val firstBurstSeen = CompletableDeferred<Unit>()
+            val redactedSeen = CompletableDeferred<List<DiagnosticLogEntry>>()
+            val clearedSeen = CompletableDeferred<List<DiagnosticLogEntry>>()
+
+            val collectorJob =
+                launch(Dispatchers.Default) {
+                    store.entries.collect { list ->
+                        if (!subscribed.isCompleted) {
+                            subscribed.complete(Unit)
+                            return@collect
+                        }
+                        if (!firstBurstSeen.isCompleted && list.isNotEmpty()) {
+                            firstBurstSeen.complete(Unit)
+                        }
+                        if (
+                            firstBurstSeen.isCompleted &&
+                            !redactedSeen.isCompleted &&
+                            list.any { it.message.contains(LogRedactor.REDACTED) }
+                        ) {
+                            redactedSeen.complete(list)
+                        }
+                        if (redactedSeen.isCompleted && !clearedSeen.isCompleted && list.isEmpty()) {
+                            clearedSeen.complete(list)
+                        }
+                    }
+                }
+
+            withTimeout(5_000) { subscribed.await() }
+
+            // Leading-edge append enters the 5s coalescing window for subsequent appends
+            store.append(DiagnosticLogLevel.INFO, "Auth", "initial-entry")
+            withTimeout(2_000) { firstBurstSeen.await() }
+
+            // Append a secret-bearing entry while inside the coalescing window
+            store.append(DiagnosticLogLevel.WARN, "Auth", "connecting with late-burst-secret")
+
+            // Retroactive secret redaction must publish immediately without waiting 5s
+            val redactStartNs = System.nanoTime()
+            store.updateKnownSecrets(listOf("late-burst-secret"))
+            val redactedList = withTimeout(1_000) { redactedSeen.await() }
+            val redactElapsedMs = (System.nanoTime() - redactStartNs) / 1_000_000L
+            assertTrue("Expected immediate retroactive redaction publish, got ${redactElapsedMs}ms", redactElapsedMs < 1_000L)
+            assertFalse(redactedList.any { it.message.contains("late-burst-secret") })
+            assertTrue(redactedList.any { it.message.contains(LogRedactor.REDACTED) })
+
+            // clear() must also publish immediately without waiting 5s
+            val clearStartNs = System.nanoTime()
+            store.clear()
+            val clearedList = withTimeout(1_000) { clearedSeen.await() }
+            val clearElapsedMs = (System.nanoTime() - clearStartNs) / 1_000_000L
+            assertTrue("Expected immediate clear publish, got ${clearElapsedMs}ms", clearElapsedMs < 1_000L)
+            assertTrue(clearedList.isEmpty())
+            assertTrue(store.entries.value.isEmpty())
+            assertTrue(store.snapshot().isEmpty())
+
+            collectorJob.cancel()
+            collectorJob.join()
+        }
 }
