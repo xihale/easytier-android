@@ -17,6 +17,7 @@
   - Commit-message check regression tests: `bash .github/scripts/test_check_commit_messages.sh`
   - Action-pin check regression tests: `bash .github/scripts/test_check_action_pins.sh`
   - Release-tag check regression tests: `bash .github/scripts/test_check_release_tag.sh`
+  - Code-change detection regression tests: `bash .github/scripts/test_detect_code_changes.sh`
   - Workflow action SHA pin verification: `bash .github/scripts/check_action_pins.sh`
   - Shell script static analysis: `shellcheck .githooks/* .github/actions/fetch-jni/test_fetch_jni.sh .github/scripts/*.sh`
   - GitHub Actions workflow static analysis: `actionlint`
@@ -28,12 +29,14 @@
   - Android Lint: `./gradlew :app:lintDebug`
   - Debug APK build: `./gradlew :app:assembleDebug`
   - Release R8 and vital lint verification: `./gradlew :app:minifyReleaseWithR8 :app:lintVitalRelease`
-- Note: `.github/workflows/ci.yml` runs these commands automatically on `pull_request` and `push` events targeting `main` across five parallel jobs (`checks`, `unit-tests`, `lint-debug`, `release-check`, and `debug-apk`) plus a final `build` aggregator job that requires all five upstream jobs to succeed:
-  - `checks` runs the shell script tests (`test_fetch_jni.sh`, `test_check_commit_messages.sh`, `test_check_action_pins.sh`, `test_check_release_tag.sh`), workflow action SHA pin check (`check_action_pins.sh`), `shellcheck` on `.github/` and `.githooks/` shell scripts, `actionlint` on `.github/workflows/`, commit-message range check (`check_commit_messages.sh`), `./gradlew spotlessCheck`, `./gradlew :app:verifyAppVersion`, and `./gradlew :app:verifyLocalization`.
-  - `unit-tests` runs `./gradlew :app:testDebugUnitTest` without `.github/actions/fetch-jni` and always uploads HTML/XML test reports as `unit-test-reports`.
-  - `lint-debug` runs `./gradlew :app:lintDebug` without `.github/actions/fetch-jni` and always uploads HTML/XML lint reports as `lint-debug-reports`.
-  - `release-check` runs `./gradlew :app:minifyReleaseWithR8 :app:lintVitalRelease` without `.github/actions/fetch-jni` and always uploads HTML/XML lint reports as `lint-release-reports`.
-  - `debug-apk` fetches/builds the pinned JNI library via `.github/actions/fetch-jni`, runs `./gradlew :app:assembleDebug`, and uploads `easytier-android-debug`.
+- Note: `.github/workflows/ci.yml` runs on every `pull_request` and `push` targeting `main` (without top-level `paths-ignore`) so the required `build` status check on `main` always reports on docs-only pull requests as well as code changes:
+  - `changes` runs `.github/scripts/detect_code_changes.sh` and outputs `code_changed=false` only when every changed path matches `**/*.md`, `docs/**`, or top-level `LICENSE*` (defaulting fail-safe to `code_changed=true` when a base commit is missing, zero, unreachable, or non-ancestor).
+  - `checks` always runs the lightweight shell script tests (`test_fetch_jni.sh`, `test_check_commit_messages.sh`, `test_check_action_pins.sh`, `test_check_release_tag.sh`, `test_detect_code_changes.sh`), workflow action SHA pin check (`check_action_pins.sh`), `shellcheck` on `.github/` and `.githooks/` shell scripts, `actionlint` on `.github/workflows/`, and commit-message range check (`check_commit_messages.sh`), and conditionally runs `./gradlew spotlessCheck`, `./gradlew :app:verifyAppVersion`, and `./gradlew :app:verifyLocalization` only when `code_changed == 'true'`.
+  - `unit-tests` runs `./gradlew :app:testDebugUnitTest` when `code_changed == 'true'` (without `.github/actions/fetch-jni`) and always uploads HTML/XML test reports as `unit-test-reports`.
+  - `lint-debug` runs `./gradlew :app:lintDebug` when `code_changed == 'true'` (without `.github/actions/fetch-jni`) and always uploads HTML/XML lint reports as `lint-debug-reports`.
+  - `release-check` runs `./gradlew :app:minifyReleaseWithR8 :app:lintVitalRelease` when `code_changed == 'true'` (without `.github/actions/fetch-jni`) and always uploads HTML/XML lint reports as `lint-release-reports`.
+  - `debug-apk` runs when `code_changed == 'true'`, fetches/builds the pinned JNI library via `.github/actions/fetch-jni`, runs `./gradlew :app:assembleDebug`, and uploads `easytier-android-debug`.
+  - `build` is the final aggregator job (and required status check on `main`): it always requires `changes` and `checks` to equal `success`, requires all four Gradle jobs to equal `success` when `code_changed == 'true'`, and accepts `skipped` or `success` for those four jobs only when `code_changed == 'false'`.
 - Upstream patch validation (when modifying `patches/`):
   - Every `patches/*.patch` file must use a unique four-digit numeric prefix matching `^[0-9]{4}-.*\.patch$` (e.g. `0001-description.patch`); duplicate prefixes or non-matching filenames fail validation.
   - Run a fast local filename and prefix check without an upstream checkout (also run automatically by `.githooks/pre-commit` whenever changes under `patches/` are staged):
