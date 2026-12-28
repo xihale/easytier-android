@@ -3,13 +3,16 @@ package com.easytier.android
 import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Process
+import androidx.annotation.VisibleForTesting
 import androidx.core.content.IntentCompat
 import java.io.File
 import java.io.IOException
+import java.lang.ref.WeakReference
 import java.net.URI
 import java.util.Locale
 
@@ -88,12 +91,65 @@ private fun isSafeContentImportUri(
     return true
 }
 
+private class CachedDeclaredAuthorities(
+    val contextRef: WeakReference<Context>,
+    val packageName: String,
+    val authorities: Set<String>,
+)
+
+private class CachedBlockedFileRoots(
+    val contextRef: WeakReference<Context>,
+    val pid: Int,
+    val roots: List<File>,
+)
+
+private val externalImportCacheLock = Any()
+
+@Volatile
+private var cachedDeclaredAuthorities: CachedDeclaredAuthorities? = null
+
+@Volatile
+private var cachedBlockedFileRoots: CachedBlockedFileRoots? = null
+
+@VisibleForTesting
+internal var onPackageInfoLookupForTest: (() -> Unit)? = null
+
+@VisibleForTesting
+internal var packageInfoProviderForTest: ((PackageManager, String) -> PackageInfo?)? = null
+
+@VisibleForTesting
+internal var onResolveContentProviderFallbackForTest: (() -> Unit)? = null
+
+@VisibleForTesting
+internal var onCollectBlockedFileRootsForTest: (() -> Unit)? = null
+
+@VisibleForTesting
+internal fun resetExternalImportCachesForTest() {
+    synchronized(externalImportCacheLock) {
+        cachedDeclaredAuthorities = null
+        cachedBlockedFileRoots = null
+    }
+}
+
+internal fun isCandidateExternalImportIntent(intent: Intent?): Boolean {
+    if (intent == null) return false
+    if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return false
+    return intent.action == Intent.ACTION_VIEW || intent.action == Intent.ACTION_SEND
+}
+
 private fun isAuthorityOwnedByCurrentPackage(
     context: Context,
     packageName: String,
     normalizedAuthority: String,
 ): Boolean {
-    val pm = context.packageManager ?: return false
+    val cacheContext = context.applicationContext ?: context
+    val declaredAuthorities = getDeclaredAuthorities(cacheContext, context, packageName)
+    if (declaredAuthorities != null) {
+        return normalizedAuthority in declaredAuthorities
+    }
+
+    val pm = cacheContext.packageManager ?: context.packageManager ?: return false
+    onResolveContentProviderFallbackForTest?.invoke()
     val resolvedProvider =
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -103,33 +159,71 @@ private fun isAuthorityOwnedByCurrentPackage(
                 pm.resolveContentProvider(normalizedAuthority, 0)
             }
         }.getOrNull()
-    if (resolvedProvider?.packageName?.equals(packageName, ignoreCase = true) == true) {
-        return true
-    }
+    return resolvedProvider?.packageName?.equals(packageName, ignoreCase = true) == true
+}
 
-    val packageInfo =
-        runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                pm.getPackageInfo(
-                    packageName,
-                    PackageManager.PackageInfoFlags.of(PackageManager.GET_PROVIDERS.toLong()),
+private fun getDeclaredAuthorities(
+    cacheContext: Context,
+    fallbackContext: Context,
+    packageName: String,
+): Set<String>? {
+    val existing = cachedDeclaredAuthorities
+    if (existing != null && existing.packageName == packageName && existing.contextRef.get() === cacheContext) {
+        return existing.authorities
+    }
+    return synchronized(externalImportCacheLock) {
+        val current = cachedDeclaredAuthorities
+        if (current != null && current.packageName == packageName && current.contextRef.get() === cacheContext) {
+            current.authorities
+        } else {
+            val pm = cacheContext.packageManager ?: fallbackContext.packageManager ?: return null
+            val computed = loadDeclaredAuthorities(pm, packageName) ?: return null
+            cachedDeclaredAuthorities =
+                CachedDeclaredAuthorities(
+                    contextRef = WeakReference(cacheContext),
+                    packageName = packageName,
+                    authorities = computed,
                 )
+            computed
+        }
+    }
+}
+
+private fun loadDeclaredAuthorities(
+    pm: PackageManager,
+    packageName: String,
+): Set<String>? {
+    onPackageInfoLookupForTest?.invoke()
+    val packageInfo =
+        packageInfoProviderForTest?.invoke(pm, packageName)
+            ?: if (packageInfoProviderForTest != null) {
+                null
             } else {
-                @Suppress("DEPRECATION")
-                pm.getPackageInfo(packageName, PackageManager.GET_PROVIDERS)
+                runCatching {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        pm.getPackageInfo(
+                            packageName,
+                            PackageManager.PackageInfoFlags.of(PackageManager.GET_PROVIDERS.toLong()),
+                        )
+                    } else {
+                        @Suppress("DEPRECATION")
+                        pm.getPackageInfo(packageName, PackageManager.GET_PROVIDERS)
+                    }
+                }.getOrNull()
             }
-        }.getOrNull()
-    val declaredProviders = packageInfo?.providers ?: return false
+            ?: return null
+    val declaredProviders = packageInfo.providers ?: return emptySet()
+    val result = HashSet<String>(declaredProviders.size)
     for (provider in declaredProviders) {
         val authorities = provider.authority ?: continue
         for (entry in authorities.split(';')) {
             val candidate = entry.trim().substringAfterLast('@').lowercase(Locale.ROOT)
-            if (candidate.isNotEmpty() && candidate == normalizedAuthority) {
-                return true
+            if (candidate.isNotEmpty()) {
+                result.add(candidate)
             }
         }
     }
-    return false
+    return result
 }
 
 private fun isSafeFileImportUri(
@@ -151,7 +245,7 @@ private fun isSafeFileImportUri(
             return false
         }
 
-    val blockedRoots = collectBlockedFileRoots(context)
+    val blockedRoots = getBlockedFileRoots(context)
     return blockedRoots.none { root ->
         isPathInsideOrEqual(lexicalTarget, root) || isPathInsideOrEqual(canonicalTarget, root)
     }
@@ -179,8 +273,36 @@ private fun normalizeLexicalPath(rawPath: String): File {
     }
 }
 
-private fun collectBlockedFileRoots(context: Context): List<File> {
-    val candidates = mutableListOf<File>()
+private fun getBlockedFileRoots(context: Context): List<File> {
+    val cacheContext = context.applicationContext ?: context
+    val pid = Process.myPid()
+    val existing = cachedBlockedFileRoots
+    if (existing != null && existing.pid == pid && existing.contextRef.get() === cacheContext) {
+        return existing.roots
+    }
+    return synchronized(externalImportCacheLock) {
+        val current = cachedBlockedFileRoots
+        if (current != null && current.pid == pid && current.contextRef.get() === cacheContext) {
+            current.roots
+        } else {
+            val computed = collectBlockedFileRoots(cacheContext, pid)
+            cachedBlockedFileRoots =
+                CachedBlockedFileRoots(
+                    contextRef = WeakReference(cacheContext),
+                    pid = pid,
+                    roots = computed,
+                )
+            computed
+        }
+    }
+}
+
+private fun collectBlockedFileRoots(
+    context: Context,
+    pid: Int = Process.myPid(),
+): List<File> {
+    onCollectBlockedFileRootsForTest?.invoke()
+    val candidates = LinkedHashSet<File>()
 
     fun addDir(dir: File?) {
         if (dir == null) return
@@ -213,11 +335,10 @@ private fun collectBlockedFileRoots(context: Context): List<File> {
 
     addDir(File("/proc/self"))
     addDir(File("/proc/thread-self"))
-    val pid = Process.myPid()
     if (pid > 0) {
         addDir(File("/proc/$pid"))
     }
-    return candidates
+    return candidates.toList()
 }
 
 private fun isPathInsideOrEqual(

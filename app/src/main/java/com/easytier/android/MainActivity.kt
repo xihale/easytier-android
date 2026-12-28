@@ -9,6 +9,7 @@ import androidx.activity.BackEventCompat
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.annotation.VisibleForTesting
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.core.CubicBezierEasing
@@ -55,6 +56,7 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
@@ -87,6 +89,9 @@ import com.easytier.android.ui.screens.toml.TomlImportAction
 import com.easytier.android.ui.screens.toml.TomlIoMode
 import com.easytier.android.ui.screens.toml.TomlIoScreen
 import com.easytier.android.ui.theme.EasyTierTheme
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -94,11 +99,16 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : FragmentActivity() {
     private val exportDraftHolder: ExportDraftHolderViewModel by lazy {
         ViewModelProvider(this)[ExportDraftHolderViewModel::class.java]
     }
+    private var externalImportValidationJob: Job? = null
+
+    @VisibleForTesting
+    internal var externalImportDispatcher: CoroutineDispatcher = Dispatchers.IO
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -145,24 +155,36 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun handleExternalImportIntent(incomingIntent: Intent?) {
-        when (val result = extractExternalImportPayload(applicationContext, incomingIntent)) {
-            ExternalImportResult.Ignored -> {}
-
-            is ExternalImportResult.Accepted -> {
-                exportDraftHolder.enqueueExternalImport(result.payload)
-                clearConsumedExternalImportIntent(incomingIntent)
-            }
-
-            is ExternalImportResult.Rejected -> {
-                clearConsumedExternalImportIntent(incomingIntent)
-                val messageRes =
-                    when (result.reason) {
-                        ExternalImportRejectionReason.BlockedUri -> R.string.toml_import_uri_blocked
-                        ExternalImportRejectionReason.UnsupportedScheme -> R.string.toml_import_uri_unsupported
-                    }
-                Toast.makeText(this, getString(messageRes), Toast.LENGTH_LONG).show()
-            }
+        externalImportValidationJob?.cancel()
+        if (!isCandidateExternalImportIntent(incomingIntent)) {
+            return
         }
+        val appContext = applicationContext
+        externalImportValidationJob =
+            lifecycleScope.launch {
+                val result =
+                    withContext(externalImportDispatcher) {
+                        extractExternalImportPayload(appContext, incomingIntent)
+                    }
+                when (result) {
+                    ExternalImportResult.Ignored -> {}
+
+                    is ExternalImportResult.Accepted -> {
+                        exportDraftHolder.enqueueExternalImport(result.payload)
+                        clearConsumedExternalImportIntent(incomingIntent)
+                    }
+
+                    is ExternalImportResult.Rejected -> {
+                        clearConsumedExternalImportIntent(incomingIntent)
+                        val messageRes =
+                            when (result.reason) {
+                                ExternalImportRejectionReason.BlockedUri -> R.string.toml_import_uri_blocked
+                                ExternalImportRejectionReason.UnsupportedScheme -> R.string.toml_import_uri_unsupported
+                            }
+                        Toast.makeText(this@MainActivity, getString(messageRes), Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
     }
 }
 
