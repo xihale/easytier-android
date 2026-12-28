@@ -124,6 +124,70 @@ if [ -n "$staged_commit_msg_files" ]; then
     fi
 fi
 
+staged_release_tag_files="$(git diff --cached --name-only --diff-filter=ACMRD -- .github/scripts/check_release_tag.sh .github/scripts/test_check_release_tag.sh || true)"
+
+if [ -n "$staged_release_tag_files" ]; then
+    unstaged_release_tag_files="$(git status --porcelain -- .github/scripts/check_release_tag.sh .github/scripts/test_check_release_tag.sh | awk 'substr($0, 2, 1) != " " { print }' || true)"
+    if [ -n "$unstaged_release_tag_files" ]; then
+        echo "Warning: unstaged or untracked changes detected in release-tag scripts:" >&2
+        printf '%s\n' "$unstaged_release_tag_files" >&2
+        echo "Note: test_check_release_tag.sh runs against the working tree, not the Git index." >&2
+    fi
+    echo "Running test_check_release_tag.sh for staged release-tag script changes..."
+    if ! bash .github/scripts/test_check_release_tag.sh; then
+        echo "" >&2
+        echo "Commit rejected: release-tag checker regression tests failed." >&2
+        echo "Fix the failing checks in .github/scripts/check_release_tag.sh or .github/scripts/test_check_release_tag.sh, re-stage your changes, and commit again." >&2
+        exit 1
+    fi
+fi
+
+run_linter_on_files() {
+    linter_cmd="$1"
+    file_list="$2"
+    set --
+    while IFS= read -r file; do
+        [ -n "$file" ] || continue
+        set -- "$@" "$file"
+    done <<EOF
+$file_list
+EOF
+    [ "$#" -gt 0 ] || return 0
+    "$linter_cmd" "$@"
+}
+
+staged_shell_scripts="$(git diff --cached --name-only --diff-filter=ACMR | grep -E '^(\.githooks/[^/]+|\.github/.*\.sh)$' || true)"
+
+if [ -n "$staged_shell_scripts" ]; then
+    if command -v shellcheck >/dev/null 2>&1; then
+        echo "Running shellcheck on staged shell scripts..."
+        if ! run_linter_on_files shellcheck "$staged_shell_scripts"; then
+            echo "" >&2
+            echo "Commit rejected: shellcheck reported issues in staged shell scripts." >&2
+            echo "Fix the shellcheck findings, re-stage your changes, and commit again." >&2
+            exit 1
+        fi
+    else
+        echo "Notice: shellcheck not found in PATH; skipping local shell script lint (CI enforces shellcheck)." >&2
+    fi
+fi
+
+staged_workflow_files="$(git diff --cached --name-only --diff-filter=ACMR | grep -E '^\.github/workflows/[^/]+\.(yml|yaml)$' || true)"
+
+if [ -n "$staged_workflow_files" ]; then
+    if command -v actionlint >/dev/null 2>&1; then
+        echo "Running actionlint on staged workflow files..."
+        if ! run_linter_on_files actionlint "$staged_workflow_files"; then
+            echo "" >&2
+            echo "Commit rejected: actionlint reported issues in staged workflow files." >&2
+            echo "Fix the actionlint findings, re-stage your changes, and commit again." >&2
+            exit 1
+        fi
+    else
+        echo "Notice: actionlint not found in PATH; skipping local workflow lint (CI enforces actionlint)." >&2
+    fi
+fi
+
 staged_kotlin_files="$(git diff --cached --name-only --diff-filter=ACMR | grep -E '\.(kt|kts)$' || true)"
 staged_localization_files="$(git diff --cached --name-only --diff-filter=ACMRD | grep -E '^app/src/main/(res/values[^/]*/strings\.xml|java/com/easytier/android/ui/.*\.kt)$' || true)"
 
