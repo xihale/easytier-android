@@ -1,5 +1,6 @@
 package com.easytier.android.ui.screens.settings
 
+import android.content.res.Configuration
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -16,11 +17,14 @@ import com.easytier.android.ui.theme.EasyTierTheme
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.util.Locale
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "en-w411dp-h891dp-xhdpi")
@@ -120,6 +124,107 @@ class SettingsSearchComposeTest {
             composeRule.onNodeWithText(dnsTitle).assertIsDisplayed()
         } finally {
             runBlocking {
+                repo.setCustomHosts(emptyList())
+                withTimeout(15_000) { repo.settings.first { it.customHosts.isEmpty() } }
+            }
+        }
+    }
+
+    @Test
+    fun `searching hosts in English and Chinese matches DNS and hosts when customHosts is empty`() {
+        val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
+
+        val enHaystacks = buildAppSettingHaystacks(app.resources)
+        val enMatches =
+            filterAppSettings(
+                query = "hosts",
+                enableSocks5 = false,
+                staticHaystacks = enHaystacks,
+                dynamicExtras = mapOf(AppSettingId.DnsUpstream to ""),
+            )
+        assertTrue(enMatches.any { it.id == AppSettingId.DnsUpstream })
+
+        val zhConfig = Configuration(app.resources.configuration).apply { setLocale(Locale.SIMPLIFIED_CHINESE) }
+        val zhResources = app.createConfigurationContext(zhConfig).resources
+        val zhHaystacks = buildAppSettingHaystacks(zhResources)
+        for (query in listOf("hosts", "静态解析")) {
+            val zhMatches =
+                filterAppSettings(
+                    query = query,
+                    enableSocks5 = false,
+                    staticHaystacks = zhHaystacks,
+                    dynamicExtras = mapOf(AppSettingId.DnsUpstream to ""),
+                )
+            assertTrue("Expected query '$query' to match DnsUpstream", zhMatches.any { it.id == AppSettingId.DnsUpstream })
+        }
+    }
+
+    @Test
+    fun `formatDnsSummary includes customHosts count alongside upstream DNS summary`() {
+        val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
+        val enRes = app.resources
+
+        assertEquals(
+            enRes.getString(R.string.settings_dns_default_subtitle),
+            formatDnsSummary(enRes, emptyList(), customHostsCount = 0),
+        )
+        assertEquals(
+            enRes.getString(
+                R.string.settings_dns_with_hosts_subtitle_one,
+                enRes.getString(R.string.settings_dns_default_subtitle),
+                1,
+            ),
+            formatDnsSummary(enRes, emptyList(), customHostsCount = 1),
+        )
+        assertEquals(
+            enRes.getString(R.string.settings_dns_with_hosts_subtitle, "tls://223.5.5.5:853", 3),
+            formatDnsSummary(enRes, listOf("tls://223.5.5.5:853"), customHostsCount = 3),
+        )
+        assertEquals(
+            enRes.getString(
+                R.string.settings_dns_with_hosts_subtitle,
+                enRes.getString(R.string.settings_dns_count_subtitle, 2),
+                2,
+            ),
+            formatDnsSummary(enRes, listOf("tls://223.5.5.5:853", "https://dns.alidns.com/dns-query"), customHostsCount = 2),
+        )
+    }
+
+    @Test
+    fun `SettingsScreen displays custom hosts count in DNS row subtitle when entries are saved`() {
+        val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
+        val repo = app.container.settingsRepository
+        val dnsTitle = app.getString(R.string.settings_dns_upstream)
+        val searchCd = app.getString(R.string.common_search)
+
+        try {
+            runBlocking {
+                repo.setDnsServers(listOf("tls://223.5.5.5:853"))
+                repo.setCustomHosts(listOf("192.168.1.10 nas.local", "192.168.1.11 router.local"))
+                withTimeout(15_000) {
+                    repo.settings.first {
+                        it.dnsServers == listOf("tls://223.5.5.5:853") && it.customHosts.size == 2
+                    }
+                }
+            }
+
+            composeRule.setContent {
+                EasyTierTheme {
+                    SettingsScreen()
+                }
+            }
+
+            composeRule.onNodeWithContentDescription(searchCd).performClick()
+            composeRule.onNode(hasSetTextAction()).performTextInput("hosts")
+            composeRule.waitForIdle()
+
+            val expectedSubtitle =
+                app.getString(R.string.settings_dns_with_hosts_subtitle, "tls://223.5.5.5:853", 2)
+            composeRule.onNodeWithText(dnsTitle).assertIsDisplayed()
+            composeRule.onNodeWithText(expectedSubtitle).assertIsDisplayed()
+        } finally {
+            runBlocking {
+                repo.resetDnsServers()
                 repo.setCustomHosts(emptyList())
                 withTimeout(15_000) { repo.settings.first { it.customHosts.isEmpty() } }
             }

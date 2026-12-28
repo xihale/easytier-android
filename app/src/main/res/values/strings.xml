@@ -561,9 +561,11 @@
     <string name="settings_keep_awake_charging">充电时不休眠</string>
     <string name="settings_keep_awake_wireless_debug">无线调试时不休眠</string>
     <string name="settings_keep_awake_wireless_debug_subtitle">开启后，只要系统无线调试处于打开状态，即使使用电池也会阻止空闲休眠</string>
-    <string name="settings_dns_upstream">DNS 上游</string>
+    <string name="settings_dns_upstream">DNS 与 Hosts</string>
     <string name="settings_dns_default_subtitle">核心内置默认（纯 UDP）</string>
     <string name="settings_dns_count_subtitle">已配置 %1$d 个上游服务器</string>
+    <string name="settings_dns_with_hosts_subtitle_one">%1$s · %2$d 条 Hosts</string>
+    <string name="settings_dns_with_hosts_subtitle">%1$s · %2$d 条 Hosts</string>
     <string name="settings_theme">主题</string>
     <string name="theme_system">跟随系统</string>
     <string name="theme_light">浅色</string>
@@ -620,7 +622,7 @@
     <string name="settings_keywords_split_tunnel">split tunnel app bypass exclude include proxy 分应用 分流 应用 排除 白名单 黑名单</string>
     <string name="settings_keywords_socks5">socks socks5 proxy 代理</string>
     <string name="settings_keywords_socks5_port">socks socks5 port 端口 1080</string>
-    <string name="settings_keywords_dns_upstream">dns dot doh magic 上游 域名</string>
+    <string name="settings_keywords_dns_upstream">dns dot doh magic hosts host static 上游 域名 静态解析 自定义</string>
     <string name="settings_keywords_clash_help">clash mihomo 覆写 override 分流 回环</string>
     <string name="settings_keywords_toml_io">toml import export config 导入 导出 配置 备份 恢复</string>
     <string name="settings_keywords_auto_start">boot autostart 开机 自启</string>
@@ -669,8 +671,16 @@
     <string name="clash_help_faq_vpn_lost_title">开启 Clash 后 VPN 掉线</string>
     <string name="clash_help_faq_vpn_lost_body">系统仅允许单 VPN 共存；请在设置中关闭「VPN 模式」，改用仅引擎 + SOCKS5。</string>
 
-    <!-- DNS 上游页 -->
-    <string name="dns_title">DNS 上游</string>
+    <!-- DNS 与 Hosts 页 -->
+    <string name="dns_title">DNS 与 Hosts</string>
+    <string name="dns_magic_status_inactive_title">Magic DNS 未启用</string>
+    <string name="dns_magic_status_no_enabled_body">当前没有已启用的网络。DNS 上游与自定义 Hosts 仅在开启 Magic DNS 后生效。</string>
+    <string name="dns_magic_status_inactive_body">当前已启用的网络均未开启 Magic DNS。DNS 上游与自定义 Hosts 暂不生效。</string>
+    <string name="dns_magic_status_active_title">Magic DNS 已启用</string>
+    <string name="dns_magic_status_active_body_one">已对 %1$d / %2$d 个已启用网络生效，DNS 上游与自定义 Hosts 修改后自动热重载。</string>
+    <string name="dns_magic_status_active_body">已对 %1$d / %2$d 个已启用网络生效，DNS 上游与自定义 Hosts 修改后自动热重载。</string>
+    <string name="dns_magic_status_action_enable">前往开启</string>
+    <string name="dns_magic_status_action_open_networks">前往网络列表</string>
     <string name="dns_empty">尚未添加，使用核心内置默认（纯 UDP）</string>
     <string name="dns_add">添加上游</string>
     <string name="dns_add_server">添加服务器</string>

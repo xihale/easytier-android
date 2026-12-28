@@ -560,9 +560,11 @@
     <string name="settings_keep_awake_charging">Keep awake while charging</string>
     <string name="settings_keep_awake_wireless_debug">Keep awake during wireless debugging</string>
     <string name="settings_keep_awake_wireless_debug_subtitle">When enabled, blocks idle sleep on battery whenever system wireless debugging is on</string>
-    <string name="settings_dns_upstream">DNS upstream</string>
+    <string name="settings_dns_upstream">DNS &amp; hosts</string>
     <string name="settings_dns_default_subtitle">Core built-in defaults (plain UDP)</string>
     <string name="settings_dns_count_subtitle">%1$d upstream servers configured</string>
+    <string name="settings_dns_with_hosts_subtitle_one">%1$s · %2$d host</string>
+    <string name="settings_dns_with_hosts_subtitle">%1$s · %2$d hosts</string>
     <string name="settings_theme">Theme</string>
     <string name="theme_system">System default</string>
     <string name="theme_light">Light</string>
@@ -619,7 +621,7 @@
     <string name="settings_keywords_split_tunnel">split tunnel app bypass exclude include proxy</string>
     <string name="settings_keywords_socks5">socks socks5 proxy</string>
     <string name="settings_keywords_socks5_port">socks socks5 port 1080</string>
-    <string name="settings_keywords_dns_upstream">dns dot doh magic upstream domain</string>
+    <string name="settings_keywords_dns_upstream">dns dot doh magic upstream domain hosts host custom hosts static resolution</string>
     <string name="settings_keywords_clash_help">clash mihomo override routing loop</string>
     <string name="settings_keywords_toml_io">toml import export config backup restore</string>
     <string name="settings_keywords_auto_start">boot autostart startup</string>
@@ -668,8 +670,16 @@
     <string name="clash_help_faq_vpn_lost_title">VPN drops when Clash starts</string>
     <string name="clash_help_faq_vpn_lost_body">Android allows only one system VPN; turn off VPN Mode in Settings and use Engine-only + SOCKS5.</string>
 
-    <!-- DNS upstream -->
-    <string name="dns_title">DNS upstream</string>
+    <!-- DNS & hosts -->
+    <string name="dns_title">DNS &amp; hosts</string>
+    <string name="dns_magic_status_inactive_title">Magic DNS is inactive</string>
+    <string name="dns_magic_status_no_enabled_body">No networks are enabled. DNS upstream and custom hosts remain inactive until Magic DNS is enabled.</string>
+    <string name="dns_magic_status_inactive_body">Magic DNS is off on all enabled networks. DNS upstream and custom hosts are inactive until Magic DNS is enabled.</string>
+    <string name="dns_magic_status_active_title">Magic DNS active</string>
+    <string name="dns_magic_status_active_body_one">Active on %1$d of %2$d enabled network. DNS upstream and custom hosts reload automatically.</string>
+    <string name="dns_magic_status_active_body">Active on %1$d of %2$d enabled networks. DNS upstream and custom hosts reload automatically.</string>
+    <string name="dns_magic_status_action_enable">Enable Magic DNS</string>
+    <string name="dns_magic_status_action_open_networks">Open networks</string>
     <string name="dns_empty">No upstreams added. Using core built-in defaults (plain UDP).</string>
     <string name="dns_add">Add upstream</string>
     <string name="dns_add_server">Add server</string>

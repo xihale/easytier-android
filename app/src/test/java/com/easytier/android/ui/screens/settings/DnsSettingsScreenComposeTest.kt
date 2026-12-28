@@ -20,11 +20,15 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.window.DialogProperties
 import androidx.test.core.app.ApplicationProvider
 import com.easytier.android.R
+import com.easytier.android.data.model.NetworkConfig
+import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.ui.theme.EasyTierTheme
 import com.easytier.android.util.DnsServers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -211,5 +215,164 @@ class DnsSettingsScreenComposeTest {
         parseDispatcher.scheduler.advanceUntilIdle()
         composeRule.waitForIdle()
         assertNull(confirmed)
+    }
+
+    @Test
+    fun `deriveMagicDnsStatus derives no-enabled, inactive, and active states from enabled networks only`() {
+        assertEquals(MagicDnsStatus.NoEnabledNetworks, deriveMagicDnsStatus(emptyList()))
+
+        // Disabled networks with Magic DNS enabled must be ignored
+        val disabledWithMagic =
+            SavedNetwork(
+                id = "net-disabled",
+                config = NetworkConfig(networkName = "disabled", enableMagicDns = true),
+                enabled = false,
+            )
+        assertEquals(MagicDnsStatus.NoEnabledNetworks, deriveMagicDnsStatus(listOf(disabledWithMagic)))
+
+        // Single enabled network with Magic DNS off -> Inactive with singleEnabledNetworkId
+        val enabledOff1 =
+            SavedNetwork(
+                id = "net-1",
+                config = NetworkConfig(networkName = "home", enableMagicDns = false),
+                enabled = true,
+            )
+        assertEquals(
+            MagicDnsStatus.Inactive(enabledNetworkCount = 1, singleEnabledNetworkId = "net-1"),
+            deriveMagicDnsStatus(listOf(disabledWithMagic, enabledOff1)),
+        )
+
+        // Multiple enabled networks with Magic DNS off -> Inactive with singleEnabledNetworkId == null
+        val enabledOff2 =
+            SavedNetwork(
+                id = "net-2",
+                config = NetworkConfig(networkName = "office", enableMagicDns = false),
+                enabled = true,
+            )
+        assertEquals(
+            MagicDnsStatus.Inactive(enabledNetworkCount = 2, singleEnabledNetworkId = null),
+            deriveMagicDnsStatus(listOf(enabledOff1, enabledOff2)),
+        )
+
+        // At least one enabled network with Magic DNS on -> Active with counts
+        val enabledOn =
+            SavedNetwork(
+                id = "net-3",
+                config = NetworkConfig(networkName = "lab", enableMagicDns = true),
+                enabled = true,
+            )
+        assertEquals(
+            MagicDnsStatus.Active(activeCount = 1, enabledNetworkCount = 2),
+            deriveMagicDnsStatus(listOf(disabledWithMagic, enabledOff1, enabledOn)),
+        )
+    }
+
+    @Test
+    fun `DnsSettingsContent shows unified title and live Magic DNS banner states with correct navigation actions`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val title = context.getString(R.string.dns_title)
+        val inactiveTitle = context.getString(R.string.dns_magic_status_inactive_title)
+        val noEnabledBody = context.getString(R.string.dns_magic_status_no_enabled_body)
+        val inactiveBody = context.getString(R.string.dns_magic_status_inactive_body)
+        val activeTitle = context.getString(R.string.dns_magic_status_active_title)
+        val enableAction = context.getString(R.string.dns_magic_status_action_enable)
+        val openNetworksAction = context.getString(R.string.dns_magic_status_action_open_networks)
+
+        assertTrue(title.contains("DNS", ignoreCase = true) && title.contains("hosts", ignoreCase = true))
+
+        var status by mutableStateOf<MagicDnsStatus>(MagicDnsStatus.NoEnabledNetworks)
+        var openedEditorId: String? = null
+        var openNetworksClicks = 0
+
+        composeRule.setContent {
+            EasyTierTheme {
+                DnsSettingsContent(
+                    dnsServers = DnsServers.DEFAULT_SERVERS,
+                    onSetDnsServers = {},
+                    onResetDnsServers = {},
+                    onBack = {},
+                    magicDnsStatus = status,
+                    onOpenNetworkEditor = { openedEditorId = it },
+                    onOpenNetworks = { openNetworksClicks++ },
+                )
+            }
+        }
+
+        // Top bar title mentions both DNS and hosts
+        composeRule.onNodeWithText(title).assertIsDisplayed()
+
+        // 0 enabled networks -> warning banner opens Networks tab
+        composeRule.onNodeWithText(inactiveTitle).assertIsDisplayed()
+        composeRule.onNodeWithText(noEnabledBody).assertIsDisplayed()
+        composeRule.onNodeWithText(openNetworksAction).performClick()
+        assertEquals(1, openNetworksClicks)
+        assertNull(openedEditorId)
+
+        // 1 enabled network without Magic DNS -> warning banner opens editor/{networkId}
+        status = MagicDnsStatus.Inactive(enabledNetworkCount = 1, singleEnabledNetworkId = "net-solo")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(inactiveBody).assertIsDisplayed()
+        composeRule.onNodeWithText(enableAction).performClick()
+        assertEquals("net-solo", openedEditorId)
+
+        // Multiple enabled networks without Magic DNS -> warning banner opens Networks tab
+        status = MagicDnsStatus.Inactive(enabledNetworkCount = 2, singleEnabledNetworkId = null)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(openNetworksAction).performClick()
+        assertEquals(2, openNetworksClicks)
+
+        // Active state -> informational summary with active count, no inactive warning
+        status = MagicDnsStatus.Active(activeCount = 1, enabledNetworkCount = 2)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(activeTitle).assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.dns_magic_status_active_body, 1, 2)).assertIsDisplayed()
+        composeRule.onNodeWithText(inactiveTitle).assertDoesNotExist()
+    }
+
+    @Test
+    fun `DnsSettingsScreen updates Magic DNS banner reactively from networksFlow`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val inactiveTitle = context.getString(R.string.dns_magic_status_inactive_title)
+        val activeTitle = context.getString(R.string.dns_magic_status_active_title)
+        val networksFlow =
+            MutableStateFlow(
+                listOf(
+                    SavedNetwork(
+                        id = "net-1",
+                        config = NetworkConfig(networkName = "home", enableMagicDns = false),
+                        enabled = true,
+                    ),
+                ),
+            )
+        var openedEditorId: String? = null
+
+        composeRule.setContent {
+            EasyTierTheme {
+                DnsSettingsScreen(
+                    onBack = {},
+                    onOpenNetworkEditor = { openedEditorId = it },
+                    onOpenNetworks = {},
+                    networksFlow = networksFlow,
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(inactiveTitle).assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.dns_magic_status_action_enable)).performClick()
+        assertEquals("net-1", openedEditorId)
+
+        networksFlow.value =
+            listOf(
+                SavedNetwork(
+                    id = "net-1",
+                    config = NetworkConfig(networkName = "home", enableMagicDns = true),
+                    enabled = true,
+                ),
+            )
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(activeTitle).assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.dns_magic_status_active_body_one, 1, 1)).assertIsDisplayed()
+        composeRule.onNodeWithText(inactiveTitle).assertDoesNotExist()
     }
 }

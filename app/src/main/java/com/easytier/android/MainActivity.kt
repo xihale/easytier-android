@@ -550,7 +550,11 @@ private fun EasyTierAppNavHost(
                 SplitTunnelSettingsScreen(onBack = { navController.popBackStack() })
             }
             composable("settings/dns") {
-                DnsSettingsScreen(onBack = { navController.popBackStack() })
+                DnsSettingsScreen(
+                    onBack = { navController.popBackStack() },
+                    onOpenNetworkEditor = { networkId -> navController.navigate("editor/$networkId") },
+                    onOpenNetworks = { navController.navigateTopLevel("networks") },
+                )
             }
             composable("settings/clash") {
                 ClashHelpScreen(onBack = { navController.popBackStack() })
