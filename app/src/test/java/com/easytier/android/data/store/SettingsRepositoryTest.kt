@@ -472,14 +472,14 @@ class SettingsRepositoryTest {
             assertEquals("", clearedInitial.updateCheckCachedVersion)
 
             try {
-                repo.saveUpdateCheckEtagCache(etag = " W/"abc123" ", cachedVersion = " 0.3.0 ")
+                repo.saveUpdateCheckEtagCache(etag = " W/\"abc123\" ", cachedVersion = " 0.3.0 ")
                 val saved =
                     withTimeout(15_000) {
                         repo.settings.first {
-                            it.updateCheckEtag == "W/"abc123"" && it.updateCheckCachedVersion == "0.3.0"
+                            it.updateCheckEtag == "W/\"abc123\"" && it.updateCheckCachedVersion == "0.3.0"
                         }
                     }
-                assertEquals("W/"abc123"", saved.updateCheckEtag)
+                assertEquals("W/\"abc123\"", saved.updateCheckEtag)
                 assertEquals("0.3.0", saved.updateCheckCachedVersion)
 
                 repo.clearUpdateCheckEtagCache()

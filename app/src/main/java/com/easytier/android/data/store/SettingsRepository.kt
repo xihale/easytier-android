@@ -309,7 +309,6 @@ class SettingsRepository(
                             if (bootPrefs.getString(BOOT_THEME_KEY, DEFAULT_THEME_MODE) != snapshot.themeMode) {
                                 bootPrefs.edit().putString(BOOT_THEME_KEY, snapshot.themeMode).apply()
                             }
-
                         }
                     }
                 }.flowOn(ioDispatcher)
