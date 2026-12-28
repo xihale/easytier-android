@@ -3,12 +3,12 @@ package com.easytier.android.ui.screens.toml
 import android.Manifest
 import android.app.Activity
 import android.content.Context
-import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.SystemClock
 import android.provider.Settings
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -146,17 +146,8 @@ internal class LiveQrScanTracker(
     }
 }
 
-private fun Context.findActivity(): Activity? {
-    var current: Context? = this
-    while (current is ContextWrapper) {
-        if (current is Activity) return current
-        current = current.baseContext
-    }
-    return current as? Activity
-}
-
-private fun isCameraPermanentlyDenied(context: Context): Boolean {
-    val activity = context.findActivity() ?: return false
+private fun isCameraPermanentlyDenied(activity: Activity?): Boolean {
+    if (activity == null) return false
     return !ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.CAMERA)
 }
 
@@ -272,6 +263,7 @@ internal fun TomlQrScannerDialog(
     },
 ) {
     val context = LocalContext.current
+    val activity = LocalActivity.current
     val coroutineScope = rememberCoroutineScope()
 
     var hasCameraPermission by remember {
@@ -295,7 +287,7 @@ internal fun TomlQrScannerDialog(
     val imageReadFailedMsg = stringResource(R.string.toml_qr_image_read_failed)
     val cameraUnavailableMsg = stringResource(R.string.toml_qr_camera_unavailable)
 
-    DisposableEffect(hostLifecycleOwner, context) {
+    DisposableEffect(hostLifecycleOwner, context, activity) {
         val observer =
             LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_RESUME) {
@@ -310,7 +302,7 @@ internal fun TomlQrScannerDialog(
                             cameraError = null
                         }
                     } else if (permissionRequested) {
-                        permanentlyDenied = isCameraPermanentlyDenied(context)
+                        permanentlyDenied = isCameraPermanentlyDenied(activity)
                     }
                 }
             }
@@ -330,7 +322,7 @@ internal fun TomlQrScannerDialog(
                 permanentlyDenied = false
                 cameraError = null
             } else {
-                permanentlyDenied = isCameraPermanentlyDenied(context)
+                permanentlyDenied = isCameraPermanentlyDenied(activity)
             }
         }
 
