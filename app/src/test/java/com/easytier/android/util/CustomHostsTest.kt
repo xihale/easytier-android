@@ -111,27 +111,29 @@ class CustomHostsTest {
             assertEquals(lineCount, parseBatchWithPerLineRegex(batchText).entries.size)
         }
 
-        // Interleave paired rounds to cancel out transient GC / scheduler jitter.
-        var optimizedNs = 0L
-        var baselineNs = 0L
+        // Interleave paired rounds and let the optimized path win a supermajority of pairs:
+        // per-line Regex compilation loses nearly every round, while transient GC or
+        // scheduler jitter under parallel test load can invert only a few.
+        var optimizedWins = 0
         var optimizedResult: CustomHosts.BatchParseResult? = null
         repeat(20) {
             val t0 = System.nanoTime()
             optimizedResult = CustomHosts.parseBatch(batchText)
-            optimizedNs += System.nanoTime() - t0
+            val optimizedNanos = System.nanoTime() - t0
 
             val t1 = System.nanoTime()
             parseBatchWithPerLineRegex(batchText)
-            baselineNs += System.nanoTime() - t1
+            val baselineNanos = System.nanoTime() - t1
+
+            if (optimizedNanos < baselineNanos) optimizedWins++
         }
 
         val finalResult = requireNotNull(optimizedResult)
         assertEquals(lineCount, finalResult.entries.size)
         assertTrue(finalResult.invalidLines.isEmpty())
         assertTrue(
-            "Expected precompiled WHITESPACE_REGEX (${optimizedNs / 1_000_000}ms) to be faster than " +
-                "per-line Regex compilation (${baselineNs / 1_000_000}ms)",
-            optimizedNs < baselineNs,
+            "Expected precompiled WHITESPACE_REGEX to win most paired rounds, won $optimizedWins/20",
+            optimizedWins >= 15,
         )
     }
 }
