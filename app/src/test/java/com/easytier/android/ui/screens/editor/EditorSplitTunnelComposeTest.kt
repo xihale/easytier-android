@@ -25,7 +25,7 @@ import com.easytier.android.data.model.SplitTunnelOverride
 import com.easytier.android.data.store.SplitTunnelMode
 import com.easytier.android.ui.screens.settings.InstalledAppItem
 import com.easytier.android.ui.screens.settings.SplitTunnelPicker
-import com.easytier.android.ui.screens.settings.loadAppLabels
+import com.easytier.android.ui.screens.settings.loadInstalledAppsForPackages
 import com.easytier.android.ui.theme.EasyTierTheme
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -144,28 +144,27 @@ class EditorSplitTunnelComposeTest {
     }
 
     @Test
-    fun `loadAppLabels resolves installed labels falls back on missing or blank and skips getInstalledApplications`() =
+    fun `loadInstalledAppsForPackages resolves labels falls back on blank skips missing deduplicates and skips getInstalledApplications`() =
         runTest {
             val context = ApplicationProvider.getApplicationContext<Context>()
             installFakeApp(context, "com.alpha.app", "Alpha App")
             installFakeApp(context, "com.blank.app", "   ")
             TrackingPackageManagerShadow.reset()
 
-            assertEquals(emptyMap<String, String>(), loadAppLabels(context, emptyList()))
+            assertEquals(emptyList<InstalledAppItem>(), loadInstalledAppsForPackages(context, emptyList()))
             assertEquals(0, TrackingPackageManagerShadow.applicationInfoRequests.size)
             assertEquals(0, TrackingPackageManagerShadow.installedApplicationsCalls.get())
 
             val resolved =
-                loadAppLabels(
+                loadInstalledAppsForPackages(
                     context,
                     listOf("com.alpha.app", "com.missing.app", "com.blank.app", "com.alpha.app"),
                 )
 
             assertEquals(
-                mapOf(
-                    "com.alpha.app" to "Alpha App",
-                    "com.missing.app" to "com.missing.app",
-                    "com.blank.app" to "com.blank.app",
+                listOf(
+                    InstalledAppItem(packageName = "com.alpha.app", label = "Alpha App", isSystemApp = false),
+                    InstalledAppItem(packageName = "com.blank.app", label = "com.blank.app", isSystemApp = false),
                 ),
                 resolved,
             )

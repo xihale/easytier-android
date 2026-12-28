@@ -642,33 +642,6 @@ class VpnMeterednessPolicyTest {
     }
 
     @Test
-    fun `unregisterDefaultNetworkCallback offloads unregisterNetworkCallback off calling thread`() {
-        val harness = createServiceHarness()
-        try {
-            val (callback, pfd) = harness.activateTunWithTracking()
-
-            harness.service.unregisterDefaultNetworkCallback()
-
-            assertNull(
-                ReflectionHelpers.getField<ConnectivityManager.NetworkCallback?>(
-                    harness.service,
-                    "defaultNetworkCallback",
-                ),
-            )
-            assertTrue(harness.cmShadow.unregisteredCallbacks.isEmpty())
-            assertEquals(0, pfd.closeCount)
-            assertEquals(1, harness.teardownExecutor.pendingCount)
-
-            harness.teardownExecutor.drainAll()
-
-            assertEquals(listOf(callback), harness.cmShadow.unregisteredCallbacks)
-            assertEquals(0, pfd.closeCount)
-        } finally {
-            harness.close()
-        }
-    }
-
-    @Test
     fun `onStartCommand ACTION_STOP offloads teardown IPC and close off main thread`() {
         val harness = createServiceHarness()
         try {

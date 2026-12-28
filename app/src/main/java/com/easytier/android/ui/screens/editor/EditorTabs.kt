@@ -86,7 +86,6 @@ import com.easytier.android.ui.screens.settings.SplitTunnelModeSelector
 import com.easytier.android.ui.screens.settings.SplitTunnelVpnOffBanner
 import com.easytier.android.ui.screens.settings.countInstalledSelectedApps
 import com.easytier.android.ui.screens.settings.formatSplitTunnelSummary
-import com.easytier.android.ui.screens.settings.loadAppLabels
 import com.easytier.android.ui.screens.settings.loadInstalledAppsForPackages
 import com.easytier.android.ui.theme.LocalStatusColors
 import com.easytier.android.util.LocalSecretAuthenticator

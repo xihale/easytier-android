@@ -353,21 +353,6 @@ internal fun extractExternalImportPayload(
 }
 
 /**
- * 从外部 `ACTION_VIEW` / `ACTION_SEND` Intent 中提取可导入的 `content://` 或 `file://` URI。
- *
- * - 忽略从最近任务历史恢复的 Intent（[Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY]），避免重复导入。
- * - `ACTION_SEND` 优先读取 [Intent.EXTRA_STREAM]，缺失时回退到 [Intent.getClipData] 中首个受支持的 URI。
- */
-internal fun extractExternalImportUri(
-    context: Context,
-    intent: Intent?,
-): Uri? =
-    (
-        (extractExternalImportPayload(context, intent) as? ExternalImportResult.Accepted)
-            ?.payload as? ExternalImportPayload.UriPayload
-    )?.uri
-
-/**
  * 清除已消费的外部导入 Intent 载荷，防止同一 Intent 实例被重复解析。
  */
 internal fun clearConsumedExternalImportIntent(intent: Intent?) {

@@ -278,11 +278,18 @@ class SettingsRepositoryTest {
             assertEquals(DnsServers.DEFAULT_SERVERS, afterResetFromEmpty.dnsServers)
         }
 
+    private suspend fun clearPinnedPeers() {
+        val existing = withTimeout(15_000) { repo.settings.first().pinnedPeers }
+        for (key in existing) {
+            repo.togglePinnedPeer(key)
+        }
+        withTimeout(15_000) { repo.settings.first { it.pinnedPeers.isEmpty() } }
+    }
+
     @Test
     fun `togglePinnedPeer adds, removes, trims keys, ignores blanks, and persists across instances`() =
         runBlocking {
-            repo.setPinnedPeers(emptySet())
-            withTimeout(15_000) { repo.settings.first { it.pinnedPeers.isEmpty() } }
+            clearPinnedPeers()
             try {
                 repo.togglePinnedPeer("   ")
                 val afterBlank = withTimeout(15_000) { repo.settings.first() }
@@ -314,8 +321,7 @@ class SettingsRepositoryTest {
                     withTimeout(15_000) { repo.settings.first { "mesh|host|home-nas" !in it.pinnedPeers } }
                 assertEquals(setOf("mesh|ip|10.126.126.9"), afterRemove.pinnedPeers)
             } finally {
-                repo.setPinnedPeers(emptySet())
-                withTimeout(15_000) { repo.settings.first { it.pinnedPeers.isEmpty() } }
+                clearPinnedPeers()
             }
             Unit
         }
