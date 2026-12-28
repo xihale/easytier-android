@@ -8,6 +8,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ApplicationProvider
 import com.easytier.android.EasyTierApp
 import com.easytier.android.R
@@ -74,6 +75,49 @@ class SettingsSearchComposeTest {
             composeRule.waitUntil(timeoutMillis = 5_000L) {
                 composeRule.onAllNodesWithText(dnsTitle).fetchSemanticsNodes().isEmpty()
             }
+        } finally {
+            runBlocking {
+                repo.setCustomHosts(emptyList())
+                withTimeout(15_000) { repo.settings.first { it.customHosts.isEmpty() } }
+            }
+        }
+    }
+
+    @Test
+    fun `SettingsScreen search refilters when query text changes while customHosts set`() {
+        val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
+        val repo = app.container.settingsRepository
+        val dnsTitle = app.getString(R.string.settings_dns_upstream)
+        val searchCd = app.getString(R.string.common_search)
+
+        try {
+            runBlocking {
+                repo.setCustomHosts(
+                    listOf(
+                        "192.168.1.42 AlphaHost.local",
+                        "10.0.0.2 BetaHost.local",
+                    ),
+                )
+                withTimeout(15_000) { repo.settings.first { it.customHosts.size == 2 } }
+            }
+
+            composeRule.setContent {
+                EasyTierTheme {
+                    SettingsScreen()
+                }
+            }
+
+            composeRule.onNodeWithContentDescription(searchCd).performClick()
+            composeRule.onNode(hasSetTextAction()).performTextInput("alphahost")
+            composeRule.waitForIdle()
+            composeRule.onNodeWithText(dnsTitle).assertIsDisplayed()
+
+            // Replacing the query re-filters against the live customHosts list.
+            composeRule.onNode(hasSetTextAction()).performTextReplacement("betahost")
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithText(dnsTitle).fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithText(dnsTitle).assertIsDisplayed()
         } finally {
             runBlocking {
                 repo.setCustomHosts(emptyList())
