@@ -14,7 +14,9 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
@@ -1038,9 +1040,9 @@ class NetworksScreenComposeTest {
     @Test
     fun `long-press enters selection mode, hides FAB and RoundCheckbox, disables swipe, toggles Select all, and Close exits`() {
         val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
-        val netA = NetworksRepository.newNetwork(NetworkConfig(networkName = "office-mesh"))
-        val netB = NetworksRepository.newNetwork(NetworkConfig(networkName = "home-lab"))
-        val netC = NetworksRepository.newNetwork(NetworkConfig(networkName = "staging-mesh"))
+        val netA = NetworksRepository.newNetwork(NetworkConfig(networkName = "office-mesh")).copy(createdAt = 100L)
+        val netB = NetworksRepository.newNetwork(NetworkConfig(networkName = "home-lab")).copy(createdAt = 200L)
+        val netC = NetworksRepository.newNetwork(NetworkConfig(networkName = "staging-mesh")).copy(createdAt = 300L)
         runBlocking {
             app.container.networksRepository.deleteAll(
                 app.container.networksRepository
@@ -1852,5 +1854,261 @@ class NetworksScreenComposeTest {
         composeRule.onAllNodesWithTag("networks_search_button").assertCountEquals(0)
         composeRule.onAllNodesWithTag("networks_sort_button").assertCountEquals(0)
         composeRule.onAllNodesWithText(context.getString(R.string.networks_search_placeholder)).assertCountEquals(0)
+    }
+
+    @Test
+    fun `empty onboarding omits redundant My Networks section header`() {
+        val snackbar = SnackbarHostState()
+        composeRule.setContent {
+            EasyTierTheme {
+                NetworksScreenContent(
+                    networksState = NetworksListState.Loaded(emptyList()),
+                    rowStatuses = emptyMap(),
+                    snackbar = snackbar,
+                    hasSavedNetworks = false,
+                    heroContent = {},
+                    onOpenAddSheet = {},
+                    onToggleEnabled = { _, _ -> },
+                    onEditNetwork = {},
+                    onRequestDelete = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText(context.getString(R.string.networks_empty_title)).assertIsDisplayed()
+        composeRule.onAllNodesWithText(context.getString(R.string.networks_mine)).assertCountEquals(0)
+    }
+
+    @Test
+    fun `opening search expands inline search bar below My Networks header without top bar jump and announces active sort mode`() {
+        val netA = NetworksRepository.newNetwork(NetworkConfig(networkName = "office-prod", virtualIpv4 = "10.144.0.8"))
+        val netB = NetworksRepository.newNetwork(NetworkConfig(networkName = "home-lab", virtualIpv4 = "10.126.0.2"))
+        val allNetworks = listOf(netA, netB)
+        var searchActive by mutableStateOf(false)
+        var searchQuery by mutableStateOf("")
+        var sortMode by mutableStateOf(NetworkSortMode.Created)
+        val snackbar = SnackbarHostState()
+
+        composeRule.setContent {
+            EasyTierTheme {
+                val displayed = filterAndSortNetworks(allNetworks, searchQuery, sortMode, emptyMap())
+                NetworksScreenContent(
+                    networksState = NetworksListState.Loaded(displayed),
+                    rowStatuses = emptyMap(),
+                    snackbar = snackbar,
+                    hasSavedNetworks = true,
+                    searchActive = searchActive,
+                    searchQuery = searchQuery,
+                    onOpenSearch = { searchActive = true },
+                    onSearchQueryChange = { searchQuery = it },
+                    onCloseSearch = {
+                        searchActive = false
+                        searchQuery = ""
+                    },
+                    sortMode = sortMode,
+                    onSelectSortMode = { sortMode = it },
+                    heroContent = {
+                        ServiceHeroCard(
+                            lifecycleState = ServiceLifecycleState.Stopped,
+                            statusText = context.getString(R.string.networks_hero_not_running, 2),
+                            headline = null,
+                            stats = emptyList(),
+                            onToggle = {},
+                            onClick = {},
+                        )
+                    },
+                    onOpenAddSheet = {},
+                    onToggleEnabled = { _, _ -> },
+                    onEditNetwork = {},
+                    onRequestDelete = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Default sort button contentDescription includes default sort label
+        val createdSortCd =
+            context.getString(
+                R.string.networks_sort_cd,
+                context.getString(R.string.networks_sort_created),
+            )
+        composeRule.onNodeWithContentDescription(createdSortCd).assertIsDisplayed()
+
+        // Switching to ActiveFirst updates sort button contentDescription
+        sortMode = NetworkSortMode.ActiveFirst
+        composeRule.waitForIdle()
+        val activeFirstSortCd =
+            context.getString(
+                R.string.networks_sort_cd,
+                context.getString(R.string.networks_sort_active_first),
+            )
+        composeRule.onNodeWithContentDescription(activeFirstSortCd).assertIsDisplayed()
+
+        val headerBeforeSearch =
+            composeRule.onNodeWithText(context.getString(R.string.networks_mine)).getBoundsInRoot()
+
+        // Opening search expands InlineSearchBar directly below the header and requests focus
+        composeRule.onNodeWithTag("networks_search_button").performClick()
+        composeRule.waitForIdle()
+
+        val headerAfterSearch =
+            composeRule.onNodeWithText(context.getString(R.string.networks_mine)).getBoundsInRoot()
+        val inlineBarBounds =
+            composeRule.onNodeWithTag("networks_inline_search_bar").assertIsDisplayed().getBoundsInRoot()
+
+        assertTrue(
+            "InlineSearchBar (${inlineBarBounds.top}) must sit below My Networks header (${headerAfterSearch.bottom})",
+            inlineBarBounds.top >= headerAfterSearch.bottom,
+        )
+        assertTrue(
+            "Header must not be pushed down by a top bar jump (before=${headerBeforeSearch.top}, after=${headerAfterSearch.top})",
+            headerAfterSearch.top <= headerBeforeSearch.top,
+        )
+        composeRule.onNode(hasSetTextAction()).assertIsFocused()
+    }
+
+    @Test
+    fun `multi-select keeps active filter visible, scopes counts to displayedNetworks, and exits without refocusing keyboard`() {
+        val netA = NetworksRepository.newNetwork(NetworkConfig(networkName = "office-prod"))
+        val netB = NetworksRepository.newNetwork(NetworkConfig(networkName = "home-lab"))
+        val allNetworks = listOf(netA, netB)
+        var searchActive by mutableStateOf(false)
+        var searchQuery by mutableStateOf("")
+        var isSelectionMode by mutableStateOf(false)
+        var selectedIds by mutableStateOf(emptySet<String>())
+        val snackbar = SnackbarHostState()
+
+        composeRule.setContent {
+            EasyTierTheme {
+                val displayed = filterAndSortNetworks(allNetworks, searchQuery, NetworkSortMode.Created, emptyMap())
+                NetworksScreenContent(
+                    networksState = NetworksListState.Loaded(displayed),
+                    rowStatuses = emptyMap(),
+                    snackbar = snackbar,
+                    hasSavedNetworks = true,
+                    searchActive = searchActive,
+                    searchQuery = searchQuery,
+                    onOpenSearch = { searchActive = true },
+                    onSearchQueryChange = { searchQuery = it },
+                    onCloseSearch = {
+                        searchActive = false
+                        searchQuery = ""
+                    },
+                    isSelectionMode = isSelectionMode,
+                    selectedIds = selectedIds,
+                    onExitSelectionMode = {
+                        isSelectionMode = false
+                        selectedIds = emptySet()
+                    },
+                    heroContent = {},
+                    onOpenAddSheet = {},
+                    onToggleEnabled = { _, _ -> },
+                    onEditNetwork = {},
+                    onRequestDelete = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Open search and filter to "office"
+        composeRule.onNodeWithTag("networks_search_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNode(hasSetTextAction()).performTextInput("office")
+        composeRule.waitForIdle()
+
+        // Enter multi-select with both visible netA and off-filter netB in selectedIds
+        selectedIds = setOf(netA.id, netB.id)
+        isSelectionMode = true
+        composeRule.waitForIdle()
+
+        // Filter indicator stays visible below selection top bar
+        val topBarBounds = composeRule.onNodeWithTag("networks_selection_top_bar").assertIsDisplayed().getBoundsInRoot()
+        val filterBarBounds =
+            composeRule.onNodeWithTag("networks_selection_filter_bar").assertIsDisplayed().getBoundsInRoot()
+        assertTrue(filterBarBounds.top >= topBarBounds.bottom)
+        composeRule
+            .onNodeWithText(context.getString(R.string.networks_selection_filter_indicator, "office"))
+            .assertIsDisplayed()
+
+        // Selection count and Duplicate enabled state reflect only visible netA (count = 1), ignoring off-filter netB
+        composeRule.onNodeWithText(context.getString(R.string.networks_selection_count, 1)).assertIsDisplayed()
+        composeRule
+            .onNodeWithContentDescription(context.getString(R.string.networks_selection_duplicate))
+            .assertIsEnabled()
+
+        // Exit selection mode while searchActive remains true -> filter stays visible and search bar does NOT refocus
+        composeRule.onNodeWithContentDescription(context.getString(R.string.networks_selection_close)).performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("networks_inline_search_bar").assertIsDisplayed()
+        composeRule.onNodeWithText("office-prod").assertIsDisplayed()
+        composeRule.onAllNodesWithText("home-lab").assertCountEquals(0)
+        composeRule.onNode(hasSetTextAction()).assertIsNotFocused()
+    }
+
+    @Test
+    fun `NetworksScreen filtered multi-select scopes bulk export to displayedNetworks and exits without refocusing`() {
+        val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
+        val officeProd = NetworksRepository.newNetwork(NetworkConfig(networkName = "office-prod")).copy(createdAt = 100L)
+        val officeDev = NetworksRepository.newNetwork(NetworkConfig(networkName = "office-dev")).copy(createdAt = 200L)
+        val homeLab = NetworksRepository.newNetwork(NetworkConfig(networkName = "home-lab")).copy(createdAt = 300L)
+        runBlocking {
+            app.container.networksRepository.deleteAll(
+                app.container.networksRepository
+                    .getAll()
+                    .map { it.id },
+            )
+            app.container.networksRepository.saveAll(listOf(officeProd, officeDev, homeLab))
+        }
+        val exportedBatches = mutableListOf<List<String>>()
+
+        composeRule.setContent {
+            EasyTierTheme {
+                NetworksScreen(
+                    container = app.container,
+                    onCreateNetwork = {},
+                    onEditNetwork = {},
+                    onOpenStatus = {},
+                    onExportNetworks = { exportedBatches += it },
+                )
+            }
+        }
+
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("office-prod").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+
+        // Open inline search and filter to "office"
+        composeRule.onNodeWithTag("networks_search_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNode(hasSetTextAction()).performTextInput("office")
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("home-lab").fetchSemanticsNodes().isEmpty()
+        }
+        composeRule.waitForIdle()
+
+        // Long-press office-prod to enter multi-select -> filter indicator stays visible
+        composeRule.onNodeWithText("office-prod").performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("networks_selection_filter_bar").assertIsDisplayed()
+        composeRule
+            .onNodeWithText(context.getString(R.string.networks_selection_filter_indicator, "office"))
+            .assertIsDisplayed()
+
+        // Select all selects only the 2 visible "office" networks, never home-lab
+        composeRule.onNodeWithContentDescription(context.getString(R.string.networks_selection_select_all)).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(context.getString(R.string.networks_selection_count, 2)).assertIsDisplayed()
+
+        // Export sends only officeProd and officeDev, exits selection mode, and keeps search bar visible without refocusing
+        composeRule.onNodeWithContentDescription(context.getString(R.string.common_export)).performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf(listOf(officeProd.id, officeDev.id)), exportedBatches)
+        composeRule.onAllNodesWithTag("networks_selection_top_bar").assertCountEquals(0)
+        composeRule.onNodeWithTag("networks_inline_search_bar").assertIsDisplayed()
+        composeRule.onNode(hasSetTextAction()).assertIsNotFocused()
+        composeRule.onAllNodesWithText("home-lab").assertCountEquals(0)
     }
 }

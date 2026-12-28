@@ -41,6 +41,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -92,6 +93,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -128,8 +130,8 @@ import com.easytier.android.ui.components.AppCard
 import com.easytier.android.ui.components.AppSnackbarHost
 import com.easytier.android.ui.components.EmptyState
 import com.easytier.android.ui.components.GroupedListItemSurface
+import com.easytier.android.ui.components.InlineSearchBar
 import com.easytier.android.ui.components.PillBadge
-import com.easytier.android.ui.components.SearchableTopBar
 import com.easytier.android.ui.components.SectionHeader
 import com.easytier.android.ui.components.ServiceHeroCard
 import com.easytier.android.ui.components.SkeletonBox
@@ -647,19 +649,25 @@ fun NetworksScreen(
         selectedIds = emptySet()
     }
 
-    LaunchedEffect(networksState) {
-        val loaded = networksState as? NetworksListState.Loaded ?: return@LaunchedEffect
-        val validIds = loaded.networks.mapTo(HashSet(loaded.networks.size)) { it.id }
-        val pruned = selectedIds.filterTo(LinkedHashSet()) { it in validIds }
+    LaunchedEffect(networksState, displayedNetworksState) {
+        val loaded = networksState as? NetworksListState.Loaded
+        if (loaded != null && loaded.networks.isEmpty()) {
+            if (selectedIds.isNotEmpty()) {
+                selectedIds = emptySet()
+            }
+            if (selectionModeActive) {
+                selectionModeActive = false
+            }
+            if (searchActive || searchQuery.isNotEmpty()) {
+                searchActive = false
+                vm.setSearchQuery("")
+            }
+            return@LaunchedEffect
+        }
+        val displayed = displayedNetworksState as? NetworksListState.Loaded ?: return@LaunchedEffect
+        val pruned = pruneSelectedIds(selectedIds, displayed.networks)
         if (pruned.size != selectedIds.size) {
             selectedIds = pruned
-        }
-        if (selectionModeActive && validIds.isEmpty()) {
-            selectionModeActive = false
-        }
-        if (validIds.isEmpty() && (searchActive || searchQuery.isNotEmpty())) {
-            searchActive = false
-            vm.setSearchQuery("")
         }
     }
 
@@ -965,7 +973,7 @@ fun NetworksScreen(
         onExitSelectionMode = ::exitSelectionMode,
         onToggleSelectAll = {
             val selectableNetworks = displayedNetworks
-            val allSelected = selectableNetworks.isNotEmpty() && selectedIds.size >= selectableNetworks.size
+            val allSelected = isAllDisplayedSelected(selectableNetworks, selectedIds)
             selectedIds =
                 if (allSelected) {
                     emptySet()
@@ -974,21 +982,21 @@ fun NetworksScreen(
                 }
         },
         onDuplicateSelected = {
-            val target = loadedNetworks.firstOrNull { it.id in selectedIds }
-            if (selectedIds.size == 1 && target != null) {
+            val target = selectedDisplayedNetworks(displayedNetworks, selectedIds).singleOrNull()
+            if (target != null) {
                 exitSelectionMode()
                 duplicateNetwork(target)
             }
         },
         onExportSelected = {
-            val orderedIds = loadedNetworks.filter { it.id in selectedIds }.map { it.id }
+            val orderedIds = selectedDisplayedNetworks(displayedNetworks, selectedIds).map { it.id }
             if (orderedIds.isNotEmpty()) {
                 exitSelectionMode()
                 onExportNetworks?.invoke(orderedIds)
             }
         },
         onRequestBulkDelete = {
-            val targets = loadedNetworks.filter { it.id in selectedIds }
+            val targets = selectedDisplayedNetworks(displayedNetworks, selectedIds)
             if (targets.isNotEmpty()) {
                 pendingBulkDelete = targets
             }
@@ -1260,15 +1268,36 @@ internal fun NetworksScreenContent(
     onExportSelected: () -> Unit = {},
     onRequestBulkDelete: () -> Unit = {},
 ) {
-    val loadedCount = (networksState as? NetworksListState.Loaded)?.networks?.size ?: 0
-    val selectedCount = selectedIds.size
-    val allSelected = loadedCount > 0 && selectedCount >= loadedCount
+    val displayedNetworks = (networksState as? NetworksListState.Loaded)?.networks.orEmpty()
+    val visibleSelectedCount = displayedNetworks.count { it.id in selectedIds }
+    val allSelected = isAllDisplayedSelected(displayedNetworks, selectedIds)
     var sortMenuExpanded by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+    val keyboard = LocalSoftwareKeyboardController.current
+    val showInlineSearchBar = hasSavedNetworks && !isSelectionMode && (searchActive || searchQuery.isNotEmpty())
+    var autoFocusSearch by remember { mutableStateOf(false) }
+    var wasSearchActive by remember { mutableStateOf(searchActive) }
+    val headerItemIndex = 1 + if (activeExitNodes.isNotEmpty()) 1 else 0
     val showFab =
         !isSelectionMode &&
             !isImportingFile &&
             networksState is NetworksListState.Loaded &&
             hasSavedNetworks
+
+    LaunchedEffect(searchActive, isSelectionMode) {
+        if (isSelectionMode) {
+            autoFocusSearch = false
+            keyboard?.hide()
+        } else if (searchActive && !wasSearchActive) {
+            autoFocusSearch = true
+            if (networksState is NetworksListState.Loaded && hasSavedNetworks) {
+                listState.animateScrollToItem(headerItemIndex)
+            }
+        } else if (!searchActive) {
+            autoFocusSearch = false
+        }
+        wasSearchActive = searchActive
+    }
 
     BackHandler(enabled = !isSelectionMode && (searchActive || searchQuery.isNotEmpty())) {
         onCloseSearch()
@@ -1280,24 +1309,20 @@ internal fun NetworksScreenContent(
         snackbarHost = { AppSnackbarHost(snackbar) },
         topBar = {
             if (isSelectionMode) {
-                NetworksSelectionTopBar(
-                    selectedCount = selectedCount,
-                    allSelected = allSelected,
-                    onClose = onExitSelectionMode,
-                    onToggleSelectAll = onToggleSelectAll,
-                    onDuplicate = onDuplicateSelected,
-                    onExport = onExportSelected,
-                    onDelete = onRequestBulkDelete,
-                )
-            } else if (hasSavedNetworks) {
-                SearchableTopBar(
-                    searchActive = searchActive,
-                    query = searchQuery,
-                    onQueryChange = onSearchQueryChange,
-                    onCloseSearch = onCloseSearch,
-                    placeholder = stringResource(R.string.networks_search_placeholder),
-                    label = "networksTopBarMode",
-                ) {}
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    NetworksSelectionTopBar(
+                        selectedCount = visibleSelectedCount,
+                        allSelected = allSelected,
+                        onClose = onExitSelectionMode,
+                        onToggleSelectAll = onToggleSelectAll,
+                        onDuplicate = onDuplicateSelected,
+                        onExport = onExportSelected,
+                        onDelete = onRequestBulkDelete,
+                    )
+                    if (searchQuery.isNotBlank()) {
+                        NetworksSelectionFilterBar(query = searchQuery.trim())
+                    }
+                }
             }
         },
         floatingActionButton = {
@@ -1325,6 +1350,7 @@ internal fun NetworksScreenContent(
                     .padding(innerPadding),
         ) {
             LazyColumn(
+                state = listState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
             ) {
@@ -1386,100 +1412,129 @@ internal fun NetworksScreenContent(
                                     Spacer(Modifier.height(20.dp))
                                 }
                             }
-                        }
-
-                        item(key = "header") {
-                            SectionHeader(
-                                title = stringResource(R.string.networks_mine),
-                                trailing =
-                                    if (hasSavedNetworks && !isSelectionMode) {
-                                        {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                            ) {
-                                                if (!searchActive) {
-                                                    IconButton(
-                                                        onClick = onOpenSearch,
-                                                        modifier = Modifier.testTag("networks_search_button"),
-                                                    ) {
-                                                        Icon(
-                                                            imageVector = Icons.Filled.Search,
-                                                            contentDescription = stringResource(R.string.common_search),
-                                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                            modifier = Modifier.size(20.dp),
-                                                        )
-                                                    }
-                                                }
-                                                Box {
-                                                    IconButton(
-                                                        onClick = { sortMenuExpanded = true },
-                                                        modifier = Modifier.testTag("networks_sort_button"),
-                                                    ) {
-                                                        Icon(
-                                                            imageVector = AppIcons.Sort,
-                                                            contentDescription = stringResource(R.string.networks_sort),
-                                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                            modifier = Modifier.size(20.dp),
-                                                        )
-                                                    }
-                                                    DropdownMenu(
-                                                        expanded = sortMenuExpanded,
-                                                        onDismissRequest = { sortMenuExpanded = false },
-                                                        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-                                                        shape = MaterialTheme.shapes.large,
-                                                    ) {
-                                                        NetworkSortMode.entries.forEach { mode ->
-                                                            val selected = mode == sortMode
-                                                            DropdownMenuItem(
-                                                                text = {
-                                                                    Text(
-                                                                        text = stringResource(mode.labelRes()),
-                                                                        color =
-                                                                            if (selected) {
-                                                                                MaterialTheme.colorScheme.primary
-                                                                            } else {
-                                                                                MaterialTheme.colorScheme.onSurface
-                                                                            },
-                                                                        fontWeight =
-                                                                            if (selected) {
-                                                                                FontWeight.Medium
-                                                                            } else {
-                                                                                FontWeight.Normal
-                                                                            },
-                                                                    )
-                                                                },
-                                                                trailingIcon =
-                                                                    if (selected) {
-                                                                        {
-                                                                            Icon(
-                                                                                imageVector = Icons.Filled.Check,
-                                                                                contentDescription = null,
-                                                                                tint = MaterialTheme.colorScheme.primary,
-                                                                                modifier = Modifier.size(18.dp),
-                                                                            )
-                                                                        }
-                                                                    } else {
-                                                                        null
-                                                                    },
-                                                                onClick = {
-                                                                    sortMenuExpanded = false
-                                                                    onSelectSortMode(mode)
-                                                                },
-                                                                modifier =
-                                                                    Modifier.testTag(
-                                                                        "networks_sort_option_${mode.wireValue}",
-                                                                    ),
+                            item(key = "header") {
+                                val activeSortLabel = stringResource(sortMode.labelRes())
+                                val isCustomSort = sortMode != NetworkSortMode.Created
+                                SectionHeader(
+                                    title = stringResource(R.string.networks_mine),
+                                    trailing =
+                                        if (!isSelectionMode) {
+                                            {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                ) {
+                                                    if (!showInlineSearchBar) {
+                                                        IconButton(
+                                                            onClick = onOpenSearch,
+                                                            modifier = Modifier.testTag("networks_search_button"),
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Filled.Search,
+                                                                contentDescription = stringResource(R.string.common_search),
+                                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                modifier = Modifier.size(20.dp),
                                                             )
+                                                        }
+                                                    }
+                                                    Box {
+                                                        IconButton(
+                                                            onClick = { sortMenuExpanded = true },
+                                                            modifier = Modifier.testTag("networks_sort_button"),
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = AppIcons.Sort,
+                                                                contentDescription =
+                                                                    stringResource(
+                                                                        R.string.networks_sort_cd,
+                                                                        activeSortLabel,
+                                                                    ),
+                                                                tint =
+                                                                    if (isCustomSort) {
+                                                                        MaterialTheme.colorScheme.primary
+                                                                    } else {
+                                                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                                                    },
+                                                                modifier = Modifier.size(20.dp),
+                                                            )
+                                                        }
+                                                        DropdownMenu(
+                                                            expanded = sortMenuExpanded,
+                                                            onDismissRequest = { sortMenuExpanded = false },
+                                                            containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                                                            shape = MaterialTheme.shapes.large,
+                                                        ) {
+                                                            NetworkSortMode.entries.forEach { mode ->
+                                                                val selected = mode == sortMode
+                                                                DropdownMenuItem(
+                                                                    text = {
+                                                                        Text(
+                                                                            text = stringResource(mode.labelRes()),
+                                                                            color =
+                                                                                if (selected) {
+                                                                                    MaterialTheme.colorScheme.primary
+                                                                                } else {
+                                                                                    MaterialTheme.colorScheme.onSurface
+                                                                                },
+                                                                            fontWeight =
+                                                                                if (selected) {
+                                                                                    FontWeight.Medium
+                                                                                } else {
+                                                                                    FontWeight.Normal
+                                                                                },
+                                                                        )
+                                                                    },
+                                                                    trailingIcon =
+                                                                        if (selected) {
+                                                                            {
+                                                                                Icon(
+                                                                                    imageVector = Icons.Filled.Check,
+                                                                                    contentDescription = null,
+                                                                                    tint = MaterialTheme.colorScheme.primary,
+                                                                                    modifier = Modifier.size(18.dp),
+                                                                                )
+                                                                            }
+                                                                        } else {
+                                                                            null
+                                                                        },
+                                                                    onClick = {
+                                                                        sortMenuExpanded = false
+                                                                        onSelectSortMode(mode)
+                                                                    },
+                                                                    modifier =
+                                                                        Modifier.testTag(
+                                                                            "networks_sort_option_${mode.wireValue}",
+                                                                        ),
+                                                                )
+                                                            }
                                                         }
                                                     }
                                                 }
                                             }
-                                        }
-                                    } else {
-                                        null
-                                    },
-                            )
-                            Spacer(Modifier.height(4.dp))
+                                        } else {
+                                            null
+                                        },
+                                )
+                                Spacer(Modifier.height(4.dp))
+                            }
+                            item(key = "search_bar", contentType = "search_bar") {
+                                AnimatedVisibility(
+                                    visible = showInlineSearchBar,
+                                    enter = expandVertically(tween(200)) + fadeIn(tween(160)),
+                                    exit = shrinkVertically(tween(160)) + fadeOut(tween(120)),
+                                ) {
+                                    InlineSearchBar(
+                                        query = searchQuery,
+                                        onQueryChange = onSearchQueryChange,
+                                        onClose = onCloseSearch,
+                                        placeholder = stringResource(R.string.networks_search_placeholder),
+                                        autoFocus = autoFocusSearch,
+                                        modifier =
+                                            Modifier
+                                                .padding(bottom = 8.dp)
+                                                .testTag("networks_inline_search_bar"),
+                                    )
+                                }
+                            }
                         }
 
                         if (!hasSavedNetworks) {
@@ -1734,6 +1789,42 @@ private fun NetworksSelectionTopBar(
                     modifier = Modifier.size(22.dp),
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun NetworksSelectionFilterBar(query: String) {
+    Surface(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .testTag("networks_selection_filter_bar"),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+    ) {
+        Row(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Search,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(16.dp),
+            )
+            Text(
+                text = stringResource(R.string.networks_selection_filter_indicator, query),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
