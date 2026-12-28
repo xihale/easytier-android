@@ -1,17 +1,13 @@
 package com.easytier.android.ui.screens.settings
 
 import android.Manifest
-import android.app.StatusBarManager
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.annotation.RequiresApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -280,23 +276,14 @@ internal fun AutoTunnelSettingsScreen(
         onToggleStopOnNoInternet = { vm.setAutoTunnelStopOnNoInternet(it) },
         onTogglePauseOnCaptivePortal = { vm.setAutoTunnelPauseOnCaptivePortal(it) },
         onAddQuickSettingsTile = {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                requestAddAutoTunnelTile(
-                    context = context,
-                    onResult = { resultCode ->
-                        val outcome = resolveQuickTileAddResult(resultCode)
-                        if (outcome.markTileAdded) {
-                            vm.setAutoTunnelTileAdded(true)
-                        }
-                        showMessage(resources.getString(outcome.messageRes))
-                    },
-                    onUnavailable = {
-                        showMessage(resources.getString(R.string.settings_quick_tile_failed))
-                    },
-                )
-            } else {
-                showMessage(resources.getString(R.string.auto_tunnel_add_tile_legacy_hint))
-            }
+            requestAddQuickSettingsTile(
+                context = context,
+                tileServiceClass = AutoTunnelTileService::class.java,
+                labelRes = R.string.auto_tunnel_tile_label,
+                onMarkTileAdded = { vm.setAutoTunnelTileAdded(true) },
+                onShowMessage = { messageRes -> showMessage(resources.getString(messageRes)) },
+                legacyMessageRes = R.string.auto_tunnel_add_tile_legacy_hint,
+            )
         },
         onBack = onBack,
     )
@@ -983,30 +970,5 @@ private fun openAppDetailsSettings(context: Context) {
         )
     } catch (_: Exception) {
         // Ignore if settings activity cannot be resolved in restricted environments.
-    }
-}
-
-@RequiresApi(Build.VERSION_CODES.TIRAMISU)
-private fun requestAddAutoTunnelTile(
-    context: Context,
-    onResult: (Int) -> Unit,
-    onUnavailable: () -> Unit,
-) {
-    val statusBarManager = context.getSystemService(StatusBarManager::class.java)
-    if (statusBarManager == null) {
-        onUnavailable()
-        return
-    }
-    runCatching {
-        statusBarManager.requestAddTileService(
-            ComponentName(context, AutoTunnelTileService::class.java),
-            context.getString(R.string.auto_tunnel_tile_label),
-            Icon.createWithResource(context, R.drawable.ic_tile_easytier),
-            context.mainExecutor,
-        ) { resultCode ->
-            onResult(resultCode)
-        }
-    }.onFailure {
-        onUnavailable()
     }
 }

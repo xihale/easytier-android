@@ -2,8 +2,11 @@ package com.easytier.android.ui.screens.settings
 
 import android.annotation.SuppressLint
 import android.app.StatusBarManager
+import android.content.ContextWrapper
 import android.os.Build
 import com.easytier.android.R
+import com.easytier.android.core.vpn.AutoTunnelTileService
+import com.easytier.android.core.vpn.QuickSettingsTileService
 import com.easytier.android.data.update.ReleaseInfo
 import com.easytier.android.data.update.UpdateCheckResult
 import kotlinx.coroutines.CancellationException
@@ -237,6 +240,130 @@ class SettingsViewModelTest {
         assertTrue(shouldShowQuickSettingsTilePrompt(sdkInt = Build.VERSION_CODES.TIRAMISU, quickTileAdded = false))
         assertFalse(shouldShowQuickSettingsTilePrompt(sdkInt = Build.VERSION_CODES.TIRAMISU, quickTileAdded = true))
         assertTrue(shouldShowQuickSettingsTilePrompt(sdkInt = Build.VERSION_CODES.UPSIDE_DOWN_CAKE, quickTileAdded = false))
+    }
+
+    @SuppressLint("InlinedApi")
+    @Test
+    fun `requestAddQuickSettingsTile handles API 33 added already added and not added results`() {
+        val context = ContextWrapper(null)
+
+        var addedMarkCount = 0
+        val addedMessages = mutableListOf<Int>()
+        var capturedClass: Class<*>? = null
+        var capturedLabelRes: Int? = null
+        requestAddQuickSettingsTile(
+            context = context,
+            tileServiceClass = QuickSettingsTileService::class.java,
+            labelRes = R.string.tile_label,
+            onMarkTileAdded = { addedMarkCount++ },
+            onShowMessage = { addedMessages.add(it) },
+            sdkInt = Build.VERSION_CODES.TIRAMISU,
+            requestTileAdd = { _, serviceClass, labelRes, onResult, _ ->
+                capturedClass = serviceClass
+                capturedLabelRes = labelRes
+                onResult(StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED)
+            },
+        )
+        assertEquals(QuickSettingsTileService::class.java, capturedClass)
+        assertEquals(R.string.tile_label, capturedLabelRes)
+        assertEquals(1, addedMarkCount)
+        assertEquals(listOf(R.string.settings_quick_tile_added), addedMessages)
+
+        var alreadyAddedMarkCount = 0
+        val alreadyAddedMessages = mutableListOf<Int>()
+        requestAddQuickSettingsTile(
+            context = context,
+            tileServiceClass = AutoTunnelTileService::class.java,
+            labelRes = R.string.auto_tunnel_tile_label,
+            onMarkTileAdded = { alreadyAddedMarkCount++ },
+            onShowMessage = { alreadyAddedMessages.add(it) },
+            sdkInt = Build.VERSION_CODES.TIRAMISU,
+            requestTileAdd = { _, _, _, onResult, _ ->
+                onResult(StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED)
+            },
+        )
+        assertEquals(1, alreadyAddedMarkCount)
+        assertEquals(listOf(R.string.settings_quick_tile_already_added), alreadyAddedMessages)
+
+        var notAddedMarkCount = 0
+        val notAddedMessages = mutableListOf<Int>()
+        requestAddQuickSettingsTile(
+            context = context,
+            tileServiceClass = QuickSettingsTileService::class.java,
+            labelRes = R.string.tile_label,
+            onMarkTileAdded = { notAddedMarkCount++ },
+            onShowMessage = { notAddedMessages.add(it) },
+            sdkInt = Build.VERSION_CODES.TIRAMISU,
+            requestTileAdd = { _, _, _, onResult, _ ->
+                onResult(StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_NOT_ADDED)
+            },
+        )
+        assertEquals(0, notAddedMarkCount)
+        assertEquals(listOf(R.string.settings_quick_tile_not_added), notAddedMessages)
+    }
+
+    @Test
+    fun `requestAddQuickSettingsTile shows failure message when unavailable`() {
+        val context = ContextWrapper(null)
+        var markCount = 0
+        val messages = mutableListOf<Int>()
+
+        requestAddQuickSettingsTile(
+            context = context,
+            tileServiceClass = AutoTunnelTileService::class.java,
+            labelRes = R.string.auto_tunnel_tile_label,
+            onMarkTileAdded = { markCount++ },
+            onShowMessage = { messages.add(it) },
+            sdkInt = Build.VERSION_CODES.TIRAMISU,
+            requestTileAdd = { _, _, _, _, onUnavailable ->
+                onUnavailable()
+            },
+        )
+
+        assertEquals(0, markCount)
+        assertEquals(listOf(R.string.settings_quick_tile_failed), messages)
+    }
+
+    @Test
+    fun `requestAddQuickSettingsTile handles pre-API 33 legacy hint and no-op`() {
+        val context = ContextWrapper(null)
+
+        var launcherCalled = false
+        var legacyMarkCount = 0
+        val legacyMessages = mutableListOf<Int>()
+        requestAddQuickSettingsTile(
+            context = context,
+            tileServiceClass = AutoTunnelTileService::class.java,
+            labelRes = R.string.auto_tunnel_tile_label,
+            onMarkTileAdded = { legacyMarkCount++ },
+            onShowMessage = { legacyMessages.add(it) },
+            legacyMessageRes = R.string.auto_tunnel_add_tile_legacy_hint,
+            sdkInt = Build.VERSION_CODES.S_V2,
+            requestTileAdd = { _, _, _, _, _ ->
+                launcherCalled = true
+            },
+        )
+        assertFalse(launcherCalled)
+        assertEquals(0, legacyMarkCount)
+        assertEquals(listOf(R.string.auto_tunnel_add_tile_legacy_hint), legacyMessages)
+
+        var noopMarkCount = 0
+        val noopMessages = mutableListOf<Int>()
+        requestAddQuickSettingsTile(
+            context = context,
+            tileServiceClass = QuickSettingsTileService::class.java,
+            labelRes = R.string.tile_label,
+            onMarkTileAdded = { noopMarkCount++ },
+            onShowMessage = { noopMessages.add(it) },
+            legacyMessageRes = null,
+            sdkInt = Build.VERSION_CODES.S_V2,
+            requestTileAdd = { _, _, _, _, _ ->
+                launcherCalled = true
+            },
+        )
+        assertFalse(launcherCalled)
+        assertEquals(0, noopMarkCount)
+        assertTrue(noopMessages.isEmpty())
     }
 
     @Test

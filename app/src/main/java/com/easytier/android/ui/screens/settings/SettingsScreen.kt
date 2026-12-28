@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.drawable.Icon
 import android.os.Build
+import android.service.quicksettings.TileService
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -624,9 +625,50 @@ internal fun resolveQuickTileAddResult(resultCode: Int): QuickTileAddOutcome =
         }
     }
 
-@RequiresApi(Build.VERSION_CODES.TIRAMISU)
-private fun requestAddQuickSettingsTile(
+internal fun requestAddQuickSettingsTile(
     context: Context,
+    tileServiceClass: Class<out TileService>,
+    @StringRes labelRes: Int,
+    onMarkTileAdded: () -> Unit,
+    onShowMessage: (Int) -> Unit,
+    @StringRes legacyMessageRes: Int? = null,
+    sdkInt: Int = Build.VERSION.SDK_INT,
+    requestTileAdd: ((Context, Class<out TileService>, Int, (Int) -> Unit, () -> Unit) -> Unit)? = null,
+) {
+    if (sdkInt < Build.VERSION_CODES.TIRAMISU) {
+        legacyMessageRes?.let(onShowMessage)
+        return
+    }
+    val onResult: (Int) -> Unit = { resultCode ->
+        val outcome = resolveQuickTileAddResult(resultCode)
+        if (outcome.markTileAdded) {
+            onMarkTileAdded()
+        }
+        onShowMessage(outcome.messageRes)
+    }
+    val onUnavailable: () -> Unit = {
+        onShowMessage(R.string.settings_quick_tile_failed)
+    }
+    if (requestTileAdd != null) {
+        requestTileAdd(context, tileServiceClass, labelRes, onResult, onUnavailable)
+    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        requestAddTileServiceApi33(
+            context = context,
+            tileServiceClass = tileServiceClass,
+            labelRes = labelRes,
+            onResult = onResult,
+            onUnavailable = onUnavailable,
+        )
+    } else {
+        onUnavailable()
+    }
+}
+
+@RequiresApi(Build.VERSION_CODES.TIRAMISU)
+private fun requestAddTileServiceApi33(
+    context: Context,
+    tileServiceClass: Class<out TileService>,
+    @StringRes labelRes: Int,
     onResult: (Int) -> Unit,
     onUnavailable: () -> Unit,
 ) {
@@ -637,8 +679,8 @@ private fun requestAddQuickSettingsTile(
     }
     runCatching {
         statusBarManager.requestAddTileService(
-            ComponentName(context, QuickSettingsTileService::class.java),
-            context.getString(R.string.tile_label),
+            ComponentName(context, tileServiceClass),
+            context.getString(labelRes),
             Icon.createWithResource(context, R.drawable.ic_tile_easytier),
             context.mainExecutor,
         ) { resultCode ->
@@ -1246,29 +1288,19 @@ fun SettingsScreen(
                         subtitle = quickTileSubtitle,
                         icon = AppIcons.DashboardCustomize,
                         onClick = {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                requestAddQuickSettingsTile(
-                                    context = context,
-                                    onResult = { resultCode ->
-                                        val outcome = resolveQuickTileAddResult(resultCode)
-                                        if (outcome.markTileAdded) {
-                                            vm.setQuickTileAdded(true)
-                                        }
-                                        scope.launch {
-                                            snackbar.currentSnackbarData?.dismiss()
-                                            snackbar.showSnackbar(resources.getString(outcome.messageRes))
-                                        }
-                                    },
-                                    onUnavailable = {
-                                        scope.launch {
-                                            snackbar.currentSnackbarData?.dismiss()
-                                            snackbar.showSnackbar(
-                                                resources.getString(R.string.settings_quick_tile_failed),
-                                            )
-                                        }
-                                    },
-                                )
-                            }
+                            requestAddQuickSettingsTile(
+                                context = context,
+                                tileServiceClass = QuickSettingsTileService::class.java,
+                                labelRes = R.string.tile_label,
+                                onMarkTileAdded = { vm.setQuickTileAdded(true) },
+                                onShowMessage = { messageRes ->
+                                    scope.launch {
+                                        snackbar.currentSnackbarData?.dismiss()
+                                        snackbar.showSnackbar(resources.getString(messageRes))
+                                    }
+                                },
+                                legacyMessageRes = null,
+                            )
                         },
                         trailing = { Chevron() },
                     )
