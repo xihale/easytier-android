@@ -80,17 +80,28 @@ object DiagnosticLogExporter {
         cleanupExpiredFiles(dir, nowMs)
 
         val targetFile = File(dir, buildExportFileName(nowMs))
-        val content =
-            buildExportContent(
-                entries = entries,
-                knownSecrets = knownSecrets,
-                nowMs = nowMs,
-                appVersion = appVersion,
-                coreVersion = coreVersion,
-                androidSdk = androidSdk,
-                exportScope = exportScope,
-            )
-        targetFile.writeText(content, StandardCharsets.UTF_8)
+        try {
+            targetFile.bufferedWriter(StandardCharsets.UTF_8).use { writer ->
+                writeExportContent(
+                    out = writer,
+                    entries = entries,
+                    knownSecrets = knownSecrets,
+                    nowMs = nowMs,
+                    appVersion = appVersion,
+                    coreVersion = coreVersion,
+                    androidSdk = androidSdk,
+                    exportScope = exportScope,
+                )
+                writer.flush()
+            }
+        } catch (e: Throwable) {
+            runIgnoringExceptions {
+                if (targetFile.isFile) {
+                    targetFile.delete()
+                }
+            }
+            throw e
+        }
         return targetFile
     }
 
@@ -112,19 +123,20 @@ object DiagnosticLogExporter {
     ): Result<Unit> =
         withContext(dispatcher) {
             try {
-                val content =
-                    buildExportContent(
-                        entries = entries,
-                        knownSecrets = knownSecrets,
-                        nowMs = nowMs,
-                        appVersion = appVersion,
-                        androidSdk = androidSdk,
-                        exportScope = exportScope,
-                    )
                 val output = openOutputStream() ?: throw IOException(nullStreamErrorMessage)
                 output.use { stream ->
-                    stream.write(content.toByteArray(StandardCharsets.UTF_8))
-                    stream.flush()
+                    stream.bufferedWriter(StandardCharsets.UTF_8).use { writer ->
+                        writeExportContent(
+                            out = writer,
+                            entries = entries,
+                            knownSecrets = knownSecrets,
+                            nowMs = nowMs,
+                            appVersion = appVersion,
+                            androidSdk = androidSdk,
+                            exportScope = exportScope,
+                        )
+                        writer.flush()
+                    }
                 }
                 Result.success(Unit)
             } catch (e: CancellationException) {
@@ -148,6 +160,37 @@ object DiagnosticLogExporter {
         }
     }
 
+    internal fun writeExportContent(
+        out: Appendable,
+        entries: List<DiagnosticLogEntry>,
+        knownSecrets: Collection<String> = emptyList(),
+        nowMs: Long = System.currentTimeMillis(),
+        appVersion: String = BuildConfig.VERSION_NAME,
+        coreVersion: String = BuildConfig.EASYTIER_CORE_VERSION,
+        androidSdk: Int = Build.VERSION.SDK_INT,
+        exportScope: DiagnosticExportScope = DiagnosticExportScope(),
+    ) {
+        val exportedAt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss z", Locale.US).format(Date(nowMs))
+        out.append("# EasyTier Android Diagnostic Logs\n")
+        out.append("# App Version: ").append(appVersion).append('\n')
+        out.append("# Core Version: ").append(coreVersion).append('\n')
+        out.append("# Android SDK: ").append(androidSdk.toString()).append('\n')
+        out.append("# Exported At: ").append(exportedAt).append('\n')
+        out.append("# Source: ").append(exportScope.sourceHeaderValue).append('\n')
+        out.append("# Severity Filter: ").append(exportScope.severityHeaderValue).append('\n')
+        out.append("# Search Active: ").append(if (exportScope.searchActive) "Yes" else "No").append('\n')
+        out.append("# Entries: ").append(entries.size.toString()).append('\n')
+        out.append('\n')
+        if (entries.isNotEmpty()) {
+            DiagnosticLogStore.appendFormattedEntries(
+                out = out,
+                entries = entries,
+                additionalSecrets = knownSecrets,
+            )
+            out.append('\n')
+        }
+    }
+
     internal fun buildExportContent(
         entries: List<DiagnosticLogEntry>,
         knownSecrets: Collection<String> = emptyList(),
@@ -156,25 +199,19 @@ object DiagnosticLogExporter {
         coreVersion: String = BuildConfig.EASYTIER_CORE_VERSION,
         androidSdk: Int = Build.VERSION.SDK_INT,
         exportScope: DiagnosticExportScope = DiagnosticExportScope(),
-    ): String {
-        val exportedAt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss z", Locale.US).format(Date(nowMs))
-        val body = DiagnosticLogStore.formatEntries(entries, additionalSecrets = knownSecrets)
-        return buildString(body.length + 256) {
-            appendLine("# EasyTier Android Diagnostic Logs")
-            appendLine("# App Version: $appVersion")
-            appendLine("# Core Version: $coreVersion")
-            appendLine("# Android SDK: $androidSdk")
-            appendLine("# Exported At: $exportedAt")
-            appendLine("# Source: ${exportScope.sourceHeaderValue}")
-            appendLine("# Severity Filter: ${exportScope.severityHeaderValue}")
-            appendLine("# Search Active: ${if (exportScope.searchActive) "Yes" else "No"}")
-            appendLine("# Entries: ${entries.size}")
-            appendLine()
-            if (body.isNotEmpty()) {
-                appendLine(body)
-            }
+    ): String =
+        buildString(entries.size * 96 + 256) {
+            writeExportContent(
+                out = this,
+                entries = entries,
+                knownSecrets = knownSecrets,
+                nowMs = nowMs,
+                appVersion = appVersion,
+                coreVersion = coreVersion,
+                androidSdk = androidSdk,
+                exportScope = exportScope,
+            )
         }
-    }
 
     /**
      * 为导出的日志文件构造 `Intent.ACTION_SEND`（带 `FileProvider` URI 与临时读权限）。

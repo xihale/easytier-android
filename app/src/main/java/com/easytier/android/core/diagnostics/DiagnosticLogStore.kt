@@ -396,27 +396,41 @@ class DiagnosticLogStore(
             }
         }
 
+        /** 将多条日志直接流式格式化到 [out]（避免额外整块字符串拼接）。 */
+        fun appendFormattedEntries(
+            out: Appendable,
+            entries: List<DiagnosticLogEntry>,
+            additionalSecrets: Collection<String> = emptyList(),
+        ) {
+            if (entries.isEmpty()) return
+            val formatter = requireNotNull(FULL_TIMESTAMP_FORMATTER.get())
+            val preparedSecrets = LogRedactor.prepareSecrets(additionalSecrets)
+            entries.forEachIndexed { index, entry ->
+                if (index > 0) out.append('\n')
+                val ts = formatter.format(Date(entry.timestampMs))
+                val safeMessage = resolveFormattedMessage(entry, additionalSecrets, preparedSecrets)
+                out.append(ts)
+                out.append(' ')
+                out.append(entry.level.shortLabel)
+                out.append('/')
+                out.append(entry.tag)
+                out.append(": ")
+                out.append(safeMessage)
+            }
+        }
+
         /** 格式化多条日志为纯文本（用于剪贴板复制）。 */
         fun formatEntries(
             entries: List<DiagnosticLogEntry>,
             additionalSecrets: Collection<String> = emptyList(),
         ): String {
             if (entries.isEmpty()) return ""
-            val formatter = requireNotNull(FULL_TIMESTAMP_FORMATTER.get())
-            val preparedSecrets = LogRedactor.prepareSecrets(additionalSecrets)
             return buildString(entries.size * 96) {
-                entries.forEachIndexed { index, entry ->
-                    if (index > 0) append('\n')
-                    val ts = formatter.format(Date(entry.timestampMs))
-                    val safeMessage = resolveFormattedMessage(entry, additionalSecrets, preparedSecrets)
-                    append(ts)
-                    append(' ')
-                    append(entry.level.shortLabel)
-                    append('/')
-                    append(entry.tag)
-                    append(": ")
-                    append(safeMessage)
-                }
+                appendFormattedEntries(
+                    out = this,
+                    entries = entries,
+                    additionalSecrets = additionalSecrets,
+                )
             }
         }
 

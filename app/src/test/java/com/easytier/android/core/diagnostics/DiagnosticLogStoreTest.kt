@@ -445,4 +445,51 @@ class DiagnosticLogStoreTest {
         assertTrue(formattedRaw.contains(LogRedactor.REDACTED))
         assertTrue(formattedRaw.endsWith("…"))
     }
+
+    @Test
+    fun `appendFormattedEntries matches formatEntries for empty pre-sanitized and raw entries`() {
+        val emptyBuilder = StringBuilder()
+        DiagnosticLogStore.appendFormattedEntries(emptyBuilder, emptyList())
+        assertEquals("", emptyBuilder.toString())
+        assertEquals(DiagnosticLogStore.formatEntries(emptyList()), emptyBuilder.toString())
+
+        val store = DiagnosticLogStore()
+        store.updateKnownSecrets(listOf("store-secret-1"))
+        val sanitizedEntry =
+            store.append(
+                level = DiagnosticLogLevel.INFO,
+                tag = "EasyTierEngine",
+                message = "started with store-secret-1 and extra-secret-2",
+                timestampMs = 1_700_000_000_000L,
+            )
+        val rawEntry =
+            DiagnosticLogEntry(
+                id = 42L,
+                timestampMs = 1_700_000_001_000L,
+                level = DiagnosticLogLevel.WARN,
+                tag = "External",
+                message = """network_secret = "raw-secret-3" Bearer tok.en.val """ + "Z".repeat(1200),
+            )
+        val mixedEntries = listOf(sanitizedEntry, rawEntry)
+
+        val currentSecrets = store.currentKnownSecrets()
+        val sanitizedOnlyOut = StringBuilder()
+        DiagnosticLogStore.appendFormattedEntries(sanitizedOnlyOut, listOf(sanitizedEntry), currentSecrets)
+        assertEquals(
+            DiagnosticLogStore.formatEntries(listOf(sanitizedEntry), currentSecrets),
+            sanitizedOnlyOut.toString(),
+        )
+
+        val extraSecrets = listOf("store-secret-1", "extra-secret-2")
+        val mixedOut = StringBuilder()
+        DiagnosticLogStore.appendFormattedEntries(mixedOut, mixedEntries, extraSecrets)
+        assertEquals(
+            DiagnosticLogStore.formatEntries(mixedEntries, extraSecrets),
+            mixedOut.toString(),
+        )
+        assertFalse(mixedOut.toString().contains("store-secret-1"))
+        assertFalse(mixedOut.toString().contains("extra-secret-2"))
+        assertFalse(mixedOut.toString().contains("raw-secret-3"))
+        assertFalse(mixedOut.toString().contains("tok.en.val"))
+    }
 }
