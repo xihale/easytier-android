@@ -28,7 +28,11 @@ class WidgetActionHandlerTest {
         val startedNetworks = mutableListOf<SavedNetwork>()
         val stoppedNetworks = mutableListOf<SavedNetwork>()
         val launchedTrampolineTargets = mutableListOf<String?>()
+        var launchMainActivityCalls = 0
         val toasts = mutableListOf<String>()
+        val toastLongDurations = mutableListOf<Boolean>()
+        val events = mutableListOf<String>()
+        var saveNetworkCalls = 0
         var refreshCalls = 0
 
         override suspend fun getSavedNetworks(): List<SavedNetwork> = stored.values.toList()
@@ -36,6 +40,7 @@ class WidgetActionHandlerTest {
         override suspend fun getSavedNetwork(id: String): SavedNetwork? = stored[id]
 
         override suspend fun saveNetwork(network: SavedNetwork) {
+            saveNetworkCalls++
             stored[network.id] = network
         }
 
@@ -66,11 +71,18 @@ class WidgetActionHandlerTest {
             launchedTrampolineTargets += targetNetworkName
         }
 
+        override fun launchMainActivity() {
+            launchMainActivityCalls++
+            events += "launchMainActivity"
+        }
+
         override fun showToast(
             message: String,
             longDuration: Boolean,
         ) {
             toasts += message
+            toastLongDurations += longDuration
+            events += "toast:$message"
         }
 
         override fun getString(resId: Int): String =
@@ -110,13 +122,15 @@ class WidgetActionHandlerTest {
         }
 
     @Test
-    fun globalToggleShowsToastWhenNoEnabledNetworks() =
+    fun globalToggleShowsToastAndLaunchesMainActivityWhenNoEnabledNetworks() =
         runBlocking {
             val deps = FakeDeps(networks = listOf(network("n1", "Home", enabled = false)))
 
             WidgetActionHandler.handleGlobalToggle(deps)
 
             assertEquals(listOf("no_network"), deps.toasts)
+            assertEquals(1, deps.launchMainActivityCalls)
+            assertEquals(listOf("toast:no_network", "launchMainActivity"), deps.events)
             assertTrue(deps.startedServices.isEmpty())
             assertEquals(1, deps.refreshCalls)
         }
@@ -191,20 +205,48 @@ class WidgetActionHandlerTest {
         }
 
     @Test
-    fun perNetworkToggleLaunchesTrampolineWithTargetNetworkNameWhenPermissionMissing() =
+    fun perNetworkToggleDoesNotPersistWhenPreconditionsFailWhileServiceActive() =
         runBlocking {
             val deps =
                 FakeDeps(
-                    networks = listOf(network("n1", "Office Lab", enabled = false)),
+                    networks = listOf(network("n1", "Home Mesh", enabled = false)),
+                    isServiceActive = true,
+                    vpnEnabled = true,
+                    preconditionError = "no_physical_network",
+                    needsPermission = true,
+                )
+
+            WidgetActionHandler.handleNetworkToggle(deps, "n1", nowMs = 9999L)
+
+            assertFalse(deps.getSavedNetwork("n1")!!.enabled)
+            assertEquals(0, deps.saveNetworkCalls)
+            assertTrue(deps.startedNetworks.isEmpty())
+            assertTrue(deps.launchedTrampolineTargets.isEmpty())
+            assertEquals(listOf("no_physical_network"), deps.toasts)
+            assertEquals(listOf(true), deps.toastLongDurations)
+            assertEquals(1, deps.refreshCalls)
+        }
+
+    @Test
+    fun perNetworkToggleLaunchesTrampolineWithNullTargetWhenPermissionMissing() =
+        runBlocking {
+            val deps =
+                FakeDeps(
+                    networks =
+                        listOf(
+                            network("n1", "Home Mesh", enabled = true),
+                            network("n2", "Office Lab", enabled = false),
+                        ),
                     isServiceActive = true,
                     vpnEnabled = true,
                     needsPermission = true,
                 )
 
-            WidgetActionHandler.handleNetworkToggle(deps, "n1")
+            WidgetActionHandler.handleNetworkToggle(deps, "n2")
 
             assertTrue(deps.getSavedNetwork("n1")!!.enabled)
-            assertEquals(listOf("Office Lab"), deps.launchedTrampolineTargets)
+            assertTrue(deps.getSavedNetwork("n2")!!.enabled)
+            assertEquals(listOf<String?>(null), deps.launchedTrampolineTargets)
             assertTrue(deps.startedNetworks.isEmpty())
             assertEquals(listOf("need_vpn_permission"), deps.toasts)
             assertEquals(1, deps.refreshCalls)
