@@ -2,7 +2,6 @@ package com.easytier.android.ui.screens.status
 
 import android.content.ClipData
 import android.os.SystemClock
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -78,7 +77,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -130,6 +128,7 @@ import com.easytier.android.ui.components.StatusDot
 import com.easytier.android.ui.components.SwitchRow
 import com.easytier.android.ui.components.appSwitchColors
 import com.easytier.android.ui.components.rememberHaptics
+import com.easytier.android.ui.components.rememberProxyModeEnabledFeedback
 import com.easytier.android.ui.components.rememberWithVpnPermission
 import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.ui.theme.LocalStatusColors
@@ -1685,17 +1684,9 @@ class StatusViewModel(
         onError: (String) -> Unit,
     ) {
         viewModelScope.launch {
-            container.settingsRepository.disableVpnWithSocks5()
-            val enabledNetworks =
-                container.networksRepository.networks
-                    .first()
-                    .filter { it.enabled }
-            val error =
-                container.vpnController
-                    .startService(enabledNetworks)
-                    .exceptionOrNull()
+            val error = container.switchToProxyModeAndStartEnabledNetworks()
             if (error != null) {
-                onError(error.message ?: container.appContext.getString(R.string.editor_err_start_failed))
+                onError(error)
             } else {
                 onStarted()
             }
@@ -1740,8 +1731,11 @@ fun StatusScreen(
             .distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = container.settingsRepository.initialSettings().allowLanAccess)
 
-    val context = LocalContext.current
-    val proxyModeEnabledMessage = stringResource(R.string.vpn_recovery_proxy_mode_enabled)
+    val onProxyModeEnabled =
+        rememberProxyModeEnabledFeedback(
+            onOpenClashHelp = onOpenClashHelp,
+            onShowSnackbar = { message -> scope.launch { snackbarHostState.showSnackbar(message) } },
+        )
 
     val retryWithPermission =
         rememberWithVpnPermission(
@@ -1749,19 +1743,7 @@ fun StatusScreen(
             onDenied = { haptics.reject() },
             onUseProxyMode = {
                 vm.switchToProxyModeAndRetry(
-                    onStarted = {
-                        if (onOpenClashHelp != null) {
-                            Toast
-                                .makeText(
-                                    context.applicationContext,
-                                    proxyModeEnabledMessage,
-                                    Toast.LENGTH_SHORT,
-                                ).show()
-                            onOpenClashHelp()
-                        } else {
-                            scope.launch { snackbarHostState.showSnackbar(proxyModeEnabledMessage) }
-                        }
-                    },
+                    onStarted = onProxyModeEnabled,
                     onError = { message ->
                         haptics.reject()
                         scope.launch { snackbarHostState.showSnackbar(message) }

@@ -1,6 +1,5 @@
 package com.easytier.android.ui.screens.editor
 
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -82,6 +81,7 @@ import com.easytier.android.ui.components.SearchableTopBar
 import com.easytier.android.ui.components.SkeletonFormSection
 import com.easytier.android.ui.components.rememberFirstStartNotificationRequester
 import com.easytier.android.ui.components.rememberHaptics
+import com.easytier.android.ui.components.rememberProxyModeEnabledFeedback
 import com.easytier.android.ui.components.rememberWithVpnPermission
 import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.ui.screens.settings.SplitTunnelPicker
@@ -1005,7 +1005,12 @@ fun NetworkEditorScreen(
 
     val defaultRequestNotification = rememberFirstStartNotificationRequester(container.settingsRepository)
     val requestNotificationPermission = onRequestNotificationPermission ?: defaultRequestNotification
-    val proxyModeEnabledMessage = stringResource(R.string.vpn_recovery_proxy_mode_enabled)
+    val onProxyModeEnabled =
+        rememberProxyModeEnabledFeedback(
+            onOpenClashHelp = onOpenClashHelp,
+            onShowSnackbar = { message -> scope.launch { snackbar.showSnackbar(message) } },
+            beforeFeedback = requestNotificationPermission,
+        )
 
     val saveAndEnableWithPermission =
         rememberWithVpnPermission(
@@ -1013,18 +1018,7 @@ fun NetworkEditorScreen(
             onDenied = { haptics.reject() },
             onUseProxyMode = {
                 vm.saveAndEnableInProxyMode { _ ->
-                    requestNotificationPermission()
-                    if (onOpenClashHelp != null) {
-                        Toast
-                            .makeText(
-                                context.applicationContext,
-                                proxyModeEnabledMessage,
-                                Toast.LENGTH_SHORT,
-                            ).show()
-                        onOpenClashHelp()
-                    } else {
-                        scope.launch { snackbar.showSnackbar(proxyModeEnabledMessage) }
-                    }
+                    onProxyModeEnabled()
                 }
             },
         ) {

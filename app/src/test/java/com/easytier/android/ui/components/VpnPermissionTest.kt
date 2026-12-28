@@ -1209,4 +1209,157 @@ class VpnPermissionTest {
         composeRule.onNodeWithText(app.getString(R.string.error_no_enabled_networks)).assertIsDisplayed()
         assertFalse(app.container.vpnController.serviceRunning.value)
     }
+
+    @Test
+    fun `rememberProxyModeEnabledFeedback runs beforeFeedback before Toast and onOpenClashHelp`() {
+        val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
+        val expectedMessage = app.getString(R.string.vpn_recovery_proxy_mode_enabled)
+        val events = mutableListOf<String>()
+        val snackbarMessages = mutableListOf<String>()
+
+        composeRule.setContent {
+            EasyTierTheme {
+                val onProxyModeEnabled =
+                    rememberProxyModeEnabledFeedback(
+                        onOpenClashHelp = {
+                            assertTrue(
+                                "Toast must be shown before invoking onOpenClashHelp",
+                                ShadowToast.showedToast(expectedMessage),
+                            )
+                            events += "clashHelp"
+                        },
+                        onShowSnackbar = { snackbarMessages += it },
+                        beforeFeedback = {
+                            assertFalse(
+                                "beforeFeedback must run before showing Toast",
+                                ShadowToast.showedToast(expectedMessage),
+                            )
+                            events += "beforeFeedback"
+                        },
+                    )
+                Button(onClick = onProxyModeEnabled) {
+                    Text("trigger-feedback")
+                }
+            }
+        }
+
+        composeRule.onNodeWithText("trigger-feedback").performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(listOf("beforeFeedback", "clashHelp"), events)
+        assertTrue(snackbarMessages.isEmpty())
+        assertTrue(ShadowToast.showedToast(expectedMessage))
+    }
+
+    @Test
+    fun `rememberProxyModeEnabledFeedback falls back to snackbar without Toast when onOpenClashHelp is null`() {
+        val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
+        val expectedMessage = app.getString(R.string.vpn_recovery_proxy_mode_enabled)
+        val events = mutableListOf<String>()
+        val snackbarMessages = mutableListOf<String>()
+
+        composeRule.setContent {
+            EasyTierTheme {
+                val onProxyModeEnabled =
+                    rememberProxyModeEnabledFeedback(
+                        onOpenClashHelp = null,
+                        onShowSnackbar = { message ->
+                            events += "snackbar"
+                            snackbarMessages += message
+                        },
+                        beforeFeedback = { events += "beforeFeedback" },
+                    )
+                Button(onClick = onProxyModeEnabled) {
+                    Text("trigger-snackbar-fallback")
+                }
+            }
+        }
+
+        composeRule.onNodeWithText("trigger-snackbar-fallback").performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(listOf("beforeFeedback", "snackbar"), events)
+        assertEquals(listOf(expectedMessage), snackbarMessages)
+        assertFalse(ShadowToast.showedToast(expectedMessage))
+    }
+
+    @Test
+    fun `switchToProxyModeAndStartEnabledNetworks disables VPN with SOCKS5 and passes only enabled networks`() =
+        runBlocking {
+            val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
+            val enabledNet =
+                NetworksRepository
+                    .newNetwork(
+                        NetworkConfig(
+                            networkName = "enabled-proxy-net",
+                            networkingMethod = NetworkingMethod.Standalone,
+                        ),
+                    ).copy(enabled = true)
+            val disabledNet =
+                NetworksRepository
+                    .newNetwork(
+                        NetworkConfig(
+                            networkName = "disabled-proxy-net",
+                            networkingMethod = NetworkingMethod.Standalone,
+                        ),
+                    ).copy(enabled = false)
+            app.container.networksRepository.save(enabledNet)
+            app.container.networksRepository.save(disabledNet)
+
+            var receivedIds: List<String> = emptyList()
+            val error =
+                app.container.switchToProxyModeAndStartEnabledNetworks { enabledNetworks ->
+                    receivedIds = enabledNetworks.map { it.id }
+                    "custom-start-error"
+                }
+
+            val updatedSettings =
+                app.container.settingsRepository.settings
+                    .first()
+            assertFalse(updatedSettings.enableVpn)
+            assertTrue(updatedSettings.enableSocks5)
+            assertEquals(listOf(enabledNet.id), receivedIds)
+            assertEquals("custom-start-error", error)
+        }
+
+    @Test
+    fun `switchToProxyModeAndStartEnabledNetworks default starter starts service without marking used`() =
+        runBlocking {
+            val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
+            val enabledNet =
+                NetworksRepository
+                    .newNetwork(
+                        NetworkConfig(
+                            networkName = "default-starter-net",
+                            networkingMethod = NetworkingMethod.Standalone,
+                        ),
+                    ).copy(enabled = true, lastUsedAt = 0L)
+            app.container.networksRepository.save(enabledNet)
+
+            val error = app.container.switchToProxyModeAndStartEnabledNetworks()
+
+            assertNull(error)
+            val updatedSettings =
+                app.container.settingsRepository.settings
+                    .first()
+            assertFalse(updatedSettings.enableVpn)
+            assertTrue(updatedSettings.enableSocks5)
+            assertTrue(app.container.vpnController.serviceRunning.value)
+            val persisted =
+                app.container.networksRepository.networks
+                    .first()
+                    .first { it.id == enabledNet.id }
+            assertEquals("Default starter must not call markUsed", 0L, persisted.lastUsedAt)
+        }
+
+    @Test
+    fun `switchToProxyModeAndStartEnabledNetworks default starter returns error when no enabled networks`() =
+        runBlocking {
+            val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
+
+            val error = app.container.switchToProxyModeAndStartEnabledNetworks()
+
+            assertEquals(app.getString(R.string.error_no_enabled_networks), error)
+            assertFalse(app.container.vpnController.serviceRunning.value)
+        }
 }
