@@ -1,8 +1,11 @@
 package com.easytier.android.ui.widget
 
 import android.content.Context
+import androidx.annotation.DrawableRes
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.glance.ColorFilter
@@ -114,39 +117,22 @@ private fun CompactWidget(snapshot: WidgetSnapshot) {
     val context = LocalContext.current
     val statusText = statusLabel(context, snapshot.status)
     val statusColor = statusTextColor(snapshot.status)
-    val openAppCd = context.getString(R.string.widget_cd_open_app)
 
     Row(
         modifier =
             GlanceModifier
-                .fillMaxSize()
-                .appWidgetBackground()
-                .cornerRadius(20.dp)
-                .background(
-                    imageProvider = ImageProvider(R.drawable.widget_bg_card),
-                    contentScale = ContentScale.FillBounds,
-                    colorFilter = ColorFilter.tint(WidgetSemanticColors.cardSurface),
-                ).padding(horizontal = 12.dp, vertical = 8.dp),
+                .widgetCardBackground()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(
             modifier =
                 GlanceModifier
                     .defaultWeight()
-                    .clickable(actionStartActivity<MainActivity>())
-                    .semantics { contentDescription = openAppCd },
+                    .openAppClickable(context),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                text = context.getString(R.string.widget_name),
-                style =
-                    TextStyle(
-                        color = GlanceTheme.colors.onSurface,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold,
-                    ),
-                maxLines = 1,
-            )
+            WidgetTitleText(fontSize = 14.sp)
             Text(
                 text = statusText,
                 style =
@@ -183,62 +169,31 @@ private fun RowWidget(snapshot: WidgetSnapshot) {
             statusText
         }
     val statusColor = statusTextColor(snapshot.status)
-    val openAppCd = context.getString(R.string.widget_cd_open_app)
 
     Row(
         modifier =
             GlanceModifier
-                .fillMaxSize()
-                .appWidgetBackground()
-                .cornerRadius(20.dp)
-                .background(
-                    imageProvider = ImageProvider(R.drawable.widget_bg_card),
-                    contentScale = ContentScale.FillBounds,
-                    colorFilter = ColorFilter.tint(WidgetSemanticColors.cardSurface),
-                ).padding(horizontal = 14.dp, vertical = 10.dp),
+                .widgetCardBackground()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(
             modifier =
                 GlanceModifier
                     .defaultWeight()
-                    .clickable(actionStartActivity<MainActivity>())
-                    .semantics { contentDescription = openAppCd },
+                    .openAppClickable(context),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(
-                modifier =
-                    GlanceModifier
-                        .size(40.dp)
-                        .background(
-                            imageProvider = ImageProvider(R.drawable.widget_bg_circle),
-                            contentScale = ContentScale.FillBounds,
-                            colorFilter = ColorFilter.tint(WidgetSemanticColors.badgeSurface),
-                        ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Image(
-                    provider = ImageProvider(R.drawable.ic_widget_shield),
-                    contentDescription = null,
-                    modifier = GlanceModifier.size(22.dp),
-                    colorFilter = ColorFilter.tint(GlanceTheme.colors.primary),
-                )
-            }
+            WidgetShieldBadge(
+                size = 40.dp,
+                backgroundRes = R.drawable.widget_bg_circle,
+            )
             Spacer(modifier = GlanceModifier.width(12.dp))
             Column(
                 modifier = GlanceModifier.defaultWeight(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = context.getString(R.string.widget_name),
-                    style =
-                        TextStyle(
-                            color = GlanceTheme.colors.onSurface,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold,
-                        ),
-                    maxLines = 1,
-                )
+                WidgetTitleText()
                 Text(
                     text = summaryText,
                     style =
@@ -263,19 +218,12 @@ private fun RowWidget(snapshot: WidgetSnapshot) {
 @Composable
 private fun ExpandedCardWidget(snapshot: WidgetSnapshot) {
     val context = LocalContext.current
-    val openAppCd = context.getString(R.string.widget_cd_open_app)
 
     Column(
         modifier =
             GlanceModifier
-                .fillMaxSize()
-                .appWidgetBackground()
-                .cornerRadius(20.dp)
-                .background(
-                    imageProvider = ImageProvider(R.drawable.widget_bg_card),
-                    contentScale = ContentScale.FillBounds,
-                    colorFilter = ColorFilter.tint(WidgetSemanticColors.cardSurface),
-                ).padding(14.dp),
+                .widgetCardBackground()
+                .padding(14.dp),
     ) {
         // Header Row
         Row(
@@ -286,39 +234,15 @@ private fun ExpandedCardWidget(snapshot: WidgetSnapshot) {
                 modifier =
                     GlanceModifier
                         .defaultWeight()
-                        .clickable(actionStartActivity<MainActivity>())
-                        .semantics { contentDescription = openAppCd },
+                        .openAppClickable(context),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(
-                    modifier =
-                        GlanceModifier
-                            .size(42.dp)
-                            .background(
-                                imageProvider = ImageProvider(R.drawable.widget_bg_row),
-                                contentScale = ContentScale.FillBounds,
-                                colorFilter = ColorFilter.tint(WidgetSemanticColors.badgeSurface),
-                            ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Image(
-                        provider = ImageProvider(R.drawable.ic_widget_shield),
-                        contentDescription = null,
-                        modifier = GlanceModifier.size(22.dp),
-                        colorFilter = ColorFilter.tint(GlanceTheme.colors.primary),
-                    )
-                }
-                Spacer(modifier = GlanceModifier.width(10.dp))
-                Text(
-                    text = context.getString(R.string.widget_name),
-                    style =
-                        TextStyle(
-                            color = GlanceTheme.colors.onSurface,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold,
-                        ),
-                    maxLines = 1,
+                WidgetShieldBadge(
+                    size = 42.dp,
+                    backgroundRes = R.drawable.widget_bg_row,
                 )
+                Spacer(modifier = GlanceModifier.width(10.dp))
+                WidgetTitleText()
                 Spacer(modifier = GlanceModifier.width(8.dp))
                 StatusPill(status = snapshot.status)
             }
@@ -361,6 +285,62 @@ private fun ExpandedCardWidget(snapshot: WidgetSnapshot) {
             }
         }
     }
+}
+
+private fun GlanceModifier.widgetCardBackground(): GlanceModifier =
+    fillMaxSize()
+        .appWidgetBackground()
+        .cornerRadius(20.dp)
+        .background(
+            imageProvider = ImageProvider(R.drawable.widget_bg_card),
+            contentScale = ContentScale.FillBounds,
+            colorFilter = ColorFilter.tint(WidgetSemanticColors.cardSurface),
+        )
+
+private fun GlanceModifier.openAppClickable(context: Context): GlanceModifier {
+    val openAppCd = context.getString(R.string.widget_cd_open_app)
+    return clickable(actionStartActivity<MainActivity>())
+        .semantics { contentDescription = openAppCd }
+}
+
+@Composable
+private fun WidgetShieldBadge(
+    size: Dp,
+    @DrawableRes backgroundRes: Int,
+) {
+    Box(
+        modifier =
+            GlanceModifier
+                .size(size)
+                .background(
+                    imageProvider = ImageProvider(backgroundRes),
+                    contentScale = ContentScale.FillBounds,
+                    colorFilter = ColorFilter.tint(WidgetSemanticColors.badgeSurface),
+                ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Image(
+            provider = ImageProvider(R.drawable.ic_widget_shield),
+            contentDescription = null,
+            modifier = GlanceModifier.size(22.dp),
+            colorFilter = ColorFilter.tint(GlanceTheme.colors.primary),
+        )
+    }
+}
+
+@Composable
+private fun WidgetTitleText(fontSize: TextUnit = 16.sp) {
+    val context = LocalContext.current
+    Text(
+        text = context.getString(R.string.widget_name),
+        style =
+            TextStyle(
+                color = GlanceTheme.colors.onSurface,
+                fontSize = fontSize,
+                fontWeight = FontWeight.Bold,
+            ),
+        maxLines = 1,
+    )
 }
 
 @Composable

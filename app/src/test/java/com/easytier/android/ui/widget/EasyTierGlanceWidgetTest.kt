@@ -63,6 +63,7 @@ class EasyTierGlanceWidgetTest {
 
             onNode(hasText(context.getString(R.string.widget_name))).assertExists()
             onNode(hasText(context.getString(R.string.widget_status_running))).assertExists()
+            onNode(hasContentDescription(context.getString(R.string.widget_cd_open_app))).assertExists()
             onNode(hasContentDescription(context.getString(R.string.widget_cd_toggle_service_off))).assertExists()
         }
 
@@ -88,6 +89,7 @@ class EasyTierGlanceWidgetTest {
                 )
             onNode(hasText(context.getString(R.string.widget_name))).assertExists()
             onNode(hasText(expectedSummary)).assertExists()
+            onNode(hasContentDescription(context.getString(R.string.widget_cd_open_app))).assertExists()
             onNode(hasContentDescription(context.getString(R.string.widget_cd_toggle_service_off))).assertExists()
         }
 
@@ -113,6 +115,7 @@ class EasyTierGlanceWidgetTest {
             onNode(hasTextEqualTo(context.getString(R.string.widget_network_running_with_ip, running, "10.144.1.5"))).assertExists()
             onNode(hasTextEqualTo("Backup NAS")).assertExists()
             onNode(hasTextEqualTo(context.getString(R.string.widget_status_off))).assertExists()
+            onNode(hasContentDescription(context.getString(R.string.widget_cd_open_app))).assertExists()
             onNode(hasContentDescription(context.getString(R.string.widget_cd_toggle_network, "Home Mesh"))).assertExists()
         }
 
