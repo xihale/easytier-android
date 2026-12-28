@@ -116,12 +116,33 @@ data class AppSettings(
     val pendingUpdateApkSize: Long = 0L,
     val pendingUpdateApkSha256: String = "",
     val pendingUpdateApkChecksumUrl: String = "",
+    val updateCheckEtag: String = "",
+    val updateCheckCachedVersion: String = "",
 )
 
 internal interface SettingsSource {
     val settings: Flow<AppSettings>
 
     suspend fun setServiceDesiredRunning(running: Boolean)
+}
+
+internal interface UpdateCheckSettingsStore {
+    val settings: Flow<AppSettings>
+
+    suspend fun clearPendingUpdate()
+
+    suspend fun recordUpdateCheck(
+        checkedAt: Long,
+        pendingUpdate: ReleaseInfo? = null,
+        clearPending: Boolean = false,
+    )
+
+    suspend fun saveUpdateCheckEtagCache(
+        etag: String,
+        cachedVersion: String,
+    )
+
+    suspend fun clearUpdateCheckEtagCache()
 }
 
 /**
@@ -131,7 +152,8 @@ class SettingsRepository(
     private val context: Context,
     scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-) : SettingsSource {
+) : SettingsSource,
+    UpdateCheckSettingsStore {
     private val bootPrefs by lazy {
         context.applicationContext
             .getSharedPreferences(BOOT_PREFS_NAME, Context.MODE_PRIVATE)
@@ -185,6 +207,8 @@ class SettingsRepository(
         val PENDING_APK_SIZE = longPreferencesKey("pending_update_apk_size")
         val PENDING_APK_SHA256 = stringPreferencesKey("pending_update_apk_sha256")
         val PENDING_APK_CHECKSUM_URL = stringPreferencesKey("pending_update_apk_checksum_url")
+        val UPDATE_CHECK_ETAG = stringPreferencesKey("update_check_etag")
+        val UPDATE_CHECK_CACHED_VERSION = stringPreferencesKey("update_check_cached_version")
     }
 
     override val settings: Flow<AppSettings> =
@@ -260,6 +284,8 @@ class SettingsRepository(
                     pendingUpdateApkSize = p[Keys.PENDING_APK_SIZE] ?: 0L,
                     pendingUpdateApkSha256 = p[Keys.PENDING_APK_SHA256] ?: "",
                     pendingUpdateApkChecksumUrl = p[Keys.PENDING_APK_CHECKSUM_URL] ?: "",
+                    updateCheckEtag = p[Keys.UPDATE_CHECK_ETAG] ?: "",
+                    updateCheckCachedVersion = p[Keys.UPDATE_CHECK_CACHED_VERSION] ?: "",
                 )
             }.distinctUntilChanged()
             .onEach { snapshot ->
@@ -472,7 +498,7 @@ class SettingsRepository(
 
     suspend fun setUpdateInterval(mode: String) = context.settingsDataStore.edit { it[Keys.UPDATE_INTERVAL] = mode }
 
-    suspend fun clearPendingUpdate() =
+    override suspend fun clearPendingUpdate() {
         context.settingsDataStore.edit {
             it.remove(Keys.PENDING_VERSION)
             it.remove(Keys.PENDING_URL)
@@ -482,33 +508,59 @@ class SettingsRepository(
             it.remove(Keys.PENDING_APK_SHA256)
             it.remove(Keys.PENDING_APK_CHECKSUM_URL)
         }
+    }
 
-    suspend fun recordUpdateCheck(
+    override suspend fun recordUpdateCheck(
         checkedAt: Long,
-        pendingUpdate: ReleaseInfo? = null,
-        clearPending: Boolean = false,
-    ) = context.settingsDataStore.edit {
-        it[Keys.LAST_UPDATE_CHECK] = checkedAt
-        when {
-            pendingUpdate != null -> {
-                it[Keys.PENDING_VERSION] = pendingUpdate.version
-                it[Keys.PENDING_URL] = pendingUpdate.url
-                it[Keys.PENDING_NOTES] = pendingUpdate.notes ?: ""
-                it[Keys.PENDING_APK_URL] = pendingUpdate.apkUrl ?: ""
-                it[Keys.PENDING_APK_SIZE] = pendingUpdate.apkSize
-                it[Keys.PENDING_APK_SHA256] = pendingUpdate.apkSha256 ?: ""
-                it[Keys.PENDING_APK_CHECKSUM_URL] = pendingUpdate.apkChecksumUrl ?: ""
-            }
+        pendingUpdate: ReleaseInfo?,
+        clearPending: Boolean,
+    ) {
+        context.settingsDataStore.edit {
+            it[Keys.LAST_UPDATE_CHECK] = checkedAt
+            when {
+                pendingUpdate != null -> {
+                    it[Keys.PENDING_VERSION] = pendingUpdate.version
+                    it[Keys.PENDING_URL] = pendingUpdate.url
+                    it[Keys.PENDING_NOTES] = pendingUpdate.notes ?: ""
+                    it[Keys.PENDING_APK_URL] = pendingUpdate.apkUrl ?: ""
+                    it[Keys.PENDING_APK_SIZE] = pendingUpdate.apkSize
+                    it[Keys.PENDING_APK_SHA256] = pendingUpdate.apkSha256 ?: ""
+                    it[Keys.PENDING_APK_CHECKSUM_URL] = pendingUpdate.apkChecksumUrl ?: ""
+                }
 
-            clearPending -> {
-                it.remove(Keys.PENDING_VERSION)
-                it.remove(Keys.PENDING_URL)
-                it.remove(Keys.PENDING_NOTES)
-                it.remove(Keys.PENDING_APK_URL)
-                it.remove(Keys.PENDING_APK_SIZE)
-                it.remove(Keys.PENDING_APK_SHA256)
-                it.remove(Keys.PENDING_APK_CHECKSUM_URL)
+                clearPending -> {
+                    it.remove(Keys.PENDING_VERSION)
+                    it.remove(Keys.PENDING_URL)
+                    it.remove(Keys.PENDING_NOTES)
+                    it.remove(Keys.PENDING_APK_URL)
+                    it.remove(Keys.PENDING_APK_SIZE)
+                    it.remove(Keys.PENDING_APK_SHA256)
+                    it.remove(Keys.PENDING_APK_CHECKSUM_URL)
+                }
             }
+        }
+    }
+
+    override suspend fun saveUpdateCheckEtagCache(
+        etag: String,
+        cachedVersion: String,
+    ) {
+        val normalizedEtag = etag.trim()
+        val normalizedVersion = cachedVersion.trim()
+        if (normalizedEtag.isEmpty() || normalizedVersion.isEmpty()) {
+            clearUpdateCheckEtagCache()
+            return
+        }
+        context.settingsDataStore.edit {
+            it[Keys.UPDATE_CHECK_ETAG] = normalizedEtag
+            it[Keys.UPDATE_CHECK_CACHED_VERSION] = normalizedVersion
+        }
+    }
+
+    override suspend fun clearUpdateCheckEtagCache() {
+        context.settingsDataStore.edit {
+            it.remove(Keys.UPDATE_CHECK_ETAG)
+            it.remove(Keys.UPDATE_CHECK_CACHED_VERSION)
         }
     }
 
