@@ -556,9 +556,36 @@ class VpnController internal constructor(
     /** 快捷设置磁贴消费的运行时状态快照（生命周期、已排序活跃网络名与出口节点标签）。 */
     val tileRuntimeContext: StateFlow<TileRuntimeContext> = _tileRuntimeContext.asStateFlow()
 
+    internal val remoteExitNodeScanCount = AtomicInteger(0)
+    internal val tileRuntimeContextPublishCount = AtomicInteger(0)
+
     private fun isServiceActive(): Boolean = _lifecycleState.value != ServiceLifecycleState.Stopped
 
     private fun publishTileRuntimeContext(states: Map<String, InstanceState> = engine.states.value) {
+        publishTileRuntimeContext(
+            states = states,
+            hasResolvedExitNodeLabel = false,
+            resolvedExitNodeLabel = null,
+        )
+    }
+
+    private fun publishTileRuntimeContext(
+        states: Map<String, InstanceState>,
+        resolvedExitNodeLabel: String?,
+    ) {
+        publishTileRuntimeContext(
+            states = states,
+            hasResolvedExitNodeLabel = true,
+            resolvedExitNodeLabel = resolvedExitNodeLabel,
+        )
+    }
+
+    private fun publishTileRuntimeContext(
+        states: Map<String, InstanceState>,
+        hasResolvedExitNodeLabel: Boolean,
+        resolvedExitNodeLabel: String?,
+    ) {
+        tileRuntimeContextPublishCount.incrementAndGet()
         val state = _lifecycleState.value
         if (state == ServiceLifecycleState.Stopped) {
             _tileRuntimeContext.value = TileRuntimeContext()
@@ -568,7 +595,11 @@ class VpnController internal constructor(
         val activeNames = activeVpnNetworkNamesLocked()
         val exitNodeLabel =
             if (vpnEnabled && activeTunOwner != null && !sleeping) {
-                resolveActiveExitNodeLabel(states)
+                if (hasResolvedExitNodeLabel) {
+                    resolvedExitNodeLabel
+                } else {
+                    resolveActiveExitNodeLabel(states)
+                }
             } else {
                 null
             }
@@ -584,17 +615,28 @@ class VpnController internal constructor(
     private fun setLifecycleState(
         state: ServiceLifecycleState,
         states: Map<String, InstanceState> = engine.states.value,
+        hasResolvedExitNodeLabel: Boolean = false,
+        resolvedExitNodeLabel: String? = null,
     ) {
         _lifecycleState.value = state
         _serviceRunning.value = state != ServiceLifecycleState.Stopped
-        publishTileRuntimeContext(states)
+        publishTileRuntimeContext(
+            states = states,
+            hasResolvedExitNodeLabel = hasResolvedExitNodeLabel,
+            resolvedExitNodeLabel = resolvedExitNodeLabel,
+        )
     }
 
     /**
      * 根据当前控制器与引擎状态收敛 [lifecycleState]（调用方需持有 [startMutex]）。
      * 处于 [ServiceLifecycleState.Stopped] 或休眠态时不由此方法改写状态。
      */
-    private fun reconcileLifecycleStateLocked(states: Map<String, InstanceState> = engine.states.value) {
+    private fun reconcileLifecycleStateLocked(
+        states: Map<String, InstanceState> = engine.states.value,
+        tileContextUpToDate: Boolean = false,
+        hasResolvedExitNodeLabel: Boolean = false,
+        resolvedExitNodeLabel: String? = null,
+    ) {
         if (_lifecycleState.value == ServiceLifecycleState.Stopped || _isSleeping.value) return
 
         val hasRunningInstance =
@@ -619,7 +661,15 @@ class VpnController internal constructor(
                     ServiceLifecycleState.Starting
                 }
             }
-        setLifecycleState(next, states)
+        if (next == _lifecycleState.value && tileContextUpToDate && _tileRuntimeContext.value.lifecycleState == next) {
+            return
+        }
+        setLifecycleState(
+            state = next,
+            states = states,
+            hasResolvedExitNodeLabel = hasResolvedExitNodeLabel,
+            resolvedExitNodeLabel = resolvedExitNodeLabel,
+        )
     }
 
     private val _isSleeping = MutableStateFlow(false)
@@ -1125,10 +1175,16 @@ class VpnController internal constructor(
                         ServiceLifecycleState.Running -> runningConfigs.keys.none { states[it] is InstanceState.Running }
                         else -> false
                     }
+                val preLockExitNodeLabel =
+                    if (vpnEnabled && activeTunOwner != null) {
+                        resolveActiveExitNodeLabel(states)
+                    } else {
+                        null
+                    }
                 val exitNodeLabelChanged =
                     vpnEnabled &&
                         activeTunOwner != null &&
-                        resolveActiveExitNodeLabel(states) != lastNotifiedExitNodeLabel
+                        preLockExitNodeLabel != lastNotifiedExitNodeLabel
                 val noTunNotificationChanged =
                     !vpnEnabled &&
                         !_isSleeping.value &&
@@ -1145,6 +1201,9 @@ class VpnController internal constructor(
                 val teardownPlan =
                     startMutex.withLock {
                         if (!isServiceActive()) return@withLock null
+                        var hasResolvedExitNodeLabel = false
+                        var resolvedExitNodeLabel: String? = null
+                        var tileContextPublished = false
                         if (hasFailedRunning) {
                             for ((id, state) in states) {
                                 val err = state as? InstanceState.Error ?: continue
@@ -1152,6 +1211,7 @@ class VpnController internal constructor(
                                 val lastNetwork = runningNetworks[id]
                                 val displayName = lastNetwork?.config?.networkName?.takeIf { it.isNotBlank() } ?: displayNameFor(id)
                                 clearInstanceLocked(id, keepRecoveryState = autoRecoverMode)
+                                tileContextPublished = true
                                 if (autoRecoverMode && lastNetwork != null) {
                                     platform.logW(TAG, "实例 $displayName 运行异常 (${err.message})，调度自动恢复")
                                     scheduleInstanceRecoveryLocked(lastNetwork)
@@ -1165,19 +1225,48 @@ class VpnController internal constructor(
                                 return@withLock prepareTeardownServiceResourcesLocked(clearDesiredRunning = true)
                             }
                             refreshVpnNotificationLocked(states)
+                            tileContextPublished = true
                         }
                         if (vpnEnabled && updates != null) {
                             updates.forEach { update ->
                                 val currentConfig = runningConfigs[update.name] ?: return@forEach
                                 if (currentConfig == update.config) {
-                                    applyTunSpecLocked(update.name, update.spec, states)
+                                    if (!hasResolvedExitNodeLabel) {
+                                        resolvedExitNodeLabel = resolveActiveExitNodeLabel(states)
+                                        hasResolvedExitNodeLabel = true
+                                    }
+                                    if (applyTunSpecLocked(
+                                            name = update.name,
+                                            planned = update.spec,
+                                            states = states,
+                                            hasResolvedExitNodeLabel = true,
+                                            resolvedExitNodeLabel = resolvedExitNodeLabel,
+                                        )
+                                    ) {
+                                        tileContextPublished = true
+                                    }
                                 } else {
-                                    reconcileTunLocked(update.name, update.info)
+                                    hasResolvedExitNodeLabel = false
+                                    if (reconcileTunLocked(update.name, update.info, states)) {
+                                        tileContextPublished = true
+                                    }
                                 }
                             }
                         }
-                        if (vpnEnabled && activeTunOwner != null && resolveActiveExitNodeLabel(states) != lastNotifiedExitNodeLabel) {
-                            refreshVpnNotificationLocked(states)
+                        if (vpnEnabled && activeTunOwner != null) {
+                            val currentExitNodeLabel =
+                                if (hasResolvedExitNodeLabel) {
+                                    resolvedExitNodeLabel
+                                } else {
+                                    resolveActiveExitNodeLabel(states).also {
+                                        resolvedExitNodeLabel = it
+                                        hasResolvedExitNodeLabel = true
+                                    }
+                                }
+                            if (currentExitNodeLabel != lastNotifiedExitNodeLabel) {
+                                refreshVpnNotificationLocked(states, currentExitNodeLabel)
+                                tileContextPublished = true
+                            }
                         } else if (
                             !vpnEnabled &&
                             !_isSleeping.value &&
@@ -1191,7 +1280,12 @@ class VpnController internal constructor(
                                 platform.startForegroundService(nextNoTunText)
                             }
                         }
-                        reconcileLifecycleStateLocked(states)
+                        reconcileLifecycleStateLocked(
+                            states = states,
+                            tileContextUpToDate = tileContextPublished,
+                            hasResolvedExitNodeLabel = hasResolvedExitNodeLabel,
+                            resolvedExitNodeLabel = resolvedExitNodeLabel,
+                        )
                         null
                     }
                 teardownPlan?.let { executeServiceTeardownUnlocked(it) }
@@ -1206,6 +1300,7 @@ class VpnController internal constructor(
         val planned: TunSpec?,
         val splitTunnel: SplitTunnelOptions = SplitTunnelOptions(),
         val allowLanAccess: Boolean = false,
+        val remoteExitNodeLabel: String? = null,
     ) {
         private data class RoutePlanKey(
             val ipv4Addr: Ipv4Inet?,
@@ -1224,7 +1319,19 @@ class VpnController internal constructor(
             if (this.config != config) return false
             if (this.virtualIpv4 != info.myNodeInfo?.virtualIpv4) return false
             if (config.enableManualRoutes == true && !config.routes.isNullOrEmpty()) return true
-            val nextRoutes = info.routes
+            return matchesRoutes(info.routes)
+        }
+
+        fun matchesExitNodeInputs(
+            config: NetworkConfig,
+            info: NetworkInstanceRunningInfo,
+        ): Boolean {
+            if (this.config != config) return false
+            if (config.enableManualRoutes == true && !config.routes.isNullOrEmpty()) return true
+            return matchesRoutes(info.routes)
+        }
+
+        private fun matchesRoutes(nextRoutes: List<Route>): Boolean {
             if (this.routes.size != nextRoutes.size) return false
             var mismatchIndex = -1
             for (i in nextRoutes.indices) {
@@ -1311,6 +1418,7 @@ class VpnController internal constructor(
                     planned = planned,
                     splitTunnel = splitTunnel,
                     allowLanAccess = allowLanAccess,
+                    remoteExitNodeLabel = resolveRemoteExitNodeLabel(config, info.routes),
                 )
         }
         return planned
@@ -1351,9 +1459,10 @@ class VpnController internal constructor(
     private fun reconcileTunLocked(
         name: String,
         info: NetworkInstanceRunningInfo,
-    ) {
-        if (!vpnEnabled) return
-        val config = runningConfigs[name] ?: return
+        states: Map<String, InstanceState> = engine.states.value,
+    ): Boolean {
+        if (!vpnEnabled) return false
+        val config = runningConfigs[name] ?: return false
         val currentSplitTunnel = resolveSplitTunnelOptions(runningNetworks[name], splitTunnelOptions)
         val currentAllowLanAccess = allowLanAccess
         val planned =
@@ -1364,8 +1473,8 @@ class VpnController internal constructor(
                 splitTunnel = currentSplitTunnel,
                 allowLanAccess = currentAllowLanAccess,
                 cacheNullPlan = false,
-            ) ?: return
-        applyTunSpecLocked(name, planned)
+            ) ?: return false
+        return applyTunSpecLocked(name, planned, states)
     }
 
     private fun activeVpnNetworkNamesLocked(): List<String> = runningDisplayNames().sorted()
@@ -1380,6 +1489,39 @@ class VpnController internal constructor(
             .sorted()
             .toList()
 
+    private fun resolveRemoteExitNodeLabel(
+        config: NetworkConfig,
+        routes: List<Route>,
+    ): String? {
+        if (config.noTun == true) return null
+        if (config.enableManualRoutes == true && !config.routes.isNullOrEmpty()) return null
+        val configuredExitNodes = config.exitNodes.orEmpty()
+        if (configuredExitNodes.isEmpty()) return null
+        remoteExitNodeScanCount.incrementAndGet()
+        val exitNodeIndex = TunRoutePlanner.ExitNodeIndex.from(configuredExitNodes)
+        if (exitNodeIndex.isEmpty()) return null
+        for (route in routes) {
+            if (!TunRoutePlanner.matchesExitNode(route, exitNodeIndex)) continue
+            val peerIpv4Addr = route.ipv4Addr?.address?.addr ?: continue
+            if ((peerIpv4Addr and 0xFFFFFFFFL) == 0L) continue
+            val isExitCapable =
+                route.proxyCidrs.any { proxy ->
+                    val parsed = TunRoutePlanner.parseTargetCidr(proxy)
+                    parsed != null && TunRoutePlanner.isDefaultRouteCidr(parsed)
+                }
+            if (!isExitCapable) continue
+            val label =
+                route.hostname.trim().takeIf { it.isNotEmpty() }
+                    ?: route.ipv4Addr
+                        ?.toIpString()
+                        ?.trim()
+                        ?.takeIf { it.isNotEmpty() }
+                    ?: continue
+            return label
+        }
+        return null
+    }
+
     internal fun resolveActiveExitNodeLabel(states: Map<String, InstanceState> = engine.states.value): String? {
         var remoteLabels: MutableList<String>? = null
         for ((name, config) in runningConfigs) {
@@ -1387,31 +1529,20 @@ class VpnController internal constructor(
             if (config.enableManualRoutes == true && !config.routes.isNullOrEmpty()) continue
             val configuredExitNodes = config.exitNodes.orEmpty()
             if (configuredExitNodes.isEmpty()) continue
-            val exitNodeIndex = TunRoutePlanner.ExitNodeIndex.from(configuredExitNodes)
-            if (exitNodeIndex.isEmpty()) continue
             val info = (states[name] as? InstanceState.Running)?.info ?: continue
-            for (route in info.routes) {
-                if (!TunRoutePlanner.matchesExitNode(route, exitNodeIndex)) continue
-                val peerIpv4Addr = route.ipv4Addr?.address?.addr ?: continue
-                if ((peerIpv4Addr and 0xFFFFFFFFL) == 0L) continue
-                val isExitCapable =
-                    route.proxyCidrs.any { proxy ->
-                        val parsed = TunRoutePlanner.parseTargetCidr(proxy)
-                        parsed != null && TunRoutePlanner.isDefaultRouteCidr(parsed)
-                    }
-                if (!isExitCapable) continue
-                val label =
-                    route.hostname.trim().takeIf { it.isNotEmpty() }
-                        ?: route.ipv4Addr
-                            ?.toIpString()
-                            ?.trim()
-                            ?.takeIf { it.isNotEmpty() }
-                        ?: continue
+            val cached = lastTunPlanInputs[name]
+            val label =
+                if (cached != null && cached.matchesExitNodeInputs(config, info)) {
+                    cached.remoteExitNodeLabel
+                } else {
+                    resolveRemoteExitNodeLabel(config, info.routes)
+                }
+            if (label != null) {
                 (remoteLabels ?: ArrayList<String>(2).also { remoteLabels = it }).add(label)
-                break
             }
         }
         val hostingNames = resolveHostingExitNodeDisplayNames(states)
+        if (remoteLabels == null && hostingNames.isEmpty()) return null
         val parts = ArrayList<String>(3)
         remoteLabels
             ?.asSequence()
@@ -1430,30 +1561,65 @@ class VpnController internal constructor(
     }
 
     private fun refreshVpnNotificationLocked(states: Map<String, InstanceState> = engine.states.value) {
+        refreshVpnNotificationLocked(
+            states = states,
+            hasResolvedExitNodeLabel = false,
+            resolvedExitNodeLabel = null,
+        )
+    }
+
+    private fun refreshVpnNotificationLocked(
+        states: Map<String, InstanceState>,
+        resolvedExitNodeLabel: String?,
+    ) {
+        refreshVpnNotificationLocked(
+            states = states,
+            hasResolvedExitNodeLabel = true,
+            resolvedExitNodeLabel = resolvedExitNodeLabel,
+        )
+    }
+
+    private fun refreshVpnNotificationLocked(
+        states: Map<String, InstanceState>,
+        hasResolvedExitNodeLabel: Boolean,
+        resolvedExitNodeLabel: String?,
+    ) {
         if (!vpnEnabled || _isSleeping.value || !isServiceActive()) return
         val owner = activeTunOwner ?: return
         val ownerSpec = establishedTunSpecs[owner] ?: return
         val activeNames = activeVpnNetworkNamesLocked()
         if (activeNames.isEmpty()) return
-        val exitNodeLabel = resolveActiveExitNodeLabel(states)
+        val exitNodeLabel =
+            if (hasResolvedExitNodeLabel) {
+                resolvedExitNodeLabel
+            } else {
+                resolveActiveExitNodeLabel(states)
+            }
         runCatching {
             platform.updateVpnNotification(ownerSpec.displayName, activeNames, exitNodeLabel)
             lastNotifiedExitNodeLabel = exitNodeLabel
         }.onFailure { err ->
             platform.logW(TAG, "刷新 VPN 通知失败: ${err.message}")
         }
-        publishTileRuntimeContext(states)
+        publishTileRuntimeContext(states, exitNodeLabel)
     }
 
     private fun applyTunSpecLocked(
         name: String,
         planned: TunSpec,
         states: Map<String, InstanceState> = engine.states.value,
-    ) {
-        if (establishedTunSpecs[name] == planned) return
+        hasResolvedExitNodeLabel: Boolean = false,
+        resolvedExitNodeLabel: String? = null,
+    ): Boolean {
+        if (establishedTunSpecs[name] == planned) return false
         establishedTunSpecs[name] = planned
         val activeNames = activeVpnNetworkNamesLocked().ifEmpty { listOf(displayNameFor(name)) }
-        val exitNodeLabel = resolveActiveExitNodeLabel(states)
+        val exitNodeLabel =
+            if (hasResolvedExitNodeLabel) {
+                resolvedExitNodeLabel
+            } else {
+                resolveActiveExitNodeLabel(states)
+            }
         runCatching {
             platform.startVpnTun(planned, activeNames, exitNodeLabel)
             activeTunOwner = name
@@ -1473,7 +1639,8 @@ class VpnController internal constructor(
                 ),
             )
         }
-        publishTileRuntimeContext(states)
+        publishTileRuntimeContext(states, if (activeTunOwner != null) exitNodeLabel else null)
+        return true
     }
 
     /**
