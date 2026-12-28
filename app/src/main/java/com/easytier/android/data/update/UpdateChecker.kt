@@ -4,6 +4,7 @@ import com.easytier.android.BuildConfig
 import com.easytier.android.data.network.readUtf8Limited
 import com.easytier.android.data.network.withCancellationDisconnect
 import com.easytier.android.data.store.AppSettings
+import com.easytier.android.data.store.UpdateCheckSettingsStore
 import com.easytier.android.util.runIgnoringExceptions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -29,7 +30,7 @@ import java.util.concurrent.TimeUnit
  * - 更新源为本仓库的 GitHub 发布页：xihale/easytier-android。
  */
 class UpdateChecker internal constructor(
-    private val settingsRepository: com.easytier.android.data.store.SettingsRepository?,
+    private val settingsRepository: UpdateCheckSettingsStore?,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val connectionFactory: (URL) -> HttpURLConnection = { it.openConnection() as HttpURLConnection },
     private val currentVersionProvider: () -> String = {
@@ -97,8 +98,49 @@ class UpdateChecker internal constructor(
     suspend fun checkNow(): UpdateCheckResult =
         withContext(ioDispatcher) {
             try {
-                val response = fetchLatestReleaseJson()
-                parseReleaseResponse(response, currentVersion())
+                val cachedSettings = readSettingsOrNull()
+                val current = currentVersion()
+                val cachedEtag = cachedSettings?.updateCheckEtag?.trim()?.takeIf { it.isNotEmpty() }
+                val hasUsableCache =
+                    cachedSettings != null && resolveCachedResult(cachedSettings, current) != null
+                val ifNoneMatch = if (hasUsableCache) cachedEtag else null
+
+                when (val fetched = fetchLatestRelease(ifNoneMatch = ifNoneMatch)) {
+                    is FetchReleaseResult.Ok -> {
+                        handleOkResponse(
+                            response = fetched,
+                            currentVersion = current,
+                            previousSettings = cachedSettings,
+                        )
+                    }
+
+                    FetchReleaseResult.NotModified -> {
+                        val latestSettings = readSettingsOrNull() ?: cachedSettings
+                        val resolved =
+                            latestSettings?.let { resolveCachedResult(it, currentVersion()) }
+                        if (resolved != null) {
+                            resolved
+                        } else if (ifNoneMatch != null) {
+                            // 缓存元数据缺失/失效（如并发清空了 pending 字段），清除旧 ETag 并回退一次无条件 GET。
+                            clearEtagCacheBestEffort()
+                            when (val fallback = fetchLatestRelease(ifNoneMatch = null)) {
+                                is FetchReleaseResult.Ok -> {
+                                    handleOkResponse(
+                                        response = fallback,
+                                        currentVersion = currentVersion(),
+                                        previousSettings = null,
+                                    )
+                                }
+
+                                FetchReleaseResult.NotModified -> {
+                                    UpdateCheckResult.Error
+                                }
+                            }
+                        } else {
+                            UpdateCheckResult.Error
+                        }
+                    }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -110,10 +152,62 @@ class UpdateChecker internal constructor(
             }
         }
 
+    private suspend fun readSettingsOrNull(): AppSettings? {
+        val repo = settingsRepository ?: return null
+        return try {
+            repo.settings.first()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private suspend fun handleOkResponse(
+        response: FetchReleaseResult.Ok,
+        currentVersion: String,
+        previousSettings: AppSettings?,
+    ): UpdateCheckResult {
+        val parsed = parseReleaseResponseWithVersion(response.body, currentVersion)
+        val releaseVersion = parsed.releaseVersion
+        if (
+            releaseVersion != null &&
+            (parsed.result is UpdateCheckResult.UpToDate || parsed.result is UpdateCheckResult.Newer)
+        ) {
+            val etag = response.etag
+            if (etag != null) {
+                saveEtagCacheBestEffort(etag = etag, cachedVersion = releaseVersion)
+            } else if (
+                previousSettings != null &&
+                (previousSettings.updateCheckEtag.isNotBlank() || previousSettings.updateCheckCachedVersion.isNotBlank())
+            ) {
+                clearEtagCacheBestEffort()
+            }
+        }
+        return parsed.result
+    }
+
+    private suspend fun saveEtagCacheBestEffort(
+        etag: String,
+        cachedVersion: String,
+    ) {
+        val repo = settingsRepository ?: return
+        runIgnoringExceptions {
+            repo.saveUpdateCheckEtagCache(etag = etag, cachedVersion = cachedVersion)
+        }
+    }
+
+    private suspend fun clearEtagCacheBestEffort() {
+        val repo = settingsRepository ?: return
+        runIgnoringExceptions {
+            repo.clearUpdateCheckEtagCache()
+        }
+    }
+
     /** 当前安装包的版本号，去掉可能的 v 前缀（正式包是干净 semver，本地构建带 describe 尾巴）。 */
     private fun currentVersion(): String = currentVersionProvider()
 
-    private suspend fun fetchLatestReleaseJson(): String =
+    private suspend fun fetchLatestRelease(ifNoneMatch: String?): FetchReleaseResult =
         withContext(ioDispatcher) {
             currentCoroutineContext().ensureActive()
             val connection =
@@ -124,19 +218,36 @@ class UpdateChecker internal constructor(
                     connection.readTimeout = 15_000
                     connection.setRequestProperty("Accept", "application/vnd.github+json")
                     connection.setRequestProperty("User-Agent", "easytier-android")
-                    // 非 2xx 时 errorStream 里的内容不是 release JSON，读 inputStream 只会再抛
+                    if (!ifNoneMatch.isNullOrBlank()) {
+                        connection.setRequestProperty("If-None-Match", ifNoneMatch)
+                    }
+                    // 非 2xx 且非 304 时 errorStream 里的内容不是 release JSON，读 inputStream 只会再抛
                     val responseCode = connection.responseCode
                     currentCoroutineContext().ensureActive()
+                    if (responseCode == HttpURLConnection.HTTP_NOT_MODIFIED) {
+                        return@withCancellationDisconnect FetchReleaseResult.NotModified
+                    }
                     if (responseCode !in 200..299) {
                         runIgnoringExceptions { connection.errorStream?.close() }
                         throw IOException("HTTP $responseCode")
                     }
-                    connection.inputStream.use { readUtf8Limited(it, MAX_RESPONSE_BYTES) }
+                    val etag = connection.getHeaderField("ETag")?.trim()?.takeIf { it.isNotEmpty() }
+                    val body = connection.inputStream.use { readUtf8Limited(it, MAX_RESPONSE_BYTES) }
+                    FetchReleaseResult.Ok(body = body, etag = etag)
                 }
             } finally {
                 runIgnoringExceptions { connection.disconnect() }
             }
         }
+
+    private sealed interface FetchReleaseResult {
+        data class Ok(
+            val body: String,
+            val etag: String?,
+        ) : FetchReleaseResult
+
+        data object NotModified : FetchReleaseResult
+    }
 
     /** 自动检查频率选项键值。 */
     object Interval {
@@ -183,35 +294,91 @@ internal fun isNewerVersion(
     return false
 }
 
+internal data class ParsedReleaseResponse(
+    val result: UpdateCheckResult,
+    val releaseVersion: String? = null,
+)
+
+/** 根据持久化缓存与当前版本号解析 HTTP 304 复用结果；元数据缺失或无效时返回 null。 */
+internal fun resolveCachedResult(
+    settings: AppSettings,
+    currentVersion: String,
+): UpdateCheckResult? {
+    val cachedVersion =
+        settings.updateCheckCachedVersion
+            .trim()
+            .removePrefix("v")
+            .removePrefix("V")
+    if (cachedVersion.isEmpty()) return null
+    if (!isNewerVersion(cachedVersion, currentVersion)) {
+        return UpdateCheckResult.UpToDate
+    }
+    val pendingVersion =
+        settings.pendingUpdateVersion
+            .trim()
+            .removePrefix("v")
+            .removePrefix("V")
+    if (pendingVersion != cachedVersion) return null
+    val releaseUrl = settings.pendingUpdateUrl.trim()
+    if (!UpdateUrlValidator.isValidReleasePageUrl(releaseUrl)) return null
+    val apkUrl = settings.pendingUpdateApkUrl.trim().takeIf { it.isNotEmpty() }
+    if (apkUrl != null && !UpdateUrlValidator.isValidDownloadUrl(apkUrl)) return null
+    val apkChecksumUrl = settings.pendingUpdateApkChecksumUrl.trim().takeIf { it.isNotEmpty() }
+    if (apkChecksumUrl != null && !UpdateUrlValidator.isValidDownloadUrl(apkChecksumUrl)) return null
+    return UpdateCheckResult.Newer(
+        ReleaseInfo(
+            version = pendingVersion,
+            url = releaseUrl,
+            notes = settings.pendingUpdateNotes.ifBlank { null },
+            apkUrl = apkUrl,
+            apkSize = settings.pendingUpdateApkSize.coerceAtLeast(0L),
+            apkSha256 = parseSha256Digest(settings.pendingUpdateApkSha256),
+            apkChecksumUrl = apkChecksumUrl,
+        ),
+    )
+}
+
 /** 解析 GitHub Release JSON 并校验 release.htmlUrl 与附件 URL 白名单。 */
 internal fun parseReleaseResponse(
     response: String,
     currentVersion: String,
-): UpdateCheckResult {
+): UpdateCheckResult = parseReleaseResponseWithVersion(response, currentVersion).result
+
+internal fun parseReleaseResponseWithVersion(
+    response: String,
+    currentVersion: String,
+): ParsedReleaseResponse {
     val release =
         UpdateChecker.json
             .decodeFromString<GithubRelease>(response)
             .takeIf { it.tagName.isNotBlank() }
-            ?: return UpdateCheckResult.Error
+            ?: return ParsedReleaseResponse(UpdateCheckResult.Error)
     if (!UpdateUrlValidator.isValidReleasePageUrl(release.htmlUrl)) {
-        return UpdateCheckResult.Error
+        return ParsedReleaseResponse(UpdateCheckResult.Error)
     }
     val latest = release.tagName.removePrefix("v").removePrefix("V")
     if (!isNewerVersion(latest, currentVersion)) {
-        return UpdateCheckResult.UpToDate
+        return ParsedReleaseResponse(
+            result = UpdateCheckResult.UpToDate,
+            releaseVersion = latest,
+        )
     }
     val apkAsset = selectApkAsset(release.assets)
     val checksumAsset = apkAsset?.let { selectChecksumAsset(release.assets, it) }
-    return UpdateCheckResult.Newer(
-        ReleaseInfo(
-            version = latest,
-            url = release.htmlUrl,
-            notes = release.body,
-            apkUrl = apkAsset?.browserDownloadUrl,
-            apkSize = apkAsset?.size ?: 0L,
-            apkSha256 = parseSha256Digest(apkAsset?.digest),
-            apkChecksumUrl = checksumAsset?.browserDownloadUrl,
-        ),
+    return ParsedReleaseResponse(
+        result =
+            UpdateCheckResult.Newer(
+                ReleaseInfo(
+                    version = latest,
+                    url = release.htmlUrl,
+                    notes = release.body,
+                    apkUrl = apkAsset?.browserDownloadUrl,
+                    apkSize = apkAsset?.size ?: 0L,
+                    apkSha256 = parseSha256Digest(apkAsset?.digest),
+                    apkChecksumUrl = checksumAsset?.browserDownloadUrl,
+                ),
+            ),
+        releaseVersion = latest,
     )
 }
 

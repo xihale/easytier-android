@@ -429,4 +429,39 @@ class SettingsRepositoryTest {
             }
             Unit
         }
+
+    @Test
+    fun `updateCheckEtag cache persists and clears in DataStore`() =
+        runBlocking {
+            repo.clearUpdateCheckEtagCache()
+            val clearedInitial =
+                withTimeout(15_000) {
+                    repo.settings.first { it.updateCheckEtag.isEmpty() && it.updateCheckCachedVersion.isEmpty() }
+                }
+            assertEquals("", clearedInitial.updateCheckEtag)
+            assertEquals("", clearedInitial.updateCheckCachedVersion)
+
+            try {
+                repo.saveUpdateCheckEtagCache(etag = " W/\"abc123\" ", cachedVersion = " 0.3.0 ")
+                val saved =
+                    withTimeout(15_000) {
+                        repo.settings.first {
+                            it.updateCheckEtag == "W/\"abc123\"" && it.updateCheckCachedVersion == "0.3.0"
+                        }
+                    }
+                assertEquals("W/\"abc123\"", saved.updateCheckEtag)
+                assertEquals("0.3.0", saved.updateCheckCachedVersion)
+
+                repo.clearUpdateCheckEtagCache()
+                val cleared =
+                    withTimeout(15_000) {
+                        repo.settings.first { it.updateCheckEtag.isEmpty() && it.updateCheckCachedVersion.isEmpty() }
+                    }
+                assertEquals("", cleared.updateCheckEtag)
+                assertEquals("", cleared.updateCheckCachedVersion)
+            } finally {
+                repo.clearUpdateCheckEtagCache()
+            }
+            Unit
+        }
 }
