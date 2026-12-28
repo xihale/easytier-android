@@ -187,12 +187,15 @@
     <string name="status_peers_other_header">Other peers</string>
     <string name="status_peer_pin">Pin %1$s</string>
     <string name="status_peer_unpin">Unpin %1$s</string>
+    <string name="status_peer_pinned_snackbar">Pinned %1$s</string>
+    <string name="status_peer_unpinned_snackbar">Unpinned %1$s</string>
     <string name="status_local_node">This node</string>
     <string name="status_traffic">Traffic</string>
     <string name="status_downlink">Down</string>
     <string name="status_uplink">Up</string>
     <string name="status_total">Total %1$s</string>
     <string name="status_hostname">Hostname</string>
+    <string name="status_peer_id">Peer ID</string>
     <string name="status_nat_type">NAT type</string>
     <string name="status_public_ip">Public IP</string>
     <string name="status_version">Version</string>

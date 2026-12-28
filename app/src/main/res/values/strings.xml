@@ -188,12 +188,15 @@
     <string name="status_peers_other_header">其他节点</string>
     <string name="status_peer_pin">置顶 %1$s</string>
     <string name="status_peer_unpin">取消置顶 %1$s</string>
+    <string name="status_peer_pinned_snackbar">已置顶 %1$s</string>
+    <string name="status_peer_unpinned_snackbar">已取消置顶 %1$s</string>
     <string name="status_local_node">本机节点</string>
     <string name="status_traffic">流量</string>
     <string name="status_downlink">下行</string>
     <string name="status_uplink">上行</string>
     <string name="status_total">累计 %1$s</string>
     <string name="status_hostname">主机名</string>
+    <string name="status_peer_id">节点 ID</string>
     <string name="status_nat_type">NAT 类型</string>
     <string name="status_public_ip">公网 IP</string>
     <string name="status_version">版本</string>
