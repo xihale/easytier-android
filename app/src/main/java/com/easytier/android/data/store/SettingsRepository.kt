@@ -324,14 +324,6 @@ class SettingsRepository(
         }
     }
 
-    suspend fun setPinnedPeers(peerKeys: Set<String>) =
-        context.settingsDataStore.edit {
-            it[Keys.PINNED_PEERS] =
-                peerKeys
-                    .mapNotNull { key -> key.trim().takeIf(String::isNotEmpty) }
-                    .toSet()
-        }
-
     suspend fun setAllowLanAccess(enabled: Boolean) = context.settingsDataStore.edit { it[Keys.ALLOW_LAN_ACCESS] = enabled }
 
     suspend fun setThemeMode(mode: String) {

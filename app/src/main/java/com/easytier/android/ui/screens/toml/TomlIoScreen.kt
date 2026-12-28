@@ -3371,40 +3371,6 @@ private fun CoroutineScope.readBoundedUtf8(
     }
 }
 
-internal suspend fun writeTomlToStream(
-    content: String,
-    nullStreamErrorMessage: String,
-    dispatcher: CoroutineDispatcher = Dispatchers.IO,
-    openOutputStream: () -> OutputStream?,
-): Result<Unit> =
-    writeBytesToStream(
-        bytes = content.toByteArray(Charsets.UTF_8),
-        nullStreamErrorMessage = nullStreamErrorMessage,
-        dispatcher = dispatcher,
-        openOutputStream = openOutputStream,
-    )
-
-internal suspend fun readTomlFromStream(
-    maxBytes: Int = MAX_IMPORT_TOML_BYTES,
-    dispatcher: CoroutineDispatcher = Dispatchers.IO,
-    openInputStream: () -> InputStream?,
-): Result<String?> {
-    require(maxBytes >= 0) { "maxBytes must be non-negative" }
-    return withContext(dispatcher) {
-        try {
-            val text =
-                openInputStream()?.use { input ->
-                    readBoundedUtf8(input, maxBytes)
-                }
-            Result.success(text)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
-    }
-}
-
 private enum class DuplicateImportChoice {
     Replace,
     Rename,

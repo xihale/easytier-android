@@ -22,7 +22,6 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -50,7 +49,7 @@ class TomlIoStreamTest {
             }.asCoroutineDispatcher()
 
     @Test
-    fun writeTomlToStreamRunsOnInjectedDispatcherAndWritesUtf8() =
+    fun writeBytesToStreamRunsOnInjectedDispatcherAndWritesUtf8() =
         runBlocking {
             val callerThread = Thread.currentThread().name
             val workerThread = AtomicReference<String>()
@@ -60,8 +59,8 @@ class TomlIoStreamTest {
                 val output = ByteArrayOutputStream()
 
                 val result =
-                    writeTomlToStream(
-                        content = content,
+                    writeBytesToStream(
+                        bytes = content.toByteArray(Charsets.UTF_8),
                         nullStreamErrorMessage = "Cannot write",
                         dispatcher = dispatcher,
                     ) {
@@ -82,7 +81,7 @@ class TomlIoStreamTest {
         }
 
     @Test
-    fun readTomlFromStreamRunsOnInjectedDispatcherAndRoundTripsUtf8() =
+    fun readImportFileFromStreamRunsOnInjectedDispatcherAndRoundTripsUtf8() =
         runBlocking {
             val callerThread = Thread.currentThread().name
             val workerThread = AtomicReference<String>()
@@ -92,15 +91,15 @@ class TomlIoStreamTest {
                 val output = ByteArrayOutputStream()
 
                 val writeResult =
-                    writeTomlToStream(
-                        content = content,
+                    writeBytesToStream(
+                        bytes = content.toByteArray(Charsets.UTF_8),
                         nullStreamErrorMessage = "Cannot write",
                         dispatcher = dispatcher,
                     ) { output }
                 assertTrue(writeResult.isSuccess)
 
                 val readResult =
-                    readTomlFromStream(dispatcher = dispatcher) {
+                    readImportFileFromStream(dispatcher = dispatcher) {
                         workerThread.set(Thread.currentThread().name)
                         ByteArrayInputStream(output.toByteArray())
                     }
@@ -111,20 +110,20 @@ class TomlIoStreamTest {
                     workerThread.get()?.startsWith("toml-read-worker") == true,
                 )
                 assertNotEquals(callerThread, workerThread.get())
-                assertEquals(content, readResult.getOrNull())
+                assertEquals(OpenedImportFile.SingleToml(content), readResult.getOrNull())
             } finally {
                 dispatcher.close()
             }
         }
 
     @Test
-    fun writeTomlToStreamFailsWhenStreamIsNull() =
+    fun writeBytesToStreamFailsWhenStreamIsNull() =
         runBlocking {
             val dispatcher = newBackgroundDispatcher("toml-write-null")
             try {
                 val result =
-                    writeTomlToStream(
-                        content = "network_name = \"test\"",
+                    writeBytesToStream(
+                        bytes = "network_name = \"test\"".toByteArray(Charsets.UTF_8),
                         nullStreamErrorMessage = "Cannot write to selected location",
                         dispatcher = dispatcher,
                     ) { null }
@@ -137,31 +136,32 @@ class TomlIoStreamTest {
         }
 
     @Test
-    fun readTomlFromStreamReturnsNullWhenStreamIsNull() =
+    fun readImportFileFromStreamReturnsNullTextWhenStreamIsNull() =
         runBlocking {
             val dispatcher = newBackgroundDispatcher("toml-read-null")
             try {
-                val result = readTomlFromStream(dispatcher = dispatcher) { null }
+                val result = readImportFileFromStream(dispatcher = dispatcher) { null }
 
                 assertTrue(result.isSuccess)
-                assertNull(result.getOrNull())
+                assertEquals(OpenedImportFile.SingleToml(null), result.getOrNull())
             } finally {
                 dispatcher.close()
             }
         }
 
     @Test
-    fun readTomlFromStreamAcceptsExactLimitAndRejectsOversizedInput() =
+    fun readImportFileFromStreamAcceptsExactLimitAndRejectsOversizedInput() =
         runBlocking {
             val dispatcher = newBackgroundDispatcher("toml-read-limit")
             try {
                 val exactBytes = ByteArray(MAX_IMPORT_TOML_BYTES) { 'a'.code.toByte() }
                 val exactResult =
-                    readTomlFromStream(dispatcher = dispatcher) {
+                    readImportFileFromStream(dispatcher = dispatcher) {
                         ByteArrayInputStream(exactBytes)
                     }
                 assertTrue(exactResult.isSuccess)
-                assertEquals(MAX_IMPORT_TOML_BYTES, exactResult.getOrNull()?.length)
+                val exactToml = exactResult.getOrNull() as? OpenedImportFile.SingleToml
+                assertEquals(MAX_IMPORT_TOML_BYTES, exactToml?.content?.length)
 
                 val readCalls = AtomicInteger(0)
                 val oversizedStream =
@@ -184,7 +184,7 @@ class TomlIoStreamTest {
                         }
                     }
 
-                val oversizedResult = readTomlFromStream(dispatcher = dispatcher) { oversizedStream }
+                val oversizedResult = readImportFileFromStream(dispatcher = dispatcher) { oversizedStream }
                 assertTrue(oversizedResult.isFailure)
                 assertTrue(
                     "Expected size limit error message, got: ${oversizedResult.exceptionOrNull()?.message}",
@@ -198,13 +198,13 @@ class TomlIoStreamTest {
         }
 
     @Test
-    fun writeTomlToStreamPropagatesCancellationException() =
+    fun writeBytesToStreamPropagatesCancellationException() =
         runBlocking {
             val dispatcher = newBackgroundDispatcher("toml-write-cancel")
             try {
                 try {
-                    writeTomlToStream(
-                        content = "network_name = \"test\"",
+                    writeBytesToStream(
+                        bytes = "network_name = \"test\"".toByteArray(Charsets.UTF_8),
                         nullStreamErrorMessage = "Cannot write",
                         dispatcher = dispatcher,
                     ) {
@@ -220,12 +220,12 @@ class TomlIoStreamTest {
         }
 
     @Test
-    fun readTomlFromStreamPropagatesCancellationException() =
+    fun readImportFileFromStreamPropagatesCancellationException() =
         runBlocking {
             val dispatcher = newBackgroundDispatcher("toml-read-cancel")
             try {
                 try {
-                    readTomlFromStream(dispatcher = dispatcher) {
+                    readImportFileFromStream(dispatcher = dispatcher) {
                         throw CancellationException("read cancelled")
                     }
                     fail("Expected CancellationException to be propagated")
@@ -238,7 +238,7 @@ class TomlIoStreamTest {
         }
 
     @Test
-    fun readTomlFromStreamCancelsInFlightChunkedRead() =
+    fun readImportFileFromStreamCancelsInFlightChunkedRead() =
         runBlocking {
             val dispatcher = newBackgroundDispatcher("toml-read-inflight-cancel")
             try {
@@ -248,7 +248,7 @@ class TomlIoStreamTest {
 
                 val job =
                     launch(start = CoroutineStart.UNDISPATCHED) {
-                        readTomlFromStream(dispatcher = dispatcher) {
+                        readImportFileFromStream(dispatcher = dispatcher) {
                             object : InputStream() {
                                 private var chunks = 0
 
@@ -300,13 +300,13 @@ class TomlIoStreamTest {
 
             val launchFinished = CountDownLatch(2)
 
-            // Simulate main-thread callback launching writeTomlToStream
+            // Simulate main-thread callback launching writeBytesToStream
             scope.launch {
                 val startNs = System.nanoTime()
                 launch {
                     val result =
-                        writeTomlToStream(
-                            content = "network_name = \"slow-cloud\"",
+                        writeBytesToStream(
+                            bytes = "network_name = \"slow-cloud\"".toByteArray(Charsets.UTF_8),
                             nullStreamErrorMessage = "Cannot write",
                             dispatcher = ioDispatcher,
                         ) {
@@ -331,17 +331,17 @@ class TomlIoStreamTest {
                 launchFinished.countDown()
             }
 
-            // Simulate main-thread callback launching readTomlFromStream
+            // Simulate main-thread callback launching readImportFileFromStream
             scope.launch {
                 val startNs = System.nanoTime()
                 launch {
                     val result =
-                        readTomlFromStream(dispatcher = ioDispatcher) {
+                        readImportFileFromStream(dispatcher = ioDispatcher) {
                             Thread.sleep(blockingDelayMs)
                             ByteArrayInputStream("network_name = \"slow-cloud\"".toByteArray(Charsets.UTF_8))
                         }
                     assertTrue(result.isSuccess)
-                    assertEquals("network_name = \"slow-cloud\"", result.getOrNull())
+                    assertEquals(OpenedImportFile.SingleToml("network_name = \"slow-cloud\""), result.getOrNull())
                     readDone.countDown()
                 }
                 readReturnElapsedMs.set((System.nanoTime() - startNs) / 1_000_000L)

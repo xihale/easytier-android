@@ -601,28 +601,13 @@ internal fun DiagnosticLogsScreen(
                     )
                 scope.launch {
                     val shareIntentResult =
-                        withContext(Dispatchers.IO) {
-                            try {
-                                val file =
-                                    DiagnosticLogExporter.exportToCacheFile(
-                                        cacheDir = context.cacheDir,
-                                        entries = entries,
-                                        knownSecrets = vm.knownSecretsSnapshot(),
-                                        exportScope = exportScope,
-                                    )
-                                Result.success(
-                                    DiagnosticLogExporter.createShareIntent(
-                                        context = context,
-                                        file = file,
-                                        subject = shareSubject,
-                                    ),
-                                )
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                Result.failure(e)
-                            }
-                        }
+                        DiagnosticLogExporter.exportAndCreateShareIntent(
+                            context = context,
+                            entries = entries,
+                            subject = shareSubject,
+                            knownSecrets = vm.knownSecretsSnapshot(),
+                            exportScope = exportScope,
+                        )
                     shareIntentResult
                         .onSuccess { sendIntent ->
                             try {

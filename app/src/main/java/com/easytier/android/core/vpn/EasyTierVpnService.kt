@@ -629,11 +629,6 @@ class EasyTierVpnService : VpnService() {
         }
     }
 
-    internal fun unregisterDefaultNetworkCallback() {
-        val callback = detachDefaultNetworkCallback() ?: return
-        scheduleTeardownCleanup(callback = callback, tunInterface = null)
-    }
-
     private fun createDefaultNetworkCallback(): ConnectivityManager.NetworkCallback =
         object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {

@@ -799,36 +799,6 @@ internal suspend fun loadInstalledApps(context: Context): List<InstalledAppItem>
     }
 }
 
-internal suspend fun loadAppLabels(
-    context: Context,
-    packageNames: List<String>,
-): Map<String, String> {
-    if (packageNames.isEmpty()) return emptyMap()
-    return withContext(Dispatchers.IO) {
-        val pm = context.packageManager
-        buildMap(packageNames.size) {
-            for (pkg in packageNames) {
-                if (pkg in this) continue
-                val label =
-                    try {
-                        val info = pm.getApplicationInfo(pkg, 0)
-                        pm
-                            .getApplicationLabel(info)
-                            .toString()
-                            .takeIf(String::isNotBlank)
-                            ?: pkg
-                    } catch (_: PackageManager.NameNotFoundException) {
-                        pkg
-                    } catch (e: RuntimeException) {
-                        if (e is CancellationException) throw e
-                        pkg
-                    }
-                put(pkg, label)
-            }
-        }
-    }
-}
-
 internal suspend fun loadInstalledAppsForPackages(
     context: Context,
     packageNames: Collection<String>,
