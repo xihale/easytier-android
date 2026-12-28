@@ -1,0 +1,207 @@
+package com.easytier.android.core.vpn
+
+import com.easytier.android.data.store.AppSettings
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class AutoTunnelServicePipelineTest {
+    private class CountingAutoTunnelActions : AutoTunnelActions {
+        var permissionChecks = 0
+        var startCalls = 0
+        var stopCalls = 0
+
+        override fun isVpnPermissionNeeded(): Boolean {
+            permissionChecks++
+            return false
+        }
+
+        override suspend fun startVpn(): Boolean {
+            startCalls++
+            return true
+        }
+
+        override suspend fun stopVpn() {
+            stopCalls++
+        }
+
+        override fun notifyBlockedOnce(reason: AutoTunnelBlockReason) = Unit
+    }
+
+    @Test
+    fun `burst of 20 identical capability callbacks with null ssid triggers at most one fallback read and one reconcile`() =
+        runTest {
+            val ioDispatcher = StandardTestDispatcher(testScheduler)
+            val actions = CountingAutoTunnelActions()
+            val coordinator = AutoTunnelCoordinator(this, actions)
+            coordinator.updateConfig(
+                AutoTunnelConfig(
+                    enabled = true,
+                    trustedWifiSsids = setOf("Home_WiFi"),
+                    connectOnUntrustedWifi = true,
+                ),
+            )
+            runCurrent()
+
+            var fallbackReads = 0
+            val snapshots = mutableListOf<AutoTunnelNetworkState>()
+            val pipeline =
+                AutoTunnelNetworkPipeline(
+                    scope = this,
+                    ioDispatcher = ioDispatcher,
+                    ssidFallbackCoalesceMs = 100L,
+                    hasLocationPermission = { true },
+                    isOwnTunEstablished = { false },
+                    readFallbackWifiSsid = {
+                        fallbackReads++
+                        "Cafe_WiFi"
+                    },
+                    onSnapshot = { snapshot ->
+                        snapshots.add(snapshot)
+                        coordinator.updateNetworkState(snapshot)
+                    },
+                )
+            pipeline.start()
+
+            val summary =
+                PhysicalNetworkSummary(
+                    transport = NetworkTransport.WIFI,
+                    hasInternet = true,
+                    hasValidatedInternet = true,
+                    isCaptivePortal = false,
+                    capabilitiesSsid = null,
+                )
+            val networkKey = "wifi-1"
+            assertTrue(pipeline.onPhysicalCapabilitiesChanged(networkKey, summary))
+            repeat(19) {
+                assertFalse(pipeline.onPhysicalCapabilitiesChanged(networkKey, summary))
+            }
+
+            advanceTimeBy(150L)
+            runCurrent()
+
+            assertEquals(1, fallbackReads)
+            assertEquals(1, snapshots.size)
+            assertEquals("Cafe_WiFi", snapshots.single().wifiSsid)
+            assertEquals(1, actions.permissionChecks)
+            assertEquals(1, actions.startCalls)
+
+            pipeline.close()
+            coordinator.close()
+        }
+
+    @Test
+    fun `rapid burst of changing wifi capabilities with null ssid coalesces fallback reads`() =
+        runTest {
+            val ioDispatcher = StandardTestDispatcher(testScheduler)
+            var fallbackReads = 0
+            val snapshots = mutableListOf<AutoTunnelNetworkState>()
+            val pipeline =
+                AutoTunnelNetworkPipeline(
+                    scope = this,
+                    ioDispatcher = ioDispatcher,
+                    ssidFallbackCoalesceMs = 100L,
+                    hasLocationPermission = { true },
+                    isOwnTunEstablished = { false },
+                    readFallbackWifiSsid = {
+                        fallbackReads++
+                        "Airport_Free"
+                    },
+                    onSnapshot = { snapshots.add(it) },
+                )
+            pipeline.start()
+
+            val networkKey = "wifi-1"
+            pipeline.onPhysicalCapabilitiesChanged(
+                networkKey,
+                PhysicalNetworkSummary(
+                    transport = NetworkTransport.WIFI,
+                    hasInternet = true,
+                    hasValidatedInternet = false,
+                    isCaptivePortal = false,
+                    capabilitiesSsid = null,
+                ),
+            )
+            runCurrent()
+            advanceTimeBy(40L)
+            pipeline.onPhysicalCapabilitiesChanged(
+                networkKey,
+                PhysicalNetworkSummary(
+                    transport = NetworkTransport.WIFI,
+                    hasInternet = true,
+                    hasValidatedInternet = true,
+                    isCaptivePortal = false,
+                    capabilitiesSsid = null,
+                ),
+            )
+            advanceTimeBy(100L)
+            runCurrent()
+
+            assertEquals(1, fallbackReads)
+            assertEquals(1, snapshots.size)
+            assertTrue(snapshots.single().hasValidatedInternet)
+            assertEquals("Airport_Free", snapshots.single().wifiSsid)
+
+            pipeline.close()
+        }
+
+    @Test
+    fun `unrelated AppSettings writes emit zero distinct AutoTunnelConfig updates`() =
+        runTest {
+            val settingsFlow =
+                MutableStateFlow(
+                    AppSettings(
+                        autoTunnelEnabled = true,
+                        trustedWifiSsids = setOf("Home_WiFi"),
+                        themeMode = "system",
+                        pinnedPeers = emptySet(),
+                    ),
+                )
+            val receivedConfigs = mutableListOf<AutoTunnelConfig>()
+            val job =
+                launch {
+                    settingsFlow.distinctAutoTunnelConfig().collect { receivedConfigs.add(it) }
+                }
+            runCurrent()
+            assertEquals(1, receivedConfigs.size)
+
+            // Unrelated preference writes must not re-emit AutoTunnelConfig.
+            settingsFlow.value = settingsFlow.value.copy(themeMode = "dark")
+            settingsFlow.value = settingsFlow.value.copy(pinnedPeers = setOf("peer-1"))
+            settingsFlow.value = settingsFlow.value.copy(lastUpdateCheckAt = 123456L)
+            runCurrent()
+            assertEquals(1, receivedConfigs.size)
+
+            // An actual auto-tunnel setting change emits once.
+            settingsFlow.value = settingsFlow.value.copy(trustedWifiSsids = setOf("Home_WiFi", "Office_WiFi"))
+            runCurrent()
+            assertEquals(2, receivedConfigs.size)
+            assertEquals(setOf("Home_WiFi", "Office_WiFi"), receivedConfigs.last().trustedWifiSsids)
+
+            job.cancel()
+        }
+
+    @Test
+    fun `foreground notification text cache skips identical text and updates when text changes`() {
+        val cache = ForegroundNotificationTextCache()
+
+        // Initial onStartCommand always enters foreground.
+        assertTrue(cache.shouldUpdate("Watching networks", force = true))
+        // Repeated non-forced update with identical text is skipped.
+        assertFalse(cache.shouldUpdate("Watching networks"))
+        // Permission revocation changes text -> updates once.
+        assertTrue(cache.shouldUpdate("Transport-only mode"))
+        assertFalse(cache.shouldUpdate("Transport-only mode"))
+        // Forced update in onStartCommand always passes through.
+        assertTrue(cache.shouldUpdate("Transport-only mode", force = true))
+    }
+}

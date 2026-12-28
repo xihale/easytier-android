@@ -1,19 +1,40 @@
 package com.easytier.android.ui.screens.settings
 
+import android.content.Context
+import android.os.Looper
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.test.core.app.ApplicationProvider
+import com.easytier.android.R
 import com.easytier.android.core.vpn.WifiLocationPermissionState
 import com.easytier.android.data.store.AppSettings
+import com.easytier.android.data.store.SettingsRepository
+import com.easytier.android.data.update.UpdateCheckResult
 import com.easytier.android.ui.theme.EasyTierTheme
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -22,12 +43,43 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "en-w411dp-h891dp-xhdpi")
 class AutoTunnelSettingsComposeTest {
     @get:Rule
     val composeRule = createComposeRule()
+
+    private class TestLifecycleOwner(
+        initialState: Lifecycle.State = Lifecycle.State.CREATED,
+    ) : LifecycleOwner {
+        private val registry = LifecycleRegistry(this).apply { currentState = initialState }
+
+        override val lifecycle: Lifecycle
+            get() = registry
+
+        fun handleEvent(event: Lifecycle.Event) {
+            registry.handleLifecycleEvent(event)
+        }
+    }
+
+    private fun createTestViewModel(
+        repo: SettingsRepository,
+        ioDispatcher: CoroutineDispatcher,
+    ): SettingsViewModel =
+        SettingsViewModel(
+            repoProvider = { repo },
+            apkUpdaterProvider = { error("apkUpdaterProvider not used in test") },
+            checkUpdateAction = { UpdateCheckResult.UpToDate },
+            recordUpdateCheckAction = { _, _, _ -> },
+            ioDispatcher = ioDispatcher,
+            serviceRunningProvider = { MutableStateFlow(false) },
+        )
 
     @Test
     fun `denied location permission shows warning banner and supports manual ssid add and remove`() {
@@ -142,5 +194,277 @@ class AutoTunnelSettingsComposeTest {
         composeRule.onNodeWithText("10 sec").performClick()
         composeRule.waitForIdle()
         assertEquals(10, settings.autoTunnelWifiStopDelaySec)
+    }
+
+    @Test
+    fun `initial composition and ON_RESUME never read wifi ssid on main thread`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val lifecycleOwner = TestLifecycleOwner(Lifecycle.State.CREATED)
+        val mainThread = Looper.getMainLooper().thread
+        val mainThreadCalls = AtomicInteger(0)
+        val totalCalls = AtomicInteger(0)
+        val bgExecutor = Executors.newSingleThreadExecutor()
+        val bgDispatcher = bgExecutor.asCoroutineDispatcher()
+        val repoScope = CoroutineScope(SupervisorJob() + bgDispatcher)
+        val repo = SettingsRepository(context, scope = repoScope, ioDispatcher = bgDispatcher)
+
+        try {
+            runBlocking {
+                repo.addTrustedWifiSsid("Home_Fiber_5G")
+                withTimeout(5_000L) {
+                    repo.settings.first { "Home_Fiber_5G" in it.trustedWifiSsids }
+                }
+            }
+            val vm = createTestViewModel(repo, bgDispatcher)
+
+            composeRule.setContent {
+                EasyTierTheme {
+                    CompositionLocalProvider(LocalLifecycleOwner provides lifecycleOwner) {
+                        AutoTunnelSettingsScreen(
+                            vm = vm,
+                            onBack = {},
+                            ioDispatcher = bgDispatcher,
+                            readPermissionState = { WifiLocationPermissionState.GRANTED },
+                            readCurrentWifiSsid = {
+                                if (Thread.currentThread() === mainThread) {
+                                    mainThreadCalls.incrementAndGet()
+                                }
+                                totalCalls.incrementAndGet()
+                                "Home_Fiber_5G"
+                            },
+                        )
+                    }
+                }
+            }
+
+            // Initial composition must not call readCurrentWifiSsid synchronously.
+            composeRule.waitForIdle()
+            assertEquals(0, mainThreadCalls.get())
+            assertEquals(0, totalCalls.get())
+
+            // ON_RESUME triggers a single asynchronous lookup off the main thread.
+            composeRule.runOnIdle {
+                lifecycleOwner.handleEvent(Lifecycle.Event.ON_START)
+                lifecycleOwner.handleEvent(Lifecycle.Event.ON_RESUME)
+            }
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithText("Connected now · VPN stays off").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithText("Connected now · VPN stays off").assertIsDisplayed()
+            assertEquals(0, mainThreadCalls.get())
+            assertEquals(1, totalCalls.get())
+        } finally {
+            repoScope.cancel()
+            bgDispatcher.close()
+            bgExecutor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `stale in-flight refresh is cancelled by newer ON_RESUME and cleared when permission is denied`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val lifecycleOwner = TestLifecycleOwner(Lifecycle.State.CREATED)
+        val mainThread = Looper.getMainLooper().thread
+        val mainThreadCalls = AtomicInteger(0)
+        val totalCalls = AtomicInteger(0)
+        val permissionRef = AtomicReference(WifiLocationPermissionState.GRANTED)
+        val firstLookupStarted = CountDownLatch(1)
+        val releaseFirstLookup = CountDownLatch(1)
+        val bgExecutor = Executors.newFixedThreadPool(2)
+        val bgDispatcher = bgExecutor.asCoroutineDispatcher()
+        val repoScope = CoroutineScope(SupervisorJob() + bgDispatcher)
+        val repo = SettingsRepository(context, scope = repoScope, ioDispatcher = bgDispatcher)
+
+        try {
+            runBlocking {
+                repo.addTrustedWifiSsid("Fresh_WiFi")
+                withTimeout(5_000L) {
+                    repo.settings.first { "Fresh_WiFi" in it.trustedWifiSsids }
+                }
+            }
+            val vm = createTestViewModel(repo, bgDispatcher)
+
+            composeRule.setContent {
+                EasyTierTheme {
+                    CompositionLocalProvider(LocalLifecycleOwner provides lifecycleOwner) {
+                        AutoTunnelSettingsScreen(
+                            vm = vm,
+                            onBack = {},
+                            ioDispatcher = bgDispatcher,
+                            readPermissionState = { permissionRef.get() },
+                            readCurrentWifiSsid = {
+                                if (Thread.currentThread() === mainThread) {
+                                    mainThreadCalls.incrementAndGet()
+                                }
+                                val callIndex = totalCalls.incrementAndGet()
+                                if (callIndex == 1) {
+                                    firstLookupStarted.countDown()
+                                    releaseFirstLookup.await(5, TimeUnit.SECONDS)
+                                    "Stale_WiFi"
+                                } else {
+                                    "Fresh_WiFi"
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+
+            composeRule.runOnIdle {
+                lifecycleOwner.handleEvent(Lifecycle.Event.ON_START)
+                lifecycleOwner.handleEvent(Lifecycle.Event.ON_RESUME)
+            }
+            assertTrue(firstLookupStarted.await(5, TimeUnit.SECONDS))
+
+            // Second ON_RESUME cancels the first refresh and resolves to Fresh_WiFi.
+            composeRule.runOnIdle {
+                lifecycleOwner.handleEvent(Lifecycle.Event.ON_PAUSE)
+                lifecycleOwner.handleEvent(Lifecycle.Event.ON_RESUME)
+            }
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithText("Connected now · VPN stays off").fetchSemanticsNodes().isNotEmpty()
+            }
+
+            // Releasing the stale first lookup must not overwrite Fresh_WiFi.
+            releaseFirstLookup.countDown()
+            composeRule.waitForIdle()
+            assertEquals(0, mainThreadCalls.get())
+            assertEquals(2, totalCalls.get())
+            composeRule.onNodeWithText("Connected now · VPN stays off").assertIsDisplayed()
+
+            // When permission becomes DENIED, ON_RESUME clears currentWifiSsid without calling readCurrentWifiSsid.
+            permissionRef.set(WifiLocationPermissionState.DENIED)
+            composeRule.runOnIdle {
+                lifecycleOwner.handleEvent(Lifecycle.Event.ON_PAUSE)
+                lifecycleOwner.handleEvent(Lifecycle.Event.ON_RESUME)
+            }
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithText("Connected now · VPN stays off").fetchSemanticsNodes().isEmpty()
+            }
+            assertEquals(0, mainThreadCalls.get())
+            assertEquals(2, totalCalls.get())
+        } finally {
+            releaseFirstLookup.countDown()
+            repoScope.cancel()
+            bgDispatcher.close()
+            bgExecutor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `add current wifi runs once off main thread, guards rapid taps, and preserves snackbar outcomes`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val lifecycleOwner = TestLifecycleOwner(Lifecycle.State.STARTED)
+        val mainThread = Looper.getMainLooper().thread
+        val mainThreadCalls = AtomicInteger(0)
+        val totalCalls = AtomicInteger(0)
+        val permissionRef = AtomicReference(WifiLocationPermissionState.GRANTED)
+        val nextSsidRef = AtomicReference<String?>("New_Office_WiFi")
+        val blockLookupStarted = AtomicReference<CountDownLatch?>(null)
+        val blockLookupRelease = AtomicReference<CountDownLatch?>(null)
+        val bgExecutor = Executors.newSingleThreadExecutor()
+        val bgDispatcher = bgExecutor.asCoroutineDispatcher()
+        val repoScope = CoroutineScope(SupervisorJob() + bgDispatcher)
+        val repo = SettingsRepository(context, scope = repoScope, ioDispatcher = bgDispatcher)
+
+        try {
+            runBlocking {
+                repo.addTrustedWifiSsid("Existing_WiFi")
+                withTimeout(5_000L) {
+                    repo.settings.first { "Existing_WiFi" in it.trustedWifiSsids }
+                }
+            }
+            val vm = createTestViewModel(repo, bgDispatcher)
+
+            composeRule.setContent {
+                EasyTierTheme {
+                    CompositionLocalProvider(LocalLifecycleOwner provides lifecycleOwner) {
+                        AutoTunnelSettingsScreen(
+                            vm = vm,
+                            onBack = {},
+                            ioDispatcher = bgDispatcher,
+                            readPermissionState = { permissionRef.get() },
+                            readCurrentWifiSsid = {
+                                if (Thread.currentThread() === mainThread) {
+                                    mainThreadCalls.incrementAndGet()
+                                }
+                                totalCalls.incrementAndGet()
+                                blockLookupStarted.get()?.countDown()
+                                blockLookupRelease.get()?.await(5, TimeUnit.SECONDS)
+                                nextSsidRef.get()
+                            },
+                        )
+                    }
+                }
+            }
+
+            // 1. Rapid double-tap on "+ Add current Wi-Fi" invokes reader only once off main thread.
+            val started = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            blockLookupStarted.set(started)
+            blockLookupRelease.set(release)
+
+            val addButton = composeRule.onNodeWithText("+ Add current Wi-Fi").performScrollTo()
+            addButton.performClick()
+            assertTrue(started.await(5, TimeUnit.SECONDS))
+            // Second rapid tap while first lookup is still in flight must be ignored.
+            addButton.performClick()
+            composeRule.waitForIdle()
+            assertEquals(1, totalCalls.get())
+            assertEquals(0, mainThreadCalls.get())
+
+            blockLookupStarted.set(null)
+            blockLookupRelease.set(null)
+            release.countDown()
+
+            val addedMessage = context.getString(R.string.auto_tunnel_snackbar_added, "New_Office_WiFi")
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithText(addedMessage).fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithText(addedMessage).assertIsDisplayed()
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithText("New_Office_WiFi").fetchSemanticsNodes().isNotEmpty()
+            }
+            assertEquals(1, totalCalls.get())
+            assertEquals(0, mainThreadCalls.get())
+
+            // 2. Already-trusted SSID branch.
+            nextSsidRef.set("Existing_WiFi")
+            addButton.performClick()
+            val alreadyTrustedMessage = context.getString(R.string.auto_tunnel_snackbar_already_trusted, "Existing_WiFi")
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithText(alreadyTrustedMessage).fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithText(alreadyTrustedMessage).assertIsDisplayed()
+            assertEquals(2, totalCalls.get())
+            assertEquals(0, mainThreadCalls.get())
+
+            // 3. Null SSID branch.
+            nextSsidRef.set(null)
+            addButton.performClick()
+            val noWifiMessage = context.getString(R.string.auto_tunnel_snackbar_no_wifi)
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithText(noWifiMessage).fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithText(noWifiMessage).assertIsDisplayed()
+            assertEquals(3, totalCalls.get())
+            assertEquals(0, mainThreadCalls.get())
+
+            // 4. Denied permission branch shows location-required snackbar without calling readCurrentWifiSsid.
+            permissionRef.set(WifiLocationPermissionState.DENIED)
+            addButton.performClick()
+            val needLocationMessage = context.getString(R.string.auto_tunnel_snackbar_need_location)
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithText(needLocationMessage).fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithText(needLocationMessage).assertIsDisplayed()
+            assertEquals(3, totalCalls.get())
+            assertEquals(0, mainThreadCalls.get())
+        } finally {
+            blockLookupRelease.get()?.countDown()
+            repoScope.cancel()
+            bgDispatcher.close()
+            bgExecutor.shutdownNow()
+        }
     }
 }
