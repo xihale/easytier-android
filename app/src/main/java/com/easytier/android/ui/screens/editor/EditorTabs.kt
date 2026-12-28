@@ -25,6 +25,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.input.TextObfuscationMode
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -36,6 +39,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -49,8 +53,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -59,8 +65,6 @@ import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.easytier.android.R
@@ -865,23 +869,44 @@ internal fun NetworkSecretField(
     val context = LocalContext.current
     val secretAuthenticator = LocalSecretAuthenticator.current
     var showSecret by remember { mutableStateOf(false) }
+    val textState = rememberTextFieldState(initialText = networkSecret.orEmpty())
+    val currentSecret by rememberUpdatedState(networkSecret)
+    val currentUpdate by rememberUpdatedState(update)
     val hideLabel = stringResource(R.string.editor_hide)
     val showLabel = stringResource(R.string.editor_show)
     val authTitle = stringResource(R.string.biometric_reveal_secret_title)
     val authSubtitle = stringResource(R.string.biometric_reveal_secret_subtitle)
+
+    LaunchedEffect(networkSecret) {
+        val target = networkSecret.orEmpty()
+        if (textState.text.toString() != target) {
+            textState.setTextAndPlaceCursorAtEnd(target)
+        }
+    }
+    LaunchedEffect(textState) {
+        snapshotFlow { textState.text.toString() }.collect { text ->
+            val mapped = text.ifBlank { null }
+            if (mapped != currentSecret) {
+                currentUpdate { it.copy(networkSecret = mapped) }
+            }
+        }
+    }
 
     SecureWindowEffect(
         enabled = showSecret,
         onStop = { showSecret = false },
     )
 
-    OutlinedTextField(
-        value = networkSecret ?: "",
-        onValueChange = { v -> update { it.copy(networkSecret = v.ifBlank { null }) } },
+    OutlinedSecureTextField(
+        state = textState,
         label = { Text(stringResource(R.string.editor_secret)) },
         placeholder = { Text(stringResource(R.string.editor_secret_hint)) },
-        singleLine = true,
-        visualTransformation = if (showSecret) VisualTransformation.None else PasswordVisualTransformation(),
+        textObfuscationMode =
+            if (showSecret) {
+                TextObfuscationMode.Visible
+            } else {
+                TextObfuscationMode.Hidden
+            },
         trailingIcon = {
             IconButton(
                 onClick = {

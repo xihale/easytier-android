@@ -1,11 +1,13 @@
 package com.easytier.android.ui.screens.toml
 
+import androidx.compose.foundation.text.input.OutputTransformation
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.OffsetMapping
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -259,39 +261,69 @@ class TomlHighlightTest {
         }
     }
 
+    private fun applyOutputTransformation(
+        transformation: OutputTransformation,
+        text: String,
+    ): Pair<String, List<AnnotatedString.Range<SpanStyle>>> {
+        val state = TextFieldState(text)
+        lateinit var outputText: String
+        lateinit var outputSpans: List<AnnotatedString.Range<SpanStyle>>
+        state.edit {
+            with(transformation) {
+                transformOutput()
+            }
+            outputText = toString()
+            outputSpans =
+                getSpanStyles(TextRange(0, length)).map { tracked ->
+                    val range = tracked.textRange
+                    AnnotatedString.Range(tracked.spanStyle, range.start, range.end)
+                }
+        }
+        return outputText to outputSpans
+    }
+
     @Test
-    fun `live visual transformation uses cached highlight when matching and falls back cleanly`() {
+    fun `live output transformation uses cached highlight when matching and falls back cleanly`() {
         val sample = "[network_identity]\nlatency_first = true"
         val highlighted = highlightTomlThemed(sample, DarkTomlPalette)
         val cached = CachedTomlHighlight(palette = DarkTomlPalette, annotated = highlighted)
 
-        // Matching text and palette returns cached highlighted AnnotatedString
-        val hit = createLiveTomlVisualTransformation(cached, DarkTomlPalette).filter(AnnotatedString(sample))
-        assertSame(highlighted, hit.text)
-        assertSame(OffsetMapping.Identity, hit.offsetMapping)
+        // Matching text and palette applies cached highlight spans
+        val (hitText, hitSpans) =
+            applyOutputTransformation(
+                createLiveTomlOutputTransformation(cached, DarkTomlPalette),
+                sample,
+            )
+        assertEquals(sample, hitText)
+        assertEquals(highlighted.spanStyles, hitSpans)
 
         // In-flight text edit mismatch falls back to plain text
         val newerText = "$sample\nport = 8080"
-        val staleTextFallback =
-            createLiveTomlVisualTransformation(cached, DarkTomlPalette).filter(AnnotatedString(newerText))
-        assertEquals(newerText, staleTextFallback.text.text)
-        assertTrue(staleTextFallback.text.spanStyles.isEmpty())
-        assertSame(OffsetMapping.Identity, staleTextFallback.offsetMapping)
+        val (staleText, staleSpans) =
+            applyOutputTransformation(
+                createLiveTomlOutputTransformation(cached, DarkTomlPalette),
+                newerText,
+            )
+        assertEquals(newerText, staleText)
+        assertTrue(staleSpans.isEmpty())
 
         // Palette switch mismatch falls back to plain text until recomputed
-        val paletteMismatch =
-            createLiveTomlVisualTransformation(cached, LightTomlPalette).filter(AnnotatedString(sample))
-        assertEquals(sample, paletteMismatch.text.text)
-        assertTrue(paletteMismatch.text.spanStyles.isEmpty())
-        assertSame(OffsetMapping.Identity, paletteMismatch.offsetMapping)
+        val (paletteMismatchText, paletteMismatchSpans) =
+            applyOutputTransformation(
+                createLiveTomlOutputTransformation(cached, LightTomlPalette),
+                sample,
+            )
+        assertEquals(sample, paletteMismatchText)
+        assertTrue(paletteMismatchSpans.isEmpty())
 
         // Threshold exceeded falls back to plain text even if cached
-        val overThreshold =
-            createLiveTomlVisualTransformation(cached, DarkTomlPalette, maxChars = 10)
-                .filter(AnnotatedString(sample))
-        assertEquals(sample, overThreshold.text.text)
-        assertTrue(overThreshold.text.spanStyles.isEmpty())
-        assertSame(OffsetMapping.Identity, overThreshold.offsetMapping)
+        val (overThresholdText, overThresholdSpans) =
+            applyOutputTransformation(
+                createLiveTomlOutputTransformation(cached, DarkTomlPalette, maxChars = 10),
+                sample,
+            )
+        assertEquals(sample, overThresholdText)
+        assertTrue(overThresholdSpans.isEmpty())
     }
 
     @Test
