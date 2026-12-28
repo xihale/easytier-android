@@ -23,6 +23,7 @@ import com.easytier.android.data.model.StunInfo
 import com.easytier.android.data.model.TunnelInfo
 import com.easytier.android.data.model.UrlValue
 import com.easytier.android.data.model.peerRoutePairs
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -2137,4 +2138,88 @@ class StatusProjectionTest {
 
             collectJob.cancel()
         }
+
+    @Test
+    fun `applyExitNodeSelection and applyToggleExcludedSubnet skip loadSavedNetworks on invalid input`() =
+        runBlocking {
+            var loadCalls = 0
+            val failingLoader: suspend () -> List<SavedNetwork> = {
+                loadCalls += 1
+                emptyList()
+            }
+
+            assertEquals(
+                ExitNodeMutationResult.InvalidAddress,
+                applyExitNodeSelection(
+                    networkName = "mesh",
+                    peerIp = "not-an-ip",
+                    loadSavedNetworks = failingLoader,
+                    saveNetwork = {},
+                    reloadNetwork = { Result.success(Unit) },
+                ),
+            )
+            assertFalse(
+                applyToggleExcludedSubnet(
+                    networkName = "mesh",
+                    cidr = "not-a-cidr",
+                    included = false,
+                    loadSavedNetworks = failingLoader,
+                    saveNetwork = {},
+                    updateSubnetRouting = {},
+                ),
+            )
+            assertFalse(
+                applyToggleExcludedSubnet(
+                    networkName = "mesh",
+                    cidr = "0.0.0.0/0",
+                    included = false,
+                    loadSavedNetworks = failingLoader,
+                    saveNetwork = {},
+                    updateSubnetRouting = {},
+                ),
+            )
+            assertEquals(0, loadCalls)
+        }
+
+    @Test
+    fun `executeSubnetMutation maps non-cancellation exceptions to false and rethrows CancellationException`() =
+        runBlocking {
+            assertTrue(executeSubnetMutation { true })
+            assertFalse(executeSubnetMutation { false })
+            assertFalse(executeSubnetMutation { throw IllegalStateException("disk full") })
+
+            var caughtCancellation = false
+            try {
+                executeSubnetMutation { throw CancellationException("cancelled") }
+            } catch (_: CancellationException) {
+                caughtCancellation = true
+            }
+            assertTrue(caughtCancellation)
+        }
+
+    @Test
+    fun `findSubnetRouteGroup matches savedNetworkId strictly and falls back to networkName only when null`() {
+        val groupA =
+            NetworkSubnetRoutesUiModel(
+                network = "shared-mesh",
+                savedNetworkId = "id-a",
+                acceptPeerSubnets = true,
+                manualRoutesActive = false,
+                routes = emptyList(),
+            )
+        val groupB =
+            NetworkSubnetRoutesUiModel(
+                network = "shared-mesh",
+                savedNetworkId = "id-b",
+                acceptPeerSubnets = false,
+                manualRoutesActive = true,
+                routes = emptyList(),
+            )
+        val groups = listOf(groupA, groupB)
+
+        assertEquals(groupB, findSubnetRouteGroup(groups, savedNetworkId = "id-b", networkName = "shared-mesh"))
+        assertNull(findSubnetRouteGroup(groups, savedNetworkId = "missing-id", networkName = "shared-mesh"))
+        assertEquals(groupA, findSubnetRouteGroup(groups, savedNetworkId = null, networkName = "shared-mesh"))
+        assertNull(findSubnetRouteGroup(groups, savedNetworkId = null, networkName = "other-mesh"))
+    }
 }

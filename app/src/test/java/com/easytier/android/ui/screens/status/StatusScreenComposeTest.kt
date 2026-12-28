@@ -2820,6 +2820,58 @@ class StatusScreenComposeTest {
     }
 
     @Test
+    fun `StatusViewModel setAcceptPeerSubnets and setRemoteSubnetIncluded emit localized failure feedback`() {
+        val app = ApplicationProvider.getApplicationContext<com.easytier.android.EasyTierApp>()
+        kotlinx.coroutines.runBlocking {
+            app.container.networksRepository
+                .getAll()
+                .forEach { app.container.networksRepository.delete(it.id) }
+        }
+        val viewModel = StatusViewModel(container = app.container)
+
+        val acceptFeedback = java.util.concurrent.CopyOnWriteArrayList<String>()
+        viewModel.setAcceptPeerSubnets(
+            networkName = "missing-net",
+            accept = false,
+            savedNetworkId = "missing-id",
+            onFeedback = { acceptFeedback.add(it) },
+        )
+        composeRule.waitUntil(timeoutMillis = 5_000) { acceptFeedback.isNotEmpty() }
+        assertEquals(
+            listOf(app.getString(R.string.status_subnet_routes_toast_save_failed)),
+            acceptFeedback.toList(),
+        )
+
+        val invalidCidrFeedback = java.util.concurrent.CopyOnWriteArrayList<String>()
+        viewModel.setRemoteSubnetIncluded(
+            networkName = "missing-net",
+            cidr = "not-a-cidr",
+            included = false,
+            savedNetworkId = "missing-id",
+            onFeedback = { invalidCidrFeedback.add(it) },
+        )
+        composeRule.waitUntil(timeoutMillis = 5_000) { invalidCidrFeedback.isNotEmpty() }
+        assertEquals(
+            listOf(app.getString(R.string.status_subnet_routes_toast_invalid_cidr)),
+            invalidCidrFeedback.toList(),
+        )
+
+        val saveFailedFeedback = java.util.concurrent.CopyOnWriteArrayList<String>()
+        viewModel.setRemoteSubnetIncluded(
+            networkName = "missing-net",
+            cidr = "192.168.10.0/24",
+            included = false,
+            savedNetworkId = "missing-id",
+            onFeedback = { saveFailedFeedback.add(it) },
+        )
+        composeRule.waitUntil(timeoutMillis = 5_000) { saveFailedFeedback.isNotEmpty() }
+        assertEquals(
+            listOf(app.getString(R.string.status_subnet_routes_toast_save_failed)),
+            saveFailedFeedback.toList(),
+        )
+    }
+
+    @Test
     fun `exitNodePickerSheet disables remote candidates while hosting, shows guidance, re-enables after stop, and passes savedNetworkId`() {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         val selections = mutableListOf<Triple<String?, String, String?>>()

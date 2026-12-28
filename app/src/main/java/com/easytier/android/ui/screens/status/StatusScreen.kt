@@ -779,6 +779,45 @@ internal fun exitNodePendingKey(
     networkName: String,
 ): String = savedNetworkId ?: networkName
 
+private sealed interface SavedNetworkTransformResult<out R> {
+    data class Abort<R>(
+        val result: R,
+    ) : SavedNetworkTransformResult<R>
+
+    data class Update(
+        val updated: SavedNetwork,
+    ) : SavedNetworkTransformResult<Nothing>
+}
+
+private suspend fun <R> mutateSavedNetwork(
+    networkName: String,
+    savedNetworkId: String?,
+    loadSavedNetworks: suspend () -> List<SavedNetwork>,
+    saveNetwork: suspend (SavedNetwork) -> Unit,
+    onNotFound: () -> R,
+    guardManualRoutes: Boolean = true,
+    onManualRoutesActive: () -> R = onNotFound,
+    transform: (SavedNetwork) -> SavedNetworkTransformResult<R>,
+    afterSave: suspend (SavedNetwork) -> R,
+): R {
+    val current =
+        findTargetSavedNetwork(loadSavedNetworks(), savedNetworkId, networkName)
+            ?: return onNotFound()
+    if (guardManualRoutes && current.config.enableManualRoutes == true && !current.config.routes.isNullOrEmpty()) {
+        return onManualRoutesActive()
+    }
+    return when (val step = transform(current)) {
+        is SavedNetworkTransformResult.Abort -> {
+            step.result
+        }
+
+        is SavedNetworkTransformResult.Update -> {
+            saveNetwork(step.updated)
+            afterSave(step.updated)
+        }
+    }
+}
+
 /**
  * 持久化并单实例重载出口节点选择：
  * - [peerIp] 非空时仅接受合法非零 IPv4 地址；
@@ -798,41 +837,51 @@ internal suspend fun applyExitNodeSelection(
     if (normalizedIp != null && !TunRoutePlanner.isValidExitNodeIpv4(normalizedIp)) {
         return ExitNodeMutationResult.InvalidAddress
     }
-    val current =
-        findTargetSavedNetwork(loadSavedNetworks(), savedNetworkId, networkName)
-            ?: return ExitNodeMutationResult.NoOp
-    if (current.config.enableManualRoutes == true && !current.config.routes.isNullOrEmpty()) {
-        return ExitNodeMutationResult.ManualRoutesActive
-    }
-    if (normalizedIp != null && current.config.enableExitNode == true) {
-        return ExitNodeMutationResult.BlockedByHostingExitNode
-    }
-    val newExitNodes = normalizedIp?.let { listOf(it) }
-    val currentNormalized =
-        current.config.exitNodes
-            .orEmpty()
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-    if (currentNormalized == newExitNodes.orEmpty()) {
-        return ExitNodeMutationResult.NoOp
-    }
-    val previousExitNode = currentNormalized.firstOrNull { TunRoutePlanner.isValidExitNodeIpv4(it) }
-    val rememberedExitNode =
-        normalizedIp
-            ?: previousExitNode
-            ?: current.lastUsedExitNode
-    val updated =
-        current.copy(
-            config = current.config.copy(exitNodes = newExitNodes),
-            lastUsedExitNode = rememberedExitNode,
-        )
-    saveNetwork(updated)
-    val reloadResult = reloadNetwork(updated)
-    return if (reloadResult.isSuccess) {
-        ExitNodeMutationResult.Applied(previousExitNode = previousExitNode)
-    } else {
-        ExitNodeMutationResult.ReloadFailed(reloadResult.exceptionOrNull()?.message)
-    }
+    var previousExitNode: String? = null
+    return mutateSavedNetwork(
+        networkName = networkName,
+        savedNetworkId = savedNetworkId,
+        loadSavedNetworks = loadSavedNetworks,
+        saveNetwork = saveNetwork,
+        onNotFound = { ExitNodeMutationResult.NoOp },
+        guardManualRoutes = true,
+        onManualRoutesActive = { ExitNodeMutationResult.ManualRoutesActive },
+        transform = { current ->
+            if (normalizedIp != null && current.config.enableExitNode == true) {
+                SavedNetworkTransformResult.Abort(ExitNodeMutationResult.BlockedByHostingExitNode)
+            } else {
+                val newExitNodes = normalizedIp?.let { listOf(it) }
+                val currentNormalized =
+                    current.config.exitNodes
+                        .orEmpty()
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                if (currentNormalized == newExitNodes.orEmpty()) {
+                    SavedNetworkTransformResult.Abort(ExitNodeMutationResult.NoOp)
+                } else {
+                    previousExitNode = currentNormalized.firstOrNull { TunRoutePlanner.isValidExitNodeIpv4(it) }
+                    val rememberedExitNode =
+                        normalizedIp
+                            ?: previousExitNode
+                            ?: current.lastUsedExitNode
+                    SavedNetworkTransformResult.Update(
+                        current.copy(
+                            config = current.config.copy(exitNodes = newExitNodes),
+                            lastUsedExitNode = rememberedExitNode,
+                        ),
+                    )
+                }
+            }
+        },
+        afterSave = { updated ->
+            val reloadResult = reloadNetwork(updated)
+            if (reloadResult.isSuccess) {
+                ExitNodeMutationResult.Applied(previousExitNode = previousExitNode)
+            } else {
+                ExitNodeMutationResult.ReloadFailed(reloadResult.exceptionOrNull()?.message)
+            }
+        },
+    )
 }
 
 /**
@@ -848,33 +897,46 @@ internal suspend fun applyRunAsExitNode(
     loadSavedNetworks: suspend () -> List<SavedNetwork>,
     saveNetwork: suspend (SavedNetwork) -> Unit,
     reloadNetwork: suspend (SavedNetwork) -> Result<Unit>,
-): ExitNodeMutationResult {
-    val current =
-        findTargetSavedNetwork(loadSavedNetworks(), savedNetworkId, networkName)
-            ?: return ExitNodeMutationResult.NoOp
-    if (enable &&
-        current.config.exitNodes
-            .orEmpty()
-            .any { it.isNotBlank() }
-    ) {
-        return ExitNodeMutationResult.BlockedByRemoteExitNode
-    }
-    val currentlyEnabled = current.config.enableExitNode == true
-    if (currentlyEnabled == enable) {
-        return ExitNodeMutationResult.NoOp
-    }
-    val updated =
-        current.copy(
-            config = current.config.copy(enableExitNode = enable),
-        )
-    saveNetwork(updated)
-    val reloadResult = reloadNetwork(updated)
-    return if (reloadResult.isSuccess) {
-        ExitNodeMutationResult.Applied()
-    } else {
-        ExitNodeMutationResult.ReloadFailed(reloadResult.exceptionOrNull()?.message)
-    }
-}
+): ExitNodeMutationResult =
+    mutateSavedNetwork(
+        networkName = networkName,
+        savedNetworkId = savedNetworkId,
+        loadSavedNetworks = loadSavedNetworks,
+        saveNetwork = saveNetwork,
+        onNotFound = { ExitNodeMutationResult.NoOp },
+        guardManualRoutes = false,
+        transform = { current ->
+            val currentlyEnabled = current.config.enableExitNode == true
+            when {
+                enable &&
+                    current.config.exitNodes
+                        .orEmpty()
+                        .any { it.isNotBlank() } -> {
+                    SavedNetworkTransformResult.Abort(ExitNodeMutationResult.BlockedByRemoteExitNode)
+                }
+
+                currentlyEnabled == enable -> {
+                    SavedNetworkTransformResult.Abort(ExitNodeMutationResult.NoOp)
+                }
+
+                else -> {
+                    SavedNetworkTransformResult.Update(
+                        current.copy(
+                            config = current.config.copy(enableExitNode = enable),
+                        ),
+                    )
+                }
+            }
+        },
+        afterSave = { updated ->
+            val reloadResult = reloadNetwork(updated)
+            if (reloadResult.isSuccess) {
+                ExitNodeMutationResult.Applied()
+            } else {
+                ExitNodeMutationResult.ReloadFailed(reloadResult.exceptionOrNull()?.message)
+            }
+        },
+    )
 
 private fun findTargetSavedNetwork(
     savedNetworks: List<SavedNetwork>,
@@ -900,19 +962,28 @@ internal suspend fun applyAcceptPeerSubnets(
     saveNetwork: suspend (SavedNetwork) -> Unit,
     updateSubnetRouting: (SavedNetwork) -> Unit,
     savedNetworkId: String? = null,
-): Boolean {
-    val current = findTargetSavedNetwork(loadSavedNetworks(), savedNetworkId, networkName) ?: return false
-    if (current.config.enableManualRoutes == true && !current.config.routes.isNullOrEmpty()) {
-        return false
-    }
-    if (current.config.acceptPeerSubnets == accept) {
-        return false
-    }
-    val updated = current.copy(config = current.config.copy(acceptPeerSubnets = accept))
-    saveNetwork(updated)
-    updateSubnetRouting(updated)
-    return true
-}
+): Boolean =
+    mutateSavedNetwork(
+        networkName = networkName,
+        savedNetworkId = savedNetworkId,
+        loadSavedNetworks = loadSavedNetworks,
+        saveNetwork = saveNetwork,
+        onNotFound = { false },
+        guardManualRoutes = true,
+        transform = { current ->
+            if (current.config.acceptPeerSubnets == accept) {
+                SavedNetworkTransformResult.Abort(false)
+            } else {
+                SavedNetworkTransformResult.Update(
+                    current.copy(config = current.config.copy(acceptPeerSubnets = accept)),
+                )
+            }
+        },
+        afterSave = { updated ->
+            updateSubnetRouting(updated)
+            true
+        },
+    )
 
 /**
  * 持久化并热更新指定运行中网络的单条远端子网排除状态（不重启 Rust 核心实例）：
@@ -932,29 +1003,61 @@ internal suspend fun applyToggleExcludedSubnet(
 ): Boolean {
     val normalized = TunRoutePlanner.normalizeTargetCidr(cidr) ?: return false
     if (!TunRoutePlanner.isSafeRemoteSubnetCidr(normalized)) return false
-    val current = findTargetSavedNetwork(loadSavedNetworks(), savedNetworkId, networkName) ?: return false
-    if (current.config.enableManualRoutes == true && !current.config.routes.isNullOrEmpty()) {
-        return false
-    }
-    val currentNormalized =
-        current.config.excludedPeerSubnets
-            .mapNotNull { TunRoutePlanner.normalizeTargetCidr(it) }
-            .distinct()
-            .sorted()
-    val nextExcluded =
-        if (included) {
-            currentNormalized.filterNot { it == normalized }
-        } else {
-            (currentNormalized + normalized).distinct().sorted()
-        }
-    if (nextExcluded == currentNormalized) {
-        return false
-    }
-    val updated = current.copy(config = current.config.copy(excludedPeerSubnets = nextExcluded))
-    saveNetwork(updated)
-    updateSubnetRouting(updated)
-    return true
+    return mutateSavedNetwork(
+        networkName = networkName,
+        savedNetworkId = savedNetworkId,
+        loadSavedNetworks = loadSavedNetworks,
+        saveNetwork = saveNetwork,
+        onNotFound = { false },
+        guardManualRoutes = true,
+        transform = { current ->
+            val currentNormalized =
+                current.config.excludedPeerSubnets
+                    .mapNotNull { TunRoutePlanner.normalizeTargetCidr(it) }
+                    .distinct()
+                    .sorted()
+            val nextExcluded =
+                if (included) {
+                    currentNormalized.filterNot { it == normalized }
+                } else {
+                    (currentNormalized + normalized).distinct().sorted()
+                }
+            if (nextExcluded == currentNormalized) {
+                SavedNetworkTransformResult.Abort(false)
+            } else {
+                SavedNetworkTransformResult.Update(
+                    current.copy(config = current.config.copy(excludedPeerSubnets = nextExcluded)),
+                )
+            }
+        },
+        afterSave = { updated ->
+            updateSubnetRouting(updated)
+            true
+        },
+    )
 }
+
+internal fun findSubnetRouteGroup(
+    subnetRoutes: List<NetworkSubnetRoutesUiModel>,
+    savedNetworkId: String?,
+    networkName: String,
+): NetworkSubnetRoutesUiModel? =
+    subnetRoutes.firstOrNull { entry ->
+        if (savedNetworkId != null) {
+            entry.savedNetworkId == savedNetworkId
+        } else {
+            entry.network == networkName
+        }
+    }
+
+internal suspend fun executeSubnetMutation(mutate: suspend () -> Boolean): Boolean =
+    try {
+        mutate()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        false
+    }
 
 internal fun filterStatusUiStateFlow(
     baseState: StateFlow<StatusUiState>,
@@ -1390,6 +1493,27 @@ class StatusViewModel(
         }
     }
 
+    private fun findSubnetRouteGroup(
+        savedNetworkId: String?,
+        networkName: String,
+    ): NetworkSubnetRoutesUiModel? = findSubnetRouteGroup(uiState.value.subnetRoutes, savedNetworkId, networkName)
+
+    private fun launchSubnetMutation(
+        networkName: String,
+        savedNetworkId: String?,
+        onFeedback: ((String) -> Unit)?,
+        mutate: suspend () -> Boolean,
+        failureMessage: (NetworkSubnetRoutesUiModel?) -> String,
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val applied = executeSubnetMutation(mutate)
+            if (!applied && onFeedback != null) {
+                val group = findSubnetRouteGroup(savedNetworkId, networkName)
+                onFeedback(failureMessage(group))
+            }
+        }
+    }
+
     /** 切换指定运行中网络的「接收对端子网路由」开关，持久化后仅热重建 TUN（不重启核心引擎）。 */
     fun setAcceptPeerSubnets(
         networkName: String,
@@ -1397,40 +1521,28 @@ class StatusViewModel(
         savedNetworkId: String? = null,
         onFeedback: ((String) -> Unit)? = null,
     ) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val applied =
-                try {
-                    applyAcceptPeerSubnets(
-                        networkName = networkName,
-                        accept = accept,
-                        savedNetworkId = savedNetworkId,
-                        loadSavedNetworks = { container.networksRepository.networks.first() },
-                        saveNetwork = { updated -> container.networksRepository.save(updated) },
-                        updateSubnetRouting = { updated -> container.vpnController.updateSubnetRouting(updated) },
-                    )
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    false
+        launchSubnetMutation(
+            networkName = networkName,
+            savedNetworkId = savedNetworkId,
+            onFeedback = onFeedback,
+            mutate = {
+                applyAcceptPeerSubnets(
+                    networkName = networkName,
+                    accept = accept,
+                    savedNetworkId = savedNetworkId,
+                    loadSavedNetworks = { container.networksRepository.networks.first() },
+                    saveNetwork = { updated -> container.networksRepository.save(updated) },
+                    updateSubnetRouting = { updated -> container.vpnController.updateSubnetRouting(updated) },
+                )
+            },
+            failureMessage = { group ->
+                if (group?.manualRoutesActive == true) {
+                    container.appContext.getString(R.string.status_subnet_routes_toast_manual_routes)
+                } else {
+                    container.appContext.getString(R.string.status_subnet_routes_toast_save_failed)
                 }
-            if (!applied && onFeedback != null) {
-                val group =
-                    uiState.value.subnetRoutes.firstOrNull { entry ->
-                        if (savedNetworkId != null) {
-                            entry.savedNetworkId == savedNetworkId
-                        } else {
-                            entry.network == networkName
-                        }
-                    }
-                val msg =
-                    if (group?.manualRoutesActive == true) {
-                        container.appContext.getString(R.string.status_subnet_routes_toast_manual_routes)
-                    } else {
-                        container.appContext.getString(R.string.status_subnet_routes_toast_save_failed)
-                    }
-                onFeedback(msg)
-            }
-        }
+            },
+        )
     }
 
     /** 切换指定运行中网络单条远端子网的启用/排除状态，持久化后仅热重建 TUN（不重启核心引擎）。 */
@@ -1441,50 +1553,38 @@ class StatusViewModel(
         savedNetworkId: String? = null,
         onFeedback: ((String) -> Unit)? = null,
     ) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val applied =
-                try {
-                    applyToggleExcludedSubnet(
-                        networkName = networkName,
-                        cidr = cidr,
-                        included = included,
-                        savedNetworkId = savedNetworkId,
-                        loadSavedNetworks = { container.networksRepository.networks.first() },
-                        saveNetwork = { updated -> container.networksRepository.save(updated) },
-                        updateSubnetRouting = { updated -> container.vpnController.updateSubnetRouting(updated) },
-                    )
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    false
-                }
-            if (!applied && onFeedback != null) {
-                val group =
-                    uiState.value.subnetRoutes.firstOrNull { entry ->
-                        if (savedNetworkId != null) {
-                            entry.savedNetworkId == savedNetworkId
-                        } else {
-                            entry.network == networkName
-                        }
-                    }
+        launchSubnetMutation(
+            networkName = networkName,
+            savedNetworkId = savedNetworkId,
+            onFeedback = onFeedback,
+            mutate = {
+                applyToggleExcludedSubnet(
+                    networkName = networkName,
+                    cidr = cidr,
+                    included = included,
+                    savedNetworkId = savedNetworkId,
+                    loadSavedNetworks = { container.networksRepository.networks.first() },
+                    saveNetwork = { updated -> container.networksRepository.save(updated) },
+                    updateSubnetRouting = { updated -> container.vpnController.updateSubnetRouting(updated) },
+                )
+            },
+            failureMessage = { group ->
                 val normalized = TunRoutePlanner.normalizeTargetCidr(cidr)
-                val msg =
-                    when {
-                        group?.manualRoutesActive == true -> {
-                            container.appContext.getString(R.string.status_subnet_routes_toast_manual_routes)
-                        }
-
-                        normalized == null || !TunRoutePlanner.isSafeRemoteSubnetCidr(normalized) -> {
-                            container.appContext.getString(R.string.status_subnet_routes_toast_invalid_cidr)
-                        }
-
-                        else -> {
-                            container.appContext.getString(R.string.status_subnet_routes_toast_save_failed)
-                        }
+                when {
+                    group?.manualRoutesActive == true -> {
+                        container.appContext.getString(R.string.status_subnet_routes_toast_manual_routes)
                     }
-                onFeedback(msg)
-            }
-        }
+
+                    normalized == null || !TunRoutePlanner.isSafeRemoteSubnetCidr(normalized) -> {
+                        container.appContext.getString(R.string.status_subnet_routes_toast_invalid_cidr)
+                    }
+
+                    else -> {
+                        container.appContext.getString(R.string.status_subnet_routes_toast_save_failed)
+                    }
+                }
+            },
+        )
     }
 
     val uiState: StateFlow<StatusUiState> =
@@ -1692,6 +1792,13 @@ fun StatusScreen(
         )
     }
 
+    val showStatusSnackbar: (SnackbarHostState, String) -> Unit = { hostState, msg ->
+        scope.launch {
+            hostState.currentSnackbarData?.dismiss()
+            hostState.showSnackbar(msg)
+        }
+    }
+
     StatusScreenContent(
         uiState = uiState,
         serviceRunning = serviceRunning,
@@ -1704,52 +1811,34 @@ fun StatusScreen(
         pendingExitNodeNetworks = pendingExitNodeNetworks,
         onSelectExitNode = { savedNetworkId, networkName, peerIp ->
             vm.selectExitNode(networkName, peerIp, savedNetworkId) { msg ->
-                scope.launch {
-                    snackbarHostState.currentSnackbarData?.dismiss()
-                    snackbarHostState.showSnackbar(msg)
-                }
+                showStatusSnackbar(snackbarHostState, msg)
             }
         },
         onToggleExitNode = { savedNetworkId, networkName ->
             vm.toggleExitNode(networkName, savedNetworkId) { msg ->
-                scope.launch {
-                    snackbarHostState.currentSnackbarData?.dismiss()
-                    snackbarHostState.showSnackbar(msg)
-                }
+                showStatusSnackbar(snackbarHostState, msg)
             }
         },
         onSetRunAsExitNode = { savedNetworkId, networkName, enable ->
             vm.setRunAsExitNode(networkName, enable, savedNetworkId) { msg ->
-                scope.launch {
-                    snackbarHostState.currentSnackbarData?.dismiss()
-                    snackbarHostState.showSnackbar(msg)
-                }
+                showStatusSnackbar(snackbarHostState, msg)
             }
         },
         onToggleRunAsExitNodeInSheet = { savedNetworkId, networkName, enable ->
             vm.setRunAsExitNode(networkName, enable, savedNetworkId) { msg ->
-                scope.launch {
-                    exitNodeSheetSnackbarHostState.currentSnackbarData?.dismiss()
-                    exitNodeSheetSnackbarHostState.showSnackbar(msg)
-                }
+                showStatusSnackbar(exitNodeSheetSnackbarHostState, msg)
             }
         },
         allowLanAccess = allowLanAccess,
         onToggleAllowLanAccess = vm::setAllowLanAccess,
         onToggleAcceptPeerSubnets = { savedNetworkId, networkName, accept ->
             vm.setAcceptPeerSubnets(networkName, accept, savedNetworkId) { msg ->
-                scope.launch {
-                    subnetRoutesSheetSnackbarHostState.currentSnackbarData?.dismiss()
-                    subnetRoutesSheetSnackbarHostState.showSnackbar(msg)
-                }
+                showStatusSnackbar(subnetRoutesSheetSnackbarHostState, msg)
             }
         },
         onToggleRemoteSubnet = { savedNetworkId, networkName, cidr, included ->
             vm.setRemoteSubnetIncluded(networkName, cidr, included, savedNetworkId) { msg ->
-                scope.launch {
-                    subnetRoutesSheetSnackbarHostState.currentSnackbarData?.dismiss()
-                    subnetRoutesSheetSnackbarHostState.showSnackbar(msg)
-                }
+                showStatusSnackbar(subnetRoutesSheetSnackbarHostState, msg)
             }
         },
         lifecycleState = lifecycleState,
