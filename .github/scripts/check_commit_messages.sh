@@ -3,8 +3,8 @@ set -eu
 
 ZERO_SHA="0000000000000000000000000000000000000000"
 
-SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
-REPO_ROOT="$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd)"
+SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
+REPO_ROOT="$(CDPATH='' cd -- "$SCRIPT_DIR/../.." && pwd)"
 HOOK_PATH="${COMMIT_MSG_HOOK:-$REPO_ROOT/.githooks/commit-msg}"
 
 fail() {
@@ -76,7 +76,8 @@ tmp_msg="$(mktemp)"
 trap 'rm -f "$tmp_msg"' EXIT
 
 failed=0
-for sha in $commits; do
+while IFS= read -r sha; do
+    [ -n "$sha" ] || continue
     echo "Checking commit $sha..."
     git log -1 --format=%B "$sha" > "$tmp_msg"
     author_identity="$(git log -1 --format='%an|%ae' "$sha")"
@@ -93,7 +94,9 @@ for sha in $commits; do
             failed=1
         fi
     fi
-done
+done <<EOF
+$commits
+EOF
 
 if [ "$failed" -ne 0 ]; then
     exit 1

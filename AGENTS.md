@@ -7,7 +7,7 @@
 
 ## Code Style & Local Setup
 
-- Enable the repository Git hooks once per clone: `git config core.hooksPath .githooks` (activates `.githooks/pre-commit` for Spotless, localization verification, `patches/` filename/prefix checks, workflow action-pin checks, `fetch-jni` tests, and commit-message script tests, and `.githooks/commit-msg` for Conventional Commits validation).
+- Enable the repository Git hooks once per clone: `git config core.hooksPath .githooks` (activates `.githooks/pre-commit` for Spotless, localization verification, `patches/` filename/prefix checks, workflow action-pin checks, `fetch-jni` tests, commit-message script tests, release-tag script tests, and optional local `shellcheck`/`actionlint` linting when installed, and `.githooks/commit-msg` for Conventional Commits validation).
 - Format Kotlin and Gradle Kotlin DSL files: `./gradlew spotlessApply`
 
 ## CI Verification
@@ -18,6 +18,8 @@
   - Action-pin check regression tests: `bash .github/scripts/test_check_action_pins.sh`
   - Release-tag check regression tests: `bash .github/scripts/test_check_release_tag.sh`
   - Workflow action SHA pin verification: `bash .github/scripts/check_action_pins.sh`
+  - Shell script static analysis: `shellcheck .githooks/* .github/actions/fetch-jni/test_fetch_jni.sh .github/scripts/*.sh`
+  - GitHub Actions workflow static analysis: `actionlint`
   - Commit-message range check: `EVENT_NAME=pull_request PR_BASE_SHA=origin/main PR_HEAD_SHA=HEAD bash .github/scripts/check_commit_messages.sh`
   - Kotlin formatting: `./gradlew spotlessCheck`
   - App version calculation verification: `./gradlew :app:verifyAppVersion`
@@ -27,7 +29,7 @@
   - Debug APK build: `./gradlew :app:assembleDebug`
   - Release R8 and vital lint verification: `./gradlew :app:minifyReleaseWithR8 :app:lintVitalRelease`
 - Note: `.github/workflows/ci.yml` runs these commands automatically on `pull_request` and `push` events targeting `main` across five parallel jobs (`checks`, `unit-tests`, `lint-debug`, `release-check`, and `debug-apk`) plus a final `build` aggregator job that requires all five upstream jobs to succeed:
-  - `checks` runs the shell script tests (`test_fetch_jni.sh`, `test_check_commit_messages.sh`, `test_check_action_pins.sh`, `test_check_release_tag.sh`), workflow action SHA pin check (`check_action_pins.sh`), commit-message range check (`check_commit_messages.sh`), `./gradlew spotlessCheck`, `./gradlew :app:verifyAppVersion`, and `./gradlew :app:verifyLocalization`.
+  - `checks` runs the shell script tests (`test_fetch_jni.sh`, `test_check_commit_messages.sh`, `test_check_action_pins.sh`, `test_check_release_tag.sh`), workflow action SHA pin check (`check_action_pins.sh`), `shellcheck` on `.github/` and `.githooks/` shell scripts, `actionlint` on `.github/workflows/`, commit-message range check (`check_commit_messages.sh`), `./gradlew spotlessCheck`, `./gradlew :app:verifyAppVersion`, and `./gradlew :app:verifyLocalization`.
   - `unit-tests` runs `./gradlew :app:testDebugUnitTest` without `.github/actions/fetch-jni` and always uploads HTML/XML test reports as `unit-test-reports`.
   - `lint-debug` runs `./gradlew :app:lintDebug` without `.github/actions/fetch-jni` and always uploads HTML/XML lint reports as `lint-debug-reports`.
   - `release-check` runs `./gradlew :app:minifyReleaseWithR8 :app:lintVitalRelease` without `.github/actions/fetch-jni` and always uploads HTML/XML lint reports as `lint-release-reports`.

@@ -100,7 +100,14 @@ jobs:
         run: |
           set -e
           if [ ! -d "$ANDROID_NDK_ROOT" ]; then
-            ANDROID_NDK_ROOT=$(ls -d "$ANDROID_HOME"/ndk/* | sort | tail -1)
+            shopt -s nullglob
+            ndk_dirs=("$ANDROID_HOME"/ndk/*)
+            shopt -u nullglob
+            if [ "${#ndk_dirs[@]}" -eq 0 ]; then
+              echo "::error::Android NDK not found under ${ANDROID_HOME:-<unset>}/ndk" >&2
+              exit 1
+            fi
+            ANDROID_NDK_ROOT="$(printf '%s\n' "${ndk_dirs[@]}" | sort -V | tail -n 1)"
           fi
           echo "使用 NDK: $ANDROID_NDK_ROOT"
           cd easytier-upstream/easytier-contrib/easytier-ffi
