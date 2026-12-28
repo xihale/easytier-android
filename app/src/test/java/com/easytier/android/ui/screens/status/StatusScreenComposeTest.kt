@@ -2566,6 +2566,118 @@ class StatusScreenComposeTest {
     }
 
     @Test
+    fun `long-clicking a peer row copies its IP across unsplit, pinned, and other sections`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val pinNasDesc = context.getString(R.string.status_peer_pin, "home-nas")
+        val copiedLabel = context.getString(R.string.common_copied)
+        val info =
+            NetworkInstanceRunningInfo(
+                myNodeInfo =
+                    MyNodeInfo(
+                        virtualIpv4 = Ipv4Inet(address = Ipv4Addr(0x0A7E7E01L), networkLength = 24),
+                        hostname = "pixel-9",
+                        peerId = 99L,
+                    ),
+                routes =
+                    listOf(
+                        Route(
+                            peerId = 1L,
+                            ipv4Addr = Ipv4Inet(address = Ipv4Addr(0x0A7E7E02L), networkLength = 24),
+                            nextHopPeerId = 1L,
+                            cost = 1L,
+                            pathLatency = 12L,
+                            hostname = "home-nas",
+                        ),
+                        Route(
+                            peerId = 2L,
+                            ipv4Addr = Ipv4Inet(address = Ipv4Addr(0x0A7E7E09L), networkLength = 24),
+                            nextHopPeerId = 1L,
+                            cost = 2L,
+                            pathLatency = 68L,
+                            hostname = "office-pi",
+                        ),
+                    ),
+                peers = emptyList(),
+                running = true,
+            )
+        val states = mapOf("mesh" to InstanceState.Running(info))
+        val rxHistory = MutableStateFlow(listOf(0L))
+        val txHistory = MutableStateFlow(listOf(0L))
+        val snackbarHostState = SnackbarHostState()
+        var pinnedKeys by mutableStateOf(emptySet<String>())
+        var writtenEntry: ClipEntry? = null
+        val fakeClipboard =
+            object : Clipboard {
+                override suspend fun getClipEntry(): ClipEntry? = writtenEntry
+
+                override suspend fun setClipEntry(clipEntry: ClipEntry?) {
+                    writtenEntry = clipEntry
+                }
+
+                override val nativeClipboard: NativeClipboard
+                    get() = context.getSystemService(ClipboardManager::class.java)
+            }
+
+        composeRule.setContent {
+            EasyTierTheme {
+                CompositionLocalProvider(LocalClipboard provides fakeClipboard) {
+                    val uiState = projectStatusUiState(states, pinnedPeers = pinnedKeys)
+                    androidx.compose.foundation.layout.Box(Modifier.size(width = 400.dp, height = 1200.dp)) {
+                        StatusScreenContent(
+                            uiState = uiState,
+                            serviceRunning = true,
+                            isNetworkAvailable = true,
+                            rxRateHistory = rxHistory,
+                            txRateHistory = txHistory,
+                            snackbarHostState = snackbarHostState,
+                            onTogglePinPeer = { key ->
+                                pinnedKeys = if (key in pinnedKeys) pinnedKeys - key else pinnedKeys + key
+                            },
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        fun copiedText(): String? =
+            writtenEntry
+                ?.clipData
+                ?.takeIf { it.itemCount > 0 }
+                ?.getItemAt(0)
+                ?.text
+                ?.toString()
+
+        // 1. Unsplit displayedPeers branch
+        composeRule.onNodeWithText("home-nas").performSemanticsAction(SemanticsActions.OnLongClick)
+        composeRule.waitForIdle()
+        assertEquals("10.126.126.2", copiedText())
+        composeRule.onNodeWithText(copiedLabel).assertIsDisplayed()
+        snackbarHostState.currentSnackbarData?.dismiss()
+        composeRule.waitForIdle()
+
+        // Split into pinnedPeers ("home-nas") and unpinnedPeers ("office-pi")
+        composeRule.onNodeWithContentDescription(pinNasDesc).performClick()
+        composeRule.waitForIdle()
+
+        // 2. Pinned section branch
+        writtenEntry = null
+        composeRule.onNodeWithText("home-nas").performSemanticsAction(SemanticsActions.OnLongClick)
+        composeRule.waitForIdle()
+        assertEquals("10.126.126.2", copiedText())
+        composeRule.onNodeWithText(copiedLabel).assertIsDisplayed()
+        snackbarHostState.currentSnackbarData?.dismiss()
+        composeRule.waitForIdle()
+
+        // 3. Other (unpinned) section branch
+        writtenEntry = null
+        composeRule.onNodeWithText("office-pi").performSemanticsAction(SemanticsActions.OnLongClick)
+        composeRule.waitForIdle()
+        assertEquals("10.126.126.9", copiedText())
+        composeRule.onNodeWithText(copiedLabel).assertIsDisplayed()
+    }
+
+    @Test
     fun `exit node picker and subnet routes sheets render snackbars visibly inside their modal dialogs`() {
         val exitNodeSnackbar = SnackbarHostState()
         val subnetSnackbar = SnackbarHostState()
