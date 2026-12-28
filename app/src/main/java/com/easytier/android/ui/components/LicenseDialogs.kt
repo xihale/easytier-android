@@ -1,6 +1,5 @@
 package com.easytier.android.ui.components
 
-import android.content.Context
 import android.content.res.Resources
 import androidx.annotation.RawRes
 import androidx.annotation.StringRes
@@ -27,7 +26,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.easytier.android.R
@@ -107,13 +106,13 @@ fun OssLicensesDialog(onDismiss: () -> Unit) {
 }
 
 internal suspend fun loadRawTextResource(
-    context: Context,
+    resources: Resources,
     @RawRes resId: Int,
     dispatcher: CoroutineDispatcher = Dispatchers.IO,
 ): String =
     withContext(dispatcher) {
         try {
-            context.resources
+            resources
                 .openRawResource(resId)
                 .bufferedReader()
                 .use { it.readText() }
@@ -133,12 +132,12 @@ internal fun LicenseTextDialog(
     onBack: () -> Unit,
     ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
-    val context = LocalContext.current
+    val resources = LocalResources.current
     val text by
-        produceState(initialValue = "", key1 = entry.textRes, key2 = ioDispatcher) {
+        produceState(initialValue = "", key1 = resources, key2 = entry.textRes, key3 = ioDispatcher) {
             value =
                 loadRawTextResource(
-                    context = context,
+                    resources = resources,
                     resId = entry.textRes,
                     dispatcher = ioDispatcher,
                 )

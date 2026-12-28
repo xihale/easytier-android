@@ -80,7 +80,7 @@ class PermissionsSheetComposeTest {
     @Test
     fun `settings search finds Permissions for notifications alerts and battery keywords`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val haystacks = buildAppSettingHaystacks(context)
+        val haystacks = buildAppSettingHaystacks(context.resources)
 
         for (query in listOf("permissions", "notification", "notifications", "alerts", "battery", "unrestricted")) {
             val matches =
