@@ -59,4 +59,80 @@ class CustomHostsTest {
         assertEquals(listOf("192.168.1.10 nas.local", "::1 ipv6.local # v6"), result.entries)
         assertEquals(listOf(4 to "bad line here"), result.invalidLines)
     }
+
+    @Test
+    fun `parseBatch on 1000 lines avoids per-line regex compilation overhead`() {
+        val lineCount = 1_000
+        val text =
+            buildString(lineCount * 36) {
+                for (i in 0 until lineCount) {
+                    val c = i / 250
+                    val d = (i % 250) + 1
+                    append("10.0.")
+                    append(c)
+                    append('.')
+                    append(d)
+                    append("  host-")
+                    append(i)
+                    append(".local  alias-")
+                    append(i)
+                    append(".lan # comment ")
+                    append(i)
+                    append('\n')
+                }
+            }
+
+        fun parseBatchWithPerLineRegex(rawText: String): CustomHosts.BatchParseResult {
+            val entries = mutableListOf<String>()
+            val invalidLines = mutableListOf<Pair<Int, String>>()
+            rawText.lineSequence().forEachIndexed { index, raw ->
+                val trimmed = raw.trim()
+                if (trimmed.isEmpty() || trimmed.startsWith('#')) return@forEachIndexed
+                val body = trimmed.substringBefore('#').trim()
+                val parts = if (body.isEmpty()) emptyList() else body.split(Regex("\\s+"))
+                val valid =
+                    parts.size >= 2 &&
+                        CustomHosts.isValidIp(parts[0]) &&
+                        parts.drop(1).all(CustomHosts::isValidDomain)
+                if (valid) {
+                    entries += trimmed
+                } else {
+                    invalidLines += (index + 1) to trimmed
+                }
+            }
+            return CustomHosts.BatchParseResult(entries = entries, invalidLines = invalidLines)
+        }
+
+        // Verify exact result parity on all 1,000 lines.
+        val optimizedResult = CustomHosts.parseBatch(text)
+        val baselineResult = parseBatchWithPerLineRegex(text)
+        assertEquals(lineCount, optimizedResult.entries.size)
+        assertTrue(optimizedResult.invalidLines.isEmpty())
+        assertEquals(baselineResult, optimizedResult)
+
+        // Warmup JVM JIT before timing.
+        repeat(10) {
+            CustomHosts.parseBatch(text)
+            parseBatchWithPerLineRegex(text)
+        }
+
+        val iterations = 25
+        val baselineStart = System.nanoTime()
+        repeat(iterations) {
+            parseBatchWithPerLineRegex(text)
+        }
+        val baselineNanos = System.nanoTime() - baselineStart
+
+        val optimizedStart = System.nanoTime()
+        repeat(iterations) {
+            CustomHosts.parseBatch(text)
+        }
+        val optimizedNanos = System.nanoTime() - optimizedStart
+
+        assertTrue(
+            "Expected precompiled WHITESPACE_REGEX parseBatch (${optimizedNanos / 1_000_000}ms) " +
+                "to be faster than per-line Regex compilation (${baselineNanos / 1_000_000}ms)",
+            optimizedNanos < baselineNanos,
+        )
+    }
 }

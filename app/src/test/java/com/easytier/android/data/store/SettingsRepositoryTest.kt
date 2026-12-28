@@ -464,4 +464,42 @@ class SettingsRepositoryTest {
             }
             Unit
         }
+
+    @Test
+    fun `unrelated preference updates reuse cached customHosts list instance`() =
+        runBlocking {
+            val initialHosts = listOf("192.168.1.10 nas.local", "::1 ipv6.local")
+            val updatedHosts = listOf("10.0.0.1 router.local")
+            try {
+                repo.setCustomHosts(initialHosts)
+                val before =
+                    withTimeout(15_000) {
+                        repo.settings.first { it.customHosts == initialHosts }
+                    }
+
+                repo.setAllowAutomationIntents(!before.allowAutomationIntents)
+                val afterUnrelated =
+                    withTimeout(15_000) {
+                        repo.settings.first { it.allowAutomationIntents == !before.allowAutomationIntents }
+                    }
+
+                assertEquals(initialHosts, afterUnrelated.customHosts)
+                org.junit.Assert.assertSame(before.customHosts, afterUnrelated.customHosts)
+
+                repo.setCustomHosts(updatedHosts)
+                val afterHostsChange =
+                    withTimeout(15_000) {
+                        repo.settings.first { it.customHosts == updatedHosts }
+                    }
+                assertEquals(updatedHosts, afterHostsChange.customHosts)
+                org.junit.Assert.assertNotSame(before.customHosts, afterHostsChange.customHosts)
+            } finally {
+                repo.setCustomHosts(emptyList())
+                repo.setAllowAutomationIntents(false)
+                withTimeout(15_000) {
+                    repo.settings.first { it.customHosts.isEmpty() && !it.allowAutomationIntents }
+                }
+            }
+            Unit
+        }
 }

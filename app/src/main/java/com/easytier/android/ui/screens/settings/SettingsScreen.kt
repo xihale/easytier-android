@@ -975,6 +975,10 @@ fun SettingsScreen(
         remember(context, configuration) {
             buildAppSettingHaystacks(context)
         }
+    val customHostsSearchText =
+        remember(s.customHosts) {
+            s.customHosts.joinToString(" ").lowercase()
+        }
     val isSearching = searchActive && searchQuery.isNotBlank()
     val filteredMetas =
         remember(
@@ -984,6 +988,8 @@ fun SettingsScreen(
             s.enableSocks5,
             s.socks5Port,
             s.dnsServers,
+            s.customHosts,
+            customHostsSearchText,
             vpnSubtitle,
             autoTunnelSubtitle,
             splitTunnelSubtitle,
@@ -1015,7 +1021,7 @@ fun SettingsScreen(
                             AppSettingId.SplitTunnel to splitTunnelSubtitle,
                             AppSettingId.Socks5Toggle to socksSubtitle,
                             AppSettingId.Socks5Port to s.socks5Port.toString(),
-                            AppSettingId.DnsUpstream to "$dnsSummary ${s.dnsServers.joinToString(" ")} ${s.customHosts.joinToString(" ")}",
+                            AppSettingId.DnsUpstream to "$dnsSummary ${s.dnsServers.joinToString(" ")} $customHostsSearchText",
                             AppSettingId.ClashHelp to clashSubtitle,
                             AppSettingId.TomlIo to tomlIoSubtitle,
                             AppSettingId.AutoStart to bootSubtitle,

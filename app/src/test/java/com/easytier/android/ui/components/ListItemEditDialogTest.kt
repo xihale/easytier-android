@@ -241,4 +241,47 @@ class ListItemEditDialogTest {
 
         assertNull(confirmed)
     }
+
+    @Test
+    fun duplicateCheck_withLargeExistingList_excludesEditingIndexAndDetectsDuplicates() {
+        var confirmed: String? = null
+        val existing =
+            List(1_000) { idx ->
+                val c = idx / 250
+                val d = (idx % 250) + 1
+                "10.0.$c.$d host-$idx.local"
+            }
+
+        openDialog {
+            ListItemEditDialog(
+                title = "Edit host",
+                label = "Host entry",
+                initialValue = existing[10],
+                placeholder = "192.168.1.10 nas.local",
+                quickPrefixes = emptyList(),
+                monospace = true,
+                existingItems = existing,
+                editingIndex = 10,
+                validator = null,
+                onDismiss = {},
+                onConfirm = { confirmed = it },
+                duplicateError = "Duplicate host",
+                properties = robolectricDialogProperties,
+            )
+        }
+
+        // Another entry at the end of a 1,000-item list is detected as a duplicate.
+        composeRule.onNode(hasSetTextAction()).performTextReplacement(existing[999])
+        composeRule.onNodeWithText("Duplicate host").assertIsDisplayed()
+        composeRule.onNodeWithText("OK").performClick()
+        composeRule.waitForIdle()
+        assertNull(confirmed)
+
+        // The entry at editingIndex (10) is excluded from duplicate detection and submits cleanly.
+        composeRule.onNode(hasSetTextAction()).performTextReplacement("  ${existing[10]}  ")
+        composeRule.onNodeWithText("Duplicate host").assertDoesNotExist()
+        composeRule.onNodeWithText("OK").assertIsEnabled().performClick()
+        composeRule.waitForIdle()
+        assertEquals(existing[10], confirmed)
+    }
 }
