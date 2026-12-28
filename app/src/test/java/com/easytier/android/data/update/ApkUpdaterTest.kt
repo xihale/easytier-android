@@ -482,6 +482,86 @@ class ApkUpdaterTest {
         }
 
     @Test
+    fun `startDownload enforces MAX_CHECKSUM_BYTES streaming cap on checksum download`() =
+        runBlocking {
+            val maxChecksumBytes = 16 * 1024
+            val checksumUrl = "https://github.com/xihale/easytier-android/releases/download/v0.3.0/SHA256SUMS"
+            val apkUrl =
+                "https://github.com/xihale/easytier-android/releases/download/v0.3.0/EasyTierAndroid-0.3.0-arm64-v8a.apk"
+            val apkPayload = "exact-checksum-limit-apk-payload".toByteArray()
+            val expectedSha = sha256Hex(apkPayload)
+
+            val checksumEntry = "$expectedSha  EasyTierAndroid-0.3.0-arm64-v8a.apk\n"
+            val exactChecksumBytes =
+                (checksumEntry + " ".repeat(maxChecksumBytes - checksumEntry.toByteArray().size))
+                    .toByteArray(Charsets.UTF_8)
+            assertEquals(maxChecksumBytes, exactChecksumBytes.size)
+
+            val exactUpdater =
+                ApkUpdater(
+                    cacheDirProvider = { tempDir.root },
+                    scope = testScope,
+                    connectionFactory = { url ->
+                        when (url.toString()) {
+                            checksumUrl -> StubHttpURLConnection(url = url, statusCode = 200, body = exactChecksumBytes)
+                            apkUrl -> StubHttpURLConnection(url = url, statusCode = 200, body = apkPayload)
+                            else -> throw AssertionError("Unexpected URL: $url")
+                        }
+                    },
+                    apkVerifier = { _, _ -> },
+                )
+
+            exactUpdater.startDownload(
+                testReleaseInfo(
+                    apkUrl = apkUrl,
+                    apkSize = apkPayload.size.toLong(),
+                    apkSha256 = null,
+                    apkChecksumUrl = checksumUrl,
+                ),
+            )
+            val ready =
+                withTimeout(3_000L) {
+                    exactUpdater.state.first { it is ApkDownloadState.Ready } as ApkDownloadState.Ready
+                }
+            assertTrue(ready.file.isFile)
+
+            val apkRequested = AtomicBoolean(false)
+            val oversizedChecksumBytes = ByteArray(maxChecksumBytes + 1) { 'a'.code.toByte() }
+            val oversizedUpdater =
+                ApkUpdater(
+                    cacheDirProvider = { tempDir.root },
+                    scope = testScope,
+                    connectionFactory = { url ->
+                        when (url.toString()) {
+                            checksumUrl -> {
+                                StubHttpURLConnection(url = url, statusCode = 200, body = oversizedChecksumBytes)
+                            }
+
+                            else -> {
+                                apkRequested.set(true)
+                                throw AssertionError("Should not download APK when checksum exceeds limit: $url")
+                            }
+                        }
+                    },
+                    apkVerifier = { _, _ -> },
+                )
+
+            oversizedUpdater.startDownload(
+                testReleaseInfo(
+                    version = "0.3.1",
+                    apkUrl = apkUrl,
+                    apkSize = apkPayload.size.toLong(),
+                    apkSha256 = null,
+                    apkChecksumUrl = checksumUrl,
+                ),
+            )
+
+            val failed = awaitFailed(oversizedUpdater)
+            assertEquals(ApkUpdateError.ChecksumMissing, failed.error)
+            assertFalse(apkRequested.get())
+        }
+
+    @Test
     fun `startDownload emits ChecksumMismatch when SHA-256 does not match`() =
         runBlocking {
             val payload = "apk-bytes".toByteArray()

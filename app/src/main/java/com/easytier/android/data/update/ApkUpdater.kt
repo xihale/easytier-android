@@ -8,6 +8,8 @@ import android.provider.Settings
 import androidx.annotation.RequiresApi
 import androidx.core.content.FileProvider
 import androidx.core.net.toUri
+import com.easytier.android.data.network.readUtf8Limited
+import com.easytier.android.data.network.withCancellationDisconnect
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -16,7 +18,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,10 +25,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.BufferedOutputStream
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -35,7 +34,6 @@ import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
-import java.util.concurrent.atomic.AtomicBoolean
 
 /** 应用内 APK 下载/校验失败的类型化错误。 */
 sealed interface ApkUpdateError {
@@ -505,35 +503,6 @@ class ApkUpdater internal constructor(
             ?: throw ApkUpdateException(ApkUpdateError.ChecksumMissing, "Invalid APK SHA-256 checksum file")
     }
 
-    private suspend fun <T> withCancellationDisconnect(
-        connection: HttpURLConnection,
-        block: suspend () -> T,
-    ): T {
-        val finished = AtomicBoolean(false)
-        return coroutineScope {
-            val watcher =
-                launch(start = CoroutineStart.UNDISPATCHED) {
-                    suspendCancellableCoroutine<Unit> { cont ->
-                        cont.invokeOnCancellation {
-                            if (!finished.get()) {
-                                runCatching { connection.disconnect() }
-                            }
-                        }
-                    }
-                }
-            try {
-                currentCoroutineContext().ensureActive()
-                block()
-            } catch (e: IOException) {
-                currentCoroutineContext().ensureActive()
-                throw e
-            } finally {
-                finished.set(true)
-                watcher.cancel()
-            }
-        }
-    }
-
     private suspend fun openValidatedConnectionWithRedirects(
         urlString: String,
         accept: String,
@@ -594,26 +563,19 @@ class ApkUpdater internal constructor(
         val conn = openValidatedConnectionWithRedirects(urlString, accept = "text/plain, */*")
         try {
             return withCancellationDisconnect(conn) {
-                val out = ByteArrayOutputStream()
-                val buf = ByteArray(4 * 1024)
-                var total = 0
                 conn.inputStream.use { input ->
-                    while (true) {
-                        currentCoroutineContext().ensureActive()
-                        val read = input.read(buf)
-                        if (read < 0) break
-                        total += read
-                        if (total > maxBytes) {
+                    readUtf8Limited(
+                        input = input,
+                        maxBytes = maxBytes,
+                        bufferSize = 4 * 1024,
+                        onLimitExceeded = {
                             throw ApkUpdateException(
                                 ApkUpdateError.ChecksumMissing,
                                 "Checksum file exceeds $maxBytes bytes",
                             )
-                        }
-                        out.write(buf, 0, read)
-                    }
+                        },
+                    )
                 }
-                currentCoroutineContext().ensureActive()
-                out.toString(Charsets.UTF_8.name())
             }
         } finally {
             runCatching { conn.disconnect() }

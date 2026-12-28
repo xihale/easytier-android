@@ -1,29 +1,24 @@
 package com.easytier.android.data.update
 
 import com.easytier.android.BuildConfig
+import com.easytier.android.data.network.readUtf8Limited
+import com.easytier.android.data.network.withCancellationDisconnect
 import com.easytier.android.data.store.AppSettings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import java.io.ByteArrayOutputStream
 import java.io.IOException
-import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 从 GitHub Releases 检查最新版本。
@@ -122,66 +117,25 @@ class UpdateChecker internal constructor(
             currentCoroutineContext().ensureActive()
             val connection =
                 connectionFactory(URL("https://api.github.com/repos/$REPO/releases/latest"))
-            val finished = AtomicBoolean(false)
             try {
-                coroutineScope {
-                    val watcher =
-                        launch(start = CoroutineStart.UNDISPATCHED) {
-                            suspendCancellableCoroutine<Unit> { cont ->
-                                cont.invokeOnCancellation {
-                                    if (!finished.get()) {
-                                        runCatching { connection.disconnect() }
-                                    }
-                                }
-                            }
-                        }
-                    try {
-                        currentCoroutineContext().ensureActive()
-                        connection.connectTimeout = 10_000
-                        connection.readTimeout = 15_000
-                        connection.setRequestProperty("Accept", "application/vnd.github+json")
-                        connection.setRequestProperty("User-Agent", "easytier-android")
-                        // 非 2xx 时 errorStream 里的内容不是 release JSON，读 inputStream 只会再抛
-                        val responseCode = connection.responseCode
-                        currentCoroutineContext().ensureActive()
-                        if (responseCode !in 200..299) {
-                            runCatching { connection.errorStream?.close() }
-                            throw IOException("HTTP $responseCode")
-                        }
-                        connection.inputStream.use { readUtf8Limited(it, MAX_RESPONSE_BYTES) }
-                    } catch (e: IOException) {
-                        currentCoroutineContext().ensureActive()
-                        throw e
-                    } finally {
-                        finished.set(true)
-                        watcher.cancel()
+                withCancellationDisconnect(connection) {
+                    connection.connectTimeout = 10_000
+                    connection.readTimeout = 15_000
+                    connection.setRequestProperty("Accept", "application/vnd.github+json")
+                    connection.setRequestProperty("User-Agent", "easytier-android")
+                    // 非 2xx 时 errorStream 里的内容不是 release JSON，读 inputStream 只会再抛
+                    val responseCode = connection.responseCode
+                    currentCoroutineContext().ensureActive()
+                    if (responseCode !in 200..299) {
+                        runCatching { connection.errorStream?.close() }
+                        throw IOException("HTTP $responseCode")
                     }
+                    connection.inputStream.use { readUtf8Limited(it, MAX_RESPONSE_BYTES) }
                 }
             } finally {
                 runCatching { connection.disconnect() }
             }
         }
-
-    private suspend fun readUtf8Limited(
-        input: InputStream,
-        maxBytes: Int,
-    ): String {
-        val buffer = ByteArray(8 * 1024)
-        val out = ByteArrayOutputStream()
-        var total = 0
-        while (true) {
-            currentCoroutineContext().ensureActive()
-            val read = input.read(buffer)
-            if (read < 0) break
-            total += read
-            if (total > maxBytes) {
-                throw IOException("Response exceeds $maxBytes bytes")
-            }
-            out.write(buffer, 0, read)
-        }
-        currentCoroutineContext().ensureActive()
-        return out.toString(Charsets.UTF_8.name())
-    }
 
     /** 自动检查频率选项键值。 */
     object Interval {
