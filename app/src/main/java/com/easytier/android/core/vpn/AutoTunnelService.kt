@@ -14,7 +14,9 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.util.Log
 import androidx.annotation.StringRes
 import androidx.core.app.NotificationCompat
@@ -304,6 +306,20 @@ class AutoTunnelService : Service() {
     private var locationReceiver: BroadcastReceiver? = null
     private var locationReceiverRegistered = false
     private val foregroundTextCache = ForegroundNotificationTextCache()
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    /**
+     * 后台协程（网络管线回调、设置/VPN 状态收集器）不得直接更新前台通知：
+     * 与主线程广播接收器的更新并发时会乱序覆盖。统一投递到主线程，
+     * 且投递时重新计算文案，保证最终通知始终反映最新权限状态。
+     */
+    private fun refreshWatchingTextOnMainThread() {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            enterForeground(buildWatchingNotificationText())
+        } else {
+            mainHandler.post { enterForeground(buildWatchingNotificationText()) }
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -416,7 +432,7 @@ class AutoTunnelService : Service() {
                     },
                     readFallbackWifiSsid = { WifiSsidHelper.readCurrentWifiSsid(this) },
                     onLocationPermissionEvaluated = { _ ->
-                        enterForeground(buildWatchingNotificationText())
+                        refreshWatchingTextOnMainThread()
                     },
                     onSnapshot = { snapshot ->
                         activeCoordinator.updateNetworkState(snapshot)
@@ -437,7 +453,7 @@ class AutoTunnelService : Service() {
                                 return@collect
                             }
                             activeCoordinator.updateConfig(config)
-                            enterForeground(buildWatchingNotificationText())
+                            refreshWatchingTextOnMainThread()
                             activePipeline.requestRefresh()
                         }
                 }
