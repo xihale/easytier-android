@@ -123,7 +123,7 @@ internal fun AutoTunnelSettingsScreen(
     ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     readPermissionState: (Context) -> WifiLocationPermissionState = WifiSsidHelper::permissionState,
     readCurrentWifiSsid: (Context) -> String? = WifiSsidHelper::readCurrentWifiSsid,
-    openAppSettings: (Context) -> Unit = ::openAppDetailsSettings,
+    openAppSettings: (Context) -> Boolean = ::openAppDetailsSettings,
     openLocationSettings: (Context) -> Unit = ::openLocationSourceSettings,
     shouldShowPermissionRationale: (Activity, String) -> Boolean = ActivityCompat::shouldShowRequestPermissionRationale,
 ) {
@@ -184,11 +184,17 @@ internal fun AutoTunnelSettingsScreen(
         }
     }
 
+    fun openAppSettingsOrShowError() {
+        if (!openAppSettings(context)) {
+            showMessage(resources.getString(R.string.auto_tunnel_snackbar_open_settings_failed))
+        }
+    }
+
     fun showPermanentDenialFallback() {
         showActionSnackbar(
             message = resources.getString(R.string.auto_tunnel_snackbar_permission_permanently_denied),
             actionLabel = resources.getString(R.string.auto_tunnel_perm_action_settings),
-            onAction = { openAppSettings(context) },
+            onAction = ::openAppSettingsOrShowError,
         )
     }
 
@@ -246,19 +252,6 @@ internal fun AutoTunnelSettingsScreen(
         }
     }
 
-    fun showMessage(message: String) {
-        scope.launch {
-            snackbar.currentSnackbarData?.dismiss()
-            snackbar.showSnackbar(message = message, duration = SnackbarDuration.Short)
-        }
-    }
-
-    fun openAppSettingsOrShowError() {
-        if (!openAppDetailsSettings(context)) {
-            showMessage(resources.getString(R.string.auto_tunnel_snackbar_open_settings_failed))
-        }
-    }
-
     fun requestLocationPermission() {
         when (permissionState) {
             WifiLocationPermissionState.DENIED -> {
@@ -270,7 +263,7 @@ internal fun AutoTunnelSettingsScreen(
                         ),
                     )
                 }.onFailure {
-                    openAppSettings(context)
+                    openAppSettingsOrShowError()
                 }
             }
 
@@ -303,7 +296,7 @@ internal fun AutoTunnelSettingsScreen(
         snackbarHostState = snackbar,
         onToggleEnabled = { enabled -> vm.setAutoTunnelEnabled(context, enabled) },
         onRequestLocationPermission = ::requestLocationPermission,
-        onOpenAppSettings = { openAppSettings(context) },
+        onOpenAppSettings = ::openAppSettingsOrShowError,
         onOpenLocationSettings = { openLocationSettings(context) },
         onAddCurrentWifi = {
             val latestPermission = readPermissionState(context)
@@ -1101,13 +1094,17 @@ private fun openAppDetailsSettings(context: Context): Boolean =
     } catch (_: Exception) {
         false
     }
-}
 
 private fun openLocationSourceSettings(context: Context) {
-    runCatching {
+    try {
         context.startActivity(
             Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             },
         )
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        // Ignore if Location settings activity cannot be resolved in restricted environments.
     }
+}

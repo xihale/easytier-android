@@ -586,60 +586,6 @@ class AutoTunnelSettingsComposeTest {
     }
 
     @Test
-    fun `open app settings shows failure snackbar when startActivity throws ActivityNotFoundException`() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        val lifecycleOwner = TestLifecycleOwner(Lifecycle.State.STARTED)
-        val bgExecutor = Executors.newSingleThreadExecutor()
-        val bgDispatcher = bgExecutor.asCoroutineDispatcher()
-        val repoScope = CoroutineScope(SupervisorJob() + bgDispatcher)
-        val repo = SettingsRepository(context, scope = repoScope, ioDispatcher = bgDispatcher)
-
-        try {
-            val vm = createTestViewModel(repo, bgDispatcher)
-            val openSettingsLabel = context.getString(R.string.auto_tunnel_perm_action_settings)
-            val expectedError = context.getString(R.string.auto_tunnel_snackbar_open_settings_failed)
-
-            composeRule.setContent {
-                EasyTierTheme {
-                    val hostContext = LocalContext.current
-                    val failingContext =
-                        remember(hostContext) {
-                            object : ContextWrapper(hostContext) {
-                                override fun startActivity(intent: Intent?): Unit = throw ActivityNotFoundException("No settings activity")
-                            }
-                        }
-                    CompositionLocalProvider(
-                        LocalLifecycleOwner provides lifecycleOwner,
-                        LocalContext provides failingContext,
-                    ) {
-                        AutoTunnelSettingsScreen(
-                            vm = vm,
-                            onBack = {},
-                            ioDispatcher = bgDispatcher,
-                            readPermissionState = { WifiLocationPermissionState.DENIED },
-                            readCurrentWifiSsid = { null },
-                        )
-                    }
-                }
-            }
-
-            composeRule.waitUntil(timeoutMillis = 5_000L) {
-                composeRule.onAllNodesWithText(openSettingsLabel).fetchSemanticsNodes().isNotEmpty()
-            }
-            composeRule.onNodeWithText(openSettingsLabel).performClick()
-            composeRule.waitForIdle()
-
-            composeRule.waitUntil(timeoutMillis = 5_000L) {
-                composeRule.onAllNodesWithText(expectedError).fetchSemanticsNodes().isNotEmpty()
-            }
-            composeRule.onNodeWithText(expectedError).assertIsDisplayed()
-        } finally {
-            repoScope.cancel()
-            bgDispatcher.close()
-            bgExecutor.shutdownNow()
-        }
-    }
-    @Test
     fun `permanent denial on foreground and background permission requests shows actionable app settings fallback`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val lifecycleOwner = TestLifecycleOwner(Lifecycle.State.STARTED)
@@ -693,7 +639,10 @@ class AutoTunnelSettingsComposeTest {
                             ioDispatcher = bgDispatcher,
                             readPermissionState = { permissionRef.get() },
                             readCurrentWifiSsid = { null },
-                            openAppSettings = { appSettingsOpened.incrementAndGet() },
+                            openAppSettings = {
+                                appSettingsOpened.incrementAndGet()
+                                true
+                            },
                             shouldShowPermissionRationale = { _, _ -> false },
                         )
                     }
@@ -737,4 +686,58 @@ class AutoTunnelSettingsComposeTest {
         }
     }
 
+    @Test
+    fun `open app settings shows failure snackbar when startActivity throws ActivityNotFoundException`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val lifecycleOwner = TestLifecycleOwner(Lifecycle.State.STARTED)
+        val bgExecutor = Executors.newSingleThreadExecutor()
+        val bgDispatcher = bgExecutor.asCoroutineDispatcher()
+        val repoScope = CoroutineScope(SupervisorJob() + bgDispatcher)
+        val repo = SettingsRepository(context, scope = repoScope, ioDispatcher = bgDispatcher)
+
+        try {
+            val vm = createTestViewModel(repo, bgDispatcher)
+            val openSettingsLabel = context.getString(R.string.auto_tunnel_perm_action_settings)
+            val expectedError = context.getString(R.string.auto_tunnel_snackbar_open_settings_failed)
+
+            composeRule.setContent {
+                EasyTierTheme {
+                    val hostContext = LocalContext.current
+                    val failingContext =
+                        remember(hostContext) {
+                            object : ContextWrapper(hostContext) {
+                                override fun startActivity(intent: Intent?): Unit = throw ActivityNotFoundException("No settings activity")
+                            }
+                        }
+                    CompositionLocalProvider(
+                        LocalLifecycleOwner provides lifecycleOwner,
+                        LocalContext provides failingContext,
+                    ) {
+                        AutoTunnelSettingsScreen(
+                            vm = vm,
+                            onBack = {},
+                            ioDispatcher = bgDispatcher,
+                            readPermissionState = { WifiLocationPermissionState.DENIED },
+                            readCurrentWifiSsid = { null },
+                        )
+                    }
+                }
+            }
+
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithText(openSettingsLabel).fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithText(openSettingsLabel).performClick()
+            composeRule.waitForIdle()
+
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithText(expectedError).fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithText(expectedError).assertIsDisplayed()
+        } finally {
+            repoScope.cancel()
+            bgDispatcher.close()
+            bgExecutor.shutdownNow()
+        }
+    }
 }
