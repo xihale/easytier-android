@@ -11,6 +11,7 @@ import androidx.glance.action.ActionParameters
 import androidx.glance.appwidget.action.ActionCallback
 import androidx.glance.appwidget.updateAll
 import com.easytier.android.EasyTierApp
+import com.easytier.android.MainActivity
 import com.easytier.android.R
 import com.easytier.android.core.vpn.ServiceLifecycleState
 import com.easytier.android.core.vpn.VpnGrantTrampolineActivity
@@ -42,6 +43,8 @@ internal interface WidgetActionDependencies {
     fun stopNetwork(network: SavedNetwork)
 
     fun launchVpnPermissionTrampoline(targetNetworkName: String?)
+
+    fun launchMainActivity()
 
     fun showToast(
         message: String,
@@ -112,6 +115,18 @@ internal class AppWidgetActionDependencies(
         }
     }
 
+    override fun launchMainActivity() {
+        runCatching {
+            val intent =
+                Intent(context, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                }
+            context.startActivity(intent)
+        }.onFailure { err ->
+            Log.e(TAG, "Failed to launch MainActivity", err)
+        }
+    }
+
     override fun showToast(
         message: String,
         longDuration: Boolean,
@@ -144,6 +159,7 @@ internal object WidgetActionHandler {
         val enabled = deps.getSavedNetworks().filter { it.enabled }
         if (enabled.isEmpty()) {
             deps.showToast(deps.getString(R.string.tile_no_network), longDuration = false)
+            deps.launchMainActivity()
             deps.refreshWidgets()
             return
         }
@@ -175,24 +191,28 @@ internal object WidgetActionHandler {
         val network = deps.getSavedNetwork(networkId) ?: return
         val newEnabled = !network.enabled
         val updated = network.copy(enabled = newEnabled, updatedAt = nowMs)
-        deps.saveNetwork(updated)
 
         if (deps.isServiceActive) {
             if (newEnabled) {
+                val preconditionError = deps.checkStartPreconditions(listOf(updated))
+                if (preconditionError != null) {
+                    deps.showToast(preconditionError, longDuration = true)
+                    deps.refreshWidgets()
+                    return
+                }
+                deps.saveNetwork(updated)
                 if (deps.isVpnEnabled() && deps.needsVpnPermission() != null) {
-                    deps.launchVpnPermissionTrampoline(targetNetworkName = updated.config.networkName)
+                    deps.launchVpnPermissionTrampoline(targetNetworkName = null)
                     deps.showToast(deps.getString(R.string.tile_need_vpn_permission), longDuration = true)
                 } else {
-                    val preconditionError = deps.checkStartPreconditions(listOf(updated))
-                    if (preconditionError != null) {
-                        deps.showToast(preconditionError, longDuration = true)
-                    } else {
-                        deps.startNetwork(updated)
-                    }
+                    deps.startNetwork(updated)
                 }
             } else {
+                deps.saveNetwork(updated)
                 deps.stopNetwork(updated)
             }
+        } else {
+            deps.saveNetwork(updated)
         }
         deps.refreshWidgets()
     }
