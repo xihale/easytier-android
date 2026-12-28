@@ -1342,7 +1342,7 @@ class StatusViewModel(
                         networkName = networkName,
                         peerIp = peerIp,
                         savedNetworkId = resolvedId,
-                        loadSavedNetworks = { container.networksRepository.networks.first() },
+                        loadSavedNetworks = { container.networksRepository.getAll() },
                         saveNetwork = { updated -> container.networksRepository.save(updated) },
                         reloadNetwork = reloadNetwork,
                     )
@@ -1453,7 +1453,7 @@ class StatusViewModel(
                         networkName = networkName,
                         enable = enable,
                         savedNetworkId = resolvedId,
-                        loadSavedNetworks = { container.networksRepository.networks.first() },
+                        loadSavedNetworks = { container.networksRepository.getAll() },
                         saveNetwork = { updated -> container.networksRepository.save(updated) },
                         reloadNetwork = reloadNetwork,
                     )
@@ -1531,7 +1531,7 @@ class StatusViewModel(
                     networkName = networkName,
                     accept = accept,
                     savedNetworkId = savedNetworkId,
-                    loadSavedNetworks = { container.networksRepository.networks.first() },
+                    loadSavedNetworks = { container.networksRepository.getAll() },
                     saveNetwork = { updated -> container.networksRepository.save(updated) },
                     updateSubnetRouting = { updated -> container.vpnController.updateSubnetRouting(updated) },
                 )
@@ -1564,7 +1564,7 @@ class StatusViewModel(
                     cidr = cidr,
                     included = included,
                     savedNetworkId = savedNetworkId,
-                    loadSavedNetworks = { container.networksRepository.networks.first() },
+                    loadSavedNetworks = { container.networksRepository.getAll() },
                     saveNetwork = { updated -> container.networksRepository.save(updated) },
                     updateSubnetRouting = { updated -> container.vpnController.updateSubnetRouting(updated) },
                 )
