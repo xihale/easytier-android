@@ -1,11 +1,23 @@
 package com.easytier.android.core.diagnostics
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.io.OutputStream
+import java.nio.charset.StandardCharsets
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 class DiagnosticLogStoreBenchmarkTest {
     @Test
@@ -189,4 +201,186 @@ class DiagnosticLogStoreBenchmarkTest {
                 "${"%.2f".format(missElapsedMs)}ms (${"%.3f".format(missElapsedMs / benchmarkIterations)}ms/call)",
         )
     }
+
+    @Test
+    fun `benchmark active-subscriber burst append coalescing on 500 entries`() =
+        runBlocking {
+            val store = DiagnosticLogStore()
+            repeat(DiagnosticLogStore.MAX_ENTRIES) { i ->
+                store.append(DiagnosticLogLevel.INFO, "Prefill", "prefill-message-$i", timestampMs = i.toLong())
+            }
+
+            val initialReceived = CompletableDeferred<Unit>()
+            val burstDelivered = CompletableDeferred<List<DiagnosticLogEntry>>()
+            val updateEmissions = AtomicInteger(0)
+            val burstCount = DiagnosticLogStore.MAX_ENTRIES
+            val lastMessage = "burst-event-${burstCount - 1}"
+
+            val collectorJob =
+                launch(Dispatchers.Default) {
+                    var seenInitial = false
+                    store.entries.collect { list ->
+                        if (!seenInitial) {
+                            seenInitial = true
+                            initialReceived.complete(Unit)
+                            return@collect
+                        }
+                        updateEmissions.incrementAndGet()
+                        if (list.lastOrNull()?.message == lastMessage && !burstDelivered.isCompleted) {
+                            burstDelivered.complete(list)
+                        }
+                    }
+                }
+
+            withTimeout(5_000L) { initialReceived.await() }
+
+            val appendStartNs = System.nanoTime()
+            repeat(burstCount) { i ->
+                store.append(
+                    level = DiagnosticLogLevel.INFO,
+                    tag = "BurstWorker",
+                    message = "burst-event-$i",
+                    timestampMs = 1_000L + i,
+                )
+            }
+            val appendElapsedMs = (System.nanoTime() - appendStartNs) / 1_000_000.0
+
+            val finalSnapshot = withTimeout(5_000L) { burstDelivered.await() }
+            collectorJob.cancel()
+            collectorJob.join()
+
+            val emissions = updateEmissions.get()
+            assertEquals(DiagnosticLogStore.MAX_ENTRIES, finalSnapshot.size)
+            assertEquals(lastMessage, finalSnapshot.last().message)
+            assertTrue(
+                "Expected at most 2 coalesced emissions for $burstCount active-subscriber appends, got $emissions",
+                emissions in 1..2,
+            )
+
+            println(
+                "BENCHMARK_RESULT: active_subscriber_burst_$burstCount=${"%.2f".format(appendElapsedMs)}ms " +
+                    "(emissions=$emissions)",
+            )
+        }
+
+    @Test
+    fun `benchmark 4000-line logcat burst snapshot coalescing`() =
+        runBlocking {
+            val lineCount = ProcessLogcatBuffer.DEFAULT_MAX_LINES
+            val payload =
+                buildString(lineCount * 64) {
+                    for (idx in 0 until lineCount) {
+                        val sec = (idx / 1000) % 60
+                        val ms = idx % 1000
+                        append("12-26 14:22:")
+                        append(sec.toString().padStart(2, '0'))
+                        append('.')
+                        append(ms.toString().padStart(3, '0'))
+                        append("  4242  4243 I easytier_core: logcat-bench-")
+                        append(idx)
+                        append('\n')
+                    }
+                }.toByteArray(StandardCharsets.UTF_8)
+
+            val fakeProcess =
+                object : Process() {
+                    private val input = ByteArrayInputStream(payload)
+
+                    override fun getOutputStream(): OutputStream = ByteArrayOutputStream()
+
+                    override fun getInputStream(): InputStream = input
+
+                    override fun getErrorStream(): InputStream = ByteArrayInputStream(ByteArray(0))
+
+                    override fun waitFor(): Int = 0
+
+                    override fun exitValue(): Int = 0
+
+                    override fun destroy() {
+                        input.close()
+                    }
+                }
+
+            val ioDispatcher =
+                Executors
+                    .newSingleThreadExecutor { runnable ->
+                        Thread(runnable, "logcat-bench-io").apply { isDaemon = true }
+                    }.asCoroutineDispatcher()
+            try {
+                // Warmup ProcessLogcatParser and DefaultProcessLogcatReader before measuring
+                run {
+                    val warmupLines =
+                        (0 until 200)
+                            .joinToString(separator = "\n", postfix = "\n") { idx ->
+                                "12-26 14:22:00.${idx.toString().padStart(3, '0')}  4242  4243 I easytier_core: warmup-$idx"
+                            }.toByteArray(StandardCharsets.UTF_8)
+                    val warmupProcess =
+                        object : Process() {
+                            private val input = ByteArrayInputStream(warmupLines)
+
+                            override fun getOutputStream(): OutputStream = ByteArrayOutputStream()
+
+                            override fun getInputStream(): InputStream = input
+
+                            override fun getErrorStream(): InputStream = ByteArrayInputStream(ByteArray(0))
+
+                            override fun waitFor(): Int = 0
+
+                            override fun exitValue(): Int = 0
+
+                            override fun destroy() {
+                                input.close()
+                            }
+                        }
+                    val warmupReader =
+                        DefaultProcessLogcatReader(
+                            pidProvider = { 4242 },
+                            processStarter = { warmupProcess },
+                            ioDispatcher = ioDispatcher,
+                        )
+                    warmupReader.stream(
+                        buffer = ProcessLogcatBuffer(maxEntries = 200),
+                        knownSecretsProvider = { emptySet() },
+                        onEntriesUpdated = {},
+                    )
+                }
+
+                val reader =
+                    DefaultProcessLogcatReader(
+                        pidProvider = { 4242 },
+                        processStarter = { fakeProcess },
+                        ioDispatcher = ioDispatcher,
+                    )
+                val buffer = ProcessLogcatBuffer(maxEntries = lineCount)
+                val callbackCount = AtomicInteger(0)
+                var copiedReferences = 0L
+                var finalSize = 0
+
+                val startNs = System.nanoTime()
+                reader.stream(
+                    buffer = buffer,
+                    knownSecretsProvider = { emptySet() },
+                    onEntriesUpdated = { entries ->
+                        callbackCount.incrementAndGet()
+                        copiedReferences += entries.size
+                        finalSize = entries.size
+                    },
+                )
+                val elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0
+
+                val callbacks = callbackCount.get()
+                assertEquals(lineCount, finalSize)
+                assertTrue(
+                    "Expected at most 2 snapshot callbacks for $lineCount-line logcat burst, got $callbacks",
+                    callbacks in 1..2,
+                )
+
+                println(
+                    "BENCHMARK_RESULT: logcat_burst_$lineCount=${"%.2f".format(elapsedMs)}ms " +
+                        "(callbacks=$callbacks, copiedRefs=$copiedReferences)",
+                )
+            } finally {
+                ioDispatcher.close()
+            }
+        }
 }

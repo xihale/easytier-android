@@ -4,9 +4,13 @@ import kotlinx.coroutines.ExperimentalForInheritanceCoroutinesApi
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withTimeoutOrNull
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 
 /** 诊断日志严重级别。 */
 enum class DiagnosticLogLevel(
@@ -81,15 +85,28 @@ data class DiagnosticLogEntry(
 class DiagnosticLogStore(
     private val maxEntries: Int = MAX_ENTRIES,
     private val clockMs: () -> Long = { System.currentTimeMillis() },
+    private val coalesceWindowMs: Long = DEFAULT_COALESCE_WINDOW_MS,
 ) {
     init {
         require(maxEntries > 0) { "maxEntries must be positive" }
+        require(coalesceWindowMs >= 0L) { "coalesceWindowMs must be non-negative" }
     }
 
     private class SecretState(
         val version: Long,
         val secretSet: Set<String>,
         val sortedSecrets: List<String>,
+    )
+
+    private data class PublishSignal(
+        val dirtyVersion: Long = 0L,
+        val immediateVersion: Long = 0L,
+    )
+
+    private data class SyncedSnapshot(
+        val entries: List<DiagnosticLogEntry>,
+        val dirtyVersion: Long,
+        val immediateVersion: Long,
     )
 
     private val lock = Any()
@@ -107,6 +124,10 @@ class DiagnosticLogStore(
     private val _entries = MutableStateFlow<List<DiagnosticLogEntry>>(emptyList())
     private var entriesDirty: Boolean = false
     private var activeSubscribers: Int = 0
+    private var dirtySignalVersion: Long = 0L
+    private var immediateSignalVersion: Long = 0L
+    private val publishSignal = MutableStateFlow(PublishSignal())
+    private val coalesceWindowNanos: Long = TimeUnit.MILLISECONDS.toNanos(coalesceWindowMs)
 
     @OptIn(ExperimentalForInheritanceCoroutinesApi::class)
     val entries: StateFlow<List<DiagnosticLogEntry>> =
@@ -118,15 +139,54 @@ class DiagnosticLogStore(
                 get() = syncEntriesIfDirty()
 
             override suspend fun collect(collector: FlowCollector<List<DiagnosticLogEntry>>): Nothing {
-                synchronized(lock) {
-                    activeSubscribers++
-                    if (entriesDirty) {
-                        _entries.value = buffer.toList()
-                        entriesDirty = false
+                val initial =
+                    synchronized(lock) {
+                        activeSubscribers++
+                        syncEntriesAndVersionsLocked()
                     }
-                }
                 try {
-                    _entries.collect(collector)
+                    var lastEmitted = initial.entries
+                    var observedDirty = initial.dirtyVersion
+                    var observedImmediate = initial.immediateVersion
+                    var hasDirtyPublished = false
+                    var lastDirtyPublishNanos = 0L
+
+                    collector.emit(lastEmitted)
+
+                    while (true) {
+                        val signal =
+                            publishSignal.first { current ->
+                                current.dirtyVersion > observedDirty ||
+                                    current.immediateVersion > observedImmediate
+                            }
+
+                        val isImmediate = signal.immediateVersion > observedImmediate
+                        if (!isImmediate && coalesceWindowNanos > 0L && hasDirtyPublished) {
+                            val remainingNanos = (lastDirtyPublishNanos + coalesceWindowNanos) - System.nanoTime()
+                            if (remainingNanos > 0L) {
+                                val waitMs = maxOf(1L, (remainingNanos + NANOS_PER_MS - 1L) / NANOS_PER_MS)
+                                withTimeoutOrNull(waitMs) {
+                                    publishSignal.first { current ->
+                                        current.immediateVersion > observedImmediate
+                                    }
+                                }
+                            }
+                        }
+
+                        val synced = synchronized(lock) { syncEntriesAndVersionsLocked() }
+                        val wasImmediate = synced.immediateVersion > observedImmediate
+                        observedDirty = synced.dirtyVersion
+                        observedImmediate = synced.immediateVersion
+                        if (!wasImmediate) {
+                            hasDirtyPublished = true
+                            lastDirtyPublishNanos = System.nanoTime()
+                        }
+
+                        if (synced.entries !== lastEmitted && synced.entries != lastEmitted) {
+                            lastEmitted = synced.entries
+                            collector.emit(lastEmitted)
+                        }
+                    }
                 } finally {
                     synchronized(lock) {
                         activeSubscribers--
@@ -135,15 +195,16 @@ class DiagnosticLogStore(
             }
         }
 
-    private fun hasActiveSubscribers(): Boolean = activeSubscribers > 0 || _entries.subscriptionCount.value > 0
-
-    private fun publishOrMarkDirtyLocked() {
-        if (hasActiveSubscribers()) {
+    private fun syncEntriesAndVersionsLocked(): SyncedSnapshot {
+        if (entriesDirty) {
             _entries.value = buffer.toList()
             entriesDirty = false
-        } else {
-            entriesDirty = true
         }
+        return SyncedSnapshot(
+            entries = _entries.value,
+            dirtyVersion = dirtySignalVersion,
+            immediateVersion = immediateSignalVersion,
+        )
     }
 
     private fun syncEntriesIfDirty(): List<DiagnosticLogEntry> =
@@ -158,6 +219,28 @@ class DiagnosticLogStore(
             }
         }
 
+    private fun notifyDirtySignal(version: Long) {
+        if (version <= 0L) return
+        publishSignal.update { current ->
+            if (version > current.dirtyVersion) {
+                current.copy(dirtyVersion = version)
+            } else {
+                current
+            }
+        }
+    }
+
+    private fun notifyImmediateSignal(version: Long) {
+        if (version <= 0L) return
+        publishSignal.update { current ->
+            if (version > current.immediateVersion) {
+                current.copy(immediateVersion = version)
+            } else {
+                current
+            }
+        }
+    }
+
     /**
      * 更新已知的 `networkSecret` 明文集合。
      * 新注册密钥不仅对后续写入生效，也会同步对当前缓冲中的历史条目执行二次脱敏。
@@ -165,6 +248,7 @@ class DiagnosticLogStore(
     fun updateKnownSecrets(secrets: Collection<String?>) {
         val prepared = LogRedactor.prepareSecrets(secrets)
         val cleanedSet = prepared.toSet()
+        var immediateVersionToNotify = 0L
         synchronized(lock) {
             if (cleanedSet == secretState.secretSet) return
             val nextVersion = secretState.version + 1L
@@ -202,9 +286,16 @@ class DiagnosticLogStore(
                 }
             }
             if (changed) {
-                publishOrMarkDirtyLocked()
+                if (activeSubscribers > 0) {
+                    _entries.value = buffer.toList()
+                    entriesDirty = false
+                    immediateVersionToNotify = ++immediateSignalVersion
+                } else {
+                    entriesDirty = true
+                }
             }
         }
+        notifyImmediateSignal(immediateVersionToNotify)
     }
 
     /** 追加一条诊断日志，超出 [maxEntries] 时淘汰最早条目。 */
@@ -227,6 +318,7 @@ class DiagnosticLogStore(
         while (true) {
             var retryState: SecretState? = null
             var created: DiagnosticLogEntry? = null
+            var dirtyVersionToNotify = 0L
 
             synchronized(lock) {
                 val current = secretState
@@ -256,7 +348,10 @@ class DiagnosticLogStore(
                     }
                     buffer.addLast(entry)
                     created = entry
-                    publishOrMarkDirtyLocked()
+                    if (!entriesDirty && activeSubscribers > 0) {
+                        dirtyVersionToNotify = ++dirtySignalVersion
+                    }
+                    entriesDirty = true
                 }
             }
 
@@ -273,6 +368,7 @@ class DiagnosticLogStore(
                 continue
             }
 
+            notifyDirtySignal(dirtyVersionToNotify)
             return created!!
         }
     }
@@ -308,11 +404,18 @@ class DiagnosticLogStore(
 
     /** 清空全部内存日志缓冲。 */
     fun clear() {
-        synchronized(lock) {
-            buffer.clear()
-            _entries.value = emptyList()
-            entriesDirty = false
-        }
+        val immediateVersionToNotify =
+            synchronized(lock) {
+                buffer.clear()
+                _entries.value = emptyList()
+                entriesDirty = false
+                if (activeSubscribers > 0) {
+                    ++immediateSignalVersion
+                } else {
+                    0L
+                }
+            }
+        notifyImmediateSignal(immediateVersionToNotify)
     }
 
     /** 获取当前日志列表快照。 */
@@ -326,7 +429,9 @@ class DiagnosticLogStore(
 
     companion object {
         const val MAX_ENTRIES = 500
+        const val DEFAULT_COALESCE_WINDOW_MS = 100L
         private const val MAX_OPTIMISTIC_REDACT_RETRIES = 2
+        private const val NANOS_PER_MS = 1_000_000L
 
         private val FULL_TIMESTAMP_FORMATTER: ThreadLocal<SimpleDateFormat> =
             object : ThreadLocal<SimpleDateFormat>() {

@@ -541,16 +541,26 @@ class DefaultProcessLogcatReader(
     ) {
         val pending = ArrayList<DiagnosticLogEntry>(minOf(batchSize, MAX_CHANNEL_CAPACITY))
         val flushIntervalNanos = TimeUnit.MILLISECONDS.toNanos(flushIntervalMs)
+        var hasUnflushedEntries = false
 
-        suspend fun flushPending() {
+        suspend fun drainPendingToBuffer() {
             if (pending.isEmpty()) return
             currentCoroutineContext().ensureActive()
             buffer.appendAll(pending)
             pending.clear()
+            hasUnflushedEntries = true
+        }
+
+        suspend fun emitSnapshotIfNeeded() {
+            drainPendingToBuffer()
+            if (!hasUnflushedEntries) return
+            currentCoroutineContext().ensureActive()
+            hasUnflushedEntries = false
             onEntriesUpdated(buffer.snapshot())
         }
 
-        while (true) {
+        var channelClosed = false
+        while (!channelClosed) {
             val firstResult = channel.receiveCatching()
             val firstEntry = firstResult.getOrNull()
             if (firstEntry == null) {
@@ -558,36 +568,41 @@ class DefaultProcessLogcatReader(
                 break
             }
             pending.add(firstEntry)
-
-            var channelClosed = false
-            while (pending.size < batchSize) {
-                val next = channel.tryReceive()
-                val entry = next.getOrNull()
-                if (entry != null) {
-                    pending.add(entry)
-                } else {
-                    if (next.isClosed) {
-                        next.exceptionOrNull()?.let { throw it }
-                        channelClosed = true
-                    }
-                    break
-                }
-            }
-
-            if (pending.size >= batchSize || channelClosed) {
-                flushPending()
-                if (channelClosed) {
-                    return
-                }
-                continue
+            if (pending.size >= batchSize) {
+                drainPendingToBuffer()
             }
 
             val deadlineNanos = System.nanoTime() + flushIntervalNanos
-            while (pending.size < batchSize) {
+            while (!channelClosed) {
+                while (true) {
+                    val next = channel.tryReceive()
+                    val entry = next.getOrNull()
+                    if (entry != null) {
+                        pending.add(entry)
+                        if (pending.size >= batchSize) {
+                            drainPendingToBuffer()
+                            if (System.nanoTime() >= deadlineNanos) {
+                                break
+                            }
+                        }
+                    } else {
+                        if (next.isClosed) {
+                            next.exceptionOrNull()?.let { throw it }
+                            channelClosed = true
+                        }
+                        break
+                    }
+                }
+
+                if (channelClosed) {
+                    break
+                }
+
                 val remainingNanos = deadlineNanos - System.nanoTime()
                 if (remainingNanos <= 0L) {
                     break
                 }
+
                 val waitMs = maxOf(1L, (remainingNanos + NANOS_PER_MS - 1L) / NANOS_PER_MS)
                 val nextResult =
                     select<ChannelResult<DiagnosticLogEntry>?> {
@@ -602,32 +617,18 @@ class DefaultProcessLogcatReader(
                     break
                 }
                 pending.add(entry)
-
-                while (pending.size < batchSize) {
-                    val polled = channel.tryReceive()
-                    val polledEntry = polled.getOrNull()
-                    if (polledEntry != null) {
-                        pending.add(polledEntry)
-                    } else {
-                        if (polled.isClosed) {
-                            polled.exceptionOrNull()?.let { throw it }
-                            channelClosed = true
-                        }
-                        break
-                    }
+                if (pending.size >= batchSize) {
+                    drainPendingToBuffer()
                 }
-                if (channelClosed) {
+                if (System.nanoTime() >= deadlineNanos) {
                     break
                 }
             }
 
-            flushPending()
-            if (channelClosed) {
-                return
-            }
+            emitSnapshotIfNeeded()
         }
 
-        flushPending()
+        emitSnapshotIfNeeded()
     }
 
     private fun destroyProcessQuietly(process: java.lang.Process) {

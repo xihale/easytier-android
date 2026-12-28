@@ -2,6 +2,7 @@ package com.easytier.android.core.diagnostics
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -703,7 +704,7 @@ class ProcessLogcatReaderTest {
         }
 
     @Test
-    fun `batchSize burst flushes immediately without waiting for flushIntervalMs`() =
+    fun `burst exceeding batchSize drains into buffer and flushes on flushIntervalMs boundary`() =
         runBlocking {
             val harness = createPipeProcessHarness()
             val dispatcher = newSingleThreadTestDispatcher("logcat-burst-test")
@@ -716,7 +717,7 @@ class ProcessLogcatReaderTest {
                         processStarter = { harness.process },
                         ioDispatcher = dispatcher,
                         batchSize = 8,
-                        flushIntervalMs = 10_000L,
+                        flushIntervalMs = 120L,
                     )
                 val buffer = ProcessLogcatBuffer(maxEntries = 100)
 
@@ -727,23 +728,98 @@ class ProcessLogcatReaderTest {
                             knownSecretsProvider = { emptySet() },
                             onEntriesUpdated = { entries ->
                                 callbackCount.incrementAndGet()
-                                if (entries.size >= 8) {
+                                if (entries.size >= 32) {
                                     batchDelivered.complete(entries)
                                 }
                             },
                         )
                     }
 
+                val startNanos = System.nanoTime()
                 val burst =
-                    (0 until 8).joinToString(separator = "\n", postfix = "\n") { idx ->
-                        "12-26 14:22:08.41$idx  4242  4243 I easytier_core: burst-$idx"
+                    (0 until 32).joinToString(separator = "\n", postfix = "\n") { idx ->
+                        val ms = idx.toString().padStart(3, '0')
+                        "12-26 14:22:08.$ms  4242  4243 I easytier_core: burst-$idx"
                     }
                 harness.writeRaw(burst)
 
                 val entries = withTimeout(2_000L) { batchDelivered.await() }
+                val elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L
                 assertEquals(1, callbackCount.get())
-                assertEquals(8, entries.size)
-                assertEquals((0..7).map { "burst-$it" }, entries.map { it.message })
+                assertEquals(32, entries.size)
+                assertEquals((0 until 32).map { "burst-$it" }, entries.map { it.message })
+                assertTrue("Expected burst flush to wait for flushIntervalMs, got ${elapsedMs}ms", elapsedMs >= 80L)
+
+                job.cancel(CancellationException("done"))
+                job.join()
+                assertTrue(harness.destroyed.get())
+                assertTrue(harness.streamClosed.get())
+            } finally {
+                harness.close()
+                dispatcher.close()
+            }
+        }
+
+    @Test
+    fun `4000-line burst with default settings triggers at most 2 callbacks in order`() =
+        runBlocking {
+            val harness = createPipeProcessHarness()
+            val dispatcher = newSingleThreadTestDispatcher("logcat-4000-burst-test")
+            val callbackCount = AtomicInteger(0)
+            val allDelivered = CompletableDeferred<List<DiagnosticLogEntry>>()
+            val lineCount = ProcessLogcatBuffer.DEFAULT_MAX_LINES
+            try {
+                val reader =
+                    DefaultProcessLogcatReader(
+                        pidProvider = { 4242 },
+                        processStarter = { harness.process },
+                        ioDispatcher = dispatcher,
+                    )
+                val buffer = ProcessLogcatBuffer(maxEntries = lineCount)
+
+                val job =
+                    launch {
+                        reader.stream(
+                            buffer = buffer,
+                            knownSecretsProvider = { emptySet() },
+                            onEntriesUpdated = { entries ->
+                                callbackCount.incrementAndGet()
+                                if (entries.size == lineCount && !allDelivered.isCompleted) {
+                                    allDelivered.complete(entries)
+                                }
+                            },
+                        )
+                    }
+
+                val payload =
+                    buildString(lineCount * 64) {
+                        for (idx in 0 until lineCount) {
+                            val sec = (idx / 1000) % 60
+                            val ms = idx % 1000
+                            append("12-26 14:22:")
+                            append(sec.toString().padStart(2, '0'))
+                            append('.')
+                            append(ms.toString().padStart(3, '0'))
+                            append("  4242  4243 I easytier_core: burst-4k-")
+                            append(idx)
+                            append('\n')
+                        }
+                    }
+                val writerJob =
+                    launch(Dispatchers.IO) {
+                        harness.writeRaw(payload)
+                    }
+
+                val entries = withTimeout(5_000L) { allDelivered.await() }
+                writerJob.join()
+                val callbacks = callbackCount.get()
+                assertTrue(
+                    "Expected at most 2 callbacks for 4000-line burst, got $callbacks",
+                    callbacks in 1..2,
+                )
+                assertEquals(lineCount, entries.size)
+                assertEquals("burst-4k-0", entries.first().message)
+                assertEquals("burst-4k-${lineCount - 1}", entries.last().message)
 
                 job.cancel(CancellationException("done"))
                 job.join()
