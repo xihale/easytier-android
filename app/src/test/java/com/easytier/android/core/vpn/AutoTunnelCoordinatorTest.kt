@@ -1,6 +1,14 @@
 package com.easytier.android.core.vpn
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -8,6 +16,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.atomic.AtomicInteger
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class AutoTunnelCoordinatorTest {
@@ -253,5 +262,190 @@ class AutoTunnelCoordinatorTest {
             runCurrent()
             assertFalse(coordinator.isManualOverrideActive)
             assertEquals(1, actions.startCalls)
+        }
+
+    @Test
+    fun `overlapping network and config events while startVpn is suspended invoke startVpn only once`() =
+        runTest {
+            val startGate = CompletableDeferred<Boolean>()
+            var startCalls = 0
+            val actions =
+                object : AutoTunnelActions {
+                    override fun isVpnPermissionNeeded(): Boolean = false
+
+                    override suspend fun startVpn(): Boolean {
+                        startCalls++
+                        return startGate.await()
+                    }
+
+                    override suspend fun stopVpn() = Unit
+
+                    override fun notifyBlockedOnce(reason: AutoTunnelBlockReason) = Unit
+                }
+            val coordinator = AutoTunnelCoordinator(this, actions)
+            coordinator.updateConfig(defaultConfig)
+
+            val cafeWifi =
+                AutoTunnelNetworkState(
+                    transport = NetworkTransport.WIFI,
+                    wifiSsid = "\"Cafe_WiFi\"",
+                    hasInternet = true,
+                    hasValidatedInternet = true,
+                    locationPermissionGranted = true,
+                )
+            coordinator.updateNetworkState(cafeWifi)
+            runCurrent()
+            assertEquals(1, startCalls)
+
+            // Overlapping network and config events arrive while startVpn() is still suspended.
+            coordinator.updateNetworkState(
+                AutoTunnelNetworkState(
+                    transport = NetworkTransport.CELLULAR,
+                    hasInternet = true,
+                    hasValidatedInternet = true,
+                ),
+            )
+            coordinator.updateConfig(defaultConfig.copy(wifiStopDelaySec = 10))
+            runCurrent()
+            assertEquals(1, startCalls)
+
+            // Completing the in-flight startVpn does not trigger a second start.
+            startGate.complete(true)
+            runCurrent()
+            assertEquals(1, startCalls)
+        }
+
+    @Test
+    fun `duplicate start is suppressed while expectedVpnRunningFromAuto is true for current transition`() =
+        runTest {
+            val actions = FakeAutoTunnelActions()
+            val coordinator = AutoTunnelCoordinator(this, actions)
+            coordinator.updateConfig(defaultConfig)
+
+            val cellular =
+                AutoTunnelNetworkState(
+                    transport = NetworkTransport.CELLULAR,
+                    hasInternet = true,
+                    hasValidatedInternet = true,
+                )
+            coordinator.updateNetworkState(cellular)
+            runCurrent()
+            assertEquals(1, actions.startCalls)
+
+            // Config update arrives before VpnController reports serviceRunning = true.
+            coordinator.updateConfig(defaultConfig.copy(wifiStopDelaySec = 8))
+            runCurrent()
+            assertEquals(1, actions.startCalls)
+        }
+
+    @Test
+    fun `unchanged network snapshot short-circuits reconcile when no captive portal debounce is active`() =
+        runTest {
+            var permissionChecks = 0
+            val actions =
+                object : AutoTunnelActions {
+                    override fun isVpnPermissionNeeded(): Boolean {
+                        permissionChecks++
+                        return true
+                    }
+
+                    override suspend fun startVpn(): Boolean = false
+
+                    override suspend fun stopVpn() = Unit
+
+                    override fun notifyBlockedOnce(reason: AutoTunnelBlockReason) = Unit
+                }
+            val coordinator = AutoTunnelCoordinator(this, actions)
+            coordinator.updateConfig(defaultConfig)
+
+            val cellular =
+                AutoTunnelNetworkState(
+                    transport = NetworkTransport.CELLULAR,
+                    hasInternet = true,
+                    hasValidatedInternet = true,
+                )
+            coordinator.updateNetworkState(cellular)
+            runCurrent()
+            assertEquals(1, permissionChecks)
+
+            // Identical snapshots with no active captive portal debounce short-circuit before reconcile().
+            repeat(10) {
+                coordinator.updateNetworkState(cellular)
+            }
+            runCurrent()
+            assertEquals(1, permissionChecks)
+        }
+
+    @Test
+    fun `serialized event loop handles concurrent updates across threads without duplicate starts`() =
+        runBlocking {
+            val startCalls = AtomicInteger(0)
+            val startGate = CompletableDeferred<Boolean>()
+            val workerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            try {
+                val actions =
+                    object : AutoTunnelActions {
+                        override fun isVpnPermissionNeeded(): Boolean = false
+
+                        override suspend fun startVpn(): Boolean {
+                            startCalls.incrementAndGet()
+                            return startGate.await()
+                        }
+
+                        override suspend fun stopVpn() = Unit
+
+                        override fun notifyBlockedOnce(reason: AutoTunnelBlockReason) = Unit
+                    }
+                val coordinator = AutoTunnelCoordinator(workerScope, actions)
+                coordinator.updateConfig(defaultConfig)
+
+                val cellular =
+                    AutoTunnelNetworkState(
+                        transport = NetworkTransport.CELLULAR,
+                        hasInternet = true,
+                        hasValidatedInternet = true,
+                    )
+                val wifi =
+                    AutoTunnelNetworkState(
+                        transport = NetworkTransport.WIFI,
+                        wifiSsid = "\"Cafe_WiFi\"",
+                        hasInternet = true,
+                        hasValidatedInternet = true,
+                        locationPermissionGranted = true,
+                    )
+
+                val jobs =
+                    List(16) { index ->
+                        launch(Dispatchers.Default) {
+                            repeat(10) { step ->
+                                when ((index + step) % 3) {
+                                    0 -> {
+                                        coordinator.updateNetworkState(cellular)
+                                    }
+
+                                    1 -> {
+                                        coordinator.updateNetworkState(wifi)
+                                    }
+
+                                    else -> {
+                                        coordinator.updateConfig(defaultConfig.copy(wifiStopDelaySec = 5 + (step % 3)))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                jobs.forEach { it.join() }
+
+                // Give the serialized drain loop time to process queued events while startVpn is suspended.
+                delay(100L)
+                assertEquals(1, startCalls.get())
+
+                startGate.complete(true)
+                delay(50L)
+                assertEquals(1, startCalls.get())
+                coordinator.close()
+            } finally {
+                workerScope.cancel()
+            }
         }
 }
