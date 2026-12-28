@@ -97,11 +97,11 @@ internal class NetworkConnectivityMonitor internal constructor(
         appContext: Context,
     ) : SystemBridge {
         private val connectivityManager =
-            appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            appContext.getSystemService(ConnectivityManager::class.java)
         private val wifiManager =
-            appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            appContext.getSystemService(WifiManager::class.java)
         private val powerManager =
-            appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            appContext.getSystemService(PowerManager::class.java)
 
         override fun querySystemConnectivity(): ConnectivitySnapshot {
             val cm =

@@ -2,7 +2,6 @@ package com.easytier.android.core.vpn
 
 import android.app.Application
 import android.app.KeyguardManager
-import android.content.Context
 import android.content.Intent
 import android.os.Looper
 import android.os.PowerManager
@@ -21,8 +20,8 @@ class ScreenSleepMonitorTest {
     @Test
     fun lockedScreenOnKeepsUserDisengagedUntilUserPresent() {
         val app: Application = RuntimeEnvironment.getApplication()
-        val powerManager = app.getSystemService(Context.POWER_SERVICE) as PowerManager
-        val keyguardManager = app.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+        val powerManager = app.getSystemService(PowerManager::class.java)
+        val keyguardManager = app.getSystemService(KeyguardManager::class.java)
         val shadowPower = shadowOf(powerManager)
         val shadowKeyguard = shadowOf(keyguardManager)
 
@@ -76,8 +75,8 @@ class ScreenSleepMonitorTest {
     @Test
     fun noKeyguardScreenOnMarksUserUnlockedImmediately() {
         val app: Application = RuntimeEnvironment.getApplication()
-        val powerManager = app.getSystemService(Context.POWER_SERVICE) as PowerManager
-        val keyguardManager = app.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+        val powerManager = app.getSystemService(PowerManager::class.java)
+        val keyguardManager = app.getSystemService(KeyguardManager::class.java)
         val shadowPower = shadowOf(powerManager)
         val shadowKeyguard = shadowOf(keyguardManager)
 
@@ -108,8 +107,8 @@ class ScreenSleepMonitorTest {
     @Test
     fun refreshQueriesPowerManagerAndKeyguardManager() {
         val app: Application = RuntimeEnvironment.getApplication()
-        val powerManager = app.getSystemService(Context.POWER_SERVICE) as PowerManager
-        val keyguardManager = app.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+        val powerManager = app.getSystemService(PowerManager::class.java)
+        val keyguardManager = app.getSystemService(KeyguardManager::class.java)
         val shadowPower = shadowOf(powerManager)
         val shadowKeyguard = shadowOf(keyguardManager)
 

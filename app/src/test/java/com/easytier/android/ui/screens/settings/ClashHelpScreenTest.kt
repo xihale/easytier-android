@@ -101,7 +101,7 @@ class ClashHelpScreenTest {
         originalBrand = Build.BRAND.orEmpty()
         setDeviceRom(manufacturer = "Google", brand = "google")
         val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
-        val pm = app.getSystemService(Context.POWER_SERVICE) as PowerManager
+        val pm = app.getSystemService(PowerManager::class.java)
         Shadows.shadowOf(pm).setIgnoringBatteryOptimizations(app.packageName, false)
     }
 
