@@ -16,7 +16,6 @@ import com.easytier.android.data.model.PeerConnStats
 import com.easytier.android.data.model.PeerFeatureFlag
 import com.easytier.android.data.model.PeerInfo
 import com.easytier.android.data.model.PeerLatencyBadge
-import com.easytier.android.data.model.PeerRoutePair
 import com.easytier.android.data.model.Route
 import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.data.model.StunInfo
