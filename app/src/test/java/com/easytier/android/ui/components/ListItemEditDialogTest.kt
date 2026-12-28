@@ -241,4 +241,56 @@ class ListItemEditDialogTest {
 
         assertNull(confirmed)
     }
+
+    @Test
+    fun duplicateCheck_largeListAndDuplicateEntries_excludesOnlyEditingIndex() {
+        var confirmed: String? = null
+        val largeList =
+            buildList {
+                add("192.168.1.10 dup.local")
+                add("192.168.1.10 dup.local")
+                for (i in 0 until 500) {
+                    add("10.0.${i / 256}.${i % 256} host-$i.local")
+                }
+            }
+        val targetIndex = 250
+        val ownEntry = largeList[targetIndex]
+        val otherEntry = largeList[499]
+
+        openDialog {
+            ListItemEditDialog(
+                title = "Edit host",
+                label = "Host",
+                initialValue = ownEntry,
+                placeholder = "192.168.1.10 nas.local",
+                quickPrefixes = emptyList(),
+                monospace = true,
+                existingItems = largeList,
+                editingIndex = targetIndex,
+                validator = null,
+                onDismiss = {},
+                onConfirm = { confirmed = it },
+                duplicateError = "Duplicate host",
+                properties = robolectricDialogProperties,
+            )
+        }
+
+        // Changing to another existing entry in the large list triggers duplicate error.
+        composeRule.onNode(hasSetTextAction()).performTextReplacement(otherEntry)
+        composeRule.onNodeWithText("Duplicate host").assertIsDisplayed()
+        composeRule.onNodeWithText("OK").performClick()
+        composeRule.waitForIdle()
+        assertNull(confirmed)
+
+        // Changing to an entry that appears twice in existingItems also triggers duplicate error.
+        composeRule.onNode(hasSetTextAction()).performTextReplacement(largeList[0])
+        composeRule.onNodeWithText("Duplicate host").assertIsDisplayed()
+
+        // Reverting to the entry at editingIndex succeeds because editingIndex is excluded.
+        composeRule.onNode(hasSetTextAction()).performTextReplacement(ownEntry)
+        composeRule.onNodeWithText("Duplicate host").assertDoesNotExist()
+        composeRule.onNodeWithText("OK").assertIsEnabled().performClick()
+        composeRule.waitForIdle()
+        assertEquals(ownEntry, confirmed)
+    }
 }

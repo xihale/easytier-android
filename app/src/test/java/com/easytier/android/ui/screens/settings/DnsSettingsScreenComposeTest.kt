@@ -1,20 +1,30 @@
 package com.easytier.android.ui.screens.settings
 
 import android.content.Context
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.window.DialogProperties
 import androidx.test.core.app.ApplicationProvider
 import com.easytier.android.R
 import com.easytier.android.ui.theme.EasyTierTheme
 import com.easytier.android.util.DnsServers
+import kotlinx.coroutines.test.StandardTestDispatcher
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -26,6 +36,23 @@ import org.robolectric.annotation.Config
 class DnsSettingsScreenComposeTest {
     @get:Rule
     val composeRule = createComposeRule()
+
+    private val robolectricDialogProperties = DialogProperties(usePlatformDefaultWidth = false)
+
+    private fun openDialog(content: @Composable () -> Unit) {
+        var open by mutableStateOf(false)
+        composeRule.setContent {
+            EasyTierTheme {
+                Box(Modifier.fillMaxSize()) {
+                    if (open) {
+                        content()
+                    }
+                }
+            }
+        }
+        composeRule.runOnIdle { open = true }
+        composeRule.waitForIdle()
+    }
 
     @Test
     fun `reset button is disabled on defaults and enabled when modified reordered or empty`() {
@@ -70,5 +97,119 @@ class DnsSettingsScreenComposeTest {
         assertEquals(DnsServers.DEFAULT_SERVERS, servers)
         composeRule.onNodeWithText(resetLabel).assertIsNotEnabled()
         composeRule.onNodeWithText(resetDoneMessage).assertIsDisplayed()
+    }
+
+    @Test
+    fun `customHosts renders empty, single, duplicate, and virtualizes 500 entries`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val hostsEmptyLabel = context.getString(R.string.hosts_empty)
+        var hosts by mutableStateOf<List<String>>(emptyList())
+
+        composeRule.setContent {
+            EasyTierTheme {
+                DnsSettingsContent(
+                    dnsServers = DnsServers.DEFAULT_SERVERS,
+                    onSetDnsServers = {},
+                    onResetDnsServers = {},
+                    onBack = {},
+                    customHosts = hosts,
+                    onSetCustomHosts = { hosts = it },
+                )
+            }
+        }
+
+        // Empty state
+        composeRule.onNodeWithText(hostsEmptyLabel).assertIsDisplayed()
+
+        // Single item
+        hosts = listOf("192.168.1.10 single.local")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("192.168.1.10 single.local").assertIsDisplayed()
+
+        // Duplicate host entries must not crash LazyColumn
+        hosts = listOf("192.168.1.10 dup.local", "192.168.1.10 dup.local")
+        composeRule.waitForIdle()
+        assertEquals(2, composeRule.onAllNodesWithText("192.168.1.10 dup.local").fetchSemanticsNodes().size)
+
+        // 500 entries: LazyColumn virtualizes off-screen rows instead of composing all 500
+        hosts = List(500) { i -> "10.0.${i / 256}.${i % 256} host-$i.local" }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("10.0.0.0 host-0.local").assertIsDisplayed()
+        composeRule.onNodeWithText("10.0.1.243 host-499.local").assertDoesNotExist()
+    }
+
+    @Test
+    fun `BatchHostsEditDialog parses off main thread, disables save while running, and handles error and success`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val saveLabel = context.getString(R.string.common_save)
+        val parseDispatcher = StandardTestDispatcher()
+        var confirmed: List<String>? = null
+
+        openDialog {
+            BatchHostsEditDialog(
+                initialText = "192.168.1.10 nas.local\nbad line",
+                onDismiss = {},
+                onConfirm = { confirmed = it },
+                parseDispatcher = parseDispatcher,
+                properties = robolectricDialogProperties,
+            )
+        }
+
+        // Click Save -> disabled while background parse is queued on parseDispatcher
+        composeRule.onNodeWithText(saveLabel).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(saveLabel).assertIsNotEnabled()
+        assertNull(confirmed)
+
+        // Complete background parse -> shows first invalid line error and re-enables Save
+        parseDispatcher.scheduler.advanceUntilIdle()
+        composeRule.waitForIdle()
+        val expectedError = context.getString(R.string.hosts_batch_invalid_line, 2, "bad line")
+        composeRule.onNodeWithText(expectedError).assertIsDisplayed()
+        composeRule.onNodeWithText(saveLabel).assertIsEnabled()
+        assertNull(confirmed)
+
+        // Replace with valid entries and save asynchronously
+        composeRule.onNode(hasSetTextAction()).performTextReplacement("192.168.1.10 nas.local\n::1 v6.local")
+        composeRule.onNodeWithText(saveLabel).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(saveLabel).assertIsNotEnabled()
+
+        parseDispatcher.scheduler.advanceUntilIdle()
+        composeRule.waitForIdle()
+        assertEquals(listOf("192.168.1.10 nas.local", "::1 v6.local"), confirmed)
+    }
+
+    @Test
+    fun `BatchHostsEditDialog ignores background parse result if dismissed before completion`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val saveLabel = context.getString(R.string.common_save)
+        val parseDispatcher = StandardTestDispatcher()
+        var showDialog by mutableStateOf(true)
+        var confirmed: List<String>? = null
+
+        openDialog {
+            if (showDialog) {
+                BatchHostsEditDialog(
+                    initialText = "192.168.1.10 nas.local",
+                    onDismiss = { showDialog = false },
+                    onConfirm = { confirmed = it },
+                    parseDispatcher = parseDispatcher,
+                    properties = robolectricDialogProperties,
+                )
+            }
+        }
+
+        composeRule.onNodeWithText(saveLabel).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(saveLabel).assertIsNotEnabled()
+
+        // Dismiss dialog before background parse finishes
+        showDialog = false
+        composeRule.waitForIdle()
+
+        parseDispatcher.scheduler.advanceUntilIdle()
+        composeRule.waitForIdle()
+        assertNull(confirmed)
     }
 }

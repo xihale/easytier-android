@@ -285,14 +285,19 @@ fun ListItemEditDialog(
         focusRequester.requestFocus()
     }
 
+    val existingSet =
+        remember(existingItems, editingIndex) {
+            HashSet<String>(existingItems.size).apply {
+                existingItems.forEachIndexed { idx, item ->
+                    if (idx != editingIndex) add(item)
+                }
+            }
+        }
+
     fun validate(raw: String): String? {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return null
-        val isDup =
-            existingItems.withIndex().any { (idx, existing) ->
-                idx != editingIndex && existing == trimmed
-            }
-        if (isDup) return dupError
+        if (trimmed in existingSet) return dupError
         return validator?.invoke(trimmed)
     }
 
