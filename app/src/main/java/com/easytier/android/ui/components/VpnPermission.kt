@@ -37,6 +37,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -105,7 +106,7 @@ internal fun resolveVpnRecoveryOnResume(
  */
 fun isAnotherVpnActive(context: Context): Boolean =
     runCatching {
-        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        val cm = context.getSystemService(ConnectivityManager::class.java) ?: return false
         val activeNetwork = cm.activeNetwork ?: return false
         val capabilities = cm.getNetworkCapabilities(activeNetwork) ?: return false
         capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
@@ -482,6 +483,42 @@ fun rememberWithVpnPermission(
     }
 
     return ::requestOrRun
+}
+
+/**
+ * 返回切换到代理 / Clash 模式成功后的统一反馈回调：
+ * 先执行可选的 [beforeFeedback]（如请求通知权限），
+ * 若提供了 [onOpenClashHelp] 则以 applicationContext 弹出短 Toast 并跳转 Clash 帮助页，
+ * 否则通过 [onShowSnackbar] 在当前页面展示提示。
+ */
+@Composable
+fun rememberProxyModeEnabledFeedback(
+    onOpenClashHelp: (() -> Unit)?,
+    onShowSnackbar: (String) -> Unit,
+    beforeFeedback: () -> Unit = {},
+): () -> Unit {
+    val context = LocalContext.current
+    val message = stringResource(R.string.vpn_recovery_proxy_mode_enabled)
+    val currentBeforeFeedback by rememberUpdatedState(beforeFeedback)
+    val currentOnOpenClashHelp by rememberUpdatedState(onOpenClashHelp)
+    val currentOnShowSnackbar by rememberUpdatedState(onShowSnackbar)
+    return remember(context, message) {
+        {
+            currentBeforeFeedback()
+            val openClashHelp = currentOnOpenClashHelp
+            if (openClashHelp != null) {
+                Toast
+                    .makeText(
+                        context.applicationContext,
+                        message,
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                openClashHelp()
+            } else {
+                currentOnShowSnackbar(message)
+            }
+        }
+    }
 }
 
 internal fun shouldPromptNotificationPermission(

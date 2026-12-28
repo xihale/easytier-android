@@ -29,18 +29,76 @@ class SettingsSearchComposeTest {
     val composeRule = createComposeRule()
 
     @Test
-    fun `SettingsScreen search updates when customHosts changes`() {
+    fun `SettingsScreen search updates dynamically when customHosts changes`() {
         val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
         val repo = app.container.settingsRepository
+        val dnsTitle = app.getString(R.string.settings_dns_upstream)
         val searchCd = app.getString(R.string.common_search)
-        val dnsTitle = app.getString(R.string.dns_title)
+        val uniqueDomain = "UniqueVaultHost.local"
 
         try {
             runBlocking {
-                repo.setCustomHosts(listOf("192.168.1.10 AlphaHost.local"))
-                withTimeout(15_000) {
-                    repo.settings.first { it.customHosts == listOf("192.168.1.10 AlphaHost.local") }
+                repo.setCustomHosts(emptyList())
+                withTimeout(15_000) { repo.settings.first { it.customHosts.isEmpty() } }
+            }
+
+            composeRule.setContent {
+                EasyTierTheme {
+                    SettingsScreen()
                 }
+            }
+
+            composeRule.onNodeWithContentDescription(searchCd).performClick()
+            composeRule.onNode(hasSetTextAction()).performTextInput("uniquevaulthost")
+            composeRule.waitForIdle()
+
+            // Before adding custom host, DNS setting does not match the query.
+            composeRule.onNodeWithText(dnsTitle).assertDoesNotExist()
+
+            // Adding custom host updates filteredMetas and surfaces the DNS setting item.
+            runBlocking {
+                repo.setCustomHosts(listOf("192.168.1.42 $uniqueDomain"))
+                withTimeout(15_000) {
+                    repo.settings.first { it.customHosts == listOf("192.168.1.42 $uniqueDomain") }
+                }
+            }
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithText(dnsTitle).fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithText(dnsTitle).assertIsDisplayed()
+
+            // Removing custom host clears the match again.
+            runBlocking {
+                repo.setCustomHosts(emptyList())
+                withTimeout(15_000) { repo.settings.first { it.customHosts.isEmpty() } }
+            }
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithText(dnsTitle).fetchSemanticsNodes().isEmpty()
+            }
+        } finally {
+            runBlocking {
+                repo.setCustomHosts(emptyList())
+                withTimeout(15_000) { repo.settings.first { it.customHosts.isEmpty() } }
+            }
+        }
+    }
+
+    @Test
+    fun `SettingsScreen search refilters when query text changes while customHosts set`() {
+        val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
+        val repo = app.container.settingsRepository
+        val dnsTitle = app.getString(R.string.settings_dns_upstream)
+        val searchCd = app.getString(R.string.common_search)
+
+        try {
+            runBlocking {
+                repo.setCustomHosts(
+                    listOf(
+                        "192.168.1.42 AlphaHost.local",
+                        "10.0.0.2 BetaHost.local",
+                    ),
+                )
+                withTimeout(15_000) { repo.settings.first { it.customHosts.size == 2 } }
             }
 
             composeRule.setContent {
@@ -51,23 +109,10 @@ class SettingsSearchComposeTest {
 
             composeRule.onNodeWithContentDescription(searchCd).performClick()
             composeRule.onNode(hasSetTextAction()).performTextInput("alphahost")
-            composeRule.waitUntil(timeoutMillis = 5_000L) {
-                composeRule.onAllNodesWithText(dnsTitle).fetchSemanticsNodes().isNotEmpty()
-            }
+            composeRule.waitForIdle()
             composeRule.onNodeWithText(dnsTitle).assertIsDisplayed()
 
-            // Update customHosts while search is active; search results must react to the updated list.
-            runBlocking {
-                repo.setCustomHosts(listOf("10.0.0.2 BetaHost.local"))
-                withTimeout(15_000) {
-                    repo.settings.first { it.customHosts == listOf("10.0.0.2 BetaHost.local") }
-                }
-            }
-
-            composeRule.waitUntil(timeoutMillis = 5_000L) {
-                composeRule.onAllNodesWithText(dnsTitle).fetchSemanticsNodes().isEmpty()
-            }
-
+            // Replacing the query re-filters against the live customHosts list.
             composeRule.onNode(hasSetTextAction()).performTextReplacement("betahost")
             composeRule.waitUntil(timeoutMillis = 5_000L) {
                 composeRule.onAllNodesWithText(dnsTitle).fetchSemanticsNodes().isNotEmpty()
@@ -76,9 +121,7 @@ class SettingsSearchComposeTest {
         } finally {
             runBlocking {
                 repo.setCustomHosts(emptyList())
-                withTimeout(15_000) {
-                    repo.settings.first { it.customHosts.isEmpty() }
-                }
+                withTimeout(15_000) { repo.settings.first { it.customHosts.isEmpty() } }
             }
         }
     }

@@ -117,8 +117,6 @@ import com.easytier.android.R
 import com.easytier.android.core.toml.TomlGenerator
 import com.easytier.android.core.toml.TomlImporter
 import com.easytier.android.core.toml.TomlParseOutput
-import com.easytier.android.core.toml.TomlUtf8DecodeResult
-import com.easytier.android.core.toml.TomlUtf8Decoder
 import com.easytier.android.core.toml.TomlZipCodec
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.SavedNetwork
@@ -133,19 +131,15 @@ import com.easytier.android.util.SecureWindowEffect
 import com.easytier.android.util.SensitiveClipboard
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
-import java.io.InputStream
 import java.io.OutputStream
-import java.io.PushbackInputStream
 
 /** TOML 导入/导出子页面模式。 */
 enum class TomlIoMode {
@@ -397,16 +391,6 @@ internal data class BatchImportItem(
     val config: NetworkConfig?,
     val warnings: List<String> = emptyList(),
 )
-
-internal sealed interface OpenedImportFile {
-    data class SingleToml(
-        val content: String?,
-    ) : OpenedImportFile
-
-    data class ZipArchive(
-        val archive: TomlZipCodec.ImportArchive,
-    ) : OpenedImportFile
-}
 
 /**
  * TOML 配置导入与导出全屏子页面（DESIGN.md §5.6）。
@@ -1647,46 +1631,18 @@ private fun ExportContent(
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
                     }
-                Surface(
-                    modifier =
-                        Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable(enabled = zipReady, onClick = onShare),
-                    shape = RoundedCornerShape(12.dp),
-                    color = palette.secondaryButtonBg,
-                    tonalElevation = 0.dp,
-                    shadowElevation = 0.dp,
-                ) {
-                    Row(
-                        modifier =
-                            Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = 8.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Share,
-                            contentDescription = null,
-                            tint = shareTint,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = stringResource(R.string.toml_share),
-                            style =
-                                MaterialTheme.typography.labelLarge.copy(
-                                    fontWeight = FontWeight.Medium,
-                                    letterSpacing = 0.sp,
-                                ),
-                            color = shareTint,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
+                TomlActionButton(
+                    text = stringResource(R.string.toml_share),
+                    onClick = onShare,
+                    palette = palette,
+                    style = TomlActionButtonStyle.Secondary,
+                    enabled = zipReady,
+                    icon = Icons.Filled.Share,
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                    iconSpacing = 6.dp,
+                    contentColor = shareTint,
+                    modifier = Modifier.weight(1f),
+                )
             } else {
                 val qrActive = payload != null && payload.isSingleNetwork && payload.toml.isNotBlank()
                 val qrTint =
@@ -1695,46 +1651,18 @@ private fun ExportContent(
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
                     }
-                Surface(
-                    modifier =
-                        Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable(enabled = isPayloadReady, onClick = onShowQr),
-                    shape = RoundedCornerShape(12.dp),
-                    color = palette.secondaryButtonBg,
-                    tonalElevation = 0.dp,
-                    shadowElevation = 0.dp,
-                ) {
-                    Row(
-                        modifier =
-                            Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = 8.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            imageVector = AppIcons.QrCode2,
-                            contentDescription = null,
-                            tint = qrTint,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = stringResource(R.string.toml_qr_export_action),
-                            style =
-                                MaterialTheme.typography.labelLarge.copy(
-                                    fontWeight = FontWeight.Medium,
-                                    letterSpacing = 0.sp,
-                                ),
-                            color = qrTint,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
+                TomlActionButton(
+                    text = stringResource(R.string.toml_qr_export_action),
+                    onClick = onShowQr,
+                    palette = palette,
+                    style = TomlActionButtonStyle.Secondary,
+                    enabled = isPayloadReady,
+                    icon = AppIcons.QrCode2,
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                    iconSpacing = 6.dp,
+                    contentColor = qrTint,
+                    modifier = Modifier.weight(1f),
+                )
 
                 val copyActive = isPayloadReady
                 val copyTint =
@@ -1743,91 +1671,37 @@ private fun ExportContent(
                         copyActive -> MaterialTheme.colorScheme.onSurface
                         else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
                     }
-                Surface(
-                    modifier =
-                        Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable(enabled = isPayloadReady) {
-                                onCopy {
-                                    if (copyActive) {
-                                        copied = true
-                                    }
-                                }
-                            },
-                    shape = RoundedCornerShape(12.dp),
-                    color = palette.secondaryButtonBg,
-                    tonalElevation = 0.dp,
-                    shadowElevation = 0.dp,
-                ) {
-                    Row(
-                        modifier =
-                            Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = 8.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            imageVector = if (copied && copyActive) AppIcons.Check else AppIcons.ContentCopy,
-                            contentDescription = null,
-                            tint = copyTint,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = stringResource(if (copied && copyActive) R.string.common_copied else R.string.common_copy),
-                            style =
-                                MaterialTheme.typography.labelLarge.copy(
-                                    fontWeight = FontWeight.Medium,
-                                    letterSpacing = 0.sp,
-                                ),
-                            color = copyTint,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
+                TomlActionButton(
+                    text = stringResource(if (copied && copyActive) R.string.common_copied else R.string.common_copy),
+                    onClick = {
+                        onCopy {
+                            if (copyActive) {
+                                copied = true
+                            }
+                        }
+                    },
+                    palette = palette,
+                    style = TomlActionButtonStyle.Secondary,
+                    enabled = isPayloadReady,
+                    icon = if (copied && copyActive) AppIcons.Check else AppIcons.ContentCopy,
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                    iconSpacing = 6.dp,
+                    contentColor = copyTint,
+                    modifier = Modifier.weight(1f),
+                )
             }
 
-            Button(
+            TomlActionButton(
+                text = stringResource(R.string.common_save),
                 onClick = onSave,
+                palette = palette,
+                style = TomlActionButtonStyle.Primary,
                 enabled = if (isZipScope) (zipArchive?.networkCount ?: 0) > 0 else isPayloadReady,
-                shape = RoundedCornerShape(12.dp),
+                icon = AppIcons.Download,
                 contentPadding = PaddingValues(horizontal = 12.dp),
-                colors =
-                    ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary,
-                    ),
-                elevation =
-                    ButtonDefaults.buttonElevation(
-                        defaultElevation = 0.dp,
-                        pressedElevation = 0.dp,
-                    ),
-                modifier =
-                    Modifier
-                        .weight(1f)
-                        .height(48.dp),
-            ) {
-                Icon(
-                    imageVector = AppIcons.Download,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = stringResource(R.string.common_save),
-                    style =
-                        MaterialTheme.typography.labelLarge.copy(
-                            fontWeight = FontWeight.Medium,
-                            letterSpacing = 0.sp,
-                        ),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+                iconSpacing = 6.dp,
+                modifier = Modifier.weight(1f),
+            )
         }
     }
 }
@@ -2448,8 +2322,16 @@ internal fun ImportContent(
         }
 
         // Bottom full-width primary button
-        Button(
+        TomlActionButton(
+            text =
+                if (isBatchMode) {
+                    stringResource(R.string.toml_zip_import_action, selectedReadyCount)
+                } else {
+                    stringResource(R.string.common_import)
+                },
             onClick = onConfirmImport,
+            palette = palette,
+            style = TomlActionButtonStyle.Primary,
             enabled =
                 !isImportingFile &&
                     if (isBatchMode) {
@@ -2458,38 +2340,17 @@ internal fun ImportContent(
                         validation is ImportValidation.Valid ||
                             validation is ImportValidation.Duplicate
                     },
-            shape = RoundedCornerShape(12.dp),
-            colors =
-                ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                ),
-            elevation =
-                ButtonDefaults.buttonElevation(
-                    defaultElevation = 0.dp,
-                    pressedElevation = 0.dp,
+            textStyle =
+                MaterialTheme.typography.labelLarge.copy(
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    letterSpacing = 0.sp,
                 ),
             modifier =
                 Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 16.dp)
-                    .height(48.dp),
-        ) {
-            Text(
-                text =
-                    if (isBatchMode) {
-                        stringResource(R.string.toml_zip_import_action, selectedReadyCount)
-                    } else {
-                        stringResource(R.string.common_import)
-                    },
-                style =
-                    MaterialTheme.typography.labelLarge.copy(
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Medium,
-                        letterSpacing = 0.sp,
-                    ),
-            )
-        }
+                    .padding(bottom = 16.dp),
+        )
     }
 }
 
@@ -3125,45 +2986,6 @@ internal suspend fun writeZipBytesToCacheFile(
         }
     }
 
-internal suspend fun readImportFileFromStream(
-    mimeType: String? = null,
-    fileName: String? = null,
-    maxTomlBytes: Int = MAX_IMPORT_TOML_BYTES,
-    dispatcher: CoroutineDispatcher = Dispatchers.IO,
-    openInputStream: () -> InputStream?,
-): Result<OpenedImportFile> {
-    require(maxTomlBytes >= 0) { "maxTomlBytes must be non-negative" }
-    return withContext(dispatcher) {
-        try {
-            val rawStream = openInputStream() ?: return@withContext Result.success(OpenedImportFile.SingleToml(null))
-            PushbackInputStream(rawStream, 4).use { pushback ->
-                val header = ByteArray(4)
-                var headerRead = 0
-                while (headerRead < header.size) {
-                    ensureActive()
-                    val r = pushback.read(header, headerRead, header.size - headerRead)
-                    if (r == -1) break
-                    headerRead += r
-                }
-                if (headerRead > 0) {
-                    pushback.unread(header, 0, headerRead)
-                }
-                val actualHeader = if (headerRead == header.size) header else header.copyOf(headerRead)
-                if (TomlZipCodec.isZipData(actualHeader, mimeType = mimeType, fileName = fileName)) {
-                    val decoded = TomlZipCodec.decode(pushback).getOrThrow()
-                    Result.success(OpenedImportFile.ZipArchive(decoded))
-                } else {
-                    Result.success(OpenedImportFile.SingleToml(readBoundedUtf8(pushback, maxTomlBytes)))
-                }
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
-    }
-}
-
 internal fun buildBatchImportItems(
     archive: TomlZipCodec.ImportArchive,
     existingNetworkNames: Set<String>,
@@ -3383,18 +3205,6 @@ internal fun resolveImportReadErrorMessage(
             resources.getString(R.string.toml_file_read_failed_generic)
         }
     }
-
-private fun CoroutineScope.readBoundedUtf8(
-    input: InputStream,
-    maxBytes: Int,
-): String {
-    val bytes = readBoundedBytes(input, maxBytes)
-    return when (val decoded = TomlUtf8Decoder.decode(bytes)) {
-        is TomlUtf8DecodeResult.Success -> decoded.text
-        TomlUtf8DecodeResult.Empty -> ""
-        TomlUtf8DecodeResult.InvalidUtf8OrBinary -> throw InvalidUtf8OrBinaryException()
-    }
-}
 
 private enum class DuplicateImportChoice {
     Replace,

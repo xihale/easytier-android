@@ -9,6 +9,7 @@ import com.easytier.android.core.diagnostics.DiagnosticLogStore
 import com.easytier.android.core.engine.EasyTierEngine
 import com.easytier.android.core.vpn.AutomationIntentHandler
 import com.easytier.android.core.vpn.VpnController
+import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.data.store.NetworksRepository
 import com.easytier.android.data.store.SettingsRepository
 import com.easytier.android.data.update.ApkUpdater
@@ -26,6 +27,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -126,6 +128,26 @@ class AppContainer(
 
     internal val isSecretRedactionCollectorStarted: Boolean
         get() = secretRedactionStarted.get()
+
+    /**
+     * 切换到代理 / Clash 模式（原子关闭 VPN 并开启 SOCKS5），加载已勾选网络并启动服务。
+     * 返回本地化错误文案，null 表示启动成功。
+     */
+    internal suspend fun switchToProxyModeAndStartEnabledNetworks(
+        start: (List<SavedNetwork>) -> String? = { enabledNetworks ->
+            vpnController
+                .startService(enabledNetworks)
+                .exceptionOrNull()
+                ?.let { it.message ?: appContext.getString(R.string.editor_err_start_failed) }
+        },
+    ): String? {
+        settingsRepository.disableVpnWithSocks5()
+        val enabledNetworks =
+            networksRepository.networks
+                .first()
+                .filter { it.enabled }
+        return start(enabledNetworks)
+    }
 
     private fun ensureSecretRedactionCollectorStarted() {
         if (!secretRedactionStarted.compareAndSet(false, true)) return

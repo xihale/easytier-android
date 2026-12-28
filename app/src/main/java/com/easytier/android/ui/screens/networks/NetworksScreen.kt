@@ -1,7 +1,6 @@
 package com.easytier.android.ui.screens.networks
 
 import android.content.Intent
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -137,6 +136,7 @@ import com.easytier.android.ui.components.SkeletonBox
 import com.easytier.android.ui.components.appSecondaryIconTint
 import com.easytier.android.ui.components.rememberFirstStartNotificationRequester
 import com.easytier.android.ui.components.rememberHaptics
+import com.easytier.android.ui.components.rememberProxyModeEnabledFeedback
 import com.easytier.android.ui.components.rememberSkeletonPulseColor
 import com.easytier.android.ui.components.rememberWithVpnPermission
 import com.easytier.android.ui.icons.AppIcons
@@ -151,13 +151,8 @@ import com.easytier.android.ui.screens.status.exitNodePendingKey
 import com.easytier.android.ui.screens.toml.IMPORT_DOCUMENT_MIME_TYPES
 import com.easytier.android.ui.screens.toml.LocalConfigImportPipeline
 import com.easytier.android.ui.screens.toml.LocalConfigImportResult
-import com.easytier.android.ui.screens.toml.OpenedImportFile
-import com.easytier.android.ui.screens.toml.QrDecodeOutcome
 import com.easytier.android.ui.screens.toml.TomlQrScannerDialog
-import com.easytier.android.ui.screens.toml.decodeGalleryQrPayload
 import com.easytier.android.ui.screens.toml.localConfigImportErrorMessage
-import com.easytier.android.ui.screens.toml.readImportFileFromStream
-import com.easytier.android.ui.screens.toml.resolveImportReadErrorMessage
 import com.easytier.android.ui.screens.toml.suggestUniqueNetworkName
 import com.easytier.android.ui.theme.LocalStatusColors
 import com.easytier.android.util.Format
@@ -178,9 +173,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.InputStream
 import java.util.Locale
-import com.easytier.android.ui.screens.toml.isImportImageFile as isSharedImportImageFile
 
 enum class DirectImportReviewReason {
     ParseError,
@@ -542,12 +535,7 @@ class NetworksViewModel(
         onError: (String) -> Unit,
     ) {
         viewModelScope.launch {
-            container.settingsRepository.disableVpnWithSocks5()
-            val enabledNetworks =
-                container.networksRepository.networks
-                    .first()
-                    .filter { it.enabled }
-            val error = startService(enabledNetworks)
+            val error = container.switchToProxyModeAndStartEnabledNetworks(::startService)
             if (error != null) {
                 onError(error)
             } else {
@@ -588,97 +576,6 @@ class NetworksViewModel(
             networksRepository = container.networksRepository,
         )
 }
-
-internal fun isImportImageFile(
-    mimeType: String?,
-    displayName: String?,
-): Boolean = isSharedImportImageFile(mimeType = mimeType, displayName = displayName)
-
-internal sealed interface PickedQrImageOutcome {
-    data class DecodedToml(
-        val rawToml: String,
-    ) : PickedQrImageOutcome
-
-    data object NoQrFound : PickedQrImageOutcome
-
-    data object PayloadTooLarge : PickedQrImageOutcome
-
-    data object InvalidPayload : PickedQrImageOutcome
-
-    data object ReadFailed : PickedQrImageOutcome
-}
-
-internal suspend fun decodePickedQrImage(
-    decodeQrRaw: suspend () -> Result<String?>,
-    decodePayload: suspend (String) -> QrDecodeOutcome = { raw ->
-        decodeGalleryQrPayload(raw = raw)
-    },
-): PickedQrImageOutcome =
-    decodeQrRaw().fold(
-        onSuccess = { raw ->
-            if (raw.isNullOrBlank()) {
-                PickedQrImageOutcome.NoQrFound
-            } else {
-                when (val outcome = decodePayload(raw)) {
-                    is QrDecodeOutcome.Success -> PickedQrImageOutcome.DecodedToml(outcome.decodedToml)
-                    QrDecodeOutcome.PayloadTooLarge -> PickedQrImageOutcome.PayloadTooLarge
-                    QrDecodeOutcome.InvalidPayload -> PickedQrImageOutcome.InvalidPayload
-                }
-            }
-        },
-        onFailure = { PickedQrImageOutcome.ReadFailed },
-    )
-
-internal sealed interface PickedImportFileAction {
-    data object EmptyFile : PickedImportFileAction
-
-    data object EmptyZipArchive : PickedImportFileAction
-
-    data class DirectToml(
-        val rawToml: String,
-    ) : PickedImportFileAction
-
-    data class BatchZip(
-        val archive: TomlZipCodec.ImportArchive,
-        val archiveName: String,
-    ) : PickedImportFileAction
-}
-
-internal suspend fun classifyPickedImportFile(
-    mimeType: String? = null,
-    displayName: String? = null,
-    dispatcher: CoroutineDispatcher = Dispatchers.IO,
-    openInputStream: () -> InputStream?,
-): Result<PickedImportFileAction> =
-    readImportFileFromStream(
-        mimeType = mimeType,
-        fileName = displayName,
-        dispatcher = dispatcher,
-        openInputStream = openInputStream,
-    ).map { opened ->
-        when (opened) {
-            is OpenedImportFile.ZipArchive -> {
-                if (opened.archive.entries.isEmpty()) {
-                    PickedImportFileAction.EmptyZipArchive
-                } else {
-                    val resolvedName =
-                        displayName?.takeIf { it.isNotBlank() } ?: TomlZipCodec.suggestedZipFileName()
-                    PickedImportFileAction.BatchZip(
-                        archive = opened.archive,
-                        archiveName = resolvedName,
-                    )
-                }
-            }
-
-            is OpenedImportFile.SingleToml -> {
-                if (opened.content.isNullOrBlank()) {
-                    PickedImportFileAction.EmptyFile
-                } else {
-                    PickedImportFileAction.DirectToml(opened.content)
-                }
-            }
-        }
-    }
 
 /**
  * 网络（首页）：Calm Instrument 分组清单。
@@ -896,7 +793,12 @@ fun NetworksScreen(
 
     val defaultRequestNotification = rememberFirstStartNotificationRequester(container.settingsRepository)
     val requestNotificationPermission = onRequestNotificationPermission ?: defaultRequestNotification
-    val proxyModeEnabledMessage = stringResource(R.string.vpn_recovery_proxy_mode_enabled)
+    val onProxyModeEnabled =
+        rememberProxyModeEnabledFeedback(
+            onOpenClashHelp = onOpenClashHelp,
+            onShowSnackbar = { showSnack(it) },
+            beforeFeedback = requestNotificationPermission,
+        )
 
     // 开启服务（引擎）前先确保 VPN 已授权；授权通过后再真正启动
     val startServiceWithPermission =
@@ -905,20 +807,7 @@ fun NetworksScreen(
             onDenied = { haptics.reject() },
             onUseProxyMode = {
                 vm.switchToProxyModeAndStart(
-                    onStarted = {
-                        requestNotificationPermission()
-                        if (onOpenClashHelp != null) {
-                            Toast
-                                .makeText(
-                                    context.applicationContext,
-                                    proxyModeEnabledMessage,
-                                    Toast.LENGTH_SHORT,
-                                ).show()
-                            onOpenClashHelp()
-                        } else {
-                            showSnack(proxyModeEnabledMessage)
-                        }
-                    },
+                    onStarted = onProxyModeEnabled,
                     onError = { error ->
                         haptics.reject()
                         showSnack(error)

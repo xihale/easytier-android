@@ -281,25 +281,23 @@ fun ListItemEditDialog(
     val okLabel = stringResource(R.string.common_ok)
     val cancelLabel = stringResource(R.string.common_cancel)
 
-    val duplicateLookup =
-        remember(existingItems, editingIndex) {
-            HashSet<String>(existingItems.size).apply {
-                existingItems.forEachIndexed { idx, existing ->
-                    if (idx != editingIndex) {
-                        add(existing)
-                    }
-                }
-            }
-        }
-
     LaunchedEffect(Unit) {
         focusRequester.requestFocus()
     }
 
+    val existingSet =
+        remember(existingItems, editingIndex) {
+            HashSet<String>(existingItems.size).apply {
+                existingItems.forEachIndexed { idx, item ->
+                    if (idx != editingIndex) add(item)
+                }
+            }
+        }
+
     fun validate(raw: String): String? {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return null
-        if (trimmed in duplicateLookup) return dupError
+        if (trimmed in existingSet) return dupError
         return validator?.invoke(trimmed)
     }
 

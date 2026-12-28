@@ -19,6 +19,8 @@ import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -431,6 +433,34 @@ class SettingsRepositoryTest {
         }
 
     @Test
+    fun `customHosts reuses cached parsed list on unrelated preference writes and updates when hosts change`() =
+        runBlocking {
+            val initialHosts = listOf("192.168.1.10 nas.local", "::1 ipv6.local")
+            val updatedHosts = listOf("10.0.0.1 router.local")
+            try {
+                repo.setCustomHosts(initialHosts)
+                val afterSet = withTimeout(15_000) { repo.settings.first { it.customHosts == initialHosts } }
+                assertEquals(initialHosts, afterSet.customHosts)
+
+                // Unrelated preference edit should reuse the exact cached List<String> instance.
+                repo.setAllowLanAccess(true)
+                val afterUnrelatedWrite = withTimeout(15_000) { repo.settings.first { it.allowLanAccess } }
+                assertSame(afterSet.customHosts, afterUnrelatedWrite.customHosts)
+
+                // Updating customHosts should parse and emit a new list instance.
+                repo.setCustomHosts(updatedHosts)
+                val afterHostsUpdate = withTimeout(15_000) { repo.settings.first { it.customHosts == updatedHosts } }
+                assertNotSame(afterUnrelatedWrite.customHosts, afterHostsUpdate.customHosts)
+                assertEquals(updatedHosts, afterHostsUpdate.customHosts)
+            } finally {
+                repo.setAllowLanAccess(false)
+                repo.setCustomHosts(emptyList())
+                withTimeout(15_000) { repo.settings.first { !it.allowLanAccess && it.customHosts.isEmpty() } }
+            }
+            Unit
+        }
+
+    @Test
     fun `updateCheckEtag cache persists and clears in DataStore`() =
         runBlocking {
             repo.clearUpdateCheckEtagCache()
@@ -461,44 +491,6 @@ class SettingsRepositoryTest {
                 assertEquals("", cleared.updateCheckCachedVersion)
             } finally {
                 repo.clearUpdateCheckEtagCache()
-            }
-            Unit
-        }
-
-    @Test
-    fun `unrelated preference updates reuse cached customHosts list instance`() =
-        runBlocking {
-            val initialHosts = listOf("192.168.1.10 nas.local", "::1 ipv6.local")
-            val updatedHosts = listOf("10.0.0.1 router.local")
-            try {
-                repo.setCustomHosts(initialHosts)
-                val before =
-                    withTimeout(15_000) {
-                        repo.settings.first { it.customHosts == initialHosts }
-                    }
-
-                repo.setAllowAutomationIntents(!before.allowAutomationIntents)
-                val afterUnrelated =
-                    withTimeout(15_000) {
-                        repo.settings.first { it.allowAutomationIntents == !before.allowAutomationIntents }
-                    }
-
-                assertEquals(initialHosts, afterUnrelated.customHosts)
-                org.junit.Assert.assertSame(before.customHosts, afterUnrelated.customHosts)
-
-                repo.setCustomHosts(updatedHosts)
-                val afterHostsChange =
-                    withTimeout(15_000) {
-                        repo.settings.first { it.customHosts == updatedHosts }
-                    }
-                assertEquals(updatedHosts, afterHostsChange.customHosts)
-                org.junit.Assert.assertNotSame(before.customHosts, afterHostsChange.customHosts)
-            } finally {
-                repo.setCustomHosts(emptyList())
-                repo.setAllowAutomationIntents(false)
-                withTimeout(15_000) {
-                    repo.settings.first { it.customHosts.isEmpty() && !it.allowAutomationIntents }
-                }
             }
             Unit
         }

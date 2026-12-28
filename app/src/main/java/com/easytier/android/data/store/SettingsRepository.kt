@@ -213,16 +213,16 @@ class SettingsRepository(
 
     override val settings: Flow<AppSettings> =
         run {
-            var lastCustomHostsRaw: String? = null
-            var lastCustomHostsParsed: List<String> = emptyList()
+            var cachedRawCustomHosts: String? = null
+            var cachedCustomHosts: List<String> = emptyList()
             context.settingsDataStore.data
                 .catch { e ->
                     if (e is IOException) emit(emptyPreferences()) else throw e
                 }.map { p ->
                     val rawCustomHosts = p[Keys.CUSTOM_HOSTS]
-                    val customHosts =
-                        if (rawCustomHosts == lastCustomHostsRaw) {
-                            lastCustomHostsParsed
+                    val parsedCustomHosts =
+                        if (rawCustomHosts == cachedRawCustomHosts) {
+                            cachedCustomHosts
                         } else {
                             val parsed =
                                 rawCustomHosts
@@ -230,8 +230,8 @@ class SettingsRepository(
                                     ?.map { it.trim() }
                                     ?.filter { it.isNotEmpty() }
                                     ?: emptyList()
-                            lastCustomHostsRaw = rawCustomHosts
-                            lastCustomHostsParsed = parsed
+                            cachedRawCustomHosts = rawCustomHosts
+                            cachedCustomHosts = parsed
                             parsed
                         }
                     AppSettings(
@@ -287,7 +287,7 @@ class SettingsRepository(
                                     else -> raw.split('\n').filter { it.isNotBlank() }
                                 }
                             },
-                        customHosts = customHosts,
+                        customHosts = parsedCustomHosts,
                         updateCheckInterval = p[Keys.UPDATE_INTERVAL] ?: "off",
                         lastUpdateCheckAt = p[Keys.LAST_UPDATE_CHECK] ?: 0L,
                         pendingUpdateVersion = p[Keys.PENDING_VERSION] ?: "",

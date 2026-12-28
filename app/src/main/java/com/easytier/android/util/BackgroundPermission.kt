@@ -81,7 +81,7 @@ object BackgroundPermission {
 
     /** 是否已加入电池优化白名单（后台常驻的第一道门）。 */
     fun isIgnoringBatteryOptimizations(context: Context): Boolean {
-        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return false
+        val pm = context.getSystemService(PowerManager::class.java) ?: return false
         return pm.isIgnoringBatteryOptimizations(context.packageName)
     }
 

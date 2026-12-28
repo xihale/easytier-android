@@ -87,7 +87,6 @@ import com.easytier.android.util.CustomHosts
 import com.easytier.android.util.DnsServers
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -169,145 +168,147 @@ internal fun DnsSettingsContent(
                     .fillMaxSize()
                     .padding(padding)
                     .imePadding(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
+            contentPadding = PaddingValues(start = 16.dp, top = 4.dp, end = 16.dp, bottom = 24.dp),
             userScrollEnabled = draggingServer == null,
         ) {
-            // 组 1：上游 DNS 服务器列表（扁平 16dp 圆角容器，零描边、零阴影、零分割线）
-            item(key = "dns_servers_section") {
-                GroupedSection(
-                    modifier = Modifier.animateContentSize(animationSpec = tween(durationMillis = 200)),
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-                ) {
-                    if (localServers.isEmpty()) {
-                        Text(
-                            text = stringResource(R.string.dns_empty),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
-                        )
-                    } else {
-                        localServers.forEachIndexed { index, server ->
-                            key(server) {
-                                val isDragging = draggingServer == server
-                                val dragModifier =
-                                    Modifier
-                                        .pointerInput(server) {
-                                            detectDragGestures(
-                                                onDragStart = {
-                                                    draggingServer = server
-                                                    dragOffsetY = 0f
-                                                    haptics.heavy()
-                                                },
-                                                onDrag = { change, dragAmount ->
-                                                    change.consume()
-                                                    dragOffsetY += dragAmount.y
+            item(key = "dns_servers_section", contentType = "dns_servers_section") {
+                Column(Modifier.fillMaxWidth()) {
+                    // 组 1：上游 DNS 服务器列表（扁平 16dp 圆角容器，零描边、零阴影、零分割线）
+                    GroupedSection(
+                        modifier = Modifier.animateContentSize(animationSpec = tween(durationMillis = 200)),
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    ) {
+                        if (localServers.isEmpty()) {
+                            Text(
+                                text = stringResource(R.string.dns_empty),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
+                            )
+                        } else {
+                            localServers.forEachIndexed { index, server ->
+                                key(server) {
+                                    val isDragging = draggingServer == server
+                                    val dragModifier =
+                                        Modifier
+                                            .pointerInput(server) {
+                                                detectDragGestures(
+                                                    onDragStart = {
+                                                        draggingServer = server
+                                                        dragOffsetY = 0f
+                                                        haptics.heavy()
+                                                    },
+                                                    onDrag = { change, dragAmount ->
+                                                        change.consume()
+                                                        dragOffsetY += dragAmount.y
+                                                        val list = currentServersState.value
+                                                        val fromIndex = list.indexOf(server)
+                                                        if (fromIndex == -1) return@detectDragGestures
+
+                                                        if (fromIndex < list.lastIndex) {
+                                                            val nextItem = list[fromIndex + 1]
+                                                            val nextHeight = rowHeights[nextItem] ?: defaultRowHeightPx
+                                                            if (dragOffsetY > nextHeight * 0.5f) {
+                                                                val updated = list.toMutableList()
+                                                                updated[fromIndex] = nextItem
+                                                                updated[fromIndex + 1] = server
+                                                                localServers = updated
+                                                                dragOffsetY -= nextHeight
+                                                                haptics.toggle(true)
+                                                                return@detectDragGestures
+                                                            }
+                                                        }
+
+                                                        if (fromIndex > 0) {
+                                                            val prevItem = list[fromIndex - 1]
+                                                            val prevHeight = rowHeights[prevItem] ?: defaultRowHeightPx
+                                                            if (dragOffsetY < -prevHeight * 0.5f) {
+                                                                val updated = list.toMutableList()
+                                                                updated[fromIndex] = prevItem
+                                                                updated[fromIndex - 1] = server
+                                                                localServers = updated
+                                                                dragOffsetY += prevHeight
+                                                                haptics.toggle(true)
+                                                            }
+                                                        }
+                                                    },
+                                                    onDragEnd = {
+                                                        val finalOrder = currentServersState.value
+                                                        draggingServer = null
+                                                        dragOffsetY = 0f
+                                                        if (finalOrder != persistedServersState.value) {
+                                                            onSetDnsServers(finalOrder)
+                                                        }
+                                                    },
+                                                    onDragCancel = {
+                                                        val finalOrder = currentServersState.value
+                                                        draggingServer = null
+                                                        dragOffsetY = 0f
+                                                        if (finalOrder != persistedServersState.value) {
+                                                            onSetDnsServers(finalOrder)
+                                                        }
+                                                    },
+                                                )
+                                            }
+
+                                    ServerRow(
+                                        server = server,
+                                        isDragging = isDragging,
+                                        dragOffsetY = if (isDragging) dragOffsetY else 0f,
+                                        dragHandleModifier = dragModifier,
+                                        onMeasured = { height -> rowHeights[server] = height },
+                                        onEdit = { editingIndex = index },
+                                        onDelete = {
+                                            val next = dnsServers - server
+                                            localServers = next
+                                            onSetDnsServers(next)
+                                        },
+                                        onMoveUp =
+                                            if (index > 0) {
+                                                {
                                                     val list = currentServersState.value
                                                     val fromIndex = list.indexOf(server)
-                                                    if (fromIndex == -1) return@detectDragGestures
-
-                                                    if (fromIndex < list.lastIndex) {
-                                                        val nextItem = list[fromIndex + 1]
-                                                        val nextHeight = rowHeights[nextItem] ?: defaultRowHeightPx
-                                                        if (dragOffsetY > nextHeight * 0.5f) {
-                                                            val updated = list.toMutableList()
-                                                            updated[fromIndex] = nextItem
-                                                            updated[fromIndex + 1] = server
-                                                            localServers = updated
-                                                            dragOffsetY -= nextHeight
-                                                            haptics.toggle(true)
-                                                            return@detectDragGestures
-                                                        }
-                                                    }
-
                                                     if (fromIndex > 0) {
-                                                        val prevItem = list[fromIndex - 1]
-                                                        val prevHeight = rowHeights[prevItem] ?: defaultRowHeightPx
-                                                        if (dragOffsetY < -prevHeight * 0.5f) {
-                                                            val updated = list.toMutableList()
-                                                            updated[fromIndex] = prevItem
-                                                            updated[fromIndex - 1] = server
-                                                            localServers = updated
-                                                            dragOffsetY += prevHeight
-                                                            haptics.toggle(true)
-                                                        }
+                                                        val updated = list.toMutableList()
+                                                        updated[fromIndex] = list[fromIndex - 1]
+                                                        updated[fromIndex - 1] = server
+                                                        localServers = updated
+                                                        onSetDnsServers(updated)
+                                                        haptics.toggle(true)
                                                     }
-                                                },
-                                                onDragEnd = {
-                                                    val finalOrder = currentServersState.value
-                                                    draggingServer = null
-                                                    dragOffsetY = 0f
-                                                    if (finalOrder != persistedServersState.value) {
-                                                        onSetDnsServers(finalOrder)
-                                                    }
-                                                },
-                                                onDragCancel = {
-                                                    val finalOrder = currentServersState.value
-                                                    draggingServer = null
-                                                    dragOffsetY = 0f
-                                                    if (finalOrder != persistedServersState.value) {
-                                                        onSetDnsServers(finalOrder)
-                                                    }
-                                                },
-                                            )
-                                        }
-
-                                ServerRow(
-                                    server = server,
-                                    isDragging = isDragging,
-                                    dragOffsetY = if (isDragging) dragOffsetY else 0f,
-                                    dragHandleModifier = dragModifier,
-                                    onMeasured = { height -> rowHeights[server] = height },
-                                    onEdit = { editingIndex = index },
-                                    onDelete = {
-                                        val next = dnsServers - server
-                                        localServers = next
-                                        onSetDnsServers(next)
-                                    },
-                                    onMoveUp =
-                                        if (index > 0) {
-                                            {
-                                                val list = currentServersState.value
-                                                val fromIndex = list.indexOf(server)
-                                                if (fromIndex > 0) {
-                                                    val updated = list.toMutableList()
-                                                    updated[fromIndex] = list[fromIndex - 1]
-                                                    updated[fromIndex - 1] = server
-                                                    localServers = updated
-                                                    onSetDnsServers(updated)
-                                                    haptics.toggle(true)
                                                 }
-                                            }
-                                        } else {
-                                            null
-                                        },
-                                    onMoveDown =
-                                        if (index < localServers.lastIndex) {
-                                            {
-                                                val list = currentServersState.value
-                                                val fromIndex = list.indexOf(server)
-                                                if (fromIndex in 0 until list.lastIndex) {
-                                                    val updated = list.toMutableList()
-                                                    updated[fromIndex] = list[fromIndex + 1]
-                                                    updated[fromIndex + 1] = server
-                                                    localServers = updated
-                                                    onSetDnsServers(updated)
-                                                    haptics.toggle(true)
+                                            } else {
+                                                null
+                                            },
+                                        onMoveDown =
+                                            if (index < localServers.lastIndex) {
+                                                {
+                                                    val list = currentServersState.value
+                                                    val fromIndex = list.indexOf(server)
+                                                    if (fromIndex in 0 until list.lastIndex) {
+                                                        val updated = list.toMutableList()
+                                                        updated[fromIndex] = list[fromIndex + 1]
+                                                        updated[fromIndex + 1] = server
+                                                        localServers = updated
+                                                        onSetDnsServers(updated)
+                                                        haptics.toggle(true)
+                                                    }
                                                 }
-                                            }
-                                        } else {
-                                            null
-                                        },
-                                )
+                                            } else {
+                                                null
+                                            },
+                                    )
+                                }
                             }
                         }
                     }
+
+                    Spacer(Modifier.height(24.dp))
                 }
             }
 
-            item(key = "dns_actions_and_presets") {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Spacer(Modifier.height(24.dp))
-
+            item(key = "dns_actions_section", contentType = "dns_actions_section") {
+                Column(Modifier.fillMaxWidth()) {
                     // 组 2：快捷操作容器（独立扁平 16dp 圆角容器，零描边、零阴影、零分割线）
                     GroupedSection(
                         containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
@@ -425,10 +426,11 @@ internal fun DnsSettingsContent(
             }
 
             if (customHosts.isEmpty()) {
-                item(key = "hosts_empty") {
+                item(key = "hosts_empty", contentType = "hosts_empty") {
                     GroupedListItemSurface(
                         isFirst = true,
                         isLast = true,
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
                     ) {
                         Text(
                             text = stringResource(R.string.hosts_empty),
@@ -439,13 +441,16 @@ internal fun DnsSettingsContent(
                     }
                 }
             } else {
+                val lastHostIndex = customHosts.lastIndex
                 itemsIndexed(
                     items = customHosts,
                     key = { index, entry -> "host_${index}_$entry" },
+                    contentType = { _, _ -> "host_row" },
                 ) { index, entry ->
                     GroupedListItemSurface(
                         isFirst = index == 0,
-                        isLast = index == customHosts.lastIndex,
+                        isLast = index == lastHostIndex,
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
                     ) {
                         HostRow(
                             entry = entry,
@@ -458,8 +463,8 @@ internal fun DnsSettingsContent(
                 }
             }
 
-            item(key = "hosts_actions") {
-                Column(modifier = Modifier.fillMaxWidth()) {
+            item(key = "hosts_actions_section", contentType = "hosts_actions_section") {
+                Column(Modifier.fillMaxWidth()) {
                     Spacer(Modifier.height(12.dp))
 
                     GroupedSection(
@@ -655,9 +660,8 @@ internal fun DnsSettingsContent(
         }
 
         if (showBatchHostsDialog) {
-            val initialBatchText = remember(customHosts) { customHosts.joinToString("\n") }
             BatchHostsEditDialog(
-                initialText = initialBatchText,
+                initialText = customHosts.joinToString("\n"),
                 onDismiss = { showBatchHostsDialog = false },
                 onConfirm = { parsedEntries ->
                     onSetCustomHosts(parsedEntries)
@@ -911,8 +915,8 @@ internal fun BatchHostsEditDialog(
     var text by remember { mutableStateOf(initialText) }
     var errorText by remember { mutableStateOf<String?>(null) }
     var isSaving by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
     val resources = LocalResources.current
+    val scope = rememberCoroutineScope()
     val currentOnConfirm by rememberUpdatedState(onConfirm)
 
     AlertDialog(
@@ -939,7 +943,6 @@ internal fun BatchHostsEditDialog(
                         text = it
                         errorText = null
                     },
-                    enabled = !isSaving,
                     placeholder = {
                         Text(
                             text = CustomHosts.PLACEHOLDER_ENTRY,
@@ -968,16 +971,11 @@ internal fun BatchHostsEditDialog(
                 enabled = !isSaving,
                 onClick = {
                     if (isSaving) return@TextButton
-                    val snapshot = text
                     isSaving = true
-                    errorText = null
+                    val snapshot = text
                     scope.launch {
                         try {
-                            val result =
-                                withContext(parseDispatcher) {
-                                    CustomHosts.parseBatch(snapshot)
-                                }
-                            if (!isActive) return@launch
+                            val result = withContext(parseDispatcher) { CustomHosts.parseBatch(snapshot) }
                             if (result.invalidLines.isNotEmpty()) {
                                 val (lineNo, content) = result.invalidLines.first()
                                 errorText = resources.getString(R.string.hosts_batch_invalid_line, lineNo, content)

@@ -243,25 +243,30 @@ class ListItemEditDialogTest {
     }
 
     @Test
-    fun duplicateCheck_withLargeExistingList_excludesEditingIndexAndDetectsDuplicates() {
+    fun duplicateCheck_largeListAndDuplicateEntries_excludesOnlyEditingIndex() {
         var confirmed: String? = null
-        val existing =
-            List(1_000) { idx ->
-                val c = idx / 250
-                val d = (idx % 250) + 1
-                "10.0.$c.$d host-$idx.local"
+        val largeList =
+            buildList {
+                add("192.168.1.10 dup.local")
+                add("192.168.1.10 dup.local")
+                for (i in 0 until 500) {
+                    add("10.0.${i / 256}.${i % 256} host-$i.local")
+                }
             }
+        val targetIndex = 250
+        val ownEntry = largeList[targetIndex]
+        val otherEntry = largeList[499]
 
         openDialog {
             ListItemEditDialog(
                 title = "Edit host",
-                label = "Host entry",
-                initialValue = existing[10],
+                label = "Host",
+                initialValue = ownEntry,
                 placeholder = "192.168.1.10 nas.local",
                 quickPrefixes = emptyList(),
                 monospace = true,
-                existingItems = existing,
-                editingIndex = 10,
+                existingItems = largeList,
+                editingIndex = targetIndex,
                 validator = null,
                 onDismiss = {},
                 onConfirm = { confirmed = it },
@@ -270,18 +275,22 @@ class ListItemEditDialogTest {
             )
         }
 
-        // Another entry at the end of a 1,000-item list is detected as a duplicate.
-        composeRule.onNode(hasSetTextAction()).performTextReplacement(existing[999])
+        // Changing to another existing entry in the large list triggers duplicate error.
+        composeRule.onNode(hasSetTextAction()).performTextReplacement(otherEntry)
         composeRule.onNodeWithText("Duplicate host").assertIsDisplayed()
         composeRule.onNodeWithText("OK").performClick()
         composeRule.waitForIdle()
         assertNull(confirmed)
 
-        // The entry at editingIndex (10) is excluded from duplicate detection and submits cleanly.
-        composeRule.onNode(hasSetTextAction()).performTextReplacement("  ${existing[10]}  ")
+        // Changing to an entry that appears twice in existingItems also triggers duplicate error.
+        composeRule.onNode(hasSetTextAction()).performTextReplacement(largeList[0])
+        composeRule.onNodeWithText("Duplicate host").assertIsDisplayed()
+
+        // Reverting to the entry at editingIndex succeeds because editingIndex is excluded.
+        composeRule.onNode(hasSetTextAction()).performTextReplacement(ownEntry)
         composeRule.onNodeWithText("Duplicate host").assertDoesNotExist()
         composeRule.onNodeWithText("OK").assertIsEnabled().performClick()
         composeRule.waitForIdle()
-        assertEquals(existing[10], confirmed)
+        assertEquals(ownEntry, confirmed)
     }
 }

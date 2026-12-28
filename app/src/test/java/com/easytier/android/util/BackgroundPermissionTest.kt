@@ -38,9 +38,9 @@ class BackgroundPermissionTest {
     @Before
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
-        val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+        val pm = context.getSystemService(PowerManager::class.java)
         Shadows.shadowOf(pm).setIgnoringBatteryOptimizations(context.packageName, false)
-        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val nm = context.getSystemService(NotificationManager::class.java)
         Shadows.shadowOf(nm).setNotificationsEnabled(true)
         Shadows.shadowOf(context as Application).denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
     }
@@ -341,7 +341,7 @@ class BackgroundPermissionTest {
     @Test
     fun `areNotificationsEnabled checks POST_NOTIFICATIONS and NotificationManagerCompat on Android 13+`() {
         val app = context as Application
-        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val nm = context.getSystemService(NotificationManager::class.java)
 
         // Denied runtime permission -> false even if NotificationManager is enabled
         Shadows.shadowOf(app).denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
@@ -360,7 +360,7 @@ class BackgroundPermissionTest {
     @Test
     fun `areNotificationsEnabled relies on NotificationManagerCompat below Android 13`() {
         val app = context as Application
-        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val nm = context.getSystemService(NotificationManager::class.java)
 
         Shadows.shadowOf(app).denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
         Shadows.shadowOf(nm).setNotificationsEnabled(true)
