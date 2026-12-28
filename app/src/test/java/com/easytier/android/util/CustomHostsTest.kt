@@ -111,4 +111,56 @@ class CustomHostsTest {
         assertTrue(optimizedResult.invalidLines.isEmpty())
         assertEquals(baselineResult, optimizedResult)
     }
+
+    @Test
+    fun `canonicalKey normalizes ip casing, domain casing, trailing dots, whitespace, and ignores comments`() {
+        assertEquals(
+            "192.168.1.10 nas.local home.lan",
+            CustomHosts.canonicalKey("  192.168.1.10   NAS.local.  Home.LAN  # my server "),
+        )
+        assertEquals(
+            CustomHosts.canonicalKey("192.168.1.10 nas.local"),
+            CustomHosts.canonicalKey("192.168.1.10   NAS.LOCAL. # duplicate"),
+        )
+        assertEquals(
+            "2001:db8::1 ipv6.local",
+            CustomHosts.canonicalKey("2001:DB8::1 IPV6.LOCAL. # v6"),
+        )
+        assertEquals(
+            CustomHosts.canonicalKey("2001:db8::1 ipv6.local"),
+            CustomHosts.canonicalKey("2001:DB8::1   ipv6.local."),
+        )
+
+        assertNull(CustomHosts.canonicalKey(""))
+        assertNull(CustomHosts.canonicalKey("# standalone comment"))
+        assertNull(CustomHosts.canonicalKey("invalid-line"))
+    }
+
+    @Test
+    fun `parseBatch deduplicates by canonicalKey keeping first occurrence and reports skip counts`() {
+        val text =
+            """
+            # first standalone comment
+              # second standalone comment
+
+            192.168.1.10 nas.local # keep first comment
+            192.168.1.10   NAS.LOCAL. # duplicate with different casing and comment
+            2001:DB8::1 ipv6.local
+            2001:db8::1 IPV6.local.
+            10.0.0.1 router.lan
+            """.trimIndent()
+
+        val result = CustomHosts.parseBatch(text)
+        assertEquals(
+            listOf(
+                "192.168.1.10 nas.local # keep first comment",
+                "2001:DB8::1 ipv6.local",
+                "10.0.0.1 router.lan",
+            ),
+            result.entries,
+        )
+        assertTrue(result.invalidLines.isEmpty())
+        assertEquals(2, result.skippedCommentCount)
+        assertEquals(2, result.skippedDuplicateCount)
+    }
 }
