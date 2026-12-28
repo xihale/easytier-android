@@ -20,6 +20,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -175,9 +176,12 @@ class EasyTierApp : Application() {
     private var lastObservedNightMask: Int = -1
 
     override fun onTerminate() {
+        cancelPendingAutoUpdateCheck()
+        EasyTierWidgetUpdater.stop()
         if (containerLazy.isInitialized() && container.isVpnControllerInitialized) {
             container.vpnController.shutdown()
         }
+        applicationScope.cancel()
         super.onTerminate()
     }
 

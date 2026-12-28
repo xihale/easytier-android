@@ -894,6 +894,8 @@ val prepareRobolectricOffline =
     }
 
 tasks.withType<Test>().configureEach {
+    maxHeapSize = "2g"
+    forkEvery = 20L
     dependsOn(verifyRobolectricOfflineSdks)
     dependsOn(prepareRobolectricOffline)
     systemProperty("robolectric.offline", "true")
