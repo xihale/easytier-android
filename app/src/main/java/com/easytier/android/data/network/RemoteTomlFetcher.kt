@@ -3,6 +3,7 @@ package com.easytier.android.data.network
 import com.easytier.android.core.toml.TomlUtf8DecodeResult
 import com.easytier.android.core.toml.TomlUtf8Decoder
 import com.easytier.android.ui.screens.toml.MAX_IMPORT_TOML_BYTES
+import com.easytier.android.util.runIgnoringExceptions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -175,7 +176,7 @@ internal class RemoteTomlFetcher(
                     }
                 if (code in REDIRECT_CODES) {
                     val location = connection.getHeaderField("Location")
-                    runCatching { connection.errorStream?.close() }
+                    runIgnoringExceptions { connection.errorStream?.close() }
                     if (location.isNullOrBlank()) {
                         return RemoteTomlFetchResult.Failure(RemoteTomlFetchError.HttpError(code))
                     }
@@ -202,7 +203,7 @@ internal class RemoteTomlFetcher(
                     continue
                 }
                 if (code !in 200..299) {
-                    runCatching { connection.errorStream?.close() }
+                    runIgnoringExceptions { connection.errorStream?.close() }
                     return RemoteTomlFetchResult.Failure(RemoteTomlFetchError.HttpError(code))
                 }
                 val declaredLength = connection.contentLengthLong
@@ -223,7 +224,7 @@ internal class RemoteTomlFetcher(
                     }
                 return decodeAndValidateTomlBytes(bytes)
             } finally {
-                runCatching { connection.disconnect() }
+                runIgnoringExceptions { connection.disconnect() }
             }
         }
     }

@@ -16,6 +16,7 @@ import androidx.core.app.NotificationCompat
 import com.easytier.android.EasyTierApp
 import com.easytier.android.MainActivity
 import com.easytier.android.R
+import com.easytier.android.util.runIgnoringExceptions
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -415,10 +416,10 @@ class AutoTunnelService : Service() {
         if (callbacksRegistered) {
             callbacksRegistered = false
             physicalCallback?.let { cb ->
-                runCatching { connectivityManager?.unregisterNetworkCallback(cb) }
+                runIgnoringExceptions { connectivityManager?.unregisterNetworkCallback(cb) }
             }
             vpnCallback?.let { cb ->
-                runCatching { connectivityManager?.unregisterNetworkCallback(cb) }
+                runIgnoringExceptions { connectivityManager?.unregisterNetworkCallback(cb) }
             }
             physicalCallback = null
             vpnCallback = null
@@ -427,7 +428,7 @@ class AutoTunnelService : Service() {
         settingsJob?.cancel()
         vpnStateJob?.cancel()
         scope.cancel()
-        runCatching {
+        runIgnoringExceptions {
             getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
         }
         super.onDestroy()

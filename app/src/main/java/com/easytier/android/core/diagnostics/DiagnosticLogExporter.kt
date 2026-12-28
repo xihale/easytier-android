@@ -8,6 +8,7 @@ import android.os.Build
 import androidx.annotation.WorkerThread
 import androidx.core.content.FileProvider
 import com.easytier.android.BuildConfig
+import com.easytier.android.util.runIgnoringExceptions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -142,7 +143,7 @@ object DiagnosticLogExporter {
         val cutoffMs = nowMs - MAX_EXPORT_FILE_AGE_MS
         for (file in files) {
             if (file.isFile && file.lastModified() < cutoffMs) {
-                runCatching { file.delete() }
+                runIgnoringExceptions { file.delete() }
             }
         }
     }

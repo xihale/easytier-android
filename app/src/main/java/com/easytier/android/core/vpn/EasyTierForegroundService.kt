@@ -9,6 +9,7 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.easytier.android.EasyTierApp
 import com.easytier.android.R
+import com.easytier.android.util.runIgnoringExceptions
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -148,7 +149,7 @@ class EasyTierForegroundService : Service() {
         startGate.clearPendingStart()
         recoveryJob?.cancel()
         scope.cancel()
-        runCatching {
+        runIgnoringExceptions {
             getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
         }
         super.onDestroy()

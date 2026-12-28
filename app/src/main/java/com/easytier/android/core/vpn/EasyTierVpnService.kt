@@ -21,6 +21,7 @@ import com.easytier.android.core.clash.ClashRouteGenerator
 import com.easytier.android.core.clash.ParsedCidr
 import com.easytier.android.core.diagnostics.DiagnosticLogStore
 import com.easytier.android.data.store.SplitTunnelMode
+import com.easytier.android.util.runIgnoringExceptions
 import com.easytier.jni.EasyTierJNI
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -452,18 +453,18 @@ class EasyTierVpnService : VpnService() {
                 )
 
         if (stopped || !currentCoroutineContext().isActive) {
-            runCatching { newTun.close() }
+            runIgnoringExceptions { newTun.close() }
             return
         }
 
         val rc = EasyTierJNI.setTunFd(spec.instanceName, newTun.fd)
         if (stopped || !currentCoroutineContext().isActive) {
-            runCatching { newTun.close() }
+            runIgnoringExceptions { newTun.close() }
             return
         }
         if (rc != 0) {
             val nativeError = EasyTierJNI.getLastError()
-            runCatching { newTun.close() }
+            runIgnoringExceptions { newTun.close() }
             throw VpnSetupException(
                 reason = VpnSetupFailureReason.ENGINE_ATTACH_FAILED,
                 technicalMessage = "EasyTierJNI.setTunFd failed (rc=$rc): ${nativeError ?: "unknown"}",
@@ -489,10 +490,10 @@ class EasyTierVpnService : VpnService() {
                 }
             }
         if (aborted) {
-            runCatching { newTun.close() }
+            runIgnoringExceptions { newTun.close() }
             return
         }
-        runCatching { oldTun?.close() }
+        runIgnoringExceptions { oldTun?.close() }
         syncUnderlyingNetworks()
 
         val readyMsg =
@@ -586,7 +587,7 @@ class EasyTierVpnService : VpnService() {
                     defaultNetworkCallback = null
                 }
             }
-            runCatching { cm.unregisterNetworkCallback(callback) }
+            runIgnoringExceptions { cm.unregisterNetworkCallback(callback) }
             return false
         }
         return true
@@ -802,7 +803,7 @@ class EasyTierVpnService : VpnService() {
         stopped = true
         scope.cancel()
         stopVpn()
-        runCatching {
+        runIgnoringExceptions {
             getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
         }
         super.onDestroy()

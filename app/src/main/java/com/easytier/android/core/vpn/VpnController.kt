@@ -26,6 +26,7 @@ import com.easytier.android.data.store.NetworksSource
 import com.easytier.android.data.store.SettingsRepository
 import com.easytier.android.data.store.SettingsSource
 import com.easytier.android.data.store.SplitTunnelMode
+import com.easytier.android.util.runIgnoringExceptions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -2323,7 +2324,7 @@ class VpnController internal constructor(
                 return@launch
             }
 
-            runCatching { settingsSource.setServiceDesiredRunning(true) }
+            runIgnoringExceptions { settingsSource.setServiceDesiredRunning(true) }
             if (!isServiceActive() || lifecycleEpoch.get() != epoch) return@launch
 
             screenSleepMonitor.start()
@@ -2757,7 +2758,7 @@ class VpnController internal constructor(
         connectivityMonitor.stop()
         if (lifecycleEpoch.get() != plan.epoch) return
         if (plan.clearDesiredRunning) {
-            runCatching { settingsSource.setServiceDesiredRunning(false) }
+            runIgnoringExceptions { settingsSource.setServiceDesiredRunning(false) }
             if (lifecycleEpoch.get() != plan.epoch) return
         }
         platform.stopVpnTun()

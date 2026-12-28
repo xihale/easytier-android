@@ -136,6 +136,7 @@ import com.easytier.android.util.BackgroundPermission
 import com.easytier.android.util.BatteryExemptionStatus
 import com.easytier.android.util.Format
 import com.easytier.android.util.SettingsLaunchResult
+import com.easytier.android.util.runIgnoringExceptions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -1709,7 +1710,7 @@ fun SettingsScreen(
             onInstall = { file -> launchInstall(file) },
             onOpenBrowser = {
                 if (UpdateUrlValidator.isValidReleasePageUrl(info.url)) {
-                    runCatching {
+                    runIgnoringExceptions {
                         context.startActivity(Intent(Intent.ACTION_VIEW, info.url.toUri()))
                     }
                 }
