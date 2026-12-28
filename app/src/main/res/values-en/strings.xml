@@ -746,6 +746,7 @@
     <string name="toml_copied_clipboard">Copied to clipboard</string>
     <string name="toml_share">Share</string>
     <string name="toml_share_chooser">Share TOML config</string>
+    <string name="toml_share_failed">Failed to share config: %1$s</string>
     <string name="toml_export_all">All networks</string>
     <string name="toml_scan_qr">Scan QR</string>
     <string name="toml_qr_scanner_title">Scan config QR code</string>
@@ -995,6 +996,7 @@
     <string name="auto_tunnel_snackbar_already_trusted">\"%1$s\" is already trusted</string>
     <string name="auto_tunnel_snackbar_no_wifi">Not connected to Wi-Fi or SSID unavailable</string>
     <string name="auto_tunnel_snackbar_need_location">Grant location access first to read the current Wi-Fi name</string>
+    <string name="auto_tunnel_snackbar_open_settings_failed">Couldn\'t open app settings</string>
     <string name="auto_tunnel_section_triggers">Network triggers</string>
     <string name="auto_tunnel_trigger_untrusted_wifi_title">Untrusted Wi-Fi</string>
     <string name="auto_tunnel_trigger_untrusted_wifi_subtitle">Connect on any Wi-Fi not in the trusted list</string>

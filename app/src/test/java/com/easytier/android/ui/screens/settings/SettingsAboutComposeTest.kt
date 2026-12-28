@@ -25,7 +25,10 @@ import androidx.test.core.app.ApplicationProvider
 import com.easytier.android.BuildConfig
 import com.easytier.android.EasyTierApp
 import com.easytier.android.R
+import com.easytier.android.data.update.ReleaseInfo
+import com.easytier.android.data.update.UpdateCheckResult
 import com.easytier.android.ui.theme.EasyTierTheme
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -139,7 +142,13 @@ class SettingsAboutComposeTest {
 
         val startedIntent = Shadows.shadowOf(app).nextStartedActivity
         assertEquals(Intent.ACTION_VIEW, startedIntent?.action)
-        assertEquals(REPORT_BUG_URL, startedIntent?.dataString)
+        val expectedUri = buildReportBugUri()
+        assertEquals(expectedUri, startedIntent?.data)
+        assertTrue(
+            "Expected GitHub new issue URL with prefilled body, got ${startedIntent?.dataString}",
+            startedIntent?.dataString?.startsWith("$REPORT_BUG_URL?body=") == true,
+        )
+        assertEquals(formatAboutVersionCopyText(), startedIntent?.data?.getQueryParameter("body"))
     }
 
     @Test
@@ -167,6 +176,92 @@ class SettingsAboutComposeTest {
             composeRule.onAllNodesWithText(reportBugLabel).fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithText(reportBugLabel).performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.waitUntil(timeoutMillis = 3_000L) {
+            composeRule.onAllNodesWithText(expectedError).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText(expectedError).assertIsDisplayed()
+    }
+
+    @Test
+    fun `ProjectHome shows snackbar when no browser can handle ACTION_VIEW`() {
+        val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
+        val projectHomeLabel = app.getString(R.string.settings_project_home)
+        val expectedError = app.getString(R.string.settings_open_link_failed)
+
+        composeRule.setContent {
+            EasyTierTheme {
+                val hostContext = LocalContext.current
+                val failingContext =
+                    remember(hostContext) {
+                        object : ContextWrapper(hostContext) {
+                            override fun startActivity(intent: Intent?): Unit = throw ActivityNotFoundException("No browser installed")
+                        }
+                    }
+                CompositionLocalProvider(LocalContext provides failingContext) {
+                    SettingsScreen()
+                }
+            }
+        }
+
+        composeRule.waitUntil(timeoutMillis = 3_000L) {
+            composeRule.onAllNodesWithText(projectHomeLabel).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText(projectHomeLabel).performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.waitUntil(timeoutMillis = 3_000L) {
+            composeRule.onAllNodesWithText(expectedError).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText(expectedError).assertIsDisplayed()
+    }
+
+    @Test
+    fun `InAppUpdateDialog onOpenBrowser shows snackbar when no browser can handle ACTION_VIEW`() {
+        val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
+        val checkUpdateLabel = app.getString(R.string.settings_check_update)
+        val openReleaseLabel = app.getString(R.string.update_open_release)
+        val expectedError = app.getString(R.string.settings_open_link_failed)
+        val release =
+            ReleaseInfo(
+                version = "9.9.9",
+                url = "https://github.com/xihale/easytier-android/releases/tag/v9.9.9",
+                notes = "Test release notes",
+            )
+        val vm =
+            SettingsViewModel(
+                repoProvider = { app.container.settingsRepository },
+                apkUpdaterProvider = { app.container.apkUpdater },
+                checkUpdateAction = { UpdateCheckResult.Newer(release) },
+                recordUpdateCheckAction = { _, _, _ -> },
+                serviceRunningProvider = { MutableStateFlow(false) },
+            )
+
+        composeRule.setContent {
+            EasyTierTheme {
+                val hostContext = LocalContext.current
+                val failingContext =
+                    remember(hostContext) {
+                        object : ContextWrapper(hostContext) {
+                            override fun startActivity(intent: Intent?): Unit = throw ActivityNotFoundException("No browser installed")
+                        }
+                    }
+                CompositionLocalProvider(LocalContext provides failingContext) {
+                    SettingsScreen(vm = vm)
+                }
+            }
+        }
+
+        composeRule.waitUntil(timeoutMillis = 3_000L) {
+            composeRule.onAllNodesWithText(checkUpdateLabel).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText(checkUpdateLabel).performScrollTo().performClick()
+
+        composeRule.waitUntil(timeoutMillis = 3_000L) {
+            composeRule.onAllNodesWithText(openReleaseLabel).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText(openReleaseLabel).performClick()
         composeRule.waitForIdle()
 
         composeRule.waitUntil(timeoutMillis = 3_000L) {

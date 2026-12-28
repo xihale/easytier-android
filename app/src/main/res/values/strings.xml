@@ -747,6 +747,7 @@
     <string name="toml_copied_clipboard">已复制到剪贴板</string>
     <string name="toml_share">分享</string>
     <string name="toml_share_chooser">分享 TOML 配置</string>
+    <string name="toml_share_failed">分享配置失败：%1$s</string>
     <string name="toml_export_all">全部网络</string>
     <string name="toml_scan_qr">扫二维码</string>
     <string name="toml_qr_scanner_title">扫描配置二维码</string>
@@ -996,6 +997,7 @@
     <string name="auto_tunnel_snackbar_already_trusted">当前 Wi-Fi「%1$s」已在受信任列表中</string>
     <string name="auto_tunnel_snackbar_no_wifi">当前未连接到 Wi-Fi 或无法读取名称</string>
     <string name="auto_tunnel_snackbar_need_location">请先授予位置权限以读取当前 Wi-Fi 名称</string>
+    <string name="auto_tunnel_snackbar_open_settings_failed">无法打开应用设置</string>
     <string name="auto_tunnel_section_triggers">网络触发条件</string>
     <string name="auto_tunnel_trigger_untrusted_wifi_title">不受信任的 Wi-Fi</string>
     <string name="auto_tunnel_trigger_untrusted_wifi_subtitle">连接到不在受信任列表中的任意 Wi-Fi 时自动连接</string>
