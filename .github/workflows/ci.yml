@@ -11,7 +11,7 @@ permissions:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   changes:
@@ -60,6 +60,14 @@ jobs:
 
       - name: Verify workflow action SHA pins
         run: bash .github/scripts/check_action_pins.sh
+
+      - name: Lint shell scripts with shellcheck
+        run: |
+          mapfile -d '' scripts < <(find .github .githooks -type f \( -name '*.sh' -o -path '.githooks/*' \) -print0 | sort -z)
+          shellcheck "${scripts[@]}"
+
+      - name: Lint GitHub Actions workflows with actionlint
+        uses: raven-actions/actionlint@b2c081142d48083ced1b35912160cab58b91b816 # v2.3.0
 
       - name: Check commit messages
         env:
