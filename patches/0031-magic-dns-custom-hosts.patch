@@ -80,7 +80,7 @@
  use std::str::FromStr;
  use std::sync::Arc;
  use std::time::Duration;
-@@ -27,21 +28,58 @@
+@@ -27,21 +28,85 @@ pub struct Server {
      udp_local_addr: Option<SocketAddr>,
  }
  
@@ -88,7 +88,34 @@
 +
  struct CatalogRequestHandler {
      catalog: Arc<RwLock<Catalog>>,
-+    custom_hosts: Arc<HashMap<String, Vec<IpAddr>>>,
++    custom_hosts: Arc<HashMap<LowerName, Vec<IpAddr>>>,
++}
++
++fn normalize_custom_hosts(raw: &HashMap<String, Vec<IpAddr>>) -> HashMap<LowerName, Vec<IpAddr>> {
++    let mut normalized: HashMap<LowerName, Vec<IpAddr>> = HashMap::with_capacity(raw.len());
++    for (raw_key, ips) in raw {
++        let trimmed = raw_key.trim_end_matches('.');
++        if trimmed.is_empty() {
++            tracing::warn!("Skipping empty custom_hosts domain key '{}'", raw_key);
++            continue;
++        }
++        let mut name = match rr::Name::from_str(trimmed) {
++            Ok(name) => name,
++            Err(e) => {
++                tracing::warn!("Skipping invalid custom_hosts domain '{}': {}", raw_key, e);
++                continue;
++            }
++        };
++        name.set_fqdn(true);
++        let key = LowerName::from(name);
++        let entry = normalized.entry(key).or_default();
++        for &ip in ips {
++            if !entry.contains(&ip) {
++                entry.push(ip);
++            }
++        }
++    }
++    normalized
  }
  
  impl CatalogRequestHandler {
@@ -100,17 +127,18 @@
 -        // }
 -        // // policy is security unware, this will never return an error
 -        // .unwrap();
+-
+-        Self { catalog }
 +    fn new(
 +        catalog: Arc<RwLock<Catalog>>,
-+        custom_hosts: Arc<HashMap<String, Vec<IpAddr>>>,
++        custom_hosts: Arc<HashMap<LowerName, Vec<IpAddr>>>,
 +    ) -> CatalogRequestHandler {
 +        Self {
 +            catalog,
 +            custom_hosts,
 +        }
 +    }
- 
--        Self { catalog }
++
 +    fn build_custom_host_records(
 +        query_name: rr::Name,
 +        query_type: RecordType,
@@ -148,7 +176,7 @@
      }
  }
  
-@@ -50,8 +88,46 @@
+@@ -50,8 +115,44 @@ impl RequestHandler for CatalogRequestHandler {
      async fn handle_request<R: ResponseHandler>(
          &self,
          request: &Request,
@@ -158,9 +186,7 @@
 +        if !self.custom_hosts.is_empty()
 +            && let Ok(query) = request.request_info()
 +        {
-+            let name_str = query.query.name().to_string();
-+            let normalized = name_str.trim_end_matches('.').to_ascii_lowercase();
-+            if let Some(ips) = self.custom_hosts.get(&normalized) {
++            if let Some(ips) = self.custom_hosts.get(query.query.name()) {
 +                let query_type = query.query.query_type();
 +                let query_name: rr::Name = query.query.name().clone().into();
 +                if let Some(records) =
@@ -181,7 +207,7 @@
 +                        Err(e) => {
 +                            tracing::warn!(
 +                                "custom hosts response send failed for {}: {}",
-+                                normalized,
++                                query.query.name(),
 +                                e
 +                            );
 +                            let mut err_header = Header::response_from_request(request.header());
@@ -196,17 +222,17 @@
          self.catalog
              .read()
              .await
-@@ -129,7 +205,8 @@
+@@ -129,7 +230,8 @@ impl Server {
          catalog.upsert(rr::Name::from_str(".")?.into(), vec![Arc::new(auth)]);
  
          let catalog = Arc::new(RwLock::new(catalog));
 -        let handler = CatalogRequestHandler::new(catalog.clone());
-+        let handler =
-+            CatalogRequestHandler::new(catalog.clone(), Arc::new(config.custom_hosts().clone()));
++        let custom_hosts = Arc::new(normalize_custom_hosts(config.custom_hosts()));
++        let handler = CatalogRequestHandler::new(catalog.clone(), custom_hosts);
          let server = ServerFuture::new(handler);
  
          Ok(Self {
-@@ -305,4 +382,107 @@
+@@ -305,4 +407,208 @@ mod tests {
          server.shutdown().await?;
          Ok(())
      }
@@ -231,6 +257,18 @@
 +            .custom_hosts(hashmap! {
 +                "example.local".to_string() => vec!["192.168.1.50".parse::<IpAddr>()?],
 +                "v6.local".to_string() => vec!["2001:db8::50".parse::<IpAddr>()?],
++                "trailing.local.".to_string() => vec!["192.168.1.60".parse::<IpAddr>()?],
++                "Mixed.Case.Local".to_string() => vec![
++                    "192.168.1.70".parse::<IpAddr>()?,
++                    "192.168.1.71".parse::<IpAddr>()?,
++                ],
++                "mixed.case.local.".to_string() => vec![
++                    "192.168.1.71".parse::<IpAddr>()?,
++                    "192.168.1.72".parse::<IpAddr>()?,
++                ],
++                "".to_string() => vec!["192.168.1.99".parse::<IpAddr>()?],
++                ".".to_string() => vec!["192.168.1.99".parse::<IpAddr>()?],
++                "bad..host".to_string() => vec!["192.168.1.99".parse::<IpAddr>()?],
 +            })
 +            .build()?;
 +
@@ -294,6 +332,48 @@
 +            &RData::AAAA(rr::rdata::aaaa::AAAA("2001:db8::50".parse()?))
 +        );
 +
++        // Trailing-dot config key resolves cleanly
++        let trailing_resp = client
++            .query(
++                rr::Name::from_str("trailing.local")?,
++                rr::DNSClass::IN,
++                RecordType::A,
++            )
++            .await?;
++        assert_eq!(trailing_resp.response_code(), ResponseCode::NoError);
++        assert_eq!(trailing_resp.answers().len(), 1);
++        assert_eq!(
++            trailing_resp.answers()[0].data(),
++            &RData::A(rr::rdata::a::A("192.168.1.60".parse()?))
++        );
++
++        // Mixed-case and trailing-dot duplicate config keys merge and deduplicate IPs
++        let mixed_resp = client
++            .query(
++                rr::Name::from_str("MIXED.case.LOCAL")?,
++                rr::DNSClass::IN,
++                RecordType::A,
++            )
++            .await?;
++        assert_eq!(mixed_resp.response_code(), ResponseCode::NoError);
++        let mut mixed_ips: Vec<std::net::Ipv4Addr> = mixed_resp
++            .answers()
++            .iter()
++            .filter_map(|r| match r.data() {
++                RData::A(a) => Some(a.0),
++                _ => None,
++            })
++            .collect();
++        mixed_ips.sort();
++        assert_eq!(
++            mixed_ips,
++            vec![
++                "192.168.1.70".parse::<std::net::Ipv4Addr>()?,
++                "192.168.1.71".parse::<std::net::Ipv4Addr>()?,
++                "192.168.1.72".parse::<std::net::Ipv4Addr>()?,
++            ]
++        );
++
 +        // Subdomain is NOT hijacked by parent custom host
 +        let sub_resp = client
 +            .query(
@@ -311,6 +391,53 @@
 +
 +        drop(background_task);
 +        server.shutdown().await?;
++        Ok(())
++    }
++
++    #[test]
++    fn normalize_custom_hosts_merges_dedups_and_skips_invalid_keys() -> Result<()> {
++        let raw = hashmap! {
++            "App.Internal".to_string() => vec![
++                "10.0.0.1".parse::<IpAddr>()?,
++                "10.0.0.2".parse::<IpAddr>()?,
++            ],
++            "app.internal.".to_string() => vec![
++                "10.0.0.2".parse::<IpAddr>()?,
++                "2001:db8::1".parse::<IpAddr>()?,
++            ],
++            "single.local...".to_string() => vec!["10.0.0.3".parse::<IpAddr>()?],
++            "".to_string() => vec!["10.0.0.9".parse::<IpAddr>()?],
++            "...".to_string() => vec!["10.0.0.9".parse::<IpAddr>()?],
++            "bad..label".to_string() => vec!["10.0.0.9".parse::<IpAddr>()?],
++        };
++
++        let normalized = normalize_custom_hosts(&raw);
++        assert_eq!(normalized.len(), 2);
++
++        let app_key = LowerName::from(rr::Name::from_str("app.internal.")?);
++        let mut app_ips = normalized
++            .get(&app_key)
++            .expect("app.internal. should exist")
++            .clone();
++        app_ips.sort();
++        assert_eq!(
++            app_ips,
++            vec![
++                "10.0.0.1".parse::<IpAddr>()?,
++                "10.0.0.2".parse::<IpAddr>()?,
++                "2001:db8::1".parse::<IpAddr>()?,
++            ]
++        );
++
++        let single_key = LowerName::from(rr::Name::from_str("SINGLE.LOCAL.")?);
++        assert_eq!(
++            normalized.get(&single_key),
++            Some(&vec!["10.0.0.3".parse::<IpAddr>()?])
++        );
++
++        // Lookup by FQDN LowerName directly without string allocation
++        let miss_key = LowerName::from(rr::Name::from_str("miss.example.com.")?);
++        assert!(normalized.get(&miss_key).is_none());
 +        Ok(())
 +    }
  }
