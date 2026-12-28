@@ -104,31 +104,31 @@ internal fun AddNetworkSheetContent(
         )
         Spacer(Modifier.height(12.dp))
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            AddNetworkActionRow(
+            NetworkActionRow(
                 icon = AppIcons.QrCodeScanner,
                 title = stringResource(R.string.networks_add_scan_qr),
                 subtitle = stringResource(R.string.networks_add_scan_qr_subtitle),
                 onClick = onScanQr,
             )
-            AddNetworkActionRow(
+            NetworkActionRow(
                 icon = AppIcons.FolderOpen,
                 title = stringResource(R.string.networks_add_import_file),
                 subtitle = stringResource(R.string.networks_add_import_file_subtitle),
                 onClick = onImportFile,
             )
-            AddNetworkActionRow(
+            NetworkActionRow(
                 icon = AppIcons.Link,
                 title = stringResource(R.string.networks_add_import_url),
                 subtitle = stringResource(R.string.networks_add_import_url_subtitle),
                 onClick = onImportUrl,
             )
-            AddNetworkActionRow(
+            NetworkActionRow(
                 icon = AppIcons.AddCircleOutline,
                 title = stringResource(R.string.networks_add_create_manual),
                 subtitle = stringResource(R.string.networks_add_create_manual_subtitle),
                 onClick = onCreateManual,
             )
-            AddNetworkActionRow(
+            NetworkActionRow(
                 icon = AppIcons.ContentPaste,
                 title = stringResource(R.string.networks_add_paste_toml),
                 subtitle = stringResource(R.string.networks_add_paste_toml_subtitle),
@@ -139,7 +139,7 @@ internal fun AddNetworkSheetContent(
 }
 
 @Composable
-private fun AddNetworkActionRow(
+internal fun NetworkActionRow(
     icon: ImageVector,
     title: String,
     subtitle: String,
