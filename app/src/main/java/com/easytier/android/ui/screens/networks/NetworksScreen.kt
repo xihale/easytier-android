@@ -1,7 +1,6 @@
 package com.easytier.android.ui.screens.networks
 
 import android.content.Intent
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -137,6 +136,7 @@ import com.easytier.android.ui.components.SkeletonBox
 import com.easytier.android.ui.components.appSecondaryIconTint
 import com.easytier.android.ui.components.rememberFirstStartNotificationRequester
 import com.easytier.android.ui.components.rememberHaptics
+import com.easytier.android.ui.components.rememberProxyModeEnabledFeedback
 import com.easytier.android.ui.components.rememberSkeletonPulseColor
 import com.easytier.android.ui.components.rememberWithVpnPermission
 import com.easytier.android.ui.icons.AppIcons
@@ -542,12 +542,7 @@ class NetworksViewModel(
         onError: (String) -> Unit,
     ) {
         viewModelScope.launch {
-            container.settingsRepository.disableVpnWithSocks5()
-            val enabledNetworks =
-                container.networksRepository.networks
-                    .first()
-                    .filter { it.enabled }
-            val error = startService(enabledNetworks)
+            val error = container.switchToProxyModeAndStartEnabledNetworks(::startService)
             if (error != null) {
                 onError(error)
             } else {
@@ -896,7 +891,12 @@ fun NetworksScreen(
 
     val defaultRequestNotification = rememberFirstStartNotificationRequester(container.settingsRepository)
     val requestNotificationPermission = onRequestNotificationPermission ?: defaultRequestNotification
-    val proxyModeEnabledMessage = stringResource(R.string.vpn_recovery_proxy_mode_enabled)
+    val onProxyModeEnabled =
+        rememberProxyModeEnabledFeedback(
+            onOpenClashHelp = onOpenClashHelp,
+            onShowSnackbar = { showSnack(it) },
+            beforeFeedback = requestNotificationPermission,
+        )
 
     // 开启服务（引擎）前先确保 VPN 已授权；授权通过后再真正启动
     val startServiceWithPermission =
@@ -905,20 +905,7 @@ fun NetworksScreen(
             onDenied = { haptics.reject() },
             onUseProxyMode = {
                 vm.switchToProxyModeAndStart(
-                    onStarted = {
-                        requestNotificationPermission()
-                        if (onOpenClashHelp != null) {
-                            Toast
-                                .makeText(
-                                    context.applicationContext,
-                                    proxyModeEnabledMessage,
-                                    Toast.LENGTH_SHORT,
-                                ).show()
-                            onOpenClashHelp()
-                        } else {
-                            showSnack(proxyModeEnabledMessage)
-                        }
-                    },
+                    onStarted = onProxyModeEnabled,
                     onError = { error ->
                         haptics.reject()
                         showSnack(error)
