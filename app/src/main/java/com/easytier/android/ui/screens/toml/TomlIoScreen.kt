@@ -1,6 +1,5 @@
 package com.easytier.android.ui.screens.toml
 
-import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.content.res.Resources
@@ -136,7 +135,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStream
@@ -704,6 +702,10 @@ fun TomlIoScreen(
                 context.startActivity(
                     Intent.createChooser(send, resources.getString(R.string.toml_share_chooser)),
                 )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                toast(resources.getString(R.string.toml_share_failed, e.message ?: ""))
             } finally {
                 isSharingExport = false
             }

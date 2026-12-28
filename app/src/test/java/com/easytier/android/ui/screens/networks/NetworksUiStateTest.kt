@@ -810,4 +810,71 @@ class NetworksUiStateTest {
             filterAndSortNetworks(all, "  ALPHA ", NetworkSortMode.RecentlyUsed, statuses).map { it.id },
         )
     }
+
+    @Test
+    fun `selection scoping helpers prune off-filter networks and compute allSelected strictly from displayedNetworks`() {
+        val dhcpRunning =
+            SavedNetwork(
+                id = "id-dhcp",
+                config = NetworkConfig(networkName = "dhcp-mesh", virtualIpv4 = null),
+            )
+        val staticMatch =
+            SavedNetwork(
+                id = "id-static",
+                config = NetworkConfig(networkName = "static-mesh", virtualIpv4 = "10.126.9.8"),
+            )
+        val other =
+            SavedNetwork(
+                id = "id-other",
+                config = NetworkConfig(networkName = "other-mesh", virtualIpv4 = "10.99.0.1"),
+            )
+        val all = listOf(dhcpRunning, staticMatch, other)
+
+        // Initially both dhcpRunning (via runtime IP) and staticMatch match "10.126.9"
+        val displayedWhileRunning =
+            filterAndSortNetworks(
+                networks = all,
+                query = "10.126.9",
+                sortMode = NetworkSortMode.Created,
+                rowStatuses =
+                    mapOf(
+                        dhcpRunning.id to NetworkRowStatus.Running("10.126.9.4"),
+                        staticMatch.id to NetworkRowStatus.Stopped,
+                        other.id to NetworkRowStatus.Stopped,
+                    ),
+            )
+        assertEquals(listOf("id-dhcp", "id-static"), displayedWhileRunning.map { it.id })
+
+        val selectedBoth = setOf("id-dhcp", "id-static")
+        assertTrue(isAllDisplayedSelected(displayedWhileRunning, selectedBoth))
+        assertEquals(
+            listOf("id-dhcp", "id-static"),
+            selectedDisplayedNetworks(displayedWhileRunning, selectedBoth).map { it.id },
+        )
+
+        // When dhcpRunning stops, it leaves displayedNetworks and must be pruned from selection
+        val displayedAfterStop =
+            filterAndSortNetworks(
+                networks = all,
+                query = "10.126.9",
+                sortMode = NetworkSortMode.Created,
+                rowStatuses =
+                    mapOf(
+                        dhcpRunning.id to NetworkRowStatus.Stopped,
+                        staticMatch.id to NetworkRowStatus.Stopped,
+                        other.id to NetworkRowStatus.Stopped,
+                    ),
+            )
+        assertEquals(listOf("id-static"), displayedAfterStop.map { it.id })
+        assertEquals(setOf("id-static"), pruneSelectedIds(selectedBoth, displayedAfterStop))
+        assertEquals(
+            listOf("id-static"),
+            selectedDisplayedNetworks(displayedAfterStop, selectedBoth).map { it.id },
+        )
+
+        // Off-filter IDs alone never satisfy isAllDisplayedSelected even if selectedIds.size >= displayed.size
+        assertFalse(isAllDisplayedSelected(displayedAfterStop, setOf("id-dhcp", "id-other")))
+        assertFalse(isAllDisplayedSelected(emptyList(), setOf("id-static")))
+        assertEquals(emptySet<String>(), pruneSelectedIds(selectedBoth, emptyList()))
+    }
 }

@@ -1,0 +1,101 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="200dp"
+    android:height="144dp"
+    android:viewportWidth="250"
+    android:viewportHeight="180">
+
+    <!-- Card Background (250x180, radius 20) -->
+    <path
+        android:fillColor="@color/widget_card_surface"
+        android:pathData="M20,0 H230 A20,20 0 0 1 250,20 V160 A20,20 0 0 1 230,180 H20 A20,20 0 0 1 0,160 V20 A20,20 0 0 1 20,0 Z" />
+
+    <!-- Circular Shield Badge (center 35,38 radius 21) -->
+    <path
+        android:fillColor="@color/widget_badge_surface"
+        android:pathData="M35,17 A21,21 0 1 1 34.99,17 Z" />
+
+    <!-- Shield Icon centered inside badge (22x22 mapped at x=24, y=27) -->
+    <group
+        android:scaleX="0.9167"
+        android:scaleY="0.9167"
+        android:translateX="24"
+        android:translateY="27">
+        <path
+            android:fillColor="@color/widget_primary"
+            android:pathData="M12,2L4,5v6.09c0,5.05 3.41,9.76 8,10.91c4.59,-1.15 8,-5.86 8,-10.91V5L12,2zM12,19.92c-3.45,-1.09 -6,-4.78 -6,-8.83V6.39l6,-2.25l6,2.25v4.7C18,15.14 15.45,18.83 12,19.92z" />
+    </group>
+
+    <!-- Title placeholder bar -->
+    <path
+        android:fillColor="@color/widget_on_surface"
+        android:pathData="M71,22 H137 A4,4 0 0 1 141,26 V26 A4,4 0 0 1 137,30 H71 A4,4 0 0 1 67,26 V26 A4,4 0 0 1 71,22 Z" />
+
+    <!-- Status Pill (Running) -->
+    <path
+        android:fillColor="@color/widget_success_container"
+        android:pathData="M76,36 H130 A9,9 0 0 1 139,45 V45 A9,9 0 0 1 130,54 H76 A9,9 0 0 1 67,45 V45 A9,9 0 0 1 76,36 Z" />
+    <path
+        android:fillColor="@color/widget_success"
+        android:pathData="M78,42 A3,3 0 1 1 77.99,42 Z" />
+    <path
+        android:fillColor="@color/widget_on_success_container"
+        android:pathData="M88,43 H128 A2,2 0 0 1 130,45 V45 A2,2 0 0 1 128,47 H88 A2,2 0 0 1 86,45 V45 A2,2 0 0 1 88,43 Z" />
+
+    <!-- Circular Power Button (center 212,38 radius 21) -->
+    <path
+        android:fillColor="@color/widget_primary"
+        android:pathData="M212,17 A21,21 0 1 1 211.99,17 Z" />
+
+    <!-- Power Icon centered inside button (20x20 mapped at x=202, y=28) -->
+    <group
+        android:scaleX="0.8333"
+        android:scaleY="0.8333"
+        android:translateX="202"
+        android:translateY="28">
+        <path
+            android:fillColor="@color/widget_on_primary"
+            android:pathData="M13,3h-2v10h2V3zM17.83,5.17l-1.42,1.42C17.99,7.86 19,9.81 19,12c0,3.87 -3.13,7 -7,7s-7,-3.13 -7,-7c0,-2.19 1.01,-4.14 2.58,-5.42L6.17,5.17C4.23,6.82 3,9.26 3,12c0,4.97 4.03,9 9,9s9,-4.03 9,-9C21,9.26 19.77,6.82 17.83,5.17z" />
+    </group>
+
+    <!-- Divider -->
+    <path
+        android:fillColor="@color/widget_divider"
+        android:pathData="M14,72 H236 V73 H14 Z" />
+
+    <!-- Sample Network Row 1 (Running) -->
+    <path
+        android:fillColor="@color/widget_row_surface"
+        android:pathData="M26,83 H224 A12,12 0 0 1 236,95 V113 A12,12 0 0 1 224,125 H26 A12,12 0 0 1 14,113 V95 A12,12 0 0 1 26,83 Z" />
+    <path
+        android:fillColor="@color/widget_on_surface"
+        android:pathData="M29,94 H103 A3,3 0 0 1 106,97 V97 A3,3 0 0 1 103,100 H29 A3,3 0 0 1 26,97 V97 A3,3 0 0 1 29,94 Z" />
+    <path
+        android:fillColor="@color/widget_success"
+        android:pathData="M28.5,107 H135.5 A2.5,2.5 0 0 1 138,109.5 V109.5 A2.5,2.5 0 0 1 135.5,112 H28.5 A2.5,2.5 0 0 1 26,109.5 V109.5 A2.5,2.5 0 0 1 28.5,107 Z" />
+    <!-- Row 1 Switch ON -->
+    <path
+        android:fillColor="@color/widget_primary"
+        android:pathData="M197,93 H213 A11,11 0 0 1 224,104 V104 A11,11 0 0 1 213,115 H197 A11,11 0 0 1 186,104 V104 A11,11 0 0 1 197,93 Z" />
+    <path
+        android:fillColor="@color/widget_on_primary"
+        android:pathData="M213,96 A8,8 0 1 1 212.99,96 Z" />
+
+    <!-- Sample Network Row 2 (Off) -->
+    <path
+        android:fillColor="@color/widget_row_surface"
+        android:pathData="M26,133 H224 A12,12 0 0 1 236,145 V154 A12,12 0 0 1 224,166 H26 A12,12 0 0 1 14,154 V145 A12,12 0 0 1 26,133 Z" />
+    <path
+        android:fillColor="@color/widget_on_surface"
+        android:pathData="M29,141 H91 A3,3 0 0 1 94,144 V144 A3,3 0 0 1 91,147 H29 A3,3 0 0 1 26,144 V144 A3,3 0 0 1 29,141 Z" />
+    <path
+        android:fillColor="@color/widget_muted_text"
+        android:pathData="M28.5,153 H71.5 A2.5,2.5 0 0 1 74,155.5 V155.5 A2.5,2.5 0 0 1 71.5,158 H28.5 A2.5,2.5 0 0 1 26,155.5 V155.5 A2.5,2.5 0 0 1 28.5,153 Z" />
+    <!-- Row 2 Switch OFF -->
+    <path
+        android:fillColor="@color/widget_switch_unchecked_track"
+        android:pathData="M197,139 H213 A11,11 0 0 1 224,150 V150 A11,11 0 0 1 213,161 H197 A11,11 0 0 1 186,150 V150 A11,11 0 0 1 197,139 Z" />
+    <path
+        android:fillColor="@color/widget_switch_unchecked_thumb"
+        android:pathData="M197,142 A8,8 0 1 1 196.99,142 Z" />
+</vector>

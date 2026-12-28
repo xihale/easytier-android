@@ -2438,6 +2438,10 @@ class StatusScreenComposeTest {
         val pinNasDesc = context.getString(R.string.status_peer_pin, "home-nas")
         val unpinNasDesc = context.getString(R.string.status_peer_unpin, "home-nas")
         val pinAnonDesc = context.getString(R.string.status_peer_pin, "peer-3")
+        val pinnedNasSnackbar = context.getString(R.string.status_peer_pinned_snackbar, "home-nas")
+        val unpinnedNasSnackbar = context.getString(R.string.status_peer_unpinned_snackbar, "home-nas")
+        val undoLabel = context.getString(R.string.common_undo)
+        val peerIdLabel = context.getString(R.string.status_peer_id)
 
         val info =
             NetworkInstanceRunningInfo(
@@ -2509,8 +2513,15 @@ class StatusScreenComposeTest {
                         txRateHistory = txHistory,
                         selectedFilter = selectedFilter,
                         onFilterChange = { selectedFilter = it },
-                        onTogglePinPeer = { key ->
-                            pinnedKeys = if (key in pinnedKeys) pinnedKeys - key else pinnedKeys + key
+                        onTogglePinPeer = { key, legacyKey ->
+                            val removedPrimary = key in pinnedKeys
+                            val removedLegacy = legacyKey != null && legacyKey in pinnedKeys
+                            pinnedKeys =
+                                if (removedPrimary || removedLegacy) {
+                                    pinnedKeys - setOfNotNull(key, legacyKey)
+                                } else {
+                                    pinnedKeys + key
+                                }
                         },
                     )
                 }
@@ -2518,14 +2529,38 @@ class StatusScreenComposeTest {
         }
         composeRule.waitForIdle()
 
+        // Local node card renders localized Peer ID label.
+        composeRule.onNodeWithText(peerIdLabel).assertIsDisplayed()
+
         // Default state: no Pinned / Other peers headers shown.
         composeRule.onNodeWithText(pinnedHeader).assertDoesNotExist()
         composeRule.onNodeWithText(otherHeader).assertDoesNotExist()
 
-        // Peer lacking both hostname and IPv4 has its pin button disabled.
-        composeRule.onNodeWithContentDescription(pinAnonDesc).assertIsNotEnabled()
+        // Peer lacking both hostname and IPv4 omits the pin button in both PeerRow and PeerDetailDialog.
+        composeRule.onNodeWithContentDescription(pinAnonDesc).assertDoesNotExist()
+        composeRule.onNodeWithText("peer-3").performClick()
+        composeRule.waitForIdle()
+        composeRule
+            .onNode(hasContentDescription(pinAnonDesc) and hasAnyAncestor(isDialog()))
+            .assertDoesNotExist()
+        composeRule
+            .onNode(hasText(peerIdLabel) and hasAnyAncestor(isDialog()))
+            .assertIsDisplayed()
+        composeRule
+            .onNode(hasContentDescription(context.getString(R.string.common_close)) and hasAnyAncestor(isDialog()))
+            .performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
 
-        // Pin home-nas from PeerRow -> Pinned and Other peers headers appear, with home-nas hoisted above office-pi.
+        // Pin home-nas from PeerRow -> shows Undo snackbar; tapping Undo reverts the pin.
+        composeRule.onNodeWithContentDescription(pinNasDesc).assertIsEnabled().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(pinnedHeader).assertIsDisplayed()
+        composeRule.onNodeWithText(pinnedNasSnackbar).assertIsDisplayed()
+        composeRule.onNodeWithText(undoLabel).assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(pinnedHeader).assertDoesNotExist()
+
+        // Pin home-nas again -> Pinned and Other peers headers appear, with home-nas hoisted above office-pi.
         composeRule.onNodeWithContentDescription(pinNasDesc).assertIsEnabled().performClick()
         composeRule.waitForIdle()
 
@@ -2546,15 +2581,29 @@ class StatusScreenComposeTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText(pinnedHeader).assertIsDisplayed()
 
-        // Open PeerDetailDialog for home-nas and unpin from the top-right header action.
+        // Open PeerDetailDialog for home-nas and unpin from the top-right header action; verify Undo inside sheet.
         composeRule.onNodeWithText("home-nas").performClick()
         composeRule.waitForIdle()
         composeRule
             .onNode(hasContentDescription(unpinNasDesc) and hasAnyAncestor(isDialog()))
             .performSemanticsAction(SemanticsActions.OnClick)
         composeRule.waitForIdle()
+        composeRule
+            .onNode(hasText(unpinnedNasSnackbar) and hasAnyAncestor(isDialog()))
+            .assertIsDisplayed()
+        composeRule
+            .onNode(hasText(undoLabel) and hasAnyAncestor(isDialog()))
+            .performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+        composeRule
+            .onNode(hasContentDescription(unpinNasDesc) and hasAnyAncestor(isDialog()))
+            .assertIsDisplayed()
 
-        // Unpinned state: Pinned header disappears and dialog pin button now offers Pin.
+        // Unpin again and close dialog -> Pinned header disappears.
+        composeRule
+            .onNode(hasContentDescription(unpinNasDesc) and hasAnyAncestor(isDialog()))
+            .performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
         composeRule
             .onNode(hasContentDescription(pinNasDesc) and hasAnyAncestor(isDialog()))
             .assertIsDisplayed()
@@ -2630,8 +2679,15 @@ class StatusScreenComposeTest {
                             rxRateHistory = rxHistory,
                             txRateHistory = txHistory,
                             snackbarHostState = snackbarHostState,
-                            onTogglePinPeer = { key ->
-                                pinnedKeys = if (key in pinnedKeys) pinnedKeys - key else pinnedKeys + key
+                            onTogglePinPeer = { key, legacyKey ->
+                                val removedPrimary = key in pinnedKeys
+                                val removedLegacy = legacyKey != null && legacyKey in pinnedKeys
+                                pinnedKeys =
+                                    if (removedPrimary || removedLegacy) {
+                                        pinnedKeys - setOfNotNull(key, legacyKey)
+                                    } else {
+                                        pinnedKeys + key
+                                    }
                             },
                         )
                     }

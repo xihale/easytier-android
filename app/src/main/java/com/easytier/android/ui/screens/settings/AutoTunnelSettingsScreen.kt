@@ -87,6 +87,7 @@ import com.easytier.android.ui.components.SwitchRow
 import com.easytier.android.ui.components.appSwitchColors
 import com.easytier.android.ui.components.rememberHaptics
 import com.easytier.android.ui.icons.AppIcons
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -245,6 +246,19 @@ internal fun AutoTunnelSettingsScreen(
         }
     }
 
+    fun showMessage(message: String) {
+        scope.launch {
+            snackbar.currentSnackbarData?.dismiss()
+            snackbar.showSnackbar(message = message, duration = SnackbarDuration.Short)
+        }
+    }
+
+    fun openAppSettingsOrShowError() {
+        if (!openAppDetailsSettings(context)) {
+            showMessage(resources.getString(R.string.auto_tunnel_snackbar_open_settings_failed))
+        }
+    }
+
     fun requestLocationPermission() {
         when (permissionState) {
             WifiLocationPermissionState.DENIED -> {
@@ -269,7 +283,7 @@ internal fun AutoTunnelSettingsScreen(
                     runCatching {
                         backgroundLocationLauncher.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
                     }.onFailure {
-                        openAppSettings(context)
+                        openAppSettingsOrShowError()
                     }
                 } else {
                     refreshWifiAndPermissionState()
@@ -1073,14 +1087,19 @@ private tailrec fun Context.findActivity(): Activity? =
         else -> null
     }
 
-private fun openAppDetailsSettings(context: Context) {
-    runCatching {
+private fun openAppDetailsSettings(context: Context): Boolean =
+    try {
         context.startActivity(
             Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
                 data = Uri.fromParts("package", context.packageName, null)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             },
         )
+        true
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        false
     }
 }
 
@@ -1092,4 +1111,3 @@ private fun openLocationSourceSettings(context: Context) {
             },
         )
     }
-}

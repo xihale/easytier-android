@@ -69,6 +69,8 @@
     <string name="networks_search_empty_hint">尝试更换名称、主机名、虚拟 IP 或服务器关键词</string>
     <string name="networks_search_reset">重置搜索</string>
     <string name="networks_sort">排序方式</string>
+    <string name="networks_sort_cd">排序方式：%1$s</string>
+    <string name="networks_selection_filter_indicator">筛选：%1$s</string>
     <string name="networks_sort_created">创建时间</string>
     <string name="networks_sort_name">名称</string>
     <string name="networks_sort_active_first">运行中优先</string>
@@ -188,12 +190,15 @@
     <string name="status_peers_other_header">其他节点</string>
     <string name="status_peer_pin">置顶 %1$s</string>
     <string name="status_peer_unpin">取消置顶 %1$s</string>
+    <string name="status_peer_pinned_snackbar">已置顶 %1$s</string>
+    <string name="status_peer_unpinned_snackbar">已取消置顶 %1$s</string>
     <string name="status_local_node">本机节点</string>
     <string name="status_traffic">流量</string>
     <string name="status_downlink">下行</string>
     <string name="status_uplink">上行</string>
     <string name="status_total">累计 %1$s</string>
     <string name="status_hostname">主机名</string>
+    <string name="status_peer_id">节点 ID</string>
     <string name="status_nat_type">NAT 类型</string>
     <string name="status_public_ip">公网 IP</string>
     <string name="status_version">版本</string>
@@ -313,7 +318,8 @@
     <string name="editor_err_cidr_invalid">请输入有效的 CIDR 网段（如 10.147.0.0/16）</string>
     <string name="editor_err_excluded_peer_subnet_invalid">请输入有效的非默认 IPv4 子网 CIDR（前缀 /8 - /32，如 192.168.1.0/24）</string>
     <string name="editor_err_whitelist_invalid">请输入网络名称、通配符（如 * 或 my-net-*）或 CIDR 网段（如 172.16.0.0/12）</string>
-    <string name="editor_err_ip_invalid">请输入有效的 IPv4 或 IPv6 地址</string>
+    <string name="editor_err_ip_invalid">请输入有效的非零 IPv4 地址（如 10.126.126.1）</string>
+    <string name="editor_err_exit_node_conflict">不能同时启用本机出口节点和远端出口节点，请先清除其中一项</string>
     <string name="editor_err_pf_bind_ip_empty">绑定 IP 不能为空</string>
     <string name="editor_err_pf_dst_ip_empty">目标 IP 不能为空</string>
     <string name="editor_err_pf_ip_invalid">请输入有效的 IPv4 地址（或 [IPv6]）</string>
@@ -437,6 +443,11 @@
     <string name="editor_exit_nodes">出口节点列表</string>
     <string name="editor_exit_nodes_empty">尚未指定出口节点</string>
     <string name="editor_exit_nodes_add">添加出口节点</string>
+    <string name="editor_exit_nodes_manual_routes_notice">当前已启用非空手动路由，连接时将覆盖此处的远端出口节点路由。</string>
+    <string name="editor_exit_node_conflict_basic_notice">当前网络同时配置了远端出口节点。不能同时作为出口节点并指定远端出口节点。</string>
+    <string name="editor_exit_node_clear_remote_action">清除远端出口节点</string>
+    <string name="editor_exit_node_conflict_advanced_notice">基础设置中已开启「作为出口节点」。使用远端出口节点前请先关闭本机出口节点。</string>
+    <string name="editor_exit_node_disable_local_action">关闭本机出口节点</string>
     <string name="editor_section_pf">端口转发</string>
     <string name="editor_pf_desc">将本机端口的流量转发到虚拟网络中的其他节点。</string>
     <string name="editor_pf_empty_title">暂无端口转发规则</string>
@@ -695,8 +706,15 @@
     <string name="hosts_edit_title">编辑 Hosts 条目</string>
     <string name="hosts_entry_label">Hosts 规则</string>
     <string name="hosts_batch_edit">批量编辑</string>
+    <string name="hosts_batch_helper">每行格式：IP 域名 [域名2 ...]；行内 # 注释会保留，独立的 # 注释行会被跳过。</string>
     <string name="hosts_invalid_snack">格式无效，请输入：IP 域名 [域名2 ...]（支持 IPv4/IPv6 与 # 注释）</string>
     <string name="hosts_batch_invalid_line">第 %1$d 行格式无效：%2$s</string>
+    <string name="hosts_batch_invalid_lines">第 %1$d 行格式无效：%2$s（另有 %3$d 行无效）</string>
+    <string name="hosts_batch_skipped_comments">已保存，跳过 %1$d 行纯注释</string>
+    <string name="hosts_batch_skipped_duplicates">已保存，跳过 %1$d 条重复条目</string>
+    <string name="hosts_batch_skipped_comments_and_duplicates">已保存，跳过 %1$d 行纯注释与 %2$d 条重复条目</string>
+    <string name="hosts_deleted_snackbar">已删除 %1$s</string>
+    <string name="hosts_cleared_snackbar">已清空自定义 Hosts</string>
     <string name="hosts_hint">仅在开启 Magic DNS 时生效；按精确域名匹配（不影响子域名），支持 IPv4/IPv6，修改后自动热重载。</string>
 
     <!-- 通用组件 -->
@@ -735,7 +753,6 @@
     <string name="toml_file_empty">所选文件为空或无法读取</string>
     <string name="toml_file_invalid_utf8_or_binary">所选文件不是有效的 UTF-8 文本配置</string>
     <string name="toml_file_too_large">所选文件超过 1 MiB 大小限制</string>
-    <string name="toml_file_read_failed">读取文件失败：%1$s</string>
     <string name="toml_file_read_failed_generic">读取文件失败</string>
     <string name="toml_shared_text_empty">分享的文本内容为空</string>
     <string name="toml_shared_text_too_large">分享的文本超过 1 MiB 大小限制</string>
@@ -747,6 +764,7 @@
     <string name="toml_copied_clipboard">已复制到剪贴板</string>
     <string name="toml_share">分享</string>
     <string name="toml_share_chooser">分享 TOML 配置</string>
+    <string name="toml_share_failed">分享配置失败：%1$s</string>
     <string name="toml_export_all">全部网络</string>
     <string name="toml_scan_qr">扫二维码</string>
     <string name="toml_qr_scanner_title">扫描配置二维码</string>
@@ -1006,6 +1024,7 @@
     <string name="auto_tunnel_snackbar_need_location">请先授予位置权限以读取当前 Wi-Fi 名称</string>
     <string name="auto_tunnel_snackbar_location_off">请先开启系统定位服务以读取当前 Wi-Fi 名称</string>
     <string name="auto_tunnel_snackbar_permission_permanently_denied">位置权限已被系统阻止，请前往应用设置手动开启</string>
+    <string name="auto_tunnel_snackbar_open_settings_failed">无法打开应用设置</string>
     <string name="auto_tunnel_section_triggers">网络触发条件</string>
     <string name="auto_tunnel_trigger_untrusted_wifi_title">不受信任的 Wi-Fi</string>
     <string name="auto_tunnel_trigger_untrusted_wifi_subtitle">连接到不在受信任列表中的任意 Wi-Fi 时自动连接</string>
@@ -1061,7 +1080,11 @@
     <string name="widget_empty_title">暂无已保存网络</string>
     <string name="widget_empty_hint">点按打开 EasyTier 添加网络</string>
     <string name="widget_cd_open_app">打开 EasyTier</string>
+    <string name="widget_cd_open_network">打开网络 %1$s</string>
     <string name="widget_cd_toggle_service_on">启动 EasyTier 服务</string>
     <string name="widget_cd_toggle_service_off">停止 EasyTier 服务</string>
     <string name="widget_cd_toggle_network">切换网络 %1$s</string>
+    <string name="widget_preview_network_home">家庭组网</string>
+    <string name="widget_preview_network_home_subtitle">运行中 · 10.144.0.1</string>
+    <string name="widget_preview_network_office">办公实验网</string>
 </resources>

@@ -329,6 +329,43 @@ class SettingsRepositoryTest {
         }
 
     @Test
+    fun `togglePinnedPeer removes legacy display-name key on unpin and upgrades to stable ID key on re-pin`() =
+        runBlocking {
+            clearPinnedPeers()
+            try {
+                val canonicalKey = "net-uuid-1|host|home-nas"
+                val legacyKey = "Home|host|home-nas"
+
+                // Seed pre-upgrade legacy display-name pin key.
+                repo.togglePinnedPeer(legacyKey)
+                withTimeout(15_000) { repo.settings.first { legacyKey in it.pinnedPeers } }
+
+                // Unpinning via canonical + legacy key removes the legacy entry cleanly.
+                repo.togglePinnedPeer(canonicalKey, legacyPeerKey = legacyKey)
+                val afterUnpin =
+                    withTimeout(15_000) { repo.settings.first { it.pinnedPeers.isEmpty() } }
+                assertTrue(afterUnpin.pinnedPeers.isEmpty())
+
+                // Re-pinning (e.g. via Undo) writes only the canonical stable-ID key.
+                repo.togglePinnedPeer(canonicalKey, legacyPeerKey = legacyKey)
+                val afterRepin =
+                    withTimeout(15_000) { repo.settings.first { canonicalKey in it.pinnedPeers } }
+                assertEquals(setOf(canonicalKey), afterRepin.pinnedPeers)
+
+                // If both legacy and canonical keys coexist, a single toggle removes both.
+                repo.togglePinnedPeer(legacyKey)
+                withTimeout(15_000) { repo.settings.first { it.pinnedPeers.size == 2 } }
+                repo.togglePinnedPeer(canonicalKey, legacyPeerKey = legacyKey)
+                val afterCleanBoth =
+                    withTimeout(15_000) { repo.settings.first { it.pinnedPeers.isEmpty() } }
+                assertTrue(afterCleanBoth.pinnedPeers.isEmpty())
+            } finally {
+                clearPinnedPeers()
+            }
+            Unit
+        }
+
+    @Test
     fun `networksSortMode defaults to Created, persists changes across instances, and falls back for unknown values`() =
         runBlocking {
             assertEquals(NetworkSortMode.Created, NetworkSortMode.fromWireValue(null))

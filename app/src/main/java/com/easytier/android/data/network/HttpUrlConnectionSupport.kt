@@ -1,5 +1,6 @@
 package com.easytier.android.data.network
 
+import com.easytier.android.util.runIgnoringExceptions
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -25,7 +26,7 @@ internal suspend fun <T> withCancellationDisconnect(
                 suspendCancellableCoroutine<Unit> { cont ->
                     cont.invokeOnCancellation {
                         if (!finished.get()) {
-                            runCatching { connection.disconnect() }
+                            runIgnoringExceptions { connection.disconnect() }
                         }
                     }
                 }

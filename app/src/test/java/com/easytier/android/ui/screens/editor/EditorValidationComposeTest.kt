@@ -16,6 +16,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -24,6 +25,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import androidx.test.core.app.ApplicationProvider
 import com.easytier.android.EasyTierApp
 import com.easytier.android.R
@@ -33,6 +35,7 @@ import com.easytier.android.data.model.NetworkingMethod
 import com.easytier.android.data.model.PortForwardEntry
 import com.easytier.android.data.store.NetworksRepository
 import com.easytier.android.ui.components.IntField
+import com.easytier.android.ui.components.ListItemEditDialog
 import com.easytier.android.ui.components.LongField
 import com.easytier.android.ui.components.StringListEditor
 import com.easytier.android.ui.theme.EasyTierTheme
@@ -654,5 +657,207 @@ class EditorValidationComposeTest {
         composeRule.waitForIdle()
         assertEquals(false, config.disableUpnp)
         assertEquals(1, countModifiedP2pFlags(config))
+    }
+
+    @Test
+    fun `BasicTab ExitNodeSwitch shows conflict notice and one-tap clears remote exit nodes`() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val conflictNotice = ctx.getString(R.string.editor_exit_node_conflict_basic_notice)
+        val clearRemoteAction = ctx.getString(R.string.editor_exit_node_clear_remote_action)
+
+        var config by mutableStateOf(
+            NetworkConfig(
+                networkName = "mesh",
+                enableExitNode = true,
+                exitNodes = listOf("10.126.126.1"),
+            ),
+        )
+
+        composeRule.setContent {
+            EasyTierTheme {
+                Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        BasicTab(
+                            config = config,
+                            update = { transform -> config = transform(config) },
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText(conflictNotice).performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText(clearRemoteAction).performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        assertTrue(config.exitNodes.orEmpty().isEmpty())
+        assertEquals(true, config.enableExitNode)
+        composeRule.onNodeWithText(conflictNotice).assertDoesNotExist()
+    }
+
+    @Test
+    fun `AdvancedTab ExitNodesField shows manual-route override notice, conflict notice, and inline invalid error`() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val manualRoutesNotice = ctx.getString(R.string.editor_exit_nodes_manual_routes_notice)
+        val conflictNotice = ctx.getString(R.string.editor_exit_node_conflict_advanced_notice)
+        val disableLocalAction = ctx.getString(R.string.editor_exit_node_disable_local_action)
+        val invalidIpMsg = ctx.getString(R.string.editor_err_ip_invalid)
+
+        var config by mutableStateOf(
+            NetworkConfig(
+                networkName = "mesh",
+                enableExitNode = true,
+                exitNodes = listOf("10.126.126.1"),
+                enableManualRoutes = true,
+                routes = listOf("10.147.0.0/16"),
+            ),
+        )
+        var validation by mutableStateOf(EditorValidationCallbacks())
+
+        composeRule.setContent {
+            EasyTierTheme {
+                Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        AdvancedTab(
+                            config = config,
+                            update = { transform -> config = transform(config) },
+                            validation = validation,
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Both manual-route override notice and conflict notice are visible
+        composeRule.onNodeWithText(manualRoutesNotice).performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText(conflictNotice).performScrollTo().assertIsDisplayed()
+
+        // One-tap action turns off local exit node and hides conflict notice
+        composeRule.onNodeWithText(disableLocalAction).performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(false, config.enableExitNode)
+        composeRule.onNodeWithText(conflictNotice).assertDoesNotExist()
+
+        // Disabling manual routes hides the exit-node override notice
+        config = config.copy(enableManualRoutes = false)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(manualRoutesNotice).assertDoesNotExist()
+
+        // List-level EXIT_NODES validation error is displayed inline
+        validation = EditorValidationCallbacks(fieldErrors = mapOf(ConfigValidator.EXIT_NODES to invalidIpMsg))
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(invalidIpMsg).performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun `ExitNodesField dialog validator rejects zero IPv4 and IPv6 and accepts valid IPv4`() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val invalidIpMsg = ctx.getString(R.string.editor_err_ip_invalid)
+        val okLabel = ctx.getString(R.string.common_ok)
+        var confirmed: String? = null
+        var open by mutableStateOf(false)
+
+        composeRule.setContent {
+            EasyTierTheme {
+                Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    if (open) {
+                        ListItemEditDialog(
+                            title = ctx.getString(R.string.editor_exit_nodes_add),
+                            label = ctx.getString(R.string.editor_exit_nodes),
+                            initialValue = "",
+                            placeholder = "10.126.126.1",
+                            quickPrefixes = emptyList(),
+                            monospace = true,
+                            existingItems = emptyList(),
+                            editingIndex = -1,
+                            validator = { raw -> if (ConfigValidator.isValidExitNodeIp(raw)) null else invalidIpMsg },
+                            onDismiss = {},
+                            onConfirm = { confirmed = it },
+                            properties = DialogProperties(usePlatformDefaultWidth = false),
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.runOnIdle { open = true }
+        composeRule.waitForIdle()
+
+        composeRule.onNode(hasSetTextAction()).performTextReplacement("0.0.0.0")
+        composeRule.onNodeWithText(okLabel).performClick()
+        composeRule.waitForIdle()
+        assertNull(confirmed)
+        composeRule.onNodeWithText(invalidIpMsg).assertIsDisplayed()
+
+        composeRule.onNode(hasSetTextAction()).performTextReplacement("2001:db8::1")
+        composeRule.onNodeWithText(okLabel).performClick()
+        composeRule.waitForIdle()
+        assertNull(confirmed)
+        composeRule.onNodeWithText(invalidIpMsg).assertIsDisplayed()
+
+        composeRule.onNode(hasSetTextAction()).performTextReplacement("10.126.126.1")
+        composeRule.onNodeWithText(okLabel).performClick()
+        composeRule.waitForIdle()
+        assertEquals("10.126.126.1", confirmed)
+    }
+
+    @Test
+    fun `EditorSearchResults shows exit-node conflict and manual-route override notices with quick-resolve actions`() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val basicConflictNotice = ctx.getString(R.string.editor_exit_node_conflict_basic_notice)
+        val clearRemoteAction = ctx.getString(R.string.editor_exit_node_clear_remote_action)
+        val advancedConflictNotice = ctx.getString(R.string.editor_exit_node_conflict_advanced_notice)
+        val disableLocalAction = ctx.getString(R.string.editor_exit_node_disable_local_action)
+        val manualRoutesNotice = ctx.getString(R.string.editor_exit_nodes_manual_routes_notice)
+
+        var config by mutableStateOf(
+            NetworkConfig(
+                networkName = "mesh",
+                enableExitNode = true,
+                exitNodes = listOf("10.126.126.1"),
+                enableManualRoutes = true,
+                routes = listOf("10.147.0.0/16"),
+            ),
+        )
+
+        composeRule.setContent {
+            EasyTierTheme {
+                Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    EditorSearchResults(
+                        query = "exit_node",
+                        config = config,
+                        update = { transform -> config = transform(config) },
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Both EnableExitNode and ExitNodes search items show their notices
+        composeRule.onNodeWithText(basicConflictNotice).performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText(manualRoutesNotice).performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText(advancedConflictNotice).performScrollTo().assertIsDisplayed()
+
+        // Clicking disable local exit node clears both conflict notices
+        composeRule.onNodeWithText(disableLocalAction).performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(false, config.enableExitNode)
+        composeRule.onNodeWithText(basicConflictNotice).assertDoesNotExist()
+        composeRule.onNodeWithText(advancedConflictNotice).assertDoesNotExist()
+
+        // Re-enabling local exit node and clicking clear remote exit nodes resolves conflict from Basic item
+        config = config.copy(enableExitNode = true)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(clearRemoteAction).performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertTrue(config.exitNodes.orEmpty().isEmpty())
+        composeRule.onNodeWithText(basicConflictNotice).assertDoesNotExist()
+        composeRule.onNodeWithText(advancedConflictNotice).assertDoesNotExist()
+
+        // Emptying routes hides manual-route override notice
+        config = config.copy(routes = emptyList())
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(manualRoutesNotice).assertDoesNotExist()
     }
 }
