@@ -58,6 +58,7 @@ import com.easytier.android.R
 import com.easytier.android.data.store.SettingsRepository
 import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.ui.theme.LocalStatusColors
+import com.easytier.android.util.runIgnoringExceptions
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -517,7 +518,7 @@ fun rememberFirstStartNotificationRequester(settingsRepository: SettingsReposito
                     promptedThisSession = true
                     settingsRepository.setNotificationPermissionPrompted(true)
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        runCatching { launcher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+                        runIgnoringExceptions { launcher.launch(Manifest.permission.POST_NOTIFICATIONS) }
                     }
                 } else {
                     promptedThisSession = true

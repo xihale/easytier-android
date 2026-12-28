@@ -8,6 +8,7 @@ import android.provider.Settings
 import androidx.annotation.RequiresApi
 import androidx.core.content.FileProvider
 import androidx.core.net.toUri
+import com.easytier.android.util.runIgnoringExceptions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -288,7 +289,7 @@ class ApkUpdater internal constructor(
         if (cachedApkRef?.file?.absolutePath == file.absolutePath) {
             cachedApkRef = null
         }
-        runCatching { file.delete() }
+        runIgnoringExceptions { file.delete() }
     }
 
     /** 检查是否已有同版本已下载好且通过校验的完整 APK 缓存（主线程不执行同步磁盘 IO）。 */
@@ -472,7 +473,7 @@ class ApkUpdater internal constructor(
         }
         updatesDir(create = false).listFiles()?.forEach { f ->
             if (f.name != keepName) {
-                runCatching { f.delete() }
+                runIgnoringExceptions { f.delete() }
             }
         }
     }
@@ -516,7 +517,7 @@ class ApkUpdater internal constructor(
                     suspendCancellableCoroutine<Unit> { cont ->
                         cont.invokeOnCancellation {
                             if (!finished.get()) {
-                                runCatching { connection.disconnect() }
+                                runIgnoringExceptions { connection.disconnect() }
                             }
                         }
                     }
@@ -557,12 +558,12 @@ class ApkUpdater internal constructor(
                         connection.responseCode
                     }
                 } catch (e: Exception) {
-                    runCatching { connection.disconnect() }
+                    runIgnoringExceptions { connection.disconnect() }
                     throw e
                 }
             if (code in REDIRECT_CODES) {
                 val location = connection.getHeaderField("Location")
-                runCatching { connection.disconnect() }
+                runIgnoringExceptions { connection.disconnect() }
                 if (location.isNullOrBlank()) {
                     throw ApkUpdateException(ApkUpdateError.HttpError(code), "HTTP $code without Location")
                 }
@@ -580,7 +581,7 @@ class ApkUpdater internal constructor(
                 continue
             }
             if (code !in 200..299) {
-                runCatching { connection.disconnect() }
+                runIgnoringExceptions { connection.disconnect() }
                 throw ApkUpdateException(ApkUpdateError.HttpError(code), "HTTP $code")
             }
             return connection
@@ -616,7 +617,7 @@ class ApkUpdater internal constructor(
                 out.toString(Charsets.UTF_8.name())
             }
         } finally {
-            runCatching { conn.disconnect() }
+            runIgnoringExceptions { conn.disconnect() }
         }
     }
 
@@ -671,7 +672,7 @@ class ApkUpdater internal constructor(
                 digest.digest().toHexString()
             }
         } finally {
-            runCatching { activeConn.disconnect() }
+            runIgnoringExceptions { activeConn.disconnect() }
         }
     }
 

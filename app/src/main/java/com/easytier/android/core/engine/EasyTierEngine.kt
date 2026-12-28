@@ -13,6 +13,7 @@ import com.easytier.android.data.model.NetworkInstanceRunningInfoMap
 import com.easytier.android.data.model.Route
 import com.easytier.android.data.model.RuntimeJson
 import com.easytier.android.data.model.SavedNetwork
+import com.easytier.android.util.runIgnoringExceptions
 import com.easytier.jni.EasyTierJNI
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -249,12 +250,12 @@ class EasyTierEngine internal constructor(
             val detail = err.message?.takeIf { it.isNotBlank() } ?: "refreshStunInfo"
             val msg = "原生 JNI 缺少必需符号 refreshStunInfo（二进制版本可能过旧，请更新 JNI 库）: $detail"
             emitEvent(msg, DiagnosticLogLevel.ERROR)
-            runCatching { Log.e(TAG, msg, err) }
+            runIgnoringExceptions { Log.e(TAG, msg, err) }
         } catch (err: Exception) {
             val detail = err.message?.takeIf { it.isNotBlank() } ?: err.javaClass.simpleName
             val msg = "刷新原生 STUN 探测失败: $detail"
             emitEvent(msg, DiagnosticLogLevel.WARN)
-            runCatching { Log.w(TAG, msg, err) }
+            runIgnoringExceptions { Log.w(TAG, msg, err) }
         }
         idleBackoffSteps = 0
         markFastBootstrap(NETWORK_HANDOFF_WINDOW_MS)
@@ -519,7 +520,7 @@ class EasyTierEngine internal constructor(
                 .onSuccess { coreSynced = true }
                 .onFailure {
                     coreSynced = false
-                    runCatching { Log.w(TAG, "停止失败实例 $label 异常: ${it.message}") }
+                    runIgnoringExceptions { Log.w(TAG, "停止失败实例 $label 异常: ${it.message}") }
                 }
             runningInstances.remove(networkId)
             instanceExpectsVirtualIpv4.remove(networkId)
@@ -670,7 +671,7 @@ class EasyTierEngine internal constructor(
             runCatching {
                 decodeRuntimeInfos(raw)
             }.onFailure {
-                runCatching { Log.w(TAG, "运行信息解析失败: ${it.message}") }
+                runIgnoringExceptions { Log.w(TAG, "运行信息解析失败: ${it.message}") }
                 diagnosticLogStore?.w(TAG, "运行信息解析失败: ${it.message}")
             }.getOrNull() ?: return
 

@@ -9,6 +9,7 @@ import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
 import android.os.Build
 import androidx.core.content.ContextCompat
+import com.easytier.android.util.runIgnoringExceptions
 
 /** 位置权限状态（仅用于向 Android 读取当前 Wi-Fi SSID，不采集 GPS）。 */
 internal enum class WifiLocationPermissionState {
@@ -87,7 +88,7 @@ internal object WifiSsidHelper {
         if (sdkInt >= Build.VERSION_CODES.S) {
             val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
             if (cm != null) {
-                runCatching {
+                runIgnoringExceptions {
                     val active = cm.activeNetwork
                     val activeCaps = active?.let { cm.getNetworkCapabilities(it) }
                     extractSsidFromCapabilities(activeCaps, sdkInt)?.let { return it }

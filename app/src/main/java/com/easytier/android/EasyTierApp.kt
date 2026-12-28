@@ -14,6 +14,7 @@ import com.easytier.android.data.store.SettingsRepository
 import com.easytier.android.data.update.ApkUpdater
 import com.easytier.android.data.update.UpdateChecker
 import com.easytier.android.ui.widget.EasyTierWidgetUpdater
+import com.easytier.android.util.runIgnoringExceptions
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -205,7 +206,7 @@ class EasyTierApp : Application() {
         if (nightMask != lastObservedNightMask) {
             lastObservedNightMask = nightMask
             applicationScope.launch(Dispatchers.IO) {
-                runCatching { LauncherIconRefresher.syncIfNeeded(this@EasyTierApp) }
+                runIgnoringExceptions { LauncherIconRefresher.syncIfNeeded(this@EasyTierApp) }
             }
         }
     }
@@ -214,7 +215,7 @@ class EasyTierApp : Application() {
         if (!bootThemePreloadStarted.compareAndSet(false, true)) return
         // 在 IO 线程预热首帧主题缓存，避免 MainActivity.onCreate 主线程触发 SharedPreferences 磁盘读
         applicationScope.launch(Dispatchers.IO) {
-            runCatching { SettingsRepository.preloadBootTheme(this@EasyTierApp) }
+            runIgnoringExceptions { SettingsRepository.preloadBootTheme(this@EasyTierApp) }
         }
     }
 
@@ -222,7 +223,7 @@ class EasyTierApp : Application() {
         if (!launcherIconSyncStarted.compareAndSet(false, true)) return
         // 后台线程执行桌面图标深浅色兜底同步，避免主线程同步 PackageManager IPC
         applicationScope.launch(Dispatchers.IO) {
-            runCatching { LauncherIconRefresher.syncIfNeeded(this@EasyTierApp) }
+            runIgnoringExceptions { LauncherIconRefresher.syncIfNeeded(this@EasyTierApp) }
         }
     }
 
@@ -248,7 +249,7 @@ class EasyTierApp : Application() {
                             }
                         }
                     if (shouldRun) {
-                        runCatching { container.updateChecker.maybeAutoCheck() }
+                        runIgnoringExceptions { container.updateChecker.maybeAutoCheck() }
                     }
                 }
             pendingAutoUpdateCheckJob = scheduledJob

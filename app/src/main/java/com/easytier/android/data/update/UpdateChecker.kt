@@ -2,6 +2,7 @@ package com.easytier.android.data.update
 
 import com.easytier.android.BuildConfig
 import com.easytier.android.data.store.AppSettings
+import com.easytier.android.util.runIgnoringExceptions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
@@ -130,7 +131,7 @@ class UpdateChecker internal constructor(
                             suspendCancellableCoroutine<Unit> { cont ->
                                 cont.invokeOnCancellation {
                                     if (!finished.get()) {
-                                        runCatching { connection.disconnect() }
+                                        runIgnoringExceptions { connection.disconnect() }
                                     }
                                 }
                             }
@@ -145,7 +146,7 @@ class UpdateChecker internal constructor(
                         val responseCode = connection.responseCode
                         currentCoroutineContext().ensureActive()
                         if (responseCode !in 200..299) {
-                            runCatching { connection.errorStream?.close() }
+                            runIgnoringExceptions { connection.errorStream?.close() }
                             throw IOException("HTTP $responseCode")
                         }
                         connection.inputStream.use { readUtf8Limited(it, MAX_RESPONSE_BYTES) }
@@ -158,7 +159,7 @@ class UpdateChecker internal constructor(
                     }
                 }
             } finally {
-                runCatching { connection.disconnect() }
+                runIgnoringExceptions { connection.disconnect() }
             }
         }
 

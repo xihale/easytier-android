@@ -79,6 +79,7 @@ import com.easytier.android.R
 import com.easytier.android.core.toml.TomlImporter
 import com.easytier.android.core.toml.TomlQrCodec
 import com.easytier.android.ui.icons.AppIcons
+import com.easytier.android.util.runIgnoringExceptions
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -169,7 +170,7 @@ private fun openAppSettings(context: Context) {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
         }
-    runCatching { context.startActivity(intent) }
+    runIgnoringExceptions { context.startActivity(intent) }
 }
 
 internal sealed interface QrDecodeOutcome {

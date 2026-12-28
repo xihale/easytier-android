@@ -17,6 +17,7 @@ import androidx.core.app.NotificationCompat
 import com.easytier.android.EasyTierApp
 import com.easytier.android.MainActivity
 import com.easytier.android.R
+import com.easytier.android.util.runIgnoringExceptions
 
 /**
  * 安全切入前台：兼容 Android 14+ specialUse 类型声明，并兜底捕获 Android 15/16
@@ -43,13 +44,13 @@ internal fun Service.safeStartForeground(
     }.onFailure { err ->
         val msg = "startForeground 受限降级为普通状态通知: ${err.message}"
         Log.w(logTag, msg)
-        runCatching {
+        runIgnoringExceptions {
             EasyTierApp
                 .get()
                 .container.diagnosticLogStore
                 .w(logTag, msg)
         }
-        runCatching {
+        runIgnoringExceptions {
             getSystemService(NotificationManager::class.java)
                 ?.notify(notificationId, notification)
         }

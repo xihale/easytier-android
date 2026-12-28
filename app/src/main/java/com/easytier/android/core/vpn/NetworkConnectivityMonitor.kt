@@ -9,6 +9,7 @@ import android.net.NetworkRequest
 import android.net.wifi.WifiManager
 import android.os.PowerManager
 import android.util.Log
+import com.easytier.android.util.runIgnoringExceptions
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -161,7 +162,7 @@ internal class NetworkConnectivityMonitor internal constructor(
         }
 
         override fun unregisterNetworkCallback(callback: ConnectivityManager.NetworkCallback) {
-            runCatching { connectivityManager?.unregisterNetworkCallback(callback) }
+            runIgnoringExceptions { connectivityManager?.unregisterNetworkCallback(callback) }
         }
 
         override fun registerPhysicalFallbackCallback(callback: ConnectivityManager.NetworkCallback): Boolean {
@@ -180,7 +181,7 @@ internal class NetworkConnectivityMonitor internal constructor(
         }
 
         override fun unregisterPhysicalFallbackCallback(callback: ConnectivityManager.NetworkCallback) {
-            runCatching { connectivityManager?.unregisterNetworkCallback(callback) }
+            runIgnoringExceptions { connectivityManager?.unregisterNetworkCallback(callback) }
         }
 
         override fun isScreenInteractive(): Boolean = runCatching { powerManager?.isInteractive ?: true }.getOrDefault(true)
