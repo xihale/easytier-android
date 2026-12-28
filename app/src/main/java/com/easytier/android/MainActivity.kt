@@ -1,9 +1,11 @@
 package com.easytier.android
 
+import android.content.ComponentName
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
+import android.service.quicksettings.TileService
 import android.widget.Toast
 import androidx.activity.BackEventCompat
 import androidx.activity.SystemBarStyle
@@ -52,6 +54,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.core.content.IntentCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -67,6 +70,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.easytier.android.core.toml.TomlZipCodec
+import com.easytier.android.core.vpn.AutoTunnelTileService
 import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.data.store.NetworksRepository
 import com.easytier.android.ui.components.rememberFirstStartNotificationRequester
@@ -114,6 +118,7 @@ class MainActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         if (savedInstanceState == null) {
+            handleTilePreferencesIntent(intent)
             handleExternalImportIntent(intent)
         }
         val container = (application as EasyTierApp).container
@@ -151,7 +156,14 @@ class MainActivity : FragmentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        handleTilePreferencesIntent(intent)
         handleExternalImportIntent(intent)
+    }
+
+    private fun handleTilePreferencesIntent(incomingIntent: Intent?) {
+        val targetRoute = resolveTilePreferencesRoute(incomingIntent) ?: return
+        exportDraftHolder.enqueueTilePreferencesRoute(targetRoute)
+        clearConsumedTilePreferencesIntent(incomingIntent)
     }
 
     private fun handleExternalImportIntent(incomingIntent: Intent?) {
@@ -190,6 +202,31 @@ class MainActivity : FragmentActivity() {
 
 private val TOP_LEVEL_ROUTES = setOf("networks", "status", "settings")
 private val LIVE_TELEMETRY_ROUTES = setOf("networks", "status")
+internal const val AUTO_TUNNEL_SETTINGS_ROUTE = "settings/auto_tunnel"
+
+internal fun resolveTilePreferencesRoute(intent: Intent?): String? {
+    if (intent == null) return null
+    if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return null
+    if (intent.action != TileService.ACTION_QS_TILE_PREFERENCES) return null
+    val component =
+        IntentCompat.getParcelableExtra(
+            intent,
+            Intent.EXTRA_COMPONENT_NAME,
+            ComponentName::class.java,
+        ) ?: return null
+    return when (component.className) {
+        AutoTunnelTileService::class.java.name -> AUTO_TUNNEL_SETTINGS_ROUTE
+        else -> null
+    }
+}
+
+internal fun clearConsumedTilePreferencesIntent(intent: Intent?) {
+    if (intent == null) return
+    intent.removeExtra(Intent.EXTRA_COMPONENT_NAME)
+    if (intent.action == TileService.ACTION_QS_TILE_PREFERENCES) {
+        intent.action = null
+    }
+}
 
 internal data class PendingBatchImport(
     val archive: TomlZipCodec.ImportArchive,
@@ -201,6 +238,11 @@ internal data class PendingExternalImport(
     val payload: ExternalImportPayload,
 )
 
+internal data class PendingTilePreferencesRoute(
+    val requestId: Long,
+    val route: String,
+)
+
 internal class ExportDraftHolderViewModel : ViewModel() {
     private var pendingDraft: SavedNetwork? = null
     private var pendingExportNetworkIds: List<String>? = null
@@ -210,6 +252,10 @@ internal class ExportDraftHolderViewModel : ViewModel() {
     private val _pendingExternalImport = MutableStateFlow<PendingExternalImport?>(null)
     val pendingExternalImport: StateFlow<PendingExternalImport?> = _pendingExternalImport.asStateFlow()
     private var nextExternalImportRequestId: Long = 0L
+    private val _pendingTilePreferencesRoute = MutableStateFlow<PendingTilePreferencesRoute?>(null)
+    val pendingTilePreferencesRoute: StateFlow<PendingTilePreferencesRoute?> =
+        _pendingTilePreferencesRoute.asStateFlow()
+    private var nextTilePreferencesRouteRequestId: Long = 0L
 
     fun setPendingDraft(draft: SavedNetwork) {
         pendingExportNetworkIds = null
@@ -314,6 +360,19 @@ internal class ExportDraftHolderViewModel : ViewModel() {
     fun clearPendingExternalImport() {
         _pendingExternalImport.value = null
     }
+
+    fun enqueueTilePreferencesRoute(route: String): Long {
+        val requestId = ++nextTilePreferencesRouteRequestId
+        _pendingTilePreferencesRoute.value = PendingTilePreferencesRoute(requestId = requestId, route = route)
+        return requestId
+    }
+
+    fun consumeTilePreferencesRoute(requestId: Long): String? {
+        val current = _pendingTilePreferencesRoute.value ?: return null
+        if (current.requestId != requestId) return null
+        _pendingTilePreferencesRoute.value = null
+        return current.route
+    }
 }
 
 internal class TomlExportDraftViewModel(
@@ -337,12 +396,21 @@ private fun EasyTierAppNavHost(
     val backStack by navController.currentBackStackEntryAsState()
     val currentRoute = backStack?.destination?.route
     val pendingExternalImport by exportDraftHolder.pendingExternalImport.collectAsStateWithLifecycle()
+    val pendingTilePreferencesRoute by exportDraftHolder.pendingTilePreferencesRoute.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val requestNotificationPermission = rememberFirstStartNotificationRequester(container.settingsRepository)
     var pendingDeferredSaveNetworkId by rememberSaveable { mutableStateOf<String?>(null) }
 
     LaunchedEffect(container, currentRoute) {
         container.engine.setLiveTelemetryActive(currentRoute in LIVE_TELEMETRY_ROUTES)
+    }
+
+    LaunchedEffect(pendingTilePreferencesRoute?.requestId) {
+        val pending = pendingTilePreferencesRoute ?: return@LaunchedEffect
+        val route = exportDraftHolder.consumeTilePreferencesRoute(pending.requestId) ?: return@LaunchedEffect
+        navController.navigate(route) {
+            launchSingleTop = true
+        }
     }
 
     LaunchedEffect(pendingExternalImport?.requestId) {

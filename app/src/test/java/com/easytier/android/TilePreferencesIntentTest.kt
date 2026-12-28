@@ -1,0 +1,150 @@
+package com.easytier.android
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.os.Bundle
+import android.service.quicksettings.TileService
+import androidx.lifecycle.ViewModelProvider
+import androidx.test.core.app.ApplicationProvider
+import com.easytier.android.core.vpn.AutoTunnelTileService
+import com.easytier.android.core.vpn.QuickSettingsTileService
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class TilePreferencesIntentTest {
+    private val context: Context
+        get() = ApplicationProvider.getApplicationContext()
+
+    private fun qsPreferencesIntent(tileClass: Class<*>?): Intent =
+        Intent(TileService.ACTION_QS_TILE_PREFERENCES).apply {
+            if (tileClass != null) {
+                putExtra(Intent.EXTRA_COMPONENT_NAME, ComponentName(context, tileClass))
+            }
+        }
+
+    @Test
+    fun `resolveTilePreferencesRoute routes AutoTunnelTileService and ignores other tiles or missing extras`() {
+        assertEquals(
+            AUTO_TUNNEL_SETTINGS_ROUTE,
+            resolveTilePreferencesRoute(qsPreferencesIntent(AutoTunnelTileService::class.java)),
+        )
+        assertNull(resolveTilePreferencesRoute(qsPreferencesIntent(QuickSettingsTileService::class.java)))
+        assertNull(resolveTilePreferencesRoute(qsPreferencesIntent(null)))
+        assertNull(resolveTilePreferencesRoute(Intent(Intent.ACTION_MAIN)))
+        assertNull(resolveTilePreferencesRoute(null))
+
+        val historyIntent =
+            qsPreferencesIntent(AutoTunnelTileService::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)
+            }
+        assertNull(resolveTilePreferencesRoute(historyIntent))
+    }
+
+    @Test
+    fun `ExportDraftHolderViewModel enforces one-shot consumption for tile preferences routes`() {
+        val holder = ExportDraftHolderViewModel()
+        assertNull(holder.pendingTilePreferencesRoute.value)
+
+        val firstId = holder.enqueueTilePreferencesRoute(AUTO_TUNNEL_SETTINGS_ROUTE)
+        assertEquals(
+            PendingTilePreferencesRoute(requestId = firstId, route = AUTO_TUNNEL_SETTINGS_ROUTE),
+            holder.pendingTilePreferencesRoute.value,
+        )
+
+        // Mismatched requestId does not consume
+        assertNull(holder.consumeTilePreferencesRoute(firstId + 99))
+        assertNotNull(holder.pendingTilePreferencesRoute.value)
+
+        // Matching requestId consumes exactly once
+        assertEquals(AUTO_TUNNEL_SETTINGS_ROUTE, holder.consumeTilePreferencesRoute(firstId))
+        assertNull(holder.pendingTilePreferencesRoute.value)
+        assertNull(holder.consumeTilePreferencesRoute(firstId))
+
+        // Re-enqueuing increments requestId so repeated long-presses re-trigger navigation
+        val secondId = holder.enqueueTilePreferencesRoute(AUTO_TUNNEL_SETTINGS_ROUTE)
+        assertTrue(secondId > firstId)
+        assertEquals(AUTO_TUNNEL_SETTINGS_ROUTE, holder.consumeTilePreferencesRoute(secondId))
+        assertNull(holder.pendingTilePreferencesRoute.value)
+    }
+
+    @Test
+    fun `MainActivity enqueues Auto Tunnel route on create and onNewIntent and clears consumed extra`() {
+        val autoTunnelIntent = qsPreferencesIntent(AutoTunnelTileService::class.java)
+        val controller = Robolectric.buildActivity(MainActivity::class.java, autoTunnelIntent)
+        controller.create()
+        try {
+            val holder = ViewModelProvider(controller.get())[ExportDraftHolderViewModel::class.java]
+            val firstPending = holder.pendingTilePreferencesRoute.value
+            assertNotNull("Expected pending route on cold start from AutoTunnelTileService", firstPending)
+            assertEquals(AUTO_TUNNEL_SETTINGS_ROUTE, firstPending!!.route)
+            assertFalse(autoTunnelIntent.hasExtra(Intent.EXTRA_COMPONENT_NAME))
+            assertNull(autoTunnelIntent.action)
+
+            // Consume one-shot route
+            assertEquals(AUTO_TUNNEL_SETTINGS_ROUTE, holder.consumeTilePreferencesRoute(firstPending.requestId))
+            assertNull(holder.pendingTilePreferencesRoute.value)
+
+            // Long-pressing QuickSettingsTileService via onNewIntent leaves pending route null
+            val mainTileIntent = qsPreferencesIntent(QuickSettingsTileService::class.java)
+            controller.newIntent(mainTileIntent)
+            assertNull(holder.pendingTilePreferencesRoute.value)
+
+            // Long-pressing AutoTunnelTileService via onNewIntent enqueues a new requestId and clears extra
+            val secondAutoTunnelIntent = qsPreferencesIntent(AutoTunnelTileService::class.java)
+            controller.newIntent(secondAutoTunnelIntent)
+            val secondPending = holder.pendingTilePreferencesRoute.value
+            assertNotNull("Expected pending route on onNewIntent from AutoTunnelTileService", secondPending)
+            assertEquals(AUTO_TUNNEL_SETTINGS_ROUTE, secondPending!!.route)
+            assertTrue(secondPending.requestId > firstPending.requestId)
+            assertFalse(secondAutoTunnelIntent.hasExtra(Intent.EXTRA_COMPONENT_NAME))
+            assertNull(secondAutoTunnelIntent.action)
+        } finally {
+            controller.destroy()
+        }
+    }
+
+    @Test
+    fun `MainActivity ignores QuickSettingsTileService, missing extras, and recreated state`() {
+        val mainTileIntent = qsPreferencesIntent(QuickSettingsTileService::class.java)
+        val mainTileController = Robolectric.buildActivity(MainActivity::class.java, mainTileIntent)
+        mainTileController.create()
+        try {
+            val holder = ViewModelProvider(mainTileController.get())[ExportDraftHolderViewModel::class.java]
+            assertNull(holder.pendingTilePreferencesRoute.value)
+        } finally {
+            mainTileController.destroy()
+        }
+
+        val missingExtraIntent = qsPreferencesIntent(null)
+        val missingExtraController = Robolectric.buildActivity(MainActivity::class.java, missingExtraIntent)
+        missingExtraController.create()
+        try {
+            val holder = ViewModelProvider(missingExtraController.get())[ExportDraftHolderViewModel::class.java]
+            assertNull(holder.pendingTilePreferencesRoute.value)
+        } finally {
+            missingExtraController.destroy()
+        }
+
+        // Configuration-change recreation (savedInstanceState != null) must not re-enqueue
+        val recreatedIntent = qsPreferencesIntent(AutoTunnelTileService::class.java)
+        val recreatedController = Robolectric.buildActivity(MainActivity::class.java, recreatedIntent)
+        recreatedController.create(Bundle().apply { putBoolean("recreated", true) })
+        try {
+            val holder = ViewModelProvider(recreatedController.get())[ExportDraftHolderViewModel::class.java]
+            assertNull(holder.pendingTilePreferencesRoute.value)
+        } finally {
+            recreatedController.destroy()
+        }
+    }
+}

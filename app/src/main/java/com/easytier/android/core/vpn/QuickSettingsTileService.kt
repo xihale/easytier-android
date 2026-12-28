@@ -11,6 +11,7 @@ import android.service.quicksettings.TileService
 import android.util.Log
 import android.widget.Toast
 import com.easytier.android.EasyTierApp
+import com.easytier.android.MainActivity
 import com.easytier.android.R
 import com.easytier.android.data.model.SavedNetwork
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -127,6 +128,15 @@ class QuickSettingsTileService : TileService() {
                     .filter { it.enabled }
             if (enabled.isEmpty()) {
                 Log.d(TAG, "启动取消：没有勾选的网络")
+                val launchIntent =
+                    Intent(this@QuickSettingsTileService, MainActivity::class.java).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                    }
+                startActivityAndCollapseCompat(
+                    intent = launchIntent,
+                    requestCode = OPEN_APP_REQUEST_CODE,
+                    failureLogMessage = "拉起应用勾选网络失败",
+                )
                 mainHandler.post {
                     Toast.makeText(applicationContext, R.string.tile_no_network, Toast.LENGTH_SHORT).show()
                 }
@@ -175,13 +185,27 @@ class QuickSettingsTileService : TileService() {
 
     /** 拉起内部授权跳板申请系统 VPN 授权，通过后自动继续启动服务。 */
     private fun requestPermissionInApp() {
+        startActivityAndCollapseCompat(
+            intent = VpnGrantTrampolineActivity.createIntent(this),
+            requestCode = VPN_GRANT_REQUEST_CODE,
+            failureLogMessage = "拉起应用申请 VPN 授权失败",
+        )
+        mainHandler.post {
+            Toast.makeText(applicationContext, R.string.tile_need_vpn_permission, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun startActivityAndCollapseCompat(
+        intent: Intent,
+        requestCode: Int,
+        failureLogMessage: String,
+    ) {
         runCatching {
-            val intent = VpnGrantTrampolineActivity.createIntent(this)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 val pendingIntent =
                     PendingIntent.getActivity(
                         this,
-                        VPN_GRANT_REQUEST_CODE,
+                        requestCode,
                         intent,
                         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
                     )
@@ -189,10 +213,7 @@ class QuickSettingsTileService : TileService() {
             } else {
                 startActivityAndCollapseLegacy(intent)
             }
-        }.onFailure { Log.e(TAG, "拉起应用申请 VPN 授权失败", it) }
-        mainHandler.post {
-            Toast.makeText(applicationContext, R.string.tile_need_vpn_permission, Toast.LENGTH_LONG).show()
-        }
+        }.onFailure { Log.e(TAG, failureLogMessage, it) }
     }
 
     @Suppress("DEPRECATION")
@@ -263,6 +284,7 @@ class QuickSettingsTileService : TileService() {
     companion object {
         private const val TAG = "QuickSettingsTile"
         private const val VPN_GRANT_REQUEST_CODE = 1002
+        private const val OPEN_APP_REQUEST_CODE = 1003
     }
 }
 
