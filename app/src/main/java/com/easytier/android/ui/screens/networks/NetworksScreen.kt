@@ -269,7 +269,7 @@ class NetworksViewModel(
     val rowStatuses: StateFlow<Map<String, NetworkRowStatus>> =
         combine(
             container.networksRepository.networks,
-            container.engine.states,
+            container.engine.topologyStates,
             ::projectNetworkRowStatuses,
         ).flowOn(Dispatchers.Default)
             .distinctUntilChanged()
@@ -319,7 +319,7 @@ class NetworksViewModel(
     val activeExitNodes: StateFlow<List<ActiveExitNodeBanner>> =
         combine(
             container.networksRepository.networks,
-            container.engine.states,
+            container.engine.topologyStates,
             ::projectActiveExitNodeBanners,
         ).flowOn(Dispatchers.Default)
             .distinctUntilChanged()
