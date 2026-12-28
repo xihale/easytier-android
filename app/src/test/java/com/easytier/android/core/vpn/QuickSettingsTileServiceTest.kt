@@ -11,6 +11,7 @@ import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import com.easytier.android.AppContainer
 import com.easytier.android.EasyTierApp
+import com.easytier.android.MainActivity
 import com.easytier.android.R
 import com.easytier.android.core.clash.ClashRouteGenerator
 import com.easytier.android.core.engine.EasyTierEngine
@@ -60,6 +61,10 @@ class ControllableShadowTileService {
         private set
     var startActivityAndCollapseCalls: Int = 0
         private set
+    var lastStartedPendingIntent: PendingIntent? = null
+        private set
+    var lastStartedIntent: Intent? = null
+        private set
 
     @Implementation
     protected fun getQsTile(): Tile {
@@ -96,11 +101,13 @@ class ControllableShadowTileService {
     @Implementation
     protected fun startActivityAndCollapse(pendingIntent: PendingIntent) {
         startActivityAndCollapseCalls++
+        lastStartedPendingIntent = pendingIntent
     }
 
     @Implementation
     protected fun startActivityAndCollapse(intent: Intent) {
         startActivityAndCollapseCalls++
+        lastStartedIntent = intent
     }
 }
 
@@ -422,6 +429,13 @@ class QuickSettingsTileServiceTest {
                 ShadowToast.getTextOfLatestToast() == app.getString(R.string.tile_no_network)
             }
             assertEquals(app.getString(R.string.tile_no_network), ShadowToast.getTextOfLatestToast())
+            assertEquals(1, shadowTileService.startActivityAndCollapseCalls)
+            val launchedPendingIntent = shadowTileService.lastStartedPendingIntent
+            assertNotNull("Expected PendingIntent launch when no network is enabled", launchedPendingIntent)
+            val launchedIntent = shadowOf(launchedPendingIntent).savedIntent
+            assertEquals(MainActivity::class.java.name, launchedIntent.component?.className)
+            assertTrue((launchedIntent.flags and Intent.FLAG_ACTIVITY_NEW_TASK) != 0)
+            assertTrue((launchedIntent.flags and Intent.FLAG_ACTIVITY_CLEAR_TOP) != 0)
 
             app.container.networksRepository.save(enabledNetwork.copy(enabled = true))
             awaitCondition {
@@ -651,12 +665,20 @@ class QuickSettingsTileServiceTest {
                 assertFalse(coldApp.container.isVpnControllerInitialized)
                 assertFalse(coldApp.container.isEngineInitialized)
 
-                // Tapping when no networks are enabled must show toast without initializing VpnController
+                // Tapping when no networks are enabled must launch MainActivity and show toast without initializing VpnController
+                val coldShadow: ControllableShadowTileService = Shadow.extract(coldService)
                 coldService.onClick()
                 awaitCondition {
                     ShadowLooper.idleMainLooper()
                     ShadowToast.getTextOfLatestToast() == app.getString(R.string.tile_no_network)
                 }
+                assertEquals(1, coldShadow.startActivityAndCollapseCalls)
+                val coldPendingIntent = coldShadow.lastStartedPendingIntent
+                assertNotNull("Expected PendingIntent launch on cold no-network tap", coldPendingIntent)
+                val coldLaunchIntent = shadowOf(coldPendingIntent).savedIntent
+                assertEquals(MainActivity::class.java.name, coldLaunchIntent.component?.className)
+                assertTrue((coldLaunchIntent.flags and Intent.FLAG_ACTIVITY_NEW_TASK) != 0)
+                assertTrue((coldLaunchIntent.flags and Intent.FLAG_ACTIVITY_CLEAR_TOP) != 0)
                 assertFalse(coldApp.container.isVpnControllerInitialized)
                 assertFalse(coldApp.container.isEngineInitialized)
 
