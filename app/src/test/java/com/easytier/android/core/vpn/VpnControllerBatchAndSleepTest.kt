@@ -326,6 +326,9 @@ class VpnControllerBatchAndSleepTest {
     private fun network(
         name: String,
         enabled: Boolean = true,
+        enableMagicDns: Boolean = false,
+        dnsForwardServers: List<String>? = null,
+        customHosts: List<String>? = null,
     ) = SavedNetwork(
         id = name,
         config =
@@ -333,6 +336,9 @@ class VpnControllerBatchAndSleepTest {
                 networkName = name,
                 networkingMethod = NetworkingMethod.Standalone,
                 listenerUrls = listOf("tcp://0.0.0.0:11010", "udp://0.0.0.0:11010"),
+                enableMagicDns = enableMagicDns,
+                dnsForwardServers = dnsForwardServers,
+                customHosts = customHosts,
             ),
         enabled = enabled,
     )
@@ -462,7 +468,7 @@ class VpnControllerBatchAndSleepTest {
                         idleSleepMinutes = 0,
                     ),
                 )
-            val fourNetworks = (1..4).map { network("net-$it") }
+            val fourNetworks = (1..4).map { network("net-$it", enableMagicDns = true) }
             val networksSource = FakeNetworksSource(fourNetworks)
             val platform = FakePlatformBridge(elapsedMs)
             val connectivity = FakeConnectivityMonitor()
@@ -514,6 +520,356 @@ class VpnControllerBatchAndSleepTest {
                 val reloaded = controller.runningConfigsSnapshot()
                 assertEquals(setOf(2080, 2081, 2082, 2083), reloaded.values.mapNotNull { it.socks5Port }.toSet())
                 assertTrue(reloaded.values.all { it.dnsForwardServers == listOf("tls://223.5.5.5:853") })
+            } finally {
+                controller.shutdown()
+                engine.shutdown()
+            }
+        }
+
+    @Test
+    fun `editing global DNS and custom hosts skips reload when no running network enables Magic DNS`() =
+        runBlocking {
+            val bridge = CountingNativeBridge()
+            val pollWakes = AtomicInteger(0)
+            val elapsedMs = AtomicLong(1_000L)
+            val engine =
+                EasyTierEngine(
+                    appContext = null,
+                    nativeBridge = bridge,
+                    ioDispatcher = Dispatchers.IO,
+                    onPollWake = { pollWakes.incrementAndGet() },
+                    clockMs = { elapsedMs.get() },
+                )
+            val settingsSource =
+                FakeSettingsSource(
+                    AppSettings(
+                        enableVpn = false,
+                        enableSocks5 = false,
+                        socks5Port = 1080,
+                        dnsServers = listOf("udp://1.1.1.1:53"),
+                        customHosts = listOf("10.0.0.2 host.lan"),
+                        idleSleepMinutes = 0,
+                    ),
+                )
+            val networks =
+                listOf(
+                    network(
+                        name = "net-1",
+                        enableMagicDns = false,
+                        dnsForwardServers = listOf("udp://9.9.9.9:53"),
+                        customHosts = listOf("10.0.0.9 stale.lan"),
+                    ),
+                    network(name = "net-2", enableMagicDns = false),
+                )
+            val networksSource = FakeNetworksSource(networks)
+            val platform = FakePlatformBridge(elapsedMs)
+            val connectivity = FakeConnectivityMonitor()
+            val sleepMonitor = FakeScreenSleepMonitor(initialInteractive = true)
+
+            val controller =
+                VpnController(
+                    engine = engine,
+                    settingsSource = settingsSource,
+                    networksSource = networksSource,
+                    platform = platform,
+                    connectivityMonitorFactory = { _, _ -> connectivity },
+                    screenSleepMonitorFactory = { _ -> sleepMonitor },
+                    dispatcher = Dispatchers.IO,
+                    globalNetReloadDebounceMs = 20L,
+                )
+            try {
+                delay(50L)
+                assertTrue(controller.startServiceWithNetworksAndAwait(networks).isSuccess)
+                val initialConfigs = controller.runningConfigsSnapshot()
+                assertEquals(2, initialConfigs.size)
+                assertTrue(initialConfigs.values.all { it.dnsForwardServers == null && it.customHosts == null })
+
+                bridge.retainCalls.set(0)
+                bridge.runCalls.set(0)
+                bridge.startedTomls.clear()
+                pollWakes.set(0)
+                connectivity.discoveryBurstCalls.set(0)
+                platform.fgStartCalls.set(0)
+
+                settingsSource.state.value =
+                    settingsSource.state.value.copy(
+                        dnsServers = listOf("tls://223.5.5.5:853"),
+                        customHosts = listOf("10.0.0.5 app.lan"),
+                    )
+
+                delay(120L)
+
+                assertEquals(0, bridge.retainCalls.get())
+                assertEquals(0, bridge.runCalls.get())
+                assertTrue(bridge.startedTomls.isEmpty())
+                assertEquals(0, pollWakes.get())
+                assertEquals(0, connectivity.discoveryBurstCalls.get())
+                assertEquals(0, platform.fgStartCalls.get())
+                assertTrue(
+                    controller.runningConfigsSnapshot().values.all {
+                        it.dnsForwardServers == null && it.customHosts == null
+                    },
+                )
+            } finally {
+                controller.shutdown()
+                engine.shutdown()
+            }
+        }
+
+    @Test
+    fun `editing global DNS or custom hosts with mixed networks reloads only Magic DNS networks`() =
+        runBlocking {
+            val bridge = CountingNativeBridge()
+            val pollWakes = AtomicInteger(0)
+            val elapsedMs = AtomicLong(1_000L)
+            val engine =
+                EasyTierEngine(
+                    appContext = null,
+                    nativeBridge = bridge,
+                    ioDispatcher = Dispatchers.IO,
+                    onPollWake = { pollWakes.incrementAndGet() },
+                    clockMs = { elapsedMs.get() },
+                )
+            val settingsSource =
+                FakeSettingsSource(
+                    AppSettings(
+                        enableVpn = false,
+                        enableSocks5 = false,
+                        socks5Port = 1080,
+                        dnsServers = listOf("udp://1.1.1.1:53"),
+                        customHosts = listOf("10.0.0.2 old.lan"),
+                        idleSleepMinutes = 0,
+                    ),
+                )
+            val networks =
+                listOf(
+                    network("plain-1", enableMagicDns = false),
+                    network("magic-1", enableMagicDns = true),
+                    network("plain-2", enableMagicDns = false),
+                    network("magic-2", enableMagicDns = true),
+                )
+            val networksSource = FakeNetworksSource(networks)
+            val platform = FakePlatformBridge(elapsedMs)
+            val connectivity = FakeConnectivityMonitor()
+            val sleepMonitor = FakeScreenSleepMonitor(initialInteractive = true)
+
+            val controller =
+                VpnController(
+                    engine = engine,
+                    settingsSource = settingsSource,
+                    networksSource = networksSource,
+                    platform = platform,
+                    connectivityMonitorFactory = { _, _ -> connectivity },
+                    screenSleepMonitorFactory = { _ -> sleepMonitor },
+                    dispatcher = Dispatchers.IO,
+                    globalNetReloadDebounceMs = 20L,
+                )
+            try {
+                delay(50L)
+                assertTrue(controller.startServiceWithNetworksAndAwait(networks).isSuccess)
+                val initial = controller.runningConfigsSnapshot()
+                assertNull(initial.getValue("plain-1").dnsForwardServers)
+                assertNull(initial.getValue("plain-1").customHosts)
+                assertNull(initial.getValue("plain-2").dnsForwardServers)
+                assertNull(initial.getValue("plain-2").customHosts)
+                assertEquals(listOf("udp://1.1.1.1:53"), initial.getValue("magic-1").dnsForwardServers)
+                assertEquals(listOf("10.0.0.2 old.lan"), initial.getValue("magic-1").customHosts)
+                assertEquals(listOf("udp://1.1.1.1:53"), initial.getValue("magic-2").dnsForwardServers)
+                assertEquals(listOf("10.0.0.2 old.lan"), initial.getValue("magic-2").customHosts)
+
+                bridge.retainCalls.set(0)
+                bridge.runCalls.set(0)
+                bridge.startedTomls.clear()
+                pollWakes.set(0)
+                connectivity.discoveryBurstCalls.set(0)
+                platform.fgStartCalls.set(0)
+
+                settingsSource.state.value =
+                    settingsSource.state.value.copy(
+                        dnsServers = listOf("tls://223.5.5.5:853"),
+                        customHosts = listOf("10.0.0.8 new.lan"),
+                    )
+
+                awaitCondition {
+                    platform.fgStartCalls.get() == 1 &&
+                        controller.runningConfigsSnapshot().getValue("magic-1").dnsForwardServers ==
+                        listOf("tls://223.5.5.5:853") &&
+                        controller.runningConfigsSnapshot().getValue("magic-2").customHosts ==
+                        listOf("10.0.0.8 new.lan")
+                }
+                delay(50L)
+
+                assertEquals(1, bridge.retainCalls.get())
+                assertEquals(2, bridge.runCalls.get())
+                assertEquals(1, pollWakes.get())
+                assertEquals(1, connectivity.discoveryBurstCalls.get())
+                assertEquals(1, platform.fgStartCalls.get())
+                assertTrue(bridge.startedTomls.any { it.contains("instance_name = \"magic-1\"") })
+                assertTrue(bridge.startedTomls.any { it.contains("instance_name = \"magic-2\"") })
+                assertTrue(bridge.startedTomls.none { it.contains("instance_name = \"plain-1\"") })
+                assertTrue(bridge.startedTomls.none { it.contains("instance_name = \"plain-2\"") })
+
+                val after = controller.runningConfigsSnapshot()
+                assertNull(after.getValue("plain-1").dnsForwardServers)
+                assertNull(after.getValue("plain-1").customHosts)
+                assertNull(after.getValue("plain-2").dnsForwardServers)
+                assertNull(after.getValue("plain-2").customHosts)
+                assertEquals(listOf("tls://223.5.5.5:853"), after.getValue("magic-1").dnsForwardServers)
+                assertEquals(listOf("10.0.0.8 new.lan"), after.getValue("magic-1").customHosts)
+                assertEquals(listOf("tls://223.5.5.5:853"), after.getValue("magic-2").dnsForwardServers)
+                assertEquals(listOf("10.0.0.8 new.lan"), after.getValue("magic-2").customHosts)
+            } finally {
+                controller.shutdown()
+                engine.shutdown()
+            }
+        }
+
+    @Test
+    fun `SOCKS5 change followed by DNS change within debounce still reloads all running networks`() =
+        runBlocking {
+            val bridge = CountingNativeBridge()
+            val elapsedMs = AtomicLong(1_000L)
+            val engine =
+                EasyTierEngine(
+                    appContext = null,
+                    nativeBridge = bridge,
+                    ioDispatcher = Dispatchers.IO,
+                    clockMs = { elapsedMs.get() },
+                )
+            val settingsSource =
+                FakeSettingsSource(
+                    AppSettings(
+                        enableVpn = false,
+                        enableSocks5 = false,
+                        socks5Port = 1080,
+                        dnsServers = listOf("udp://1.1.1.1:53"),
+                        idleSleepMinutes = 0,
+                    ),
+                )
+            val networks =
+                listOf(
+                    network("plain-1", enableMagicDns = false),
+                    network("magic-1", enableMagicDns = true),
+                )
+            val networksSource = FakeNetworksSource(networks)
+            val platform = FakePlatformBridge(elapsedMs)
+            val connectivity = FakeConnectivityMonitor()
+            val sleepMonitor = FakeScreenSleepMonitor(initialInteractive = true)
+
+            val controller =
+                VpnController(
+                    engine = engine,
+                    settingsSource = settingsSource,
+                    networksSource = networksSource,
+                    platform = platform,
+                    connectivityMonitorFactory = { _, _ -> connectivity },
+                    screenSleepMonitorFactory = { _ -> sleepMonitor },
+                    dispatcher = Dispatchers.IO,
+                    globalNetReloadDebounceMs = 80L,
+                )
+            try {
+                delay(50L)
+                assertTrue(controller.startServiceWithNetworksAndAwait(networks).isSuccess)
+
+                bridge.retainCalls.set(0)
+                bridge.runCalls.set(0)
+                bridge.startedTomls.clear()
+                platform.fgStartCalls.set(0)
+
+                // Emit SOCKS5 change, then DNS-only change within the debounce window.
+                settingsSource.state.value =
+                    settingsSource.state.value.copy(
+                        enableSocks5 = true,
+                        socks5Port = 2080,
+                    )
+                delay(15L)
+                settingsSource.state.value =
+                    settingsSource.state.value.copy(
+                        dnsServers = listOf("tls://223.5.5.5:853"),
+                    )
+
+                awaitCondition {
+                    platform.fgStartCalls.get() == 1 &&
+                        controller.runningConfigsSnapshot().values.all { it.enableSocks5 == true }
+                }
+                delay(50L)
+
+                assertEquals(1, bridge.retainCalls.get())
+                assertEquals(2, bridge.runCalls.get())
+                val reloaded = controller.runningConfigsSnapshot()
+                assertEquals(setOf(2080, 2081), reloaded.values.mapNotNull { it.socks5Port }.toSet())
+                assertNull(reloaded.getValue("plain-1").dnsForwardServers)
+                assertEquals(listOf("tls://223.5.5.5:853"), reloaded.getValue("magic-1").dnsForwardServers)
+            } finally {
+                controller.shutdown()
+                engine.shutdown()
+            }
+        }
+
+    @Test
+    fun `toggling enableMagicDns from false to true injects global DNS and restarts only that network`() =
+        runBlocking {
+            val bridge = CountingNativeBridge()
+            val elapsedMs = AtomicLong(1_000L)
+            val engine =
+                EasyTierEngine(
+                    appContext = null,
+                    nativeBridge = bridge,
+                    ioDispatcher = Dispatchers.IO,
+                    clockMs = { elapsedMs.get() },
+                )
+            val settingsSource =
+                FakeSettingsSource(
+                    AppSettings(
+                        enableVpn = false,
+                        enableSocks5 = false,
+                        dnsServers = listOf("tls://223.5.5.5:853"),
+                        customHosts = listOf("10.0.0.10 svc.lan"),
+                        idleSleepMinutes = 0,
+                    ),
+                )
+            val net1 = network("net-1", enableMagicDns = false)
+            val net2 = network("net-2", enableMagicDns = false)
+            val networksSource = FakeNetworksSource(listOf(net1, net2))
+            val platform = FakePlatformBridge(elapsedMs)
+            val connectivity = FakeConnectivityMonitor()
+            val sleepMonitor = FakeScreenSleepMonitor(initialInteractive = true)
+
+            val controller =
+                VpnController(
+                    engine = engine,
+                    settingsSource = settingsSource,
+                    networksSource = networksSource,
+                    platform = platform,
+                    connectivityMonitorFactory = { _, _ -> connectivity },
+                    screenSleepMonitorFactory = { _ -> sleepMonitor },
+                    dispatcher = Dispatchers.IO,
+                )
+            try {
+                delay(50L)
+                assertTrue(controller.startServiceWithNetworksAndAwait(listOf(net1, net2)).isSuccess)
+                assertTrue(
+                    controller.runningConfigsSnapshot().values.all {
+                        it.dnsForwardServers == null && it.customHosts == null
+                    },
+                )
+
+                bridge.retainCalls.set(0)
+                bridge.runCalls.set(0)
+                bridge.startedTomls.clear()
+
+                val net1MagicDns = net1.copy(config = net1.config.copy(enableMagicDns = true))
+                assertTrue(controller.startNetworkAndAwait(net1MagicDns).isSuccess)
+
+                assertEquals(1, bridge.runCalls.get())
+                assertTrue(bridge.startedTomls.single().contains("instance_name = \"net-1\""))
+                val after = controller.runningConfigsSnapshot()
+                assertEquals(true, after.getValue("net-1").enableMagicDns)
+                assertEquals(listOf("tls://223.5.5.5:853"), after.getValue("net-1").dnsForwardServers)
+                assertEquals(listOf("10.0.0.10 svc.lan"), after.getValue("net-1").customHosts)
+                assertEquals(false, after.getValue("net-2").enableMagicDns)
+                assertNull(after.getValue("net-2").dnsForwardServers)
+                assertNull(after.getValue("net-2").customHosts)
             } finally {
                 controller.shutdown()
                 engine.shutdown()
@@ -1391,7 +1747,7 @@ class VpnControllerBatchAndSleepTest {
                         idleSleepMinutes = 0,
                     ),
                 )
-            val initialBatch = listOf(network("net-1"), network("net-2"))
+            val initialBatch = listOf(network("net-1", enableMagicDns = true), network("net-2", enableMagicDns = true))
             val networksSource = FakeNetworksSource(initialBatch)
             val platform = FakePlatformBridge(elapsedMs)
             val connectivity = FakeConnectivityMonitor()
@@ -1423,7 +1779,7 @@ class VpnControllerBatchAndSleepTest {
                 assertTrue(batchConfigs.values.all { it.dnsForwardServers == listOf("udp://1.1.1.1:53") })
 
                 // Start a 3rd network through the single-network startNetworkLocked path.
-                controller.startNetwork(network("net-3"))
+                controller.startNetwork(network("net-3", enableMagicDns = true))
                 awaitCondition { "net-3" in controller.runningConfigsSnapshot() }
 
                 val allConfigs = controller.runningConfigsSnapshot()

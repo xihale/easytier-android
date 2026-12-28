@@ -87,7 +87,13 @@ import com.easytier.android.ui.components.SwitchRow
 import com.easytier.android.ui.components.appSwitchColors
 import com.easytier.android.ui.components.rememberHaptics
 import com.easytier.android.ui.icons.AppIcons
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicReference
 
 private val STOP_DELAY_OPTIONS =
     listOf(
@@ -103,6 +109,20 @@ private val STOP_DELAY_OPTIONS =
 @Composable
 fun AutoTunnelSettingsScreen(onBack: () -> Unit) {
     val vm: SettingsViewModel = viewModel()
+    AutoTunnelSettingsScreen(
+        vm = vm,
+        onBack = onBack,
+    )
+}
+
+@Composable
+internal fun AutoTunnelSettingsScreen(
+    vm: SettingsViewModel,
+    onBack: () -> Unit,
+    ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    readPermissionState: (Context) -> WifiLocationPermissionState = WifiSsidHelper::permissionState,
+    readCurrentWifiSsid: (Context) -> String? = WifiSsidHelper::readCurrentWifiSsid,
+) {
     val settings by vm.settings.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val resources = LocalResources.current
@@ -110,12 +130,28 @@ fun AutoTunnelSettingsScreen(onBack: () -> Unit) {
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
-    var permissionState by remember { mutableStateOf(WifiSsidHelper.permissionState(context)) }
-    var currentWifiSsid by remember { mutableStateOf(WifiSsidHelper.readCurrentWifiSsid(context)) }
+    var permissionState by remember { mutableStateOf(readPermissionState(context)) }
+    var currentWifiSsid by remember { mutableStateOf<String?>(null) }
+    val refreshJobHolder = remember { AtomicReference<Job?>(null) }
+    val addCurrentWifiJobHolder = remember { AtomicReference<Job?>(null) }
 
     fun refreshWifiAndPermissionState() {
-        permissionState = WifiSsidHelper.permissionState(context)
-        currentWifiSsid = WifiSsidHelper.readCurrentWifiSsid(context)
+        val latestPermission = readPermissionState(context)
+        permissionState = latestPermission
+        if (latestPermission == WifiLocationPermissionState.DENIED) {
+            refreshJobHolder.getAndSet(null)?.cancel()
+            currentWifiSsid = null
+            return
+        }
+        val job =
+            scope.launch(start = CoroutineStart.LAZY) {
+                val ssid = withContext(ioDispatcher) { readCurrentWifiSsid(context) }
+                if (refreshJobHolder.get() === coroutineContext[Job]) {
+                    currentWifiSsid = ssid
+                }
+            }
+        refreshJobHolder.getAndSet(job)?.cancel()
+        job.start()
     }
 
     val backgroundLocationLauncher =
@@ -142,6 +178,8 @@ fun AutoTunnelSettingsScreen(onBack: () -> Unit) {
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+            refreshJobHolder.getAndSet(null)?.cancel()
+            addCurrentWifiJobHolder.getAndSet(null)?.cancel()
         }
     }
 
@@ -190,27 +228,41 @@ fun AutoTunnelSettingsScreen(onBack: () -> Unit) {
         onRequestLocationPermission = ::requestLocationPermission,
         onOpenAppSettings = { openAppDetailsSettings(context) },
         onAddCurrentWifi = {
-            refreshWifiAndPermissionState()
-            if (permissionState == WifiLocationPermissionState.DENIED) {
+            val latestPermission = readPermissionState(context)
+            permissionState = latestPermission
+            if (latestPermission == WifiLocationPermissionState.DENIED) {
+                refreshJobHolder.getAndSet(null)?.cancel()
+                addCurrentWifiJobHolder.getAndSet(null)?.cancel()
+                currentWifiSsid = null
                 showMessage(resources.getString(R.string.auto_tunnel_snackbar_need_location))
                 requestLocationPermission()
-            } else {
-                val ssid = WifiSsidHelper.readCurrentWifiSsid(context)
-                currentWifiSsid = ssid
-                when {
-                    ssid == null -> {
-                        showMessage(resources.getString(R.string.auto_tunnel_snackbar_no_wifi))
-                    }
+            } else if (addCurrentWifiJobHolder.get()?.isActive != true) {
+                refreshJobHolder.getAndSet(null)?.cancel()
+                val job =
+                    scope.launch(start = CoroutineStart.LAZY) {
+                        try {
+                            val ssid = withContext(ioDispatcher) { readCurrentWifiSsid(context) }
+                            currentWifiSsid = ssid
+                            when {
+                                ssid == null -> {
+                                    showMessage(resources.getString(R.string.auto_tunnel_snackbar_no_wifi))
+                                }
 
-                    ssid in settings.trustedWifiSsids -> {
-                        showMessage(resources.getString(R.string.auto_tunnel_snackbar_already_trusted, ssid))
-                    }
+                                ssid in settings.trustedWifiSsids -> {
+                                    showMessage(resources.getString(R.string.auto_tunnel_snackbar_already_trusted, ssid))
+                                }
 
-                    else -> {
-                        vm.addTrustedWifiSsid(ssid)
-                        showMessage(resources.getString(R.string.auto_tunnel_snackbar_added, ssid))
+                                else -> {
+                                    vm.addTrustedWifiSsid(ssid)
+                                    showMessage(resources.getString(R.string.auto_tunnel_snackbar_added, ssid))
+                                }
+                            }
+                        } finally {
+                            addCurrentWifiJobHolder.compareAndSet(coroutineContext[Job], null)
+                        }
                     }
-                }
+                addCurrentWifiJobHolder.set(job)
+                job.start()
             }
         },
         onAddManualSsid = { raw ->

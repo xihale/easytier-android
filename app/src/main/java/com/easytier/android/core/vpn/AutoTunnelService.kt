@@ -16,15 +16,249 @@ import androidx.core.app.NotificationCompat
 import com.easytier.android.EasyTierApp
 import com.easytier.android.MainActivity
 import com.easytier.android.R
+import com.easytier.android.data.store.AppSettings
 import com.easytier.android.util.runIgnoringExceptions
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * 物理网络能力的轻量摘要，仅保留自动隧道决策所需字段，
+ * 用于在 `ConnectivityThread` 上零 Binder IPC 去重信号强度/速率等高频回调。
+ */
+internal data class PhysicalNetworkSummary(
+    val transport: NetworkTransport,
+    val hasInternet: Boolean,
+    val hasValidatedInternet: Boolean,
+    val isCaptivePortal: Boolean,
+    val capabilitiesSsid: String?,
+)
+
+/**
+ * 自动隧道后台网络状态管线：
+ * - 在网络回调线程上仅比较并存储 [PhysicalNetworkSummary] / VPN 集合，未变化时直接丢弃；
+ * - 通过 `Channel.CONFLATED` 将变化信号异步交由后台协程重建 [AutoTunnelNetworkState]；
+ * - 当 Wi-Fi 未从 `NetworkCapabilities` 拿到 SSID 且具备定位权限时，短窗口合并突发回调并在 `ioDispatcher` 上回退读取 SSID。
+ */
+internal class AutoTunnelNetworkPipeline(
+    private val scope: CoroutineScope,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val ssidFallbackCoalesceMs: Long = DEFAULT_SSID_FALLBACK_COALESCE_MS,
+    private val hasLocationPermission: () -> Boolean,
+    private val isOwnTunEstablished: () -> Boolean,
+    private val readFallbackWifiSsid: () -> String?,
+    private val onLocationPermissionEvaluated: (Boolean) -> Unit = {},
+    private val onSnapshot: (AutoTunnelNetworkState) -> Unit,
+) {
+    private val stateLock = Any()
+    private val activePhysicalNetworks = LinkedHashMap<Any, PhysicalNetworkSummary>()
+    private val activeVpnNetworks = HashSet<Any>()
+    private val refreshChannel = Channel<Unit>(Channel.CONFLATED)
+    private var workerJob: Job? = null
+
+    fun start() {
+        synchronized(stateLock) {
+            if (workerJob?.isActive == true) return
+            workerJob =
+                scope.launch {
+                    for (signal in refreshChannel) {
+                        val snapshot = buildCurrentNetworkState()
+                        onSnapshot(snapshot)
+                    }
+                }
+        }
+    }
+
+    fun onPhysicalCapabilitiesChanged(
+        networkKey: Any,
+        summary: PhysicalNetworkSummary,
+    ): Boolean {
+        val changed =
+            synchronized(stateLock) {
+                val previous = activePhysicalNetworks[networkKey]
+                if (previous == summary) {
+                    false
+                } else {
+                    activePhysicalNetworks[networkKey] = summary
+                    true
+                }
+            }
+        if (changed) {
+            refreshChannel.trySend(Unit)
+        }
+        return changed
+    }
+
+    fun onPhysicalNetworkLost(networkKey: Any): Boolean {
+        val removed =
+            synchronized(stateLock) {
+                activePhysicalNetworks.remove(networkKey) != null
+            }
+        if (removed) {
+            refreshChannel.trySend(Unit)
+        }
+        return removed
+    }
+
+    fun onVpnNetworkAvailable(networkKey: Any): Boolean {
+        val added =
+            synchronized(stateLock) {
+                activeVpnNetworks.add(networkKey)
+            }
+        if (added) {
+            refreshChannel.trySend(Unit)
+        }
+        return added
+    }
+
+    fun onVpnNetworkLost(networkKey: Any): Boolean {
+        val removed =
+            synchronized(stateLock) {
+                activeVpnNetworks.remove(networkKey)
+            }
+        if (removed) {
+            refreshChannel.trySend(Unit)
+        }
+        return removed
+    }
+
+    fun requestRefresh() {
+        refreshChannel.trySend(Unit)
+    }
+
+    fun close() {
+        val jobToCancel =
+            synchronized(stateLock) {
+                activePhysicalNetworks.clear()
+                activeVpnNetworks.clear()
+                val job = workerJob
+                workerJob = null
+                job
+            }
+        refreshChannel.close()
+        jobToCancel?.cancel()
+    }
+
+    private suspend fun buildCurrentNetworkState(): AutoTunnelNetworkState {
+        var locationGranted = hasLocationPermission()
+        onLocationPermissionEvaluated(locationGranted)
+        var (selectedSummary, otherVpnActive) = snapshotTrackedState()
+
+        if (needsFallbackSsidRead(selectedSummary, locationGranted)) {
+            if (ssidFallbackCoalesceMs > 0L) {
+                delay(ssidFallbackCoalesceMs)
+            }
+            // 吸收合并窗口内已到达的合并信号，避免紧接着重复执行回退读取
+            refreshChannel.tryReceive()
+            locationGranted = hasLocationPermission()
+            onLocationPermissionEvaluated(locationGranted)
+            val refreshed = snapshotTrackedState()
+            selectedSummary = refreshed.first
+            otherVpnActive = refreshed.second
+        }
+
+        val summary = selectedSummary
+        if (summary == null) {
+            return AutoTunnelNetworkState(
+                transport = NetworkTransport.NONE,
+                wifiSsid = null,
+                hasInternet = false,
+                hasValidatedInternet = false,
+                isCaptivePortal = false,
+                otherVpnActive = otherVpnActive,
+                locationPermissionGranted = locationGranted,
+            )
+        }
+
+        val ssid =
+            if (summary.transport == NetworkTransport.WIFI && locationGranted) {
+                summary.capabilitiesSsid ?: withContext(ioDispatcher) { readFallbackWifiSsid() }
+            } else {
+                null
+            }
+
+        return AutoTunnelNetworkState(
+            transport = summary.transport,
+            wifiSsid = ssid,
+            hasInternet = summary.hasInternet,
+            hasValidatedInternet = summary.hasValidatedInternet,
+            isCaptivePortal = summary.isCaptivePortal,
+            otherVpnActive = otherVpnActive,
+            locationPermissionGranted = locationGranted,
+        )
+    }
+
+    private fun needsFallbackSsidRead(
+        summary: PhysicalNetworkSummary?,
+        locationGranted: Boolean,
+    ): Boolean =
+        summary != null &&
+            summary.transport == NetworkTransport.WIFI &&
+            locationGranted &&
+            summary.capabilitiesSsid == null
+
+    private fun snapshotTrackedState(): Pair<PhysicalNetworkSummary?, Boolean> {
+        val ownTunEstablished = isOwnTunEstablished()
+        return synchronized(stateLock) {
+            val chosen = selectPrimaryPhysicalSummary(activePhysicalNetworks.values)
+            val hasExternalVpn = activeVpnNetworks.isNotEmpty() && !ownTunEstablished
+            chosen to hasExternalVpn
+        }
+    }
+
+    companion object {
+        const val DEFAULT_SSID_FALLBACK_COALESCE_MS = 100L
+
+        internal fun selectPrimaryPhysicalSummary(candidates: Collection<PhysicalNetworkSummary>): PhysicalNetworkSummary? {
+            if (candidates.isEmpty()) return null
+            return candidates.firstOrNull { it.transport == NetworkTransport.ETHERNET }
+                ?: candidates.firstOrNull { it.transport == NetworkTransport.WIFI }
+                ?: candidates.firstOrNull { it.transport == NetworkTransport.CELLULAR }
+                ?: candidates.firstOrNull()
+        }
+    }
+}
+
+/** 仅在文本变更或强制更新时触发前台通知 IPC，避免重复 Binder 调用。 */
+internal class ForegroundNotificationTextCache {
+    private val lock = Any()
+    private var lastText: String? = null
+
+    fun shouldUpdate(
+        text: String,
+        force: Boolean = false,
+    ): Boolean =
+        synchronized(lock) {
+            if (!force && lastText == text) {
+                false
+            } else {
+                lastText = text
+                true
+            }
+        }
+
+    fun reset() {
+        synchronized(lock) {
+            lastText = null
+        }
+    }
+}
+
+/** 将全局 [AppSettings] 投影为去重后的 [AutoTunnelConfig] 流。 */
+internal fun Flow<AppSettings>.distinctAutoTunnelConfig(): Flow<AutoTunnelConfig> =
+    map { AutoTunnelConfig.fromAppSettings(it) }.distinctUntilChanged()
 
 /**
  * 自动隧道常驻监听前台服务（`specialUse`）。
@@ -40,16 +274,14 @@ import kotlinx.coroutines.launch
 class AutoTunnelService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var coordinator: AutoTunnelCoordinator? = null
+    private var networkPipeline: AutoTunnelNetworkPipeline? = null
     private var settingsJob: Job? = null
     private var vpnStateJob: Job? = null
     private var connectivityManager: ConnectivityManager? = null
     private var physicalCallback: ConnectivityManager.NetworkCallback? = null
     private var vpnCallback: ConnectivityManager.NetworkCallback? = null
     private var callbacksRegistered = false
-
-    private val stateLock = Any()
-    private val activePhysicalNetworks = LinkedHashMap<Network, NetworkCapabilities>()
-    private val activeVpnNetworks = HashSet<Network>()
+    private val foregroundTextCache = ForegroundNotificationTextCache()
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -75,7 +307,7 @@ class AutoTunnelService : Service() {
     ): Int {
         if (intent?.action == ACTION_STOP) {
             Log.i(TAG, "收到通知栏停止自动隧道指令")
-            enterForeground(getString(R.string.auto_tunnel_notification_stopping))
+            enterForeground(getString(R.string.auto_tunnel_notification_stopping), force = true)
             startGate.clearPendingStart()
             val app = applicationContext as? EasyTierApp
             app?.applicationScope?.launch {
@@ -93,24 +325,28 @@ class AutoTunnelService : Service() {
         }
 
         if (startGate.consumePendingStop()) {
-            enterForeground(getString(R.string.auto_tunnel_notification_stopping))
+            enterForeground(getString(R.string.auto_tunnel_notification_stopping), force = true)
             stopSelf()
             return START_NOT_STICKY
         }
 
-        enterForeground(buildWatchingNotificationText())
+        enterForeground(buildWatchingNotificationText(), force = true)
         ensureMonitoringStarted()
         return START_STICKY
     }
 
-    private fun buildWatchingNotificationText(): String =
-        if (WifiSsidHelper.hasFineLocationPermission(this)) {
+    private fun buildWatchingNotificationText(locationGranted: Boolean = WifiSsidHelper.hasFineLocationPermission(this)): String =
+        if (locationGranted) {
             getString(R.string.auto_tunnel_notification_watching)
         } else {
             getString(R.string.auto_tunnel_notification_transport_only)
         }
 
-    private fun enterForeground(text: String) {
+    private fun enterForeground(
+        text: String,
+        force: Boolean = false,
+    ) {
+        if (!foregroundTextCache.shouldUpdate(text = text, force = force)) return
         safeStartForeground(
             gate = startGate,
             notificationId = NOTIFICATION_ID,
@@ -138,20 +374,43 @@ class AutoTunnelService : Service() {
         }
         val activeCoordinator = coordinator ?: return
 
+        if (networkPipeline == null) {
+            networkPipeline =
+                AutoTunnelNetworkPipeline(
+                    scope = scope,
+                    ioDispatcher = Dispatchers.IO,
+                    hasLocationPermission = { WifiSsidHelper.hasFineLocationPermission(this) },
+                    isOwnTunEstablished = {
+                        app.isContainerInitialized &&
+                            app.container.isVpnControllerInitialized &&
+                            app.container.vpnController.isTunEstablished()
+                    },
+                    readFallbackWifiSsid = { WifiSsidHelper.readCurrentWifiSsid(this) },
+                    onLocationPermissionEvaluated = { granted ->
+                        enterForeground(buildWatchingNotificationText(granted))
+                    },
+                    onSnapshot = { snapshot ->
+                        activeCoordinator.updateNetworkState(snapshot)
+                    },
+                ).also { it.start() }
+        }
+        val activePipeline = networkPipeline ?: return
+
         if (settingsJob == null) {
             settingsJob =
                 scope.launch {
-                    app.container.settingsRepository.settings.collect { settings ->
-                        val config = AutoTunnelConfig.fromAppSettings(settings)
-                        if (!config.enabled) {
+                    app.container.settingsRepository.settings
+                        .distinctAutoTunnelConfig()
+                        .collect { config ->
+                            if (!config.enabled) {
+                                activeCoordinator.updateConfig(config)
+                                stopSelf()
+                                return@collect
+                            }
                             activeCoordinator.updateConfig(config)
-                            stopSelf()
-                            return@collect
+                            enterForeground(buildWatchingNotificationText())
+                            activePipeline.requestRefresh()
                         }
-                        activeCoordinator.updateConfig(config)
-                        enterForeground(buildWatchingNotificationText())
-                        publishCurrentNetworkState()
-                    }
                 }
         }
 
@@ -172,7 +431,7 @@ class AutoTunnelService : Service() {
 
         if (!callbacksRegistered) {
             registerNetworkCallbacks()
-            publishCurrentNetworkState()
+            activePipeline.requestRefresh()
         }
     }
 
@@ -223,17 +482,11 @@ class AutoTunnelService : Service() {
         val vpnCb =
             object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
-                    synchronized(stateLock) {
-                        activeVpnNetworks.add(network)
-                    }
-                    publishCurrentNetworkState()
+                    networkPipeline?.onVpnNetworkAvailable(network)
                 }
 
                 override fun onLost(network: Network) {
-                    synchronized(stateLock) {
-                        activeVpnNetworks.remove(network)
-                    }
-                    publishCurrentNetworkState()
+                    networkPipeline?.onVpnNetworkLost(network)
                 }
             }
 
@@ -263,16 +516,11 @@ class AutoTunnelService : Service() {
 
     private fun createPhysicalNetworkCallback(): ConnectivityManager.NetworkCallback {
         val onCaps: (Network, NetworkCapabilities) -> Unit = { network, caps ->
-            synchronized(stateLock) {
-                activePhysicalNetworks[network] = caps
-            }
-            publishCurrentNetworkState()
+            val summary = extractPhysicalNetworkSummary(caps)
+            networkPipeline?.onPhysicalCapabilitiesChanged(network, summary)
         }
         val onLostCb: (Network) -> Unit = { network ->
-            synchronized(stateLock) {
-                activePhysicalNetworks.remove(network)
-            }
-            publishCurrentNetworkState()
+            networkPipeline?.onPhysicalNetworkLost(network)
         }
 
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -296,66 +544,21 @@ class AutoTunnelService : Service() {
         }
     }
 
-    private fun publishCurrentNetworkState() {
-        val activeCoordinator = coordinator ?: return
-        val snapshot = buildCurrentNetworkState()
-        activeCoordinator.updateNetworkState(snapshot)
-    }
-
-    private fun buildCurrentNetworkState(): AutoTunnelNetworkState {
-        val locationGranted = WifiSsidHelper.hasFineLocationPermission(this)
-        val app = applicationContext as? EasyTierApp
-        val ownTunEstablished =
-            app != null &&
-                app.isContainerInitialized &&
-                app.container.isVpnControllerInitialized &&
-                app.container.vpnController.isTunEstablished()
-
-        val (selectedCaps, otherVpnActive) =
-            synchronized(stateLock) {
-                val chosen = selectPrimaryPhysicalCapabilities(activePhysicalNetworks.values)
-                val hasExternalVpn = activeVpnNetworks.isNotEmpty() && !ownTunEstablished
-                chosen to hasExternalVpn
-            }
-
-        if (selectedCaps == null) {
-            return AutoTunnelNetworkState(
-                transport = NetworkTransport.NONE,
-                wifiSsid = null,
-                hasInternet = false,
-                hasValidatedInternet = false,
-                isCaptivePortal = false,
-                otherVpnActive = otherVpnActive,
-                locationPermissionGranted = locationGranted,
-            )
-        }
-
-        val transport = resolveTransport(selectedCaps)
-        val ssid =
-            if (transport == NetworkTransport.WIFI && locationGranted) {
-                WifiSsidHelper.extractSsidFromCapabilities(selectedCaps)
-                    ?: WifiSsidHelper.readCurrentWifiSsid(this)
+    private fun extractPhysicalNetworkSummary(caps: NetworkCapabilities): PhysicalNetworkSummary {
+        val transport = resolveTransport(caps)
+        val capabilitiesSsid =
+            if (transport == NetworkTransport.WIFI) {
+                WifiSsidHelper.extractSsidFromCapabilities(caps)
             } else {
                 null
             }
-
-        return AutoTunnelNetworkState(
+        return PhysicalNetworkSummary(
             transport = transport,
-            wifiSsid = ssid,
-            hasInternet = selectedCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET),
-            hasValidatedInternet = selectedCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
-            isCaptivePortal = selectedCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL),
-            otherVpnActive = otherVpnActive,
-            locationPermissionGranted = locationGranted,
+            hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET),
+            hasValidatedInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
+            isCaptivePortal = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL),
+            capabilitiesSsid = capabilitiesSsid,
         )
-    }
-
-    private fun selectPrimaryPhysicalCapabilities(candidates: Collection<NetworkCapabilities>): NetworkCapabilities? {
-        if (candidates.isEmpty()) return null
-        return candidates.firstOrNull { it.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) }
-            ?: candidates.firstOrNull { it.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) }
-            ?: candidates.firstOrNull { it.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) }
-            ?: candidates.firstOrNull()
     }
 
     private fun resolveTransport(caps: NetworkCapabilities): NetworkTransport =
@@ -424,9 +627,12 @@ class AutoTunnelService : Service() {
             physicalCallback = null
             vpnCallback = null
         }
-        coordinator?.cancelTimers()
+        networkPipeline?.close()
+        networkPipeline = null
+        coordinator?.close()
         settingsJob?.cancel()
         vpnStateJob?.cancel()
+        foregroundTextCache.reset()
         scope.cancel()
         runIgnoringExceptions {
             getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)

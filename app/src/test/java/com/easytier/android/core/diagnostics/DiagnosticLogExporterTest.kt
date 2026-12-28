@@ -408,4 +408,261 @@ class DiagnosticLogExporterTest {
                 dispatcher.close()
             }
         }
+
+    @Test
+    fun `exportToCacheFile and exportToOutputStream match buildExportContent byte-for-byte`() =
+        runBlocking {
+            val cacheDir = tempFolder.newFolder("equiv-cache")
+            val nowMs = 1_700_000_000_000L
+            val scope =
+                DiagnosticExportScope(
+                    sourceTab = LogSourceTab.SYSTEM_LOGCAT,
+                    severityFilter = LogSeverityFilter.WARNING,
+                    searchActive = true,
+                )
+            val store = DiagnosticLogStore()
+            store.updateKnownSecrets(listOf("stored-secret-1"))
+            val storedEntry =
+                store.append(
+                    level = DiagnosticLogLevel.INFO,
+                    tag = "EasyTierEngine",
+                    message = "启动节点 stored-secret-1 extra-secret-2",
+                    timestampMs = nowMs - 2_000L,
+                )
+            val rawEntry =
+                DiagnosticLogEntry(
+                    id = 2L,
+                    timestampMs = nowMs - 1_000L,
+                    level = DiagnosticLogLevel.ERROR,
+                    tag = "VpnController",
+                    message = """network_secret = "toml-secret" utf8=日志🚀""",
+                )
+            val populatedEntries = listOf(storedEntry, rawEntry)
+            val secrets = listOf("stored-secret-1", "extra-secret-2")
+            val dispatcher =
+                Executors
+                    .newSingleThreadExecutor { runnable ->
+                        Thread(runnable, "diag-equiv-worker").apply { isDaemon = true }
+                    }.asCoroutineDispatcher()
+            try {
+                // Populated entries: exact byte-for-byte match and LF-only line endings
+                val expectedPopulated =
+                    DiagnosticLogExporter
+                        .buildExportContent(
+                            entries = populatedEntries,
+                            knownSecrets = secrets,
+                            nowMs = nowMs,
+                            appVersion = "2.1.0",
+                            androidSdk = 34,
+                            exportScope = scope,
+                        ).toByteArray(StandardCharsets.UTF_8)
+                assertFalse(expectedPopulated.contains('\r'.code.toByte()))
+
+                val cacheFile =
+                    DiagnosticLogExporter.exportToCacheFile(
+                        cacheDir = cacheDir,
+                        entries = populatedEntries,
+                        knownSecrets = secrets,
+                        nowMs = nowMs,
+                        appVersion = "2.1.0",
+                        androidSdk = 34,
+                        exportScope = scope,
+                    )
+                assertTrue(expectedPopulated.contentEquals(cacheFile.readBytes()))
+
+                val populatedStream = ByteArrayOutputStream()
+                val populatedResult =
+                    DiagnosticLogExporter.exportToOutputStream(
+                        entries = populatedEntries,
+                        knownSecrets = secrets,
+                        nowMs = nowMs,
+                        appVersion = "2.1.0",
+                        androidSdk = 34,
+                        dispatcher = dispatcher,
+                        exportScope = scope,
+                    ) { populatedStream }
+                assertTrue(populatedResult.isSuccess)
+                assertTrue(expectedPopulated.contentEquals(populatedStream.toByteArray()))
+
+                // Empty entries: exact byte-for-byte match and no trailing body newline
+                val expectedEmptyText =
+                    DiagnosticLogExporter.buildExportContent(
+                        entries = emptyList(),
+                        nowMs = nowMs + 1_000L,
+                        appVersion = "2.1.0",
+                        androidSdk = 34,
+                        exportScope = scope,
+                    )
+                assertTrue(expectedEmptyText.endsWith("# Entries: 0\n\n"))
+                assertFalse(expectedEmptyText.endsWith("# Entries: 0\n\n\n"))
+                val expectedEmpty = expectedEmptyText.toByteArray(StandardCharsets.UTF_8)
+
+                val emptyCacheFile =
+                    DiagnosticLogExporter.exportToCacheFile(
+                        cacheDir = cacheDir,
+                        entries = emptyList(),
+                        nowMs = nowMs + 1_000L,
+                        appVersion = "2.1.0",
+                        androidSdk = 34,
+                        exportScope = scope,
+                    )
+                assertTrue(expectedEmpty.contentEquals(emptyCacheFile.readBytes()))
+
+                val emptyStream = ByteArrayOutputStream()
+                val emptyResult =
+                    DiagnosticLogExporter.exportToOutputStream(
+                        entries = emptyList(),
+                        nowMs = nowMs + 1_000L,
+                        appVersion = "2.1.0",
+                        androidSdk = 34,
+                        dispatcher = dispatcher,
+                        exportScope = scope,
+                    ) { emptyStream }
+                assertTrue(emptyResult.isSuccess)
+                assertTrue(expectedEmpty.contentEquals(emptyStream.toByteArray()))
+            } finally {
+                dispatcher.close()
+            }
+        }
+
+    @Test
+    fun `exportToOutputStream streams 4000 entries in bounded chunks`() =
+        runBlocking {
+            val nowMs = 1_700_000_000_000L
+            val payload = "A".repeat(600)
+            val entries =
+                List(4_000) { index ->
+                    DiagnosticLogEntry.createSanitized(
+                        id = index.toLong() + 1L,
+                        timestampMs = nowMs + index,
+                        level = DiagnosticLogLevel.INFO,
+                        tag = "SystemLogcat",
+                        message = "line-$index-$payload",
+                        sanitizedSecrets = emptySet(),
+                    )
+                }
+            val dispatcher =
+                Executors
+                    .newSingleThreadExecutor { runnable ->
+                        Thread(runnable, "diag-stream-chunk-worker").apply { isDaemon = true }
+                    }.asCoroutineDispatcher()
+            try {
+                val captured = ByteArrayOutputStream()
+                var writeCallCount = 0
+                var maxChunkSize = 0
+                val trackingStream =
+                    object : OutputStream() {
+                        override fun write(b: Int) {
+                            writeCallCount++
+                            if (maxChunkSize < 1) maxChunkSize = 1
+                            captured.write(b)
+                        }
+
+                        override fun write(
+                            b: ByteArray,
+                            off: Int,
+                            len: Int,
+                        ) {
+                            writeCallCount++
+                            if (len > maxChunkSize) maxChunkSize = len
+                            captured.write(b, off, len)
+                        }
+                    }
+
+                val result =
+                    DiagnosticLogExporter.exportToOutputStream(
+                        entries = entries,
+                        nowMs = nowMs,
+                        appVersion = "2.1.0",
+                        androidSdk = 34,
+                        dispatcher = dispatcher,
+                    ) { trackingStream }
+
+                assertTrue(result.isSuccess)
+                val streamedBytes = captured.toByteArray()
+                assertTrue("Expected multi-megabyte export, got ${streamedBytes.size} bytes", streamedBytes.size > 2_000_000)
+                assertTrue("Expected multiple streamed write calls, got $writeCallCount", writeCallCount > 50)
+                assertTrue(
+                    "Expected bounded write chunk size <= 64 KiB, got $maxChunkSize",
+                    maxChunkSize in 1..65_536,
+                )
+
+                val expectedBytes =
+                    DiagnosticLogExporter
+                        .buildExportContent(
+                            entries = entries,
+                            nowMs = nowMs,
+                            appVersion = "2.1.0",
+                            androidSdk = 34,
+                        ).toByteArray(StandardCharsets.UTF_8)
+                assertTrue(expectedBytes.contentEquals(streamedBytes))
+            } finally {
+                dispatcher.close()
+            }
+        }
+
+    @Test
+    fun `exportToOutputStream handles mid-stream IOException and closes stream`() =
+        runBlocking {
+            val nowMs = 1_700_000_000_000L
+            val entries =
+                List(500) { index ->
+                    DiagnosticLogEntry.createSanitized(
+                        id = index.toLong() + 1L,
+                        timestampMs = nowMs + index,
+                        level = DiagnosticLogLevel.INFO,
+                        tag = "StreamFail",
+                        message = "payload-$index-" + "X".repeat(256),
+                        sanitizedSecrets = emptySet(),
+                    )
+                }
+            val dispatcher =
+                Executors
+                    .newSingleThreadExecutor { runnable ->
+                        Thread(runnable, "diag-midstream-err-worker").apply { isDaemon = true }
+                    }.asCoroutineDispatcher()
+            try {
+                var bytesWritten = 0
+                var closed = false
+                val failingStream =
+                    object : OutputStream() {
+                        override fun write(b: Int) {
+                            bytesWritten++
+                            if (bytesWritten > 16_384) {
+                                throw IOException("broken pipe")
+                            }
+                        }
+
+                        override fun write(
+                            b: ByteArray,
+                            off: Int,
+                            len: Int,
+                        ) {
+                            bytesWritten += len
+                            if (bytesWritten > 16_384) {
+                                throw IOException("broken pipe")
+                            }
+                        }
+
+                        override fun close() {
+                            closed = true
+                        }
+                    }
+
+                val result =
+                    DiagnosticLogExporter.exportToOutputStream(
+                        entries = entries,
+                        nowMs = nowMs,
+                        dispatcher = dispatcher,
+                    ) { failingStream }
+
+                assertTrue(result.isFailure)
+                assertTrue(result.exceptionOrNull() is IOException)
+                assertEquals("broken pipe", result.exceptionOrNull()?.message)
+                assertTrue("OutputStream must be closed after mid-stream failure", closed)
+                assertTrue("Expected some bytes written before failure", bytesWritten > 16_384)
+            } finally {
+                dispatcher.close()
+            }
+        }
 }
