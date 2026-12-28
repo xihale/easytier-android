@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -1834,6 +1835,16 @@ internal fun StatusScreenContent(
         }
 
     var localSelectedPeerKey by remember { mutableStateOf<Pair<String, Long>?>(null) }
+    val handlePeerSelect: (String, Long) -> Unit =
+        remember(onSelectPeer) {
+            { network, peerId ->
+                if (onSelectPeer != null) {
+                    onSelectPeer(network, peerId)
+                } else {
+                    localSelectedPeerKey = network to peerId
+                }
+            }
+        }
     val isPeerSelectionControlled = onSelectPeer != null || onDismissPeerDetail != null
     val effectiveSelectedPeerDetail: PeerDetailData? =
         if (isPeerSelectionControlled || selectedPeerDetail != null) {
@@ -2179,48 +2190,12 @@ internal fun StatusScreenContent(
                                     )
                                 }
                             }
-                            val pinnedLastIndex = pinnedPeers.lastIndex
-                            itemsIndexed(
-                                items = pinnedPeers,
-                                key = { _, peer -> peer.key },
-                                contentType = { _, _ -> "peer_row" },
-                            ) { index, peer ->
-                                val onPeerClick =
-                                    remember(peer.network, peer.peerId, onSelectPeer) {
-                                        {
-                                            if (onSelectPeer != null) {
-                                                onSelectPeer(peer.network, peer.peerId)
-                                            } else {
-                                                localSelectedPeerKey = peer.network to peer.peerId
-                                            }
-                                        }
-                                    }
-                                val onPeerLongClick =
-                                    remember(peer.ip, copyIpToClipboard) {
-                                        {
-                                            peer.ip?.let(copyIpToClipboard)
-                                            Unit
-                                        }
-                                    }
-                                val onPeerTogglePin =
-                                    remember(peer.pinKey, onTogglePinPeer) {
-                                        {
-                                            peer.pinKey?.let(onTogglePinPeer)
-                                            Unit
-                                        }
-                                    }
-                                GroupedListItemSurface(
-                                    isFirst = index == 0,
-                                    isLast = index == pinnedLastIndex,
-                                ) {
-                                    PeerRow(
-                                        peer = peer,
-                                        onClick = onPeerClick,
-                                        onLongClick = onPeerLongClick,
-                                        onTogglePin = onPeerTogglePin,
-                                    )
-                                }
-                            }
+                            peerRowSectionItems(
+                                peers = pinnedPeers,
+                                onSelectPeer = handlePeerSelect,
+                                onCopyIp = copyIpToClipboard,
+                                onTogglePinPeer = onTogglePinPeer,
+                            )
                             if (unpinnedPeers.isNotEmpty()) {
                                 item(key = "peers_other_header", contentType = "peers_sub_header") {
                                     Text(
@@ -2230,94 +2205,20 @@ internal fun StatusScreenContent(
                                         modifier = Modifier.padding(start = 4.dp, top = 16.dp, bottom = 8.dp),
                                     )
                                 }
-                                val unpinnedLastIndex = unpinnedPeers.lastIndex
-                                itemsIndexed(
-                                    items = unpinnedPeers,
-                                    key = { _, peer -> peer.key },
-                                    contentType = { _, _ -> "peer_row" },
-                                ) { index, peer ->
-                                    val onPeerClick =
-                                        remember(peer.network, peer.peerId, onSelectPeer) {
-                                            {
-                                                if (onSelectPeer != null) {
-                                                    onSelectPeer(peer.network, peer.peerId)
-                                                } else {
-                                                    localSelectedPeerKey = peer.network to peer.peerId
-                                                }
-                                            }
-                                        }
-                                    val onPeerLongClick =
-                                        remember(peer.ip, copyIpToClipboard) {
-                                            {
-                                                peer.ip?.let(copyIpToClipboard)
-                                                Unit
-                                            }
-                                        }
-                                    val onPeerTogglePin =
-                                        remember(peer.pinKey, onTogglePinPeer) {
-                                            {
-                                                peer.pinKey?.let(onTogglePinPeer)
-                                                Unit
-                                            }
-                                        }
-                                    GroupedListItemSurface(
-                                        isFirst = index == 0,
-                                        isLast = index == unpinnedLastIndex,
-                                    ) {
-                                        PeerRow(
-                                            peer = peer,
-                                            onClick = onPeerClick,
-                                            onLongClick = onPeerLongClick,
-                                            onTogglePin = onPeerTogglePin,
-                                        )
-                                    }
-                                }
+                                peerRowSectionItems(
+                                    peers = unpinnedPeers,
+                                    onSelectPeer = handlePeerSelect,
+                                    onCopyIp = copyIpToClipboard,
+                                    onTogglePinPeer = onTogglePinPeer,
+                                )
                             }
                         } else {
-                            val lastIndex = displayedPeers.lastIndex
-                            itemsIndexed(
-                                items = displayedPeers,
-                                key = { _, peer -> peer.key },
-                                contentType = { _, _ -> "peer_row" },
-                            ) { index, peer ->
-                                val isFirst = index == 0
-                                val isLast = index == lastIndex
-                                val onPeerClick =
-                                    remember(peer.network, peer.peerId, onSelectPeer) {
-                                        {
-                                            if (onSelectPeer != null) {
-                                                onSelectPeer(peer.network, peer.peerId)
-                                            } else {
-                                                localSelectedPeerKey = peer.network to peer.peerId
-                                            }
-                                        }
-                                    }
-                                val onPeerLongClick =
-                                    remember(peer.ip, copyIpToClipboard) {
-                                        {
-                                            peer.ip?.let(copyIpToClipboard)
-                                            Unit
-                                        }
-                                    }
-                                val onPeerTogglePin =
-                                    remember(peer.pinKey, onTogglePinPeer) {
-                                        {
-                                            peer.pinKey?.let(onTogglePinPeer)
-                                            Unit
-                                        }
-                                    }
-                                GroupedListItemSurface(
-                                    isFirst = isFirst,
-                                    isLast = isLast,
-                                ) {
-                                    PeerRow(
-                                        peer = peer,
-                                        onClick = onPeerClick,
-                                        onLongClick = onPeerLongClick,
-                                        onTogglePin = onPeerTogglePin,
-                                    )
-                                }
-                            }
+                            peerRowSectionItems(
+                                peers = displayedPeers,
+                                onSelectPeer = handlePeerSelect,
+                                onCopyIp = copyIpToClipboard,
+                                onTogglePinPeer = onTogglePinPeer,
+                            )
                         }
                     }
                 }
@@ -2387,6 +2288,50 @@ internal fun StatusScreenContent(
                     subnetRoutesSheetSnackbarHostState.currentSnackbarData?.dismiss()
                     showSubnetRoutesSheet = false
                 },
+            )
+        }
+    }
+}
+
+private fun LazyListScope.peerRowSectionItems(
+    peers: List<PeerRowUiModel>,
+    onSelectPeer: (network: String, peerId: Long) -> Unit,
+    onCopyIp: (String) -> Unit,
+    onTogglePinPeer: (String) -> Unit,
+) {
+    val lastIndex = peers.lastIndex
+    itemsIndexed(
+        items = peers,
+        key = { _, peer -> peer.key },
+        contentType = { _, _ -> "peer_row" },
+    ) { index, peer ->
+        val onPeerClick =
+            remember(peer.network, peer.peerId, onSelectPeer) {
+                { onSelectPeer(peer.network, peer.peerId) }
+            }
+        val onPeerLongClick =
+            remember(peer.ip, onCopyIp) {
+                {
+                    peer.ip?.let(onCopyIp)
+                    Unit
+                }
+            }
+        val onPeerTogglePin =
+            remember(peer.pinKey, onTogglePinPeer) {
+                {
+                    peer.pinKey?.let(onTogglePinPeer)
+                    Unit
+                }
+            }
+        GroupedListItemSurface(
+            isFirst = index == 0,
+            isLast = index == lastIndex,
+        ) {
+            PeerRow(
+                peer = peer,
+                onClick = onPeerClick,
+                onLongClick = onPeerLongClick,
+                onTogglePin = onPeerTogglePin,
             )
         }
     }
