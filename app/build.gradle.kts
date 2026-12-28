@@ -462,14 +462,15 @@ abstract class VerifyLocalizationTask : DefaultTask() {
     }
 }
 
-val verifyLocalization by tasks.registering(VerifyLocalizationTask::class) {
-    group = "verification"
-    description =
-        "Verifies string key parity between values/strings.xml and values-en/strings.xml and checks Compose UI files for hardcoded Chinese literals."
-    defaultStringsXml.set(layout.projectDirectory.file("src/main/res/values/strings.xml"))
-    englishStringsXml.set(layout.projectDirectory.file("src/main/res/values-en/strings.xml"))
-    uiSourceDir.set(layout.projectDirectory.dir("src/main/java/com/easytier/android/ui"))
-}
+val verifyLocalization =
+    tasks.register<VerifyLocalizationTask>("verifyLocalization") {
+        group = "verification"
+        description =
+            "Verifies string key parity between values/strings.xml and values-en/strings.xml and checks Compose UI files for hardcoded Chinese literals."
+        defaultStringsXml.set(layout.projectDirectory.file("src/main/res/values/strings.xml"))
+        englishStringsXml.set(layout.projectDirectory.file("src/main/res/values-en/strings.xml"))
+        uiSourceDir.set(layout.projectDirectory.dir("src/main/java/com/easytier/android/ui"))
+    }
 
 abstract class VerifyAppVersionTask : DefaultTask() {
     @TaskAction
@@ -871,13 +872,14 @@ abstract class VerifyRobolectricOfflineSdksTask : DefaultTask() {
     }
 }
 
-val verifyRobolectricOfflineSdks by tasks.registering(VerifyRobolectricOfflineSdksTask::class) {
-    group = "verification"
-    description =
-        "Verifies that every @Config(sdk = [...]) level in unit tests is pre-cached in robolectricOfflineSdks."
-    testSourceDir.set(layout.projectDirectory.dir("src/test/java"))
-    configuredSdks.set(robolectricOfflineSdks.keys)
-}
+val verifyRobolectricOfflineSdks =
+    tasks.register<VerifyRobolectricOfflineSdksTask>("verifyRobolectricOfflineSdks") {
+        group = "verification"
+        description =
+            "Verifies that every @Config(sdk = [...]) level in unit tests is pre-cached in robolectricOfflineSdks."
+        testSourceDir.set(layout.projectDirectory.dir("src/test/java"))
+        configuredSdks.set(robolectricOfflineSdks.keys)
+    }
 
 tasks.named("check") {
     dependsOn(verifyRobolectricOfflineSdks)
