@@ -2,6 +2,7 @@ package com.easytier.android
 
 import android.content.ClipData
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.ProviderInfo
 import android.net.Uri
@@ -13,6 +14,8 @@ import com.easytier.android.core.toml.TomlZipCodec
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.ui.screens.networks.DirectImportReviewReason
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -34,6 +37,7 @@ import org.w3c.dom.Node
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicInteger
 import javax.xml.parsers.DocumentBuilderFactory
 
 @RunWith(RobolectricTestRunner::class)
@@ -842,13 +846,20 @@ class ExternalImportIntentTest {
         assertNull(holder.pendingExternalImport.value)
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun `MainActivity shows localized toast and clears intent on rejected URIs while ignoring history relaunches`() {
         ShadowToast.reset()
+        val testDispatcher = StandardTestDispatcher()
         val blockedUri = Uri.fromFile(File(context.filesDir, "blocked.toml"))
         val blockedIntent = Intent(Intent.ACTION_VIEW, blockedUri)
-        val blockedController = Robolectric.buildActivity(MainActivity::class.java, blockedIntent).create()
+        val blockedController = Robolectric.buildActivity(MainActivity::class.java, blockedIntent)
+        blockedController.get().externalImportDispatcher = testDispatcher
+        blockedController.create()
         try {
+            // Validation is offloaded to the injected dispatcher rather than running synchronously in onCreate
+            assertNull(ShadowToast.getTextOfLatestToast())
+            testDispatcher.scheduler.advanceUntilIdle()
             ShadowLooper.idleMainLooper()
             assertEquals(context.getString(R.string.toml_import_uri_blocked), ShadowToast.getTextOfLatestToast())
             assertNull(blockedIntent.action)
@@ -860,19 +871,21 @@ class ExternalImportIntentTest {
             ShadowToast.reset()
             val unsupportedIntent = Intent(Intent.ACTION_VIEW, Uri.parse("easytier://import/abc"))
             blockedController.newIntent(unsupportedIntent)
+            testDispatcher.scheduler.advanceUntilIdle()
             ShadowLooper.idleMainLooper()
             assertEquals(context.getString(R.string.toml_import_uri_unsupported), ShadowToast.getTextOfLatestToast())
             assertNull(unsupportedIntent.action)
             assertNull(unsupportedIntent.data)
             assertNull(holder.pendingExternalImport.value)
 
-            // Relaunch from history produces no toast and no pending import
+            // Relaunch from history produces no toast and no pending import (ignored synchronously)
             ShadowToast.reset()
             val historyBlockedIntent =
                 Intent(Intent.ACTION_VIEW, blockedUri).apply {
                     addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)
                 }
             blockedController.newIntent(historyBlockedIntent)
+            testDispatcher.scheduler.advanceUntilIdle()
             ShadowLooper.idleMainLooper()
             assertNull(ShadowToast.getTextOfLatestToast())
             assertNull(holder.pendingExternalImport.value)
@@ -886,6 +899,7 @@ class ExternalImportIntentTest {
                     putExtra(Intent.EXTRA_TEXT, sharedUrl)
                 }
             blockedController.newIntent(urlIntent)
+            testDispatcher.scheduler.advanceUntilIdle()
             ShadowLooper.idleMainLooper()
             assertNull(ShadowToast.getTextOfLatestToast())
             assertNull(urlIntent.action)
@@ -896,6 +910,158 @@ class ExternalImportIntentTest {
             )
         } finally {
             blockedController.destroy()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `MainActivity cancels pending validation when onNewIntent arrives and ignores unsupported actions synchronously`() {
+        ShadowToast.reset()
+        val testDispatcher = StandardTestDispatcher()
+        val firstUrl = "https://config.example.com/first.toml"
+        val secondUrl = "https://config.example.com/second.toml"
+        val firstIntent =
+            Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, firstUrl)
+            }
+        val secondIntent =
+            Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, secondUrl)
+            }
+
+        val controller = Robolectric.buildActivity(MainActivity::class.java, firstIntent)
+        controller.get().externalImportDispatcher = testDispatcher
+        controller.create()
+        try {
+            val holder = ViewModelProvider(controller.get())[ExportDraftHolderViewModel::class.java]
+            // Before firstIntent finishes validating, a newer intent arrives
+            controller.newIntent(secondIntent)
+            testDispatcher.scheduler.advanceUntilIdle()
+            ShadowLooper.idleMainLooper()
+
+            assertEquals(
+                ExternalImportPayload.UrlPayload(secondUrl),
+                holder.pendingExternalImport.value?.payload,
+            )
+            assertEquals(Intent.ACTION_SEND, firstIntent.action)
+            assertNull(secondIntent.action)
+
+            // Unsupported actions such as ACTION_MAIN are ignored via fast path
+            val mainIntent = Intent(Intent.ACTION_MAIN)
+            controller.newIntent(mainIntent)
+            testDispatcher.scheduler.advanceUntilIdle()
+            ShadowLooper.idleMainLooper()
+            assertEquals(Intent.ACTION_MAIN, mainIntent.action)
+            assertNull(ShadowToast.getTextOfLatestToast())
+        } finally {
+            controller.destroy()
+        }
+    }
+
+    @Test
+    fun `isSafeExternalImportUri caches PackageManager provider lookup and still rejects custom self-providers`() {
+        val pkg = context.packageName
+        val customAuthority = "$pkg.cached.internal.provider"
+        val shadowPm = Shadows.shadowOf(context.packageManager)
+        shadowPm.addOrUpdateProvider(
+            ProviderInfo().apply {
+                packageName = pkg
+                name = "$pkg.CachedInternalProvider"
+                authority = customAuthority
+            },
+        )
+
+        val packageInfoLookups = AtomicInteger(0)
+        val resolveProviderFallbacks = AtomicInteger(0)
+        resetExternalImportCachesForTest()
+        onPackageInfoLookupForTest = { packageInfoLookups.incrementAndGet() }
+        onResolveContentProviderFallbackForTest = { resolveProviderFallbacks.incrementAndGet() }
+        try {
+            assertTrue(isSafeExternalImportUri(context, Uri.parse("content://com.example.one/a.toml")))
+            assertTrue(isSafeExternalImportUri(context, Uri.parse("content://com.example.two/b.toml")))
+            assertFalse(isSafeExternalImportUri(context, Uri.parse("content://$customAuthority/secret.toml")))
+            assertFalse(isSafeExternalImportUri(context, Uri.parse("content://0@$customAuthority/secret.toml")))
+            assertTrue(isSafeExternalImportUri(context, Uri.parse("content://com.example.three/c.toml")))
+
+            assertEquals(1, packageInfoLookups.get())
+            assertEquals(0, resolveProviderFallbacks.get())
+        } finally {
+            onPackageInfoLookupForTest = null
+            onResolveContentProviderFallbackForTest = null
+            resetExternalImportCachesForTest()
+        }
+    }
+
+    @Test
+    @Config(sdk = [32])
+    fun `isSafeExternalImportUri falls back to resolveContentProvider when getPackageInfo returns null`() {
+        val pkg = context.packageName
+        val customAuthority = "$pkg.fallback.provider"
+        val shadowPm = Shadows.shadowOf(context.packageManager)
+        shadowPm.addOrUpdateProvider(
+            ProviderInfo().apply {
+                packageName = pkg
+                name = "$pkg.FallbackProvider"
+                authority = customAuthority
+                applicationInfo = context.applicationInfo
+            },
+        )
+
+        val packageInfoLookups = AtomicInteger(0)
+        val resolveProviderFallbacks = AtomicInteger(0)
+        resetExternalImportCachesForTest()
+        onPackageInfoLookupForTest = { packageInfoLookups.incrementAndGet() }
+        packageInfoProviderForTest = { _, _ -> null }
+        onResolveContentProviderFallbackForTest = { resolveProviderFallbacks.incrementAndGet() }
+        try {
+            assertFalse(isSafeExternalImportUri(context, Uri.parse("content://$customAuthority/secret.toml")))
+            assertTrue(isSafeExternalImportUri(context, Uri.parse("content://com.example.other/ok.toml")))
+            assertEquals(2, packageInfoLookups.get())
+            assertEquals(2, resolveProviderFallbacks.get())
+        } finally {
+            onPackageInfoLookupForTest = null
+            packageInfoProviderForTest = null
+            onResolveContentProviderFallbackForTest = null
+            resetExternalImportCachesForTest()
+        }
+    }
+
+    @Test
+    fun `isSafeExternalImportUri caches blocked file roots while still rejecting symlinks, traversal, and proc paths`() {
+        val externalFile = File(tempFolder.root, "external-valid.toml").apply { writeText("ok = true\n") }
+        val privateFile = File(context.filesDir, "cached-root-secret.toml").apply { writeText("secret = true\n") }
+        val traversalUri = Uri.parse("file://${context.cacheDir.absolutePath}/../files/cached-root-secret.toml")
+        val symlinkFile = File(tempFolder.root, "cached-root-link.toml")
+        Files.createSymbolicLink(symlinkFile.toPath(), privateFile.toPath())
+
+        val filesDirLookups = AtomicInteger(0)
+        val rootCollectionCalls = AtomicInteger(0)
+        val wrappedContext =
+            object : ContextWrapper(context) {
+                override fun getApplicationContext(): Context = this
+
+                override fun getFilesDir(): File {
+                    filesDirLookups.incrementAndGet()
+                    return super.getFilesDir()
+                }
+            }
+
+        resetExternalImportCachesForTest()
+        onCollectBlockedFileRootsForTest = { rootCollectionCalls.incrementAndGet() }
+        try {
+            assertTrue(isSafeExternalImportUri(wrappedContext, Uri.fromFile(externalFile)))
+            assertFalse(isSafeExternalImportUri(wrappedContext, Uri.fromFile(privateFile)))
+            assertFalse(isSafeExternalImportUri(wrappedContext, traversalUri))
+            assertFalse(isSafeExternalImportUri(wrappedContext, Uri.fromFile(symlinkFile)))
+            assertFalse(isSafeExternalImportUri(wrappedContext, Uri.parse("file:///proc/self/cmdline")))
+
+            assertEquals(1, rootCollectionCalls.get())
+            assertEquals(1, filesDirLookups.get())
+        } finally {
+            onCollectBlockedFileRootsForTest = null
+            resetExternalImportCachesForTest()
         }
     }
 

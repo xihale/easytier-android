@@ -810,17 +810,21 @@ fun TomlIoScreen(
         }
 
     fun importFromUri(uri: Uri) {
-        if (!isSafeExternalImportUri(context, uri)) {
-            haptics.reject()
-            toast(resources.getString(R.string.toml_import_uri_blocked))
-            return
-        }
         importJobHolder.job?.cancel()
         val requestId = ++importJobHolder.requestId
         isImportingFile = true
         importJobHolder.job =
             coroutineScope.launch {
                 try {
+                    val isSafeUri =
+                        withContext(Dispatchers.IO) {
+                            isSafeExternalImportUri(context, uri)
+                        }
+                    if (!isSafeUri) {
+                        haptics.reject()
+                        toast(resources.getString(R.string.toml_import_uri_blocked))
+                        return@launch
+                    }
                     when (val result = LocalConfigImportPipeline.importFromUri(context, uri)) {
                         is LocalConfigImportResult.ZipArchive -> {
                             batchArchiveName = result.archiveName
