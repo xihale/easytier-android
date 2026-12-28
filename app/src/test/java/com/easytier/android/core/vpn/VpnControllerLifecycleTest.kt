@@ -2,6 +2,7 @@ package com.easytier.android.core.vpn
 
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
 import android.net.ConnectivityManager
 import com.easytier.android.R
 import com.easytier.android.core.engine.EasyTierEngine
@@ -418,6 +419,8 @@ class VpnControllerLifecycleTest {
 
     private class FakeNativeEngineBridge(
         private val onRunInstance: ((String) -> Int)? = null,
+        private val onCollectInfos: (() -> String?)? = null,
+        private val lastErrorMessage: String? = null,
     ) : NativeEngineBridge {
         val runCalls = AtomicInteger(0)
         val retainCalls = AtomicInteger(0)
@@ -436,23 +439,27 @@ class VpnControllerLifecycleTest {
             return 0
         }
 
-        override fun collectNetworkInfos(maxLength: Int): String? = null
+        override fun collectNetworkInfos(maxLength: Int): String? = onCollectInfos?.invoke()
 
-        override fun getLastError(): String? = null
+        override fun getLastError(): String? = lastErrorMessage
     }
 
     private class EngineHarness(
         onRunInstance: ((String) -> Int)? = null,
+        onCollectInfos: (() -> String?)? = null,
+        lastErrorMessage: String? = null,
         initialOnline: Boolean = true,
         initialSettings: AppSettings = AppSettings(),
         initialNetworks: List<SavedNetwork> = emptyList(),
+        private val prepareVpnResult: () -> Intent? = { null },
+        private val onStartVpnTun: (TunSpec) -> Unit = {},
     ) {
         val ioExecutor =
             Executors.newSingleThreadExecutor { runnable ->
                 Thread(runnable, "vpn-lifecycle-engine-io")
             }
         val ioDispatcher = ioExecutor.asCoroutineDispatcher()
-        val nativeBridge = FakeNativeEngineBridge(onRunInstance)
+        val nativeBridge = FakeNativeEngineBridge(onRunInstance, onCollectInfos, lastErrorMessage)
         val engine =
             EasyTierEngine(
                 appContext = null,
@@ -467,6 +474,9 @@ class VpnControllerLifecycleTest {
         val stopTunCount = AtomicInteger(0)
         val stopForegroundCount = AtomicInteger(0)
         val startForegroundCount = AtomicInteger(0)
+        val toastMessages: MutableList<String> = Collections.synchronizedList(mutableListOf())
+        val permissionAlerts: MutableList<Pair<String, String>> = Collections.synchronizedList(mutableListOf())
+        val failureAlerts: MutableList<Pair<String, String>> = Collections.synchronizedList(mutableListOf())
 
         val connectivityMonitor =
             object : ConnectivityMonitorPort {
@@ -513,9 +523,11 @@ class VpnControllerLifecycleTest {
 
         val platform =
             object : VpnPlatformBridge {
-                override fun prepareVpn() = null
+                override fun prepareVpn() = prepareVpnResult()
 
-                override fun startVpnTun(spec: TunSpec) = Unit
+                override fun startVpnTun(spec: TunSpec) {
+                    onStartVpnTun(spec)
+                }
 
                 override fun stopVpnTun() {
                     stopTunCount.incrementAndGet()
@@ -529,7 +541,23 @@ class VpnControllerLifecycleTest {
                     stopForegroundCount.incrementAndGet()
                 }
 
-                override fun showToast(message: String) = Unit
+                override fun showToast(message: String) {
+                    toastMessages.add(message)
+                }
+
+                override fun postVpnPermissionAlert(
+                    title: String,
+                    message: String,
+                ) {
+                    permissionAlerts.add(title to message)
+                }
+
+                override fun postVpnFailureAlert(
+                    title: String,
+                    message: String,
+                ) {
+                    failureAlerts.add(title to message)
+                }
 
                 override fun getString(
                     resId: Int,
@@ -779,12 +807,14 @@ class VpnControllerLifecycleTest {
                     initialNetworks = listOf(net),
                 )
             try {
-                val recovered = harness.controller.recoverFromPackageReplaced()
-                assertTrue(recovered)
+                val outcome = harness.controller.recoverFromPackageReplaced()
+                assertEquals(PackageReplaceRecoveryOutcome.Recovered, outcome)
                 harness.awaitState(ServiceLifecycleState.Running)
                 assertEquals(ServiceLifecycleState.Running, harness.controller.lifecycleState.value)
                 assertTrue(harness.controller.serviceRunning.value)
                 assertEquals(1, harness.startForegroundCount.get())
+                assertTrue(harness.permissionAlerts.isEmpty())
+                assertTrue(harness.failureAlerts.isEmpty())
             } finally {
                 harness.close()
             }
@@ -801,11 +831,13 @@ class VpnControllerLifecycleTest {
                     initialNetworks = listOf(net),
                 )
             try {
-                val recovered = harness.controller.recoverFromPackageReplaced()
-                assertFalse(recovered)
+                val outcome = harness.controller.recoverFromPackageReplaced()
+                assertEquals(PackageReplaceRecoveryOutcome.SkippedNotDesired, outcome)
                 assertEquals(ServiceLifecycleState.Stopped, harness.controller.lifecycleState.value)
                 assertFalse(harness.controller.serviceRunning.value)
                 assertEquals(0, harness.startForegroundCount.get())
+                assertTrue(harness.permissionAlerts.isEmpty())
+                assertTrue(harness.failureAlerts.isEmpty())
             } finally {
                 harness.close()
             }
@@ -826,11 +858,155 @@ class VpnControllerLifecycleTest {
                 harness.awaitState(ServiceLifecycleState.Running)
                 val startCountBefore = harness.startForegroundCount.get()
 
-                val recovered = harness.controller.recoverFromPackageReplaced()
-                assertTrue(recovered)
+                val outcome = harness.controller.recoverFromPackageReplaced()
+                assertEquals(PackageReplaceRecoveryOutcome.AlreadyRunning, outcome)
                 assertEquals(ServiceLifecycleState.Running, harness.controller.lifecycleState.value)
                 assertTrue(harness.controller.serviceRunning.value)
                 assertEquals(startCountBefore, harness.startForegroundCount.get())
+                assertTrue(harness.permissionAlerts.isEmpty())
+                assertTrue(harness.failureAlerts.isEmpty())
+            } finally {
+                harness.close()
+            }
+        }
+
+    @Test
+    fun `recoverFromPackageReplaced skips when no networks are enabled`() =
+        runBlocking {
+            val disabledNet = sampleNetwork("mesh-pkg-disabled").copy(enabled = false)
+            val harness =
+                EngineHarness(
+                    initialOnline = true,
+                    initialSettings = AppSettings(serviceDesiredRunning = true, enableVpn = true),
+                    initialNetworks = listOf(disabledNet),
+                    prepareVpnResult = { Intent() },
+                )
+            try {
+                val outcome = harness.controller.recoverFromPackageReplaced()
+                assertEquals(PackageReplaceRecoveryOutcome.SkippedNoEnabledNetworks, outcome)
+                assertEquals(ServiceLifecycleState.Stopped, harness.controller.lifecycleState.value)
+                assertEquals(0, harness.startForegroundCount.get())
+                assertTrue(harness.permissionAlerts.isEmpty())
+                assertTrue(harness.failureAlerts.isEmpty())
+            } finally {
+                harness.close()
+            }
+        }
+
+    @Test
+    fun `recoverFromPackageReplaced posts permission alert when vpn permission is missing`() =
+        runBlocking {
+            val net = sampleNetwork("mesh-pkg-no-perm")
+            val harness =
+                EngineHarness(
+                    initialOnline = true,
+                    initialSettings = AppSettings(serviceDesiredRunning = true, enableVpn = true),
+                    initialNetworks = listOf(net),
+                    prepareVpnResult = { Intent() },
+                )
+            try {
+                val outcome = harness.controller.recoverFromPackageReplaced()
+                assertEquals(PackageReplaceRecoveryOutcome.PermissionRequired, outcome)
+                assertEquals(ServiceLifecycleState.Stopped, harness.controller.lifecycleState.value)
+                assertEquals(0, harness.startForegroundCount.get())
+                assertEquals(1, harness.permissionAlerts.size)
+                assertEquals("res_${R.string.vpn_post_update_permission_title}", harness.permissionAlerts.single().first)
+                assertEquals("res_${R.string.vpn_post_update_permission_text}", harness.permissionAlerts.single().second)
+                assertTrue(harness.failureAlerts.isEmpty())
+            } finally {
+                harness.close()
+            }
+        }
+
+    @Test
+    fun `recoverFromPackageReplaced ignores vpn permission when enableVpn is false`() =
+        runBlocking {
+            val net = sampleNetwork("mesh-pkg-engine-only")
+            val harness =
+                EngineHarness(
+                    initialOnline = true,
+                    initialSettings = AppSettings(serviceDesiredRunning = true, enableVpn = false),
+                    initialNetworks = listOf(net),
+                    prepareVpnResult = { Intent() },
+                )
+            try {
+                val outcome = harness.controller.recoverFromPackageReplaced()
+                assertEquals(PackageReplaceRecoveryOutcome.Recovered, outcome)
+                assertTrue(harness.controller.serviceRunning.value)
+                assertTrue(harness.permissionAlerts.isEmpty())
+                assertTrue(harness.failureAlerts.isEmpty())
+            } finally {
+                harness.close()
+            }
+        }
+
+    @Test
+    fun `recoverFromPackageReplaced posts failure alert when engine startup fails`() =
+        runBlocking {
+            val net = sampleNetwork("mesh-pkg-start-fail")
+            val harness =
+                EngineHarness(
+                    onRunInstance = { -1 },
+                    lastErrorMessage = "mock jni error",
+                    initialOnline = true,
+                    initialSettings = AppSettings(serviceDesiredRunning = true, enableVpn = true),
+                    initialNetworks = listOf(net),
+                )
+            try {
+                val outcome = harness.controller.recoverFromPackageReplaced()
+                assertEquals(PackageReplaceRecoveryOutcome.Failed, outcome)
+                assertTrue(harness.permissionAlerts.isEmpty())
+                assertEquals(1, harness.failureAlerts.size)
+                assertEquals("res_${R.string.vpn_alert_title}", harness.failureAlerts.single().first)
+                assertEquals("res_${R.string.error_instance_start_failed}", harness.failureAlerts.single().second)
+            } finally {
+                harness.close()
+            }
+        }
+
+    @Test
+    fun `recoverFromPackageReplaced posts failure alert when tun startup fails`() =
+        runBlocking {
+            val net = sampleNetwork("mesh-pkg-tun-fail")
+            val infosJson =
+                """
+                {
+                  "map": {
+                    "${net.id}": {
+                      "running": true,
+                      "my_node_info": {
+                        "virtual_ipv4": {
+                          "address": { "addr": 177246210 },
+                          "network_length": 24
+                        }
+                      },
+                      "routes": [],
+                      "peers": []
+                    }
+                  }
+                }
+                """.trimIndent()
+            val harness =
+                EngineHarness(
+                    onCollectInfos = { infosJson },
+                    initialOnline = true,
+                    initialSettings = AppSettings(serviceDesiredRunning = true, enableVpn = true),
+                    initialNetworks = listOf(net),
+                    onStartVpnTun = { throw IllegalStateException("tun start failed") },
+                )
+            try {
+                val outcome = harness.controller.recoverFromPackageReplaced()
+                assertEquals(PackageReplaceRecoveryOutcome.Recovered, outcome)
+                harness.engine.refreshStatusNow()
+                withTimeout(3_000L) {
+                    while (harness.failureAlerts.isEmpty()) {
+                        delay(10L)
+                    }
+                }
+                assertTrue(harness.permissionAlerts.isEmpty())
+                assertEquals(1, harness.failureAlerts.size)
+                assertEquals("res_${R.string.vpn_alert_title}", harness.failureAlerts.single().first)
+                assertEquals("res_${R.string.error_vpn_start_failed}", harness.failureAlerts.single().second)
             } finally {
                 harness.close()
             }

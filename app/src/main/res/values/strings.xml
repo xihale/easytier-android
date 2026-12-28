@@ -847,6 +847,9 @@
     <string name="vpn_alert_reason_engine_attach_failed">无法将系统 VPN 接口连接到 EasyTier 引擎，点按重试，或在诊断日志中查看详情</string>
     <string name="vpn_alert_reason_unknown">发生意外错误，无法建立 VPN 连接，点按重试，或在诊断日志中查看详情</string>
     <string name="vpn_alert_unknown">未知原因</string>
+    <string name="vpn_post_update_permission_title">应用更新后需要重新授予 VPN 权限</string>
+    <string name="vpn_post_update_permission_text">EasyTier 在更新后无法自动恢复 VPN 连接，点按授予权限并重连</string>
+    <string name="vpn_post_update_recovery_failed_text">应用更新后未能恢复 VPN 连接，点按重试，或在诊断日志中查看详情</string>
     <string name="engine_not_running">实例未在运行</string>
     <string name="error_no_enabled_networks">没有勾选的网络，请先勾选要加入服务的网络</string>
     <string name="error_no_network">当前无网络连接，请开启 Wi-Fi 或移动数据</string>

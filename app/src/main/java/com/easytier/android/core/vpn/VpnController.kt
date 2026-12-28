@@ -159,8 +159,29 @@ internal interface SleepAlarmScheduler {
     fun cancelBoundaryAlarm()
 }
 
+/** 应用更新替换（MY_PACKAGE_REPLACED）后服务恢复结果。 */
+enum class PackageReplaceRecoveryOutcome {
+    /** 服务已在运行，幂等跳过。 */
+    AlreadyRunning,
+
+    /** 更新前未处于期望运行状态，有意跳过。 */
+    SkippedNotDesired,
+
+    /** 未勾选任何启用网络，有意跳过。 */
+    SkippedNoEnabledNetworks,
+
+    /** 需要 VPN 权限但当前未授权，已发送可操作授权提醒通知。 */
+    PermissionRequired,
+
+    /** 服务已恢复进入运行/待恢复态。 */
+    Recovered,
+
+    /** 恢复启动失败，已通过告警通知提示用户。 */
+    Failed,
+}
+
 /**
- * 控制器侧平台副作用抽象（VPN 服务、前台保活服务、Toast、字符串、时钟、休眠闹钟与日志）。
+ * 控制器侧平台副作用抽象（VPN 服务、前台保活服务、Toast、告警通知、字符串、时钟、休眠闹钟与日志）。
  * 生产环境默认使用 [AndroidVpnPlatformBridge]，JVM 单元测试可注入计数桩而无需 Android 框架或原生库。
  */
 internal interface VpnPlatformBridge : SleepAlarmScheduler {
@@ -187,6 +208,16 @@ internal interface VpnPlatformBridge : SleepAlarmScheduler {
     fun stopForegroundService()
 
     fun showToast(message: String)
+
+    fun postVpnPermissionAlert(
+        title: String,
+        message: String,
+    ) = Unit
+
+    fun postVpnFailureAlert(
+        title: String,
+        message: String,
+    ) = Unit
 
     fun getString(
         resId: Int,
@@ -265,6 +296,31 @@ internal class AndroidVpnPlatformBridge(
         mainHandler.post {
             Toast.makeText(context, message, Toast.LENGTH_LONG).show()
         }
+    }
+
+    override fun postVpnPermissionAlert(
+        title: String,
+        message: String,
+    ) {
+        VpnAlertNotifications.postPermissionAlert(
+            context = context,
+            title = title,
+            message = message,
+            nowElapsedMs = currentElapsedRealtimeMs(),
+            onLogWarn = { msg -> logW("VpnAlertNotifications", msg) },
+        )
+    }
+
+    override fun postVpnFailureAlert(
+        title: String,
+        message: String,
+    ) {
+        VpnAlertNotifications.postFailureAlert(
+            context = context,
+            title = title,
+            message = message,
+            onLogWarn = { msg -> logW("VpnAlertNotifications", msg) },
+        )
     }
 
     override fun getString(
@@ -437,6 +493,16 @@ class VpnController internal constructor(
                 override fun stopForegroundService() = serviceActions.stopForeground(context)
 
                 override fun showToast(message: String) = delegate.showToast(message)
+
+                override fun postVpnPermissionAlert(
+                    title: String,
+                    message: String,
+                ) = delegate.postVpnPermissionAlert(title, message)
+
+                override fun postVpnFailureAlert(
+                    title: String,
+                    message: String,
+                ) = delegate.postVpnFailureAlert(title, message)
 
                 override fun getString(
                     resId: Int,
@@ -735,6 +801,11 @@ class VpnController internal constructor(
 
     @Volatile
     private var notifyBackgroundErrors = true
+
+    @Volatile
+    private var notifyBackgroundErrorAlert = false
+
+    private val serviceErrorSeq = AtomicLong(0L)
 
     /** 已启动实例的原始条目（networkId -> SavedNetwork，用于全局 SOCKS5 / DNS 变更时平滑热重载）。 */
     private val runningNetworks = ConcurrentHashMap<String, SavedNetwork>()
@@ -2488,10 +2559,12 @@ class VpnController internal constructor(
         enabledNetworks: List<SavedNetwork>,
         notifyBackgroundError: Boolean,
         persistentMode: Boolean,
+        notifyBackgroundAlert: Boolean = false,
     ): Job? {
         if (enabledNetworks.isEmpty()) return null
         val epoch = lifecycleEpoch.incrementAndGet()
         notifyBackgroundErrors = notifyBackgroundError
+        notifyBackgroundErrorAlert = notifyBackgroundAlert
         autoRecoverMode = persistentMode
         val pendingAlarmCancels = clearAllSleepAlarmState()
         _isSleeping.value = false
@@ -2754,28 +2827,75 @@ class VpnController internal constructor(
 
     /**
      * 应用更新替换（MY_PACKAGE_REPLACED）后恢复此前运行中的服务。
-     * 仅在更新前处于期望运行状态、存在启用网络且具备所需权限时恢复，避免误拉起用户已手动断开的服务。
+     * 仅在更新前处于期望运行状态且存在启用网络时恢复，避免误拉起用户已手动断开的服务；
+     * 若缺少 VPN 权限或恢复启动失败，则发送可操作的告警通知并返回结构化结果。
      */
-    suspend fun recoverFromPackageReplaced(): Boolean {
-        if (_serviceRunning.value) return true
-        val settings = runCatching { settingsSource.settings.first() }.getOrNull() ?: return false
+    suspend fun recoverFromPackageReplaced(): PackageReplaceRecoveryOutcome {
+        if (_serviceRunning.value) return PackageReplaceRecoveryOutcome.AlreadyRunning
+        val settings =
+            runCatching { settingsSource.settings.first() }.getOrElse { err ->
+                platform.logE(TAG, "应用更新后读取设置失败", err)
+                platform.postVpnFailureAlert(
+                    title = platform.getString(R.string.vpn_alert_title),
+                    message = platform.getString(R.string.vpn_post_update_recovery_failed_text),
+                )
+                return PackageReplaceRecoveryOutcome.Failed
+            }
+        if (!settings.serviceDesiredRunning) {
+            return PackageReplaceRecoveryOutcome.SkippedNotDesired
+        }
         val enabled =
-            runCatching { networksSource.networks.first().filter { it.enabled } }
-                .getOrDefault(emptyList())
+            runCatching { networksSource.networks.first().filter { it.enabled } }.getOrElse { err ->
+                platform.logE(TAG, "应用更新后读取网络列表失败", err)
+                platform.postVpnFailureAlert(
+                    title = platform.getString(R.string.vpn_alert_title),
+                    message = platform.getString(R.string.vpn_post_update_recovery_failed_text),
+                )
+                return PackageReplaceRecoveryOutcome.Failed
+            }
+        if (enabled.isEmpty()) {
+            return PackageReplaceRecoveryOutcome.SkippedNoEnabledNetworks
+        }
         val hasVpnPermission = !settings.enableVpn || needsPermission() == null
-        val shouldRecover =
-            shouldRecoverOnPackageReplaced(
-                serviceDesiredRunning = settings.serviceDesiredRunning,
-                hasEnabledNetworks = enabled.isNotEmpty(),
-                hasVpnPermission = hasVpnPermission,
+        if (!hasVpnPermission) {
+            platform.logW(TAG, "应用更新后恢复服务缺少 VPN 授权，发送授权提醒通知")
+            platform.postVpnPermissionAlert(
+                title = platform.getString(R.string.vpn_post_update_permission_title),
+                message = platform.getString(R.string.vpn_post_update_permission_text),
             )
-        if (!shouldRecover) return false
+            return PackageReplaceRecoveryOutcome.PermissionRequired
+        }
 
+        val errorsBefore = serviceErrorSeq.get()
         val job =
-            startServiceAsync(enabled, notifyBackgroundError = false, persistentMode = true)
-                ?: return false
+            startServiceAsync(
+                enabled,
+                notifyBackgroundError = true,
+                persistentMode = true,
+                notifyBackgroundAlert = true,
+            ) ?: run {
+                platform.postVpnFailureAlert(
+                    title = platform.getString(R.string.vpn_alert_title),
+                    message = platform.getString(R.string.vpn_post_update_recovery_failed_text),
+                )
+                return PackageReplaceRecoveryOutcome.Failed
+            }
         job.join()
-        return _serviceRunning.value
+        val hadStartupError = serviceErrorSeq.get() > errorsBefore
+        if (!_serviceRunning.value) {
+            if (!hadStartupError) {
+                platform.postVpnFailureAlert(
+                    title = platform.getString(R.string.vpn_alert_title),
+                    message = platform.getString(R.string.vpn_post_update_recovery_failed_text),
+                )
+            }
+            return PackageReplaceRecoveryOutcome.Failed
+        }
+        if (hadStartupError && (runningConfigs.isEmpty() || (settings.enableVpn && establishedTunSpecs.isEmpty()))) {
+            return PackageReplaceRecoveryOutcome.Failed
+        }
+        VpnAlertNotifications.resetPermissionAlertDeduplication()
+        return PackageReplaceRecoveryOutcome.Recovered
     }
 
     fun shouldAutoRecover(): Boolean = _serviceRunning.value || autoRecoverMode
@@ -3398,10 +3518,17 @@ class VpnController internal constructor(
     }
 
     private fun emitServiceError(message: String) {
+        serviceErrorSeq.incrementAndGet()
         platform.logE(TAG, message)
         _serviceErrors.tryEmit(message)
         if (notifyBackgroundErrors && _serviceErrors.subscriptionCount.value == 0) {
             platform.showToast(message)
+            if (notifyBackgroundErrorAlert) {
+                platform.postVpnFailureAlert(
+                    title = platform.getString(R.string.vpn_alert_title),
+                    message = message,
+                )
+            }
         }
     }
 
