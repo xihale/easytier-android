@@ -634,4 +634,63 @@ class VpnModeTransitionTest {
             !s.enableVpn && s.enableSocks5
         }
     }
+
+    @Test
+    fun `when returning from batteryLauncher without exemption, VPN stays enabled and snackbar offers Continue anyway`() {
+        val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
+        registerResolvableIntent(app, Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+
+        val registry =
+            FakeActivityResultRegistry { _, _ ->
+                ActivityResult(Activity.RESULT_CANCELED, null)
+            }
+
+        composeRule.setContent {
+            EasyTierTheme {
+                CompositionLocalProvider(LocalActivityResultRegistryOwner provides registryOwner(registry)) {
+                    SettingsScreen()
+                }
+            }
+        }
+
+        val vpnModeLabel = app.getString(R.string.settings_vpn_mode)
+        val dialogTitle = app.getString(R.string.settings_battery_title)
+        val notWhitelistedMessage = app.getString(R.string.settings_battery_not_whitelisted_snackbar)
+        val continueAction = app.getString(R.string.settings_battery_continue_anyway)
+
+        composeRule.waitUntil(timeoutMillis = 3_000L) {
+            composeRule.onAllNodesWithText(vpnModeLabel).fetchSemanticsNodes().isNotEmpty()
+        }
+
+        composeRule.onNodeWithText(vpnModeLabel).performClick()
+        composeRule.waitUntil(timeoutMillis = 3_000L) {
+            composeRule.onAllNodesWithText(dialogTitle).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText(app.getString(R.string.common_turn_on)).performClick()
+        composeRule.waitUntil(timeoutMillis = 3_000L) {
+            composeRule.onAllNodesWithText(notWhitelistedMessage).fetchSemanticsNodes().isNotEmpty()
+        }
+
+        val launched = registry.launchedInputs.singleOrNull() as? Intent
+        assertEquals(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, launched?.action)
+        composeRule.onNodeWithText(notWhitelistedMessage).assertIsDisplayed()
+        assertTrue(
+            runBlocking {
+                app.container.settingsRepository.settings
+                    .first()
+                    .enableVpn
+            },
+        )
+
+        // Tapping Continue anyway on the snackbar switches to engine-only SOCKS5 mode
+        composeRule.onNodeWithText(continueAction).performClick()
+        composeRule.waitUntil(timeoutMillis = 3_000L) {
+            val s =
+                runBlocking {
+                    app.container.settingsRepository.settings
+                        .first()
+                }
+            !s.enableVpn && s.enableSocks5
+        }
+    }
 }
