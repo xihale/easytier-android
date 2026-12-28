@@ -11,6 +11,7 @@ import android.net.Uri
 import android.os.Looper
 import android.os.StrictMode
 import android.provider.OpenableColumns
+import androidx.core.content.IntentCompat
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -340,8 +341,7 @@ class TomlIoStreamTest {
                 assertEquals(Intent.ACTION_SEND, intent.action)
                 assertEquals("application/zip", intent.type)
                 assertEquals("networks.zip", intent.getStringExtra(Intent.EXTRA_SUBJECT))
-                @Suppress("DEPRECATION")
-                val streamUri = intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+                val streamUri = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
                 assertNotNull(streamUri)
                 assertEquals("content", streamUri?.scheme)
                 assertTrue((intent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0)
@@ -422,8 +422,7 @@ class TomlIoStreamTest {
                 assertEquals(Intent.ACTION_SEND, intent.action)
                 assertEquals("image/png", intent.type)
                 assertEquals("office-mesh.png", intent.getStringExtra(Intent.EXTRA_SUBJECT))
-                @Suppress("DEPRECATION")
-                val streamUri = intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+                val streamUri = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
                 assertNotNull(streamUri)
                 assertEquals("content", streamUri?.scheme)
                 assertTrue((intent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0)

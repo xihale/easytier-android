@@ -22,6 +22,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
+import androidx.core.content.IntentCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
@@ -415,13 +416,11 @@ class SecretLockComposeTest {
             val allowedZipFiles = zipCacheDir.listFiles { file -> file.extension == "zip" }.orEmpty()
             assertTrue("Expected ZIP file written after auth succeeds", allowedZipFiles.isNotEmpty())
             assertEquals(Intent.ACTION_CHOOSER, chooserIntent?.action)
-            @Suppress("DEPRECATION")
-            val targetIntent = chooserIntent?.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
+            val targetIntent = chooserIntent?.let { IntentCompat.getParcelableExtra(it, Intent.EXTRA_INTENT, Intent::class.java) }
             assertNotNull(targetIntent)
             assertEquals(Intent.ACTION_SEND, targetIntent?.action)
             assertEquals("application/zip", targetIntent?.type)
-            @Suppress("DEPRECATION")
-            val streamUri = targetIntent?.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+            val streamUri = targetIntent?.let { IntentCompat.getParcelableExtra(it, Intent.EXTRA_STREAM, Uri::class.java) }
             assertNotNull(streamUri)
 
             // Already unlocked in same session: sharing again via top bar does not re-prompt

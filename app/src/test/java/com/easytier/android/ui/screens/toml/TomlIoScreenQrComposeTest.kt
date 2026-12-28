@@ -37,6 +37,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.core.app.ActivityOptionsCompat
+import androidx.core.content.IntentCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
@@ -557,8 +558,7 @@ class TomlIoScreenQrComposeTest {
             startedIntent,
         )
         assertEquals(Intent.ACTION_CHOOSER, startedIntent?.action)
-        @Suppress("DEPRECATION")
-        val targetIntent = startedIntent?.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
+        val targetIntent = startedIntent?.let { IntentCompat.getParcelableExtra(it, Intent.EXTRA_INTENT, Intent::class.java) }
         assertNotNull(targetIntent)
         assertEquals("image/png", targetIntent?.type)
     }
