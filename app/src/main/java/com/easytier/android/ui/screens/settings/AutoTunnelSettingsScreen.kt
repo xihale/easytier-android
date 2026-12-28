@@ -1,7 +1,9 @@
 package com.easytier.android.ui.screens.settings
 
 import android.Manifest
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -40,6 +42,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -63,6 +66,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.app.ActivityCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -119,6 +123,9 @@ internal fun AutoTunnelSettingsScreen(
     ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     readPermissionState: (Context) -> WifiLocationPermissionState = WifiSsidHelper::permissionState,
     readCurrentWifiSsid: (Context) -> String? = WifiSsidHelper::readCurrentWifiSsid,
+    openAppSettings: (Context) -> Boolean = ::openAppDetailsSettings,
+    openLocationSettings: (Context) -> Unit = ::openLocationSourceSettings,
+    shouldShowPermissionRationale: (Activity, String) -> Boolean = ActivityCompat::shouldShowRequestPermissionRationale,
 ) {
     val settings by vm.settings.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -135,7 +142,7 @@ internal fun AutoTunnelSettingsScreen(
     fun refreshWifiAndPermissionState() {
         val latestPermission = readPermissionState(context)
         permissionState = latestPermission
-        if (latestPermission == WifiLocationPermissionState.DENIED) {
+        if (!latestPermission.canReadInForeground) {
             refreshJobHolder.getAndSet(null)?.cancel()
             currentWifiSsid = null
             return
@@ -151,18 +158,83 @@ internal fun AutoTunnelSettingsScreen(
         job.start()
     }
 
+    fun showMessage(message: String) {
+        scope.launch {
+            snackbar.currentSnackbarData?.dismiss()
+            snackbar.showSnackbar(message = message, duration = SnackbarDuration.Short)
+        }
+    }
+
+    fun showActionSnackbar(
+        message: String,
+        actionLabel: String,
+        onAction: () -> Unit,
+    ) {
+        scope.launch {
+            snackbar.currentSnackbarData?.dismiss()
+            val result =
+                snackbar.showSnackbar(
+                    message = message,
+                    actionLabel = actionLabel,
+                    duration = SnackbarDuration.Long,
+                )
+            if (result == SnackbarResult.ActionPerformed) {
+                onAction()
+            }
+        }
+    }
+
+    fun openAppSettingsOrShowError() {
+        if (!openAppSettings(context)) {
+            showMessage(resources.getString(R.string.auto_tunnel_snackbar_open_settings_failed))
+        }
+    }
+
+    fun showPermanentDenialFallback() {
+        showActionSnackbar(
+            message = resources.getString(R.string.auto_tunnel_snackbar_permission_permanently_denied),
+            actionLabel = resources.getString(R.string.auto_tunnel_perm_action_settings),
+            onAction = ::openAppSettingsOrShowError,
+        )
+    }
+
     val backgroundLocationLauncher =
         rememberLauncherForActivityResult(
             ActivityResultContracts.RequestPermission(),
-        ) {
+        ) { granted ->
             refreshWifiAndPermissionState()
+            if (!granted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val activity = context.findActivity()
+                val canAskAgain =
+                    activity != null &&
+                        shouldShowPermissionRationale(
+                            activity,
+                            Manifest.permission.ACCESS_BACKGROUND_LOCATION,
+                        )
+                if (!canAskAgain) {
+                    showPermanentDenialFallback()
+                }
+            }
         }
 
     val foregroundLocationLauncher =
         rememberLauncherForActivityResult(
             ActivityResultContracts.RequestMultiplePermissions(),
-        ) {
+        ) { results ->
             refreshWifiAndPermissionState()
+            val fineGranted = results[Manifest.permission.ACCESS_FINE_LOCATION] == true
+            if (!fineGranted) {
+                val activity = context.findActivity()
+                val canAskAgain =
+                    activity != null &&
+                        shouldShowPermissionRationale(
+                            activity,
+                            Manifest.permission.ACCESS_FINE_LOCATION,
+                        )
+                if (!canAskAgain) {
+                    showPermanentDenialFallback()
+                }
+            }
         }
 
     DisposableEffect(lifecycleOwner, context) {
@@ -180,28 +252,23 @@ internal fun AutoTunnelSettingsScreen(
         }
     }
 
-    fun showMessage(message: String) {
-        scope.launch {
-            snackbar.currentSnackbarData?.dismiss()
-            snackbar.showSnackbar(message = message, duration = SnackbarDuration.Short)
-        }
-    }
-
-    fun openAppSettingsOrShowError() {
-        if (!openAppDetailsSettings(context)) {
-            showMessage(resources.getString(R.string.auto_tunnel_snackbar_open_settings_failed))
-        }
-    }
-
     fun requestLocationPermission() {
         when (permissionState) {
             WifiLocationPermissionState.DENIED -> {
-                foregroundLocationLauncher.launch(
-                    arrayOf(
-                        Manifest.permission.ACCESS_FINE_LOCATION,
-                        Manifest.permission.ACCESS_COARSE_LOCATION,
-                    ),
-                )
+                runCatching {
+                    foregroundLocationLauncher.launch(
+                        arrayOf(
+                            Manifest.permission.ACCESS_FINE_LOCATION,
+                            Manifest.permission.ACCESS_COARSE_LOCATION,
+                        ),
+                    )
+                }.onFailure {
+                    openAppSettingsOrShowError()
+                }
+            }
+
+            WifiLocationPermissionState.LOCATION_SERVICES_OFF -> {
+                openLocationSettings(context)
             }
 
             WifiLocationPermissionState.FOREGROUND_ONLY -> {
@@ -230,42 +297,62 @@ internal fun AutoTunnelSettingsScreen(
         onToggleEnabled = { enabled -> vm.setAutoTunnelEnabled(context, enabled) },
         onRequestLocationPermission = ::requestLocationPermission,
         onOpenAppSettings = ::openAppSettingsOrShowError,
+        onOpenLocationSettings = { openLocationSettings(context) },
         onAddCurrentWifi = {
             val latestPermission = readPermissionState(context)
             permissionState = latestPermission
-            if (latestPermission == WifiLocationPermissionState.DENIED) {
-                refreshJobHolder.getAndSet(null)?.cancel()
-                addCurrentWifiJobHolder.getAndSet(null)?.cancel()
-                currentWifiSsid = null
-                showMessage(resources.getString(R.string.auto_tunnel_snackbar_need_location))
-                requestLocationPermission()
-            } else if (addCurrentWifiJobHolder.get()?.isActive != true) {
-                refreshJobHolder.getAndSet(null)?.cancel()
-                val job =
-                    scope.launch(start = CoroutineStart.LAZY) {
-                        try {
-                            val ssid = withContext(ioDispatcher) { readCurrentWifiSsid(context) }
-                            currentWifiSsid = ssid
-                            when {
-                                ssid == null -> {
-                                    showMessage(resources.getString(R.string.auto_tunnel_snackbar_no_wifi))
-                                }
+            when (latestPermission) {
+                WifiLocationPermissionState.DENIED -> {
+                    refreshJobHolder.getAndSet(null)?.cancel()
+                    addCurrentWifiJobHolder.getAndSet(null)?.cancel()
+                    currentWifiSsid = null
+                    showMessage(resources.getString(R.string.auto_tunnel_snackbar_need_location))
+                    requestLocationPermission()
+                }
 
-                                ssid in settings.trustedWifiSsids -> {
-                                    showMessage(resources.getString(R.string.auto_tunnel_snackbar_already_trusted, ssid))
-                                }
+                WifiLocationPermissionState.LOCATION_SERVICES_OFF -> {
+                    refreshJobHolder.getAndSet(null)?.cancel()
+                    addCurrentWifiJobHolder.getAndSet(null)?.cancel()
+                    currentWifiSsid = null
+                    showActionSnackbar(
+                        message = resources.getString(R.string.auto_tunnel_snackbar_location_off),
+                        actionLabel = resources.getString(R.string.auto_tunnel_perm_action_location_settings),
+                        onAction = { openLocationSettings(context) },
+                    )
+                }
 
-                                else -> {
-                                    vm.addTrustedWifiSsid(ssid)
-                                    showMessage(resources.getString(R.string.auto_tunnel_snackbar_added, ssid))
+                WifiLocationPermissionState.FOREGROUND_ONLY,
+                WifiLocationPermissionState.GRANTED,
+                -> {
+                    if (addCurrentWifiJobHolder.get()?.isActive != true) {
+                        refreshJobHolder.getAndSet(null)?.cancel()
+                        val job =
+                            scope.launch(start = CoroutineStart.LAZY) {
+                                try {
+                                    val ssid = withContext(ioDispatcher) { readCurrentWifiSsid(context) }
+                                    currentWifiSsid = ssid
+                                    when {
+                                        ssid == null -> {
+                                            showMessage(resources.getString(R.string.auto_tunnel_snackbar_no_wifi))
+                                        }
+
+                                        ssid in settings.trustedWifiSsids -> {
+                                            showMessage(resources.getString(R.string.auto_tunnel_snackbar_already_trusted, ssid))
+                                        }
+
+                                        else -> {
+                                            vm.addTrustedWifiSsid(ssid)
+                                            showMessage(resources.getString(R.string.auto_tunnel_snackbar_added, ssid))
+                                        }
+                                    }
+                                } finally {
+                                    addCurrentWifiJobHolder.compareAndSet(coroutineContext[Job], null)
                                 }
                             }
-                        } finally {
-                            addCurrentWifiJobHolder.compareAndSet(coroutineContext[Job], null)
-                        }
+                        addCurrentWifiJobHolder.set(job)
+                        job.start()
                     }
-                addCurrentWifiJobHolder.set(job)
-                job.start()
+                }
             }
         },
         onAddManualSsid = { raw ->
@@ -305,6 +392,7 @@ internal fun AutoTunnelSettingsContent(
     onToggleEnabled: (Boolean) -> Unit,
     onRequestLocationPermission: () -> Unit,
     onOpenAppSettings: () -> Unit,
+    onOpenLocationSettings: () -> Unit = {},
     onAddCurrentWifi: () -> Unit,
     onAddManualSsid: (String) -> Unit,
     onRemoveSsid: (String) -> Unit,
@@ -334,12 +422,20 @@ internal fun AutoTunnelSettingsContent(
                 stringResource(R.string.auto_tunnel_enable_subtitle_off)
             }
 
-            permissionState == WifiLocationPermissionState.DENIED -> {
-                stringResource(R.string.auto_tunnel_enable_subtitle_transport_only)
+            permissionState == WifiLocationPermissionState.GRANTED -> {
+                stringResource(R.string.auto_tunnel_enable_subtitle_watching)
+            }
+
+            permissionState == WifiLocationPermissionState.LOCATION_SERVICES_OFF -> {
+                stringResource(R.string.auto_tunnel_enable_subtitle_location_off)
+            }
+
+            permissionState == WifiLocationPermissionState.FOREGROUND_ONLY -> {
+                stringResource(R.string.auto_tunnel_enable_subtitle_foreground_only)
             }
 
             else -> {
-                stringResource(R.string.auto_tunnel_enable_subtitle_watching)
+                stringResource(R.string.auto_tunnel_enable_subtitle_transport_only)
             }
         }
 
@@ -439,6 +535,7 @@ internal fun AutoTunnelSettingsContent(
                 permissionState = permissionState,
                 onRequestPermission = onRequestLocationPermission,
                 onOpenAppSettings = onOpenAppSettings,
+                onOpenLocationSettings = onOpenLocationSettings,
             )
 
             Spacer(Modifier.height(20.dp))
@@ -686,6 +783,7 @@ private fun LocationPermissionCard(
     permissionState: WifiLocationPermissionState,
     onRequestPermission: () -> Unit,
     onOpenAppSettings: () -> Unit,
+    onOpenLocationSettings: () -> Unit,
 ) {
     val isGranted = permissionState == WifiLocationPermissionState.GRANTED
     val containerColor =
@@ -740,6 +838,7 @@ private fun LocationPermissionCard(
                                 when (permissionState) {
                                     WifiLocationPermissionState.GRANTED -> R.string.auto_tunnel_perm_granted_desc
                                     WifiLocationPermissionState.FOREGROUND_ONLY -> R.string.auto_tunnel_perm_fg_only_desc
+                                    WifiLocationPermissionState.LOCATION_SERVICES_OFF -> R.string.auto_tunnel_perm_location_off_desc
                                     WifiLocationPermissionState.DENIED -> R.string.auto_tunnel_perm_denied_desc
                                 },
                             ),
@@ -755,20 +854,25 @@ private fun LocationPermissionCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    val primaryActionClick =
+                        if (permissionState == WifiLocationPermissionState.LOCATION_SERVICES_OFF) {
+                            onOpenLocationSettings
+                        } else {
+                            onRequestPermission
+                        }
+                    val primaryActionLabelRes =
+                        when (permissionState) {
+                            WifiLocationPermissionState.LOCATION_SERVICES_OFF -> R.string.auto_tunnel_perm_action_location_settings
+                            WifiLocationPermissionState.FOREGROUND_ONLY -> R.string.auto_tunnel_perm_action_background
+                            else -> R.string.auto_tunnel_perm_action_grant
+                        }
                     FilledTonalButton(
-                        onClick = onRequestPermission,
+                        onClick = primaryActionClick,
                         shape = RoundedCornerShape(10.dp),
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                     ) {
                         Text(
-                            text =
-                                stringResource(
-                                    if (permissionState == WifiLocationPermissionState.FOREGROUND_ONLY) {
-                                        R.string.auto_tunnel_perm_action_background
-                                    } else {
-                                        R.string.auto_tunnel_perm_action_grant
-                                    },
-                                ),
+                            text = stringResource(primaryActionLabelRes),
                             style = MaterialTheme.typography.labelLarge,
                         )
                     }
@@ -794,12 +898,14 @@ private fun PermissionStatusPill(permissionState: WifiLocationPermissionState) {
         when (permissionState) {
             WifiLocationPermissionState.GRANTED -> R.string.auto_tunnel_perm_granted_badge
             WifiLocationPermissionState.FOREGROUND_ONLY -> R.string.auto_tunnel_perm_fg_only_badge
+            WifiLocationPermissionState.LOCATION_SERVICES_OFF -> R.string.auto_tunnel_perm_location_off_badge
             WifiLocationPermissionState.DENIED -> R.string.auto_tunnel_perm_denied_badge
         }
     val dotColor =
         when (permissionState) {
             WifiLocationPermissionState.GRANTED -> MaterialTheme.colorScheme.primary
             WifiLocationPermissionState.FOREGROUND_ONLY -> MaterialTheme.colorScheme.tertiary
+            WifiLocationPermissionState.LOCATION_SERVICES_OFF -> MaterialTheme.colorScheme.error
             WifiLocationPermissionState.DENIED -> MaterialTheme.colorScheme.error
         }
 
@@ -967,6 +1073,13 @@ private fun AddTrustedWifiDialog(
     }
 }
 
+private tailrec fun Context.findActivity(): Activity? =
+    when (this) {
+        is Activity -> this
+        is ContextWrapper -> baseContext.findActivity()
+        else -> null
+    }
+
 private fun openAppDetailsSettings(context: Context): Boolean =
     try {
         context.startActivity(
@@ -981,3 +1094,17 @@ private fun openAppDetailsSettings(context: Context): Boolean =
     } catch (_: Exception) {
         false
     }
+
+private fun openLocationSourceSettings(context: Context) {
+    try {
+        context.startActivity(
+            Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            },
+        )
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        // Ignore if Location settings activity cannot be resolved in restricted environments.
+    }
+}

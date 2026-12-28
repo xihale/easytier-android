@@ -107,6 +107,8 @@ import com.easytier.android.core.vpn.AutoTunnelService
 import com.easytier.android.core.vpn.AutomationComponents
 import com.easytier.android.core.vpn.BootCompletedReceiver
 import com.easytier.android.core.vpn.QuickSettingsTileService
+import com.easytier.android.core.vpn.WifiLocationPermissionState
+import com.easytier.android.core.vpn.WifiSsidHelper
 import com.easytier.android.core.vpn.formatMinutesOfDay
 import com.easytier.android.data.store.AppSettings
 import com.easytier.android.data.store.SettingsRepository
@@ -748,6 +750,33 @@ fun SettingsScreen(
     onOpenLogs: () -> Unit = {},
     vm: SettingsViewModel = viewModel(),
 ) {
+    SettingsScreen(
+        onOpenAutoTunnel = onOpenAutoTunnel,
+        onOpenSplitTunnel = onOpenSplitTunnel,
+        onOpenDns = onOpenDns,
+        onOpenClashHelp = onOpenClashHelp,
+        onOpenAutomation = onOpenAutomation,
+        onOpenSleep = onOpenSleep,
+        onOpenTomlIo = onOpenTomlIo,
+        onOpenLogs = onOpenLogs,
+        vm = vm,
+        readWifiReadinessState = WifiSsidHelper::permissionState,
+    )
+}
+
+@Composable
+internal fun SettingsScreen(
+    onOpenAutoTunnel: () -> Unit = {},
+    onOpenSplitTunnel: () -> Unit = {},
+    onOpenDns: () -> Unit = {},
+    onOpenClashHelp: () -> Unit = {},
+    onOpenAutomation: () -> Unit = {},
+    onOpenSleep: () -> Unit = {},
+    onOpenTomlIo: () -> Unit = {},
+    onOpenLogs: () -> Unit = {},
+    vm: SettingsViewModel = viewModel(),
+    readWifiReadinessState: (Context) -> WifiLocationPermissionState,
+) {
     val settings by vm.settings.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val resources = LocalResources.current
@@ -763,6 +792,7 @@ fun SettingsScreen(
     var showPermissionsSheet by rememberSaveable { mutableStateOf(false) }
     var permissionsSheetError by rememberSaveable { mutableStateOf<String?>(null) }
     var permissionsStatus by remember { mutableStateOf<PermissionsStatus?>(null) }
+    var wifiReadinessState by remember { mutableStateOf(readWifiReadinessState(context)) }
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
 
@@ -780,12 +810,13 @@ fun SettingsScreen(
         }
     }
 
-    DisposableEffect(lifecycleOwner, context) {
+    DisposableEffect(lifecycleOwner, context, readWifiReadinessState) {
         var refreshJob: Job? = null
         val appContext = context.applicationContext
         val observer =
             LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_RESUME) {
+                    wifiReadinessState = readWifiReadinessState(context)
                     refreshJob?.cancel()
                     refreshJob =
                         scope.launch {
@@ -1024,6 +1055,18 @@ fun SettingsScreen(
         when {
             !s.autoTunnelEnabled -> {
                 stringResource(R.string.settings_auto_tunnel_summary_off)
+            }
+
+            wifiReadinessState == WifiLocationPermissionState.LOCATION_SERVICES_OFF -> {
+                stringResource(R.string.settings_auto_tunnel_summary_on_location_off)
+            }
+
+            wifiReadinessState == WifiLocationPermissionState.FOREGROUND_ONLY -> {
+                stringResource(R.string.settings_auto_tunnel_summary_on_fg_only)
+            }
+
+            wifiReadinessState == WifiLocationPermissionState.DENIED -> {
+                stringResource(R.string.settings_auto_tunnel_summary_on_transport_only)
             }
 
             s.trustedWifiSsids.isNotEmpty() -> {

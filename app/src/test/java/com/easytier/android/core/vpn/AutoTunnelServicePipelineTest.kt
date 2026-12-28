@@ -204,4 +204,24 @@ class AutoTunnelServicePipelineTest {
         // Forced update in onStartCommand always passes through.
         assertTrue(cache.shouldUpdate("Transport-only mode", force = true))
     }
+
+    @Test
+    fun `watchingNotificationTextRes maps every readiness state to distinct accurate copy`() {
+        assertEquals(
+            com.easytier.android.R.string.auto_tunnel_notification_watching,
+            watchingNotificationTextRes(WifiLocationPermissionState.GRANTED),
+        )
+        assertEquals(
+            com.easytier.android.R.string.auto_tunnel_notification_location_off,
+            watchingNotificationTextRes(WifiLocationPermissionState.LOCATION_SERVICES_OFF),
+        )
+        assertEquals(
+            com.easytier.android.R.string.auto_tunnel_notification_foreground_only,
+            watchingNotificationTextRes(WifiLocationPermissionState.FOREGROUND_ONLY),
+        )
+        assertEquals(
+            com.easytier.android.R.string.auto_tunnel_notification_transport_only,
+            watchingNotificationTextRes(WifiLocationPermissionState.DENIED),
+        )
+    }
 }

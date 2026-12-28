@@ -431,7 +431,7 @@ internal fun EasyTierAppNavHost(
     LaunchedEffect(pendingTilePreferencesRoute?.requestId) {
         val pending = pendingTilePreferencesRoute ?: return@LaunchedEffect
         val route = exportDraftHolder.consumeTilePreferencesRoute(pending.requestId) ?: return@LaunchedEffect
-        navController.navigate(route) {
+        rootNavController.navigate(route) {
             launchSingleTop = true
         }
     }
