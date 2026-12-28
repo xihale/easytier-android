@@ -597,6 +597,24 @@ internal val APP_SETTINGS_META =
         ),
     )
 
+internal fun formatDnsSummary(
+    resources: Resources,
+    dnsServers: List<String>,
+    customHostsCount: Int,
+): String {
+    val upstreamSummary =
+        when {
+            dnsServers.isEmpty() -> resources.getString(R.string.settings_dns_default_subtitle)
+            dnsServers.size == 1 -> dnsServers.first()
+            else -> resources.getString(R.string.settings_dns_count_subtitle, dnsServers.size)
+        }
+    return when {
+        customHostsCount <= 0 -> upstreamSummary
+        customHostsCount == 1 -> resources.getString(R.string.settings_dns_with_hosts_subtitle_one, upstreamSummary, 1)
+        else -> resources.getString(R.string.settings_dns_with_hosts_subtitle, upstreamSummary, customHostsCount)
+    }
+}
+
 internal fun buildAppSettingHaystacks(resources: Resources): Map<AppSettingId, String> =
     APP_SETTINGS_META.associate { meta ->
         meta.id to "${resources.getString(meta.titleRes)} ${resources.getString(meta.keywordsRes)}".lowercase()
@@ -992,10 +1010,8 @@ internal fun SettingsScreen(
 
     val s = settings
     val dnsSummary =
-        when {
-            s.dnsServers.isEmpty() -> stringResource(R.string.settings_dns_default_subtitle)
-            s.dnsServers.size == 1 -> s.dnsServers.first()
-            else -> stringResource(R.string.settings_dns_count_subtitle, s.dnsServers.size)
+        remember(resources, resources.configuration.locales.toLanguageTags(), s.dnsServers, s.customHosts.size) {
+            formatDnsSummary(resources, s.dnsServers, s.customHosts.size)
         }
     val themeLabel =
         THEME_OPTIONS

@@ -538,7 +538,21 @@ internal fun EasyTierAppNavHost(
         }
         composable("settings/dns") {
             SubpageContainer {
-                DnsSettingsScreen(onBack = { rootNavController.popBackStack() })
+                DnsSettingsScreen(
+                    onBack = { rootNavController.popBackStack() },
+                    onOpenNetworkEditor = { networkId -> rootNavController.navigate("editor/$networkId") },
+                    onOpenNetworks = {
+                        if (rootNavController.currentDestination?.route != TOP_LEVEL_SHELL_ROUTE) {
+                            rootNavController.navigate(TOP_LEVEL_SHELL_ROUTE) {
+                                popUpTo(rootNavController.graph.findStartDestination().id) {
+                                    inclusive = false
+                                }
+                                launchSingleTop = true
+                            }
+                        }
+                        tabsNavController.navigateTopLevel("networks")
+                    },
+                )
             }
         }
         composable("settings/clash") {

@@ -26,7 +26,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.InputChip
@@ -60,7 +62,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
@@ -76,7 +77,9 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.easytier.android.EasyTierApp
 import com.easytier.android.R
+import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.ui.components.AppSnackbarHost
 import com.easytier.android.ui.components.BackTopBar
 import com.easytier.android.ui.components.GroupedListItemSurface
@@ -85,30 +88,81 @@ import com.easytier.android.ui.components.ListItemEditDialog
 import com.easytier.android.ui.components.appSecondaryIconTint
 import com.easytier.android.ui.components.rememberHaptics
 import com.easytier.android.ui.icons.AppIcons
+import com.easytier.android.ui.theme.LocalStatusColors
 import com.easytier.android.util.CustomHosts
 import com.easytier.android.util.DnsServers
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private val DNS_QUICK_PREFIXES = listOf("tls://", "https://", "udp://", "tcp://")
 
+internal sealed interface MagicDnsStatus {
+    data object NoEnabledNetworks : MagicDnsStatus
+
+    data class Inactive(
+        val enabledNetworkCount: Int,
+        val singleEnabledNetworkId: String?,
+    ) : MagicDnsStatus
+
+    data class Active(
+        val activeCount: Int,
+        val enabledNetworkCount: Int,
+    ) : MagicDnsStatus
+}
+
+internal fun deriveMagicDnsStatus(networks: List<SavedNetwork>): MagicDnsStatus {
+    val enabledNetworks = networks.filter { it.enabled }
+    if (enabledNetworks.isEmpty()) {
+        return MagicDnsStatus.NoEnabledNetworks
+    }
+    val activeCount = enabledNetworks.count { it.config.enableMagicDns }
+    return if (activeCount == 0) {
+        MagicDnsStatus.Inactive(
+            enabledNetworkCount = enabledNetworks.size,
+            singleEnabledNetworkId = enabledNetworks.singleOrNull()?.id,
+        )
+    } else {
+        MagicDnsStatus.Active(
+            activeCount = activeCount,
+            enabledNetworkCount = enabledNetworks.size,
+        )
+    }
+}
+
 /**
- * DNS 上游独立设置页（DESIGN.md v3）：
+ * DNS 与 Hosts 独立设置页（DESIGN.md v3）：
  * - 极简无分割线：服务器列表与快捷操作分别收纳于 16dp 圆角扁平容器，无描边、无阴影、无行间分割线。
  * - 服务器行仅保留左侧拖拽排序手柄 + 中间等宽 DNS 地址 + 右侧轻量编辑/删除图标，不展示协议胶囊标签。
  */
 @Composable
-fun DnsSettingsScreen(onBack: () -> Unit) {
+fun DnsSettingsScreen(
+    onBack: () -> Unit,
+    onOpenNetworkEditor: (String) -> Unit = {},
+    onOpenNetworks: () -> Unit = {},
+    networksFlow: Flow<List<SavedNetwork>>? = null,
+) {
     val vm: SettingsViewModel = viewModel()
     val settings by vm.settings.collectAsStateWithLifecycle()
+    val resolvedNetworksFlow =
+        networksFlow ?: remember {
+            EasyTierApp
+                .get()
+                .container.networksRepository.networks
+        }
+    val networks by resolvedNetworksFlow.collectAsStateWithLifecycle(initialValue = null)
+    val magicDnsStatus = remember(networks) { networks?.let(::deriveMagicDnsStatus) }
     DnsSettingsContent(
         dnsServers = settings.dnsServers,
         onSetDnsServers = vm::setDnsServers,
         onResetDnsServers = vm::resetDnsServers,
         customHosts = settings.customHosts,
         onSetCustomHosts = vm::setCustomHosts,
+        magicDnsStatus = magicDnsStatus,
+        onOpenNetworkEditor = onOpenNetworkEditor,
+        onOpenNetworks = onOpenNetworks,
         onBack = onBack,
     )
 }
@@ -121,12 +175,14 @@ internal fun DnsSettingsContent(
     onBack: () -> Unit,
     customHosts: List<String> = emptyList(),
     onSetCustomHosts: (List<String>) -> Unit = {},
+    magicDnsStatus: MagicDnsStatus? = null,
+    onOpenNetworkEditor: (String) -> Unit = {},
+    onOpenNetworks: () -> Unit = {},
     batchParseDispatcher: CoroutineDispatcher = Dispatchers.Default,
     dialogProperties: DialogProperties = DialogProperties(),
 ) {
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
-    val context = LocalContext.current
     val resources = LocalResources.current
     val haptics = rememberHaptics()
     val density = LocalDensity.current
@@ -175,6 +231,19 @@ internal fun DnsSettingsContent(
             contentPadding = PaddingValues(start = 16.dp, top = 4.dp, end = 16.dp, bottom = 24.dp),
             userScrollEnabled = draggingServer == null,
         ) {
+            if (magicDnsStatus != null) {
+                item(key = "magic_dns_status_banner", contentType = "magic_dns_status_banner") {
+                    Column(Modifier.fillMaxWidth()) {
+                        MagicDnsStatusBanner(
+                            status = magicDnsStatus,
+                            onOpenNetworkEditor = onOpenNetworkEditor,
+                            onOpenNetworks = onOpenNetworks,
+                        )
+                        Spacer(Modifier.height(16.dp))
+                    }
+                }
+            }
+
             item(key = "dns_servers_section", contentType = "dns_servers_section") {
                 Column(Modifier.fillMaxWidth()) {
                     // 组 1：上游 DNS 服务器列表（扁平 16dp 圆角容器，零描边、零阴影、零分割线）
@@ -1085,6 +1154,157 @@ internal fun BatchHostsEditDialog(
             }
         },
     )
+}
+
+@Composable
+private fun MagicDnsStatusBanner(
+    status: MagicDnsStatus,
+    onOpenNetworkEditor: (String) -> Unit,
+    onOpenNetworks: () -> Unit,
+) {
+    val statusColors = LocalStatusColors.current
+    val isWarning = status !is MagicDnsStatus.Active
+    val containerColor =
+        if (isWarning) {
+            statusColors.warningContainer
+        } else {
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
+        }
+    val titleColor =
+        if (isWarning) {
+            statusColors.onWarningContainer
+        } else {
+            MaterialTheme.colorScheme.onSurface
+        }
+    val bodyColor =
+        if (isWarning) {
+            statusColors.onWarningContainer
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        }
+    val iconTint =
+        if (isWarning) {
+            statusColors.warning
+        } else {
+            MaterialTheme.colorScheme.primary
+        }
+
+    val title =
+        when (status) {
+            is MagicDnsStatus.Active -> stringResource(R.string.dns_magic_status_active_title)
+
+            MagicDnsStatus.NoEnabledNetworks,
+            is MagicDnsStatus.Inactive,
+            -> stringResource(R.string.dns_magic_status_inactive_title)
+        }
+    val body =
+        when (status) {
+            MagicDnsStatus.NoEnabledNetworks -> {
+                stringResource(R.string.dns_magic_status_no_enabled_body)
+            }
+
+            is MagicDnsStatus.Inactive -> {
+                stringResource(R.string.dns_magic_status_inactive_body)
+            }
+
+            is MagicDnsStatus.Active -> {
+                if (status.enabledNetworkCount == 1) {
+                    stringResource(
+                        R.string.dns_magic_status_active_body_one,
+                        status.activeCount,
+                        status.enabledNetworkCount,
+                    )
+                } else {
+                    stringResource(
+                        R.string.dns_magic_status_active_body,
+                        status.activeCount,
+                        status.enabledNetworkCount,
+                    )
+                }
+            }
+        }
+    val actionLabel: String?
+    val onAction: (() -> Unit)?
+    when (status) {
+        MagicDnsStatus.NoEnabledNetworks -> {
+            actionLabel = stringResource(R.string.dns_magic_status_action_open_networks)
+            onAction = onOpenNetworks
+        }
+
+        is MagicDnsStatus.Inactive -> {
+            if (status.singleEnabledNetworkId != null) {
+                actionLabel = stringResource(R.string.dns_magic_status_action_enable)
+                onAction = { onOpenNetworkEditor(status.singleEnabledNetworkId) }
+            } else {
+                actionLabel = stringResource(R.string.dns_magic_status_action_open_networks)
+                onAction = onOpenNetworks
+            }
+        }
+
+        is MagicDnsStatus.Active -> {
+            actionLabel = null
+            onAction = null
+        }
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = containerColor,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = if (isWarning) Icons.Filled.Warning else AppIcons.Check,
+                    contentDescription = null,
+                    tint = iconTint,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = title,
+                    style =
+                        MaterialTheme.typography.titleSmall.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.sp,
+                        ),
+                    color = titleColor,
+                )
+            }
+            Text(
+                text = body,
+                style =
+                    MaterialTheme.typography.bodySmall.copy(
+                        lineHeight = 18.sp,
+                        letterSpacing = 0.sp,
+                    ),
+                color = bodyColor,
+            )
+            if (actionLabel != null && onAction != null) {
+                TextButton(
+                    onClick = onAction,
+                    contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp),
+                    colors = ButtonDefaults.textButtonColors(contentColor = titleColor),
+                ) {
+                    Text(
+                        text = actionLabel,
+                        style =
+                            MaterialTheme.typography.labelLarge.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 0.sp,
+                            ),
+                    )
+                }
+            }
+        }
+    }
 }
 
 /**
