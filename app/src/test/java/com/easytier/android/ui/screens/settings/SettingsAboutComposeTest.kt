@@ -108,7 +108,7 @@ class SettingsAboutComposeTest {
     @Test
     fun `ReportBug is searchable and opens GitHub new issue URL on click`() {
         val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
-        val haystacks = buildAppSettingHaystacks(app)
+        val haystacks = buildAppSettingHaystacks(app.resources)
         val matches =
             filterAppSettings(
                 query = "bug",

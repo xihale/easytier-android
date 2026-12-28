@@ -184,8 +184,8 @@ class LocalizationVerificationTest {
         val en = localizedContext(Locale.ENGLISH)
         val zh = localizedContext(Locale.SIMPLIFIED_CHINESE)
 
-        val enHaystacks = buildAppSettingHaystacks(en)
-        val zhHaystacks = buildAppSettingHaystacks(zh)
+        val enHaystacks = buildAppSettingHaystacks(en.resources)
+        val zhHaystacks = buildAppSettingHaystacks(zh.resources)
 
         assertTrue(
             filterAppSettings("backup", enableSocks5 = true, staticHaystacks = enHaystacks)

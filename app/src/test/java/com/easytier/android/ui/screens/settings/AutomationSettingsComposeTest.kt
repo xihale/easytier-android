@@ -190,7 +190,7 @@ class AutomationSettingsComposeTest {
     @Test
     fun `settings search finds External automation for automation intent Tasker and MacroDroid`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val haystacks = buildAppSettingHaystacks(context)
+        val haystacks = buildAppSettingHaystacks(context.resources)
 
         for (query in listOf("automation", "intent", "Tasker", "MacroDroid")) {
             val matches =

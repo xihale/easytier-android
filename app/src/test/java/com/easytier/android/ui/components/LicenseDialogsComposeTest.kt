@@ -157,10 +157,10 @@ class LicenseDialogsComposeTest {
                         Thread(runnable, "license-helper-worker").apply { isDaemon = true }
                     }.asCoroutineDispatcher()
             try {
-                val mitText = loadRawTextResource(context, R.raw.license_mit, dispatcher = dispatcher)
+                val mitText = loadRawTextResource(context.resources, R.raw.license_mit, dispatcher = dispatcher)
                 assertTrue(mitText.contains("MIT License"))
 
-                val missingText = loadRawTextResource(context, 0, dispatcher = dispatcher)
+                val missingText = loadRawTextResource(context.resources, 0, dispatcher = dispatcher)
                 assertEquals("", missingText)
             } finally {
                 dispatcher.close()

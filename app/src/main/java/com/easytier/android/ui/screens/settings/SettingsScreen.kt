@@ -6,6 +6,7 @@ import android.content.ClipData
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.res.Resources
 import android.graphics.drawable.Icon
 import android.os.Build
 import android.service.quicksettings.TileService
@@ -81,7 +82,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
@@ -578,9 +578,9 @@ internal val APP_SETTINGS_META =
         ),
     )
 
-internal fun buildAppSettingHaystacks(context: Context): Map<AppSettingId, String> =
+internal fun buildAppSettingHaystacks(resources: Resources): Map<AppSettingId, String> =
     APP_SETTINGS_META.associate { meta ->
-        meta.id to "${context.getString(meta.titleRes)} ${context.getString(meta.keywordsRes)}".lowercase()
+        meta.id to "${resources.getString(meta.titleRes)} ${resources.getString(meta.keywordsRes)}".lowercase()
     }
 
 internal fun shouldShowQuickSettingsTilePrompt(
@@ -1012,10 +1012,9 @@ fun SettingsScreen(
                 ),
             )
         }
-    val configuration = LocalConfiguration.current
     val staticHaystacks =
-        remember(context, configuration) {
-            buildAppSettingHaystacks(context)
+        remember(resources, resources.configuration.locales.toLanguageTags()) {
+            buildAppSettingHaystacks(resources)
         }
     val customHostsSearchText =
         remember(s.customHosts) {
