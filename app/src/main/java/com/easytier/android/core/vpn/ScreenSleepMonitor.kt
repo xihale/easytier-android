@@ -198,8 +198,8 @@ internal class ScreenSleepMonitor(
     private val onStateChanged: (state: ScreenSleepSnapshot) -> Unit,
 ) : ScreenSleepController {
     private val appContext = context.applicationContext
-    private val powerManager = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
-    private val keyguardManager = appContext.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+    private val powerManager = appContext.getSystemService(PowerManager::class.java)
+    private val keyguardManager = appContext.getSystemService(KeyguardManager::class.java)
 
     @Volatile
     private var registered = false

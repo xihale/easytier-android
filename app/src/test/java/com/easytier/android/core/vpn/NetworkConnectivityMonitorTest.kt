@@ -455,7 +455,7 @@ class NetworkConnectivityMonitorTest {
     @Config(shadows = [RecordingConnectivityManagerShadow::class])
     fun `AndroidSystemBridge uses registerDefaultNetworkCallback instead of registerNetworkCallback`() {
         val context = RuntimeEnvironment.getApplication()
-        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val cm = context.getSystemService(ConnectivityManager::class.java)
         val shadowCm =
             org.robolectric.shadow.api.Shadow
                 .extract<RecordingConnectivityManagerShadow>(cm)
@@ -476,7 +476,7 @@ class NetworkConnectivityMonitorTest {
     @Test
     fun `AndroidSystemBridge querySystemConnectivity rejects VPN activeNetwork lacking NOT_VPN or with TRANSPORT_VPN`() {
         val context = RuntimeEnvironment.getApplication()
-        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val cm = context.getSystemService(ConnectivityManager::class.java)
         val shadowCm = Shadows.shadowOf(cm)
         val bridge = NetworkConnectivityMonitor.AndroidSystemBridge(context)
 
@@ -516,7 +516,7 @@ class NetworkConnectivityMonitorTest {
     @Test
     fun `AndroidSystemBridge querySystemConnectivity detects underlying physical network when activeNetwork is another VPN`() {
         val context = RuntimeEnvironment.getApplication()
-        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val cm = context.getSystemService(ConnectivityManager::class.java)
         val shadowCm = Shadows.shadowOf(cm)
         val bridge = NetworkConnectivityMonitor.AndroidSystemBridge(context)
 
@@ -966,7 +966,7 @@ class NetworkConnectivityMonitorTest {
     @Config(shadows = [RecordingConnectivityManagerShadow::class])
     fun `AndroidSystemBridge querySystemConnectivity skips active network in allNetworks and queries active capabilities once`() {
         val context = RuntimeEnvironment.getApplication()
-        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val cm = context.getSystemService(ConnectivityManager::class.java)
         val shadowCm =
             org.robolectric.shadow.api.Shadow
                 .extract<RecordingConnectivityManagerShadow>(cm)
@@ -999,7 +999,7 @@ class NetworkConnectivityMonitorTest {
     @Config(shadows = [RecordingConnectivityManagerShadow::class])
     fun `AndroidSystemBridge registerPhysicalFallbackCallback requests INTERNET and NOT_VPN and unregisters cleanly`() {
         val context = RuntimeEnvironment.getApplication()
-        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val cm = context.getSystemService(ConnectivityManager::class.java)
         val shadowCm =
             org.robolectric.shadow.api.Shadow
                 .extract<RecordingConnectivityManagerShadow>(cm)

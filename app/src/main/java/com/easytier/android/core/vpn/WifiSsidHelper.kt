@@ -86,7 +86,7 @@ internal object WifiSsidHelper {
         val appContext = context.applicationContext
 
         if (sdkInt >= Build.VERSION_CODES.S) {
-            val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            val cm = appContext.getSystemService(ConnectivityManager::class.java)
             if (cm != null) {
                 runIgnoringExceptions {
                     val active = cm.activeNetwork
@@ -104,7 +104,7 @@ internal object WifiSsidHelper {
         }
 
         // Android 11 及以下或 transportInfo 为空时回退至 WifiManager
-        val wifiManager = appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return null
+        val wifiManager = appContext.getSystemService(WifiManager::class.java) ?: return null
         return runCatching {
             @Suppress("DEPRECATION")
             normalizeWifiSsid(wifiManager.connectionInfo?.ssid)

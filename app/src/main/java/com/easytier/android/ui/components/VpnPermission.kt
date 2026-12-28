@@ -105,7 +105,7 @@ internal fun resolveVpnRecoveryOnResume(
  */
 fun isAnotherVpnActive(context: Context): Boolean =
     runCatching {
-        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        val cm = context.getSystemService(ConnectivityManager::class.java) ?: return false
         val activeNetwork = cm.activeNetwork ?: return false
         val capabilities = cm.getNetworkCapabilities(activeNetwork) ?: return false
         capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)

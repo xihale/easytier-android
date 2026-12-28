@@ -89,7 +89,7 @@ class UrlImportDialogComposeTest {
 
     @Test
     fun `paste button shows validation error immediately for invalid URL and clears on edit`() {
-        val clipboardManager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val clipboardManager = context.getSystemService(ClipboardManager::class.java)
         clipboardManager.setPrimaryClip(
             ClipData.newPlainText("url", "http://insecure.example.com/net.toml"),
         )
@@ -122,7 +122,7 @@ class UrlImportDialogComposeTest {
 
     @Test
     fun `paste button populates URL from clipboard and enables Fetch`() {
-        val clipboardManager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val clipboardManager = context.getSystemService(ClipboardManager::class.java)
         clipboardManager.setPrimaryClip(
             ClipData.newPlainText("url", "https://config.example.com/office-mesh.toml"),
         )

@@ -86,7 +86,7 @@ class VpnModeTransitionTest {
         app: EasyTierApp,
         active: Boolean,
     ) {
-        val cm = app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val cm = app.getSystemService(ConnectivityManager::class.java)
         val network = cm.activeNetwork
         val caps = ShadowNetworkCapabilities.newInstance()
         val shadowCaps = Shadows.shadowOf(caps)
@@ -133,7 +133,7 @@ class VpnModeTransitionTest {
         val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
         setActiveVpnTransport(app, active = false)
         ShadowVpnService.setPrepareResult(null)
-        val pm = app.getSystemService(Context.POWER_SERVICE) as PowerManager
+        val pm = app.getSystemService(PowerManager::class.java)
         Shadows.shadowOf(pm).setIgnoringBatteryOptimizations(app.packageName, false)
         runBlocking {
             app.container.settingsRepository.setVpnEnabled(true)

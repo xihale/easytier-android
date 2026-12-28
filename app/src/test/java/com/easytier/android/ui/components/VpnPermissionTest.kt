@@ -3,7 +3,6 @@ package com.easytier.android.ui.components
 import android.Manifest
 import android.app.Activity
 import android.content.ActivityNotFoundException
-import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.net.ConnectivityManager
@@ -112,7 +111,7 @@ class VpnPermissionTest {
         app: EasyTierApp,
         active: Boolean,
     ) {
-        val cm = app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val cm = app.getSystemService(ConnectivityManager::class.java)
         val network = cm.activeNetwork
         val caps = ShadowNetworkCapabilities.newInstance()
         val shadowCaps = Shadows.shadowOf(caps)
