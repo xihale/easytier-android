@@ -55,7 +55,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
@@ -258,6 +257,10 @@ private class AndroidEditorErrorFormatter(
                 context.getString(R.string.editor_err_ip_invalid)
             }
 
+            ValidationError.ExitNodeConflict -> {
+                context.getString(R.string.editor_err_exit_node_conflict)
+            }
+
             ValidationError.EmptyBindIp -> {
                 context.getString(R.string.editor_err_pf_bind_ip_empty)
             }
@@ -299,6 +302,7 @@ private class AndroidEditorErrorFormatter(
             ConfigValidator.NETWORK_LENGTH -> context.getString(R.string.editor_prefix_len)
             ConfigValidator.PUBLIC_SERVER_URL -> context.getString(R.string.editor_public_server_url)
             ConfigValidator.PEER_URLS -> context.getString(R.string.editor_initial_peers)
+            ConfigValidator.ENABLE_EXIT_NODE -> context.getString(R.string.editor_exit_node)
             ConfigValidator.MTU -> context.getString(R.string.editor_mtu)
             ConfigValidator.LISTENER_URLS -> context.getString(R.string.editor_listeners)
             ConfigValidator.PROXY_CIDRS -> context.getString(R.string.editor_proxy_cidrs)

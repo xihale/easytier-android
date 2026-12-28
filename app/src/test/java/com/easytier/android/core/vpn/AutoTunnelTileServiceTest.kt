@@ -1,6 +1,9 @@
 package com.easytier.android.core.vpn
 
+import android.content.ComponentName
+import android.content.pm.PackageManager
 import android.service.quicksettings.Tile
+import android.service.quicksettings.TileService
 import com.easytier.android.EasyTierApp
 import com.easytier.android.R
 import kotlinx.coroutines.delay
@@ -10,6 +13,7 @@ import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -54,6 +58,20 @@ class AutoTunnelTileServiceTest {
             }
             Unit
         }
+
+    @Test
+    fun manifestDeclaresToggleableTileMetadataWithoutActiveTileMode() {
+        val component = ComponentName(app, AutoTunnelTileService::class.java)
+        val serviceInfo =
+            app.packageManager.getServiceInfo(
+                component,
+                PackageManager.ComponentInfoFlags.of(PackageManager.GET_META_DATA.toLong()),
+            )
+        val metaData = serviceInfo.metaData
+        assertNotNull("Expected AutoTunnelTileService manifest metadata", metaData)
+        assertTrue(metaData.getBoolean(TileService.META_DATA_TOGGLEABLE_TILE, false))
+        assertFalse(metaData.getBoolean(TileService.META_DATA_ACTIVE_TILE, false))
+    }
 
     @Test
     fun `tile reflects auto tunnel state and toggles setting on click`() =

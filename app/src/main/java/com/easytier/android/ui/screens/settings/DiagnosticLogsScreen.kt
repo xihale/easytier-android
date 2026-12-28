@@ -302,7 +302,6 @@ open class DiagnosticLogsViewModel(
 
     override fun onCleared() {
         stopLogcatCapture()
-        super.onCleared()
     }
 
     fun setSeverityFilter(filter: LogSeverityFilter) {

@@ -1,33 +1,41 @@
 package com.easytier.android
 
+import android.content.ComponentName
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
+import android.service.quicksettings.TileService
 import android.widget.Toast
 import androidx.activity.BackEventCompat
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.annotation.VisibleForTesting
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedContentScope
+import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutLinearInEasing
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.animateDp
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
@@ -36,6 +44,7 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -45,13 +54,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.core.content.IntentCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -67,6 +76,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.easytier.android.core.toml.TomlZipCodec
+import com.easytier.android.core.vpn.AutoTunnelTileService
 import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.data.store.NetworksRepository
 import com.easytier.android.ui.components.rememberFirstStartNotificationRequester
@@ -114,6 +124,7 @@ class MainActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         if (savedInstanceState == null) {
+            handleTilePreferencesIntent(intent)
             handleExternalImportIntent(intent)
         }
         val container = (application as EasyTierApp).container
@@ -151,7 +162,14 @@ class MainActivity : FragmentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        handleTilePreferencesIntent(intent)
         handleExternalImportIntent(intent)
+    }
+
+    private fun handleTilePreferencesIntent(incomingIntent: Intent?) {
+        val targetRoute = resolveTilePreferencesRoute(incomingIntent) ?: return
+        exportDraftHolder.enqueueTilePreferencesRoute(targetRoute)
+        clearConsumedTilePreferencesIntent(incomingIntent)
     }
 
     private fun handleExternalImportIntent(incomingIntent: Intent?) {
@@ -188,8 +206,41 @@ class MainActivity : FragmentActivity() {
     }
 }
 
+internal const val TOP_LEVEL_SHELL_ROUTE = "main_tabs"
 private val TOP_LEVEL_ROUTES = setOf("networks", "status", "settings")
 private val LIVE_TELEMETRY_ROUTES = setOf("networks", "status")
+internal const val AUTO_TUNNEL_SETTINGS_ROUTE = "settings/auto_tunnel"
+
+internal fun resolveTilePreferencesRoute(intent: Intent?): String? {
+    if (intent == null) return null
+    if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return null
+    if (intent.action != TileService.ACTION_QS_TILE_PREFERENCES) return null
+    val component =
+        IntentCompat.getParcelableExtra(
+            intent,
+            Intent.EXTRA_COMPONENT_NAME,
+            ComponentName::class.java,
+        ) ?: return null
+    return when (component.className) {
+        AutoTunnelTileService::class.java.name -> AUTO_TUNNEL_SETTINGS_ROUTE
+        else -> null
+    }
+}
+
+internal fun clearConsumedTilePreferencesIntent(intent: Intent?) {
+    if (intent == null) return
+    intent.removeExtra(Intent.EXTRA_COMPONENT_NAME)
+    if (intent.action == TileService.ACTION_QS_TILE_PREFERENCES) {
+        intent.action = null
+    }
+}
+
+internal fun isSubPageRoute(route: String?): Boolean = route != null && route != TOP_LEVEL_SHELL_ROUTE && route !in TOP_LEVEL_ROUTES
+
+internal fun isLiveTelemetryActive(
+    outerRoute: String?,
+    activeTopLevelRoute: String?,
+): Boolean = outerRoute == TOP_LEVEL_SHELL_ROUTE && activeTopLevelRoute in LIVE_TELEMETRY_ROUTES
 
 internal data class PendingBatchImport(
     val archive: TomlZipCodec.ImportArchive,
@@ -201,6 +252,11 @@ internal data class PendingExternalImport(
     val payload: ExternalImportPayload,
 )
 
+internal data class PendingTilePreferencesRoute(
+    val requestId: Long,
+    val route: String,
+)
+
 internal class ExportDraftHolderViewModel : ViewModel() {
     private var pendingDraft: SavedNetwork? = null
     private var pendingExportNetworkIds: List<String>? = null
@@ -210,6 +266,10 @@ internal class ExportDraftHolderViewModel : ViewModel() {
     private val _pendingExternalImport = MutableStateFlow<PendingExternalImport?>(null)
     val pendingExternalImport: StateFlow<PendingExternalImport?> = _pendingExternalImport.asStateFlow()
     private var nextExternalImportRequestId: Long = 0L
+    private val _pendingTilePreferencesRoute = MutableStateFlow<PendingTilePreferencesRoute?>(null)
+    val pendingTilePreferencesRoute: StateFlow<PendingTilePreferencesRoute?> =
+        _pendingTilePreferencesRoute.asStateFlow()
+    private var nextTilePreferencesRouteRequestId: Long = 0L
 
     fun setPendingDraft(draft: SavedNetwork) {
         pendingExportNetworkIds = null
@@ -314,6 +374,19 @@ internal class ExportDraftHolderViewModel : ViewModel() {
     fun clearPendingExternalImport() {
         _pendingExternalImport.value = null
     }
+
+    fun enqueueTilePreferencesRoute(route: String): Long {
+        val requestId = ++nextTilePreferencesRouteRequestId
+        _pendingTilePreferencesRoute.value = PendingTilePreferencesRoute(requestId = requestId, route = route)
+        return requestId
+    }
+
+    fun consumeTilePreferencesRoute(requestId: Long): String? {
+        val current = _pendingTilePreferencesRoute.value ?: return null
+        if (current.requestId != requestId) return null
+        _pendingTilePreferencesRoute.value = null
+        return current.route
+    }
 }
 
 internal class TomlExportDraftViewModel(
@@ -329,42 +402,63 @@ private val EmphasizedDecelerate = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1.0f)
 private val EmphasizedAccelerate = CubicBezierEasing(0.3f, 0.0f, 0.8f, 0.15f)
 
 @Composable
-private fun EasyTierAppNavHost(
+internal fun EasyTierAppNavHost(
     container: AppContainer,
     exportDraftHolder: ExportDraftHolderViewModel = viewModel(),
+    rootNavController: NavHostController = rememberNavController(),
+    tabsNavController: NavHostController = rememberNavController(),
+    onLiveTelemetryActiveChanged: (Boolean) -> Unit = container.engine::setLiveTelemetryActive,
 ) {
-    val navController: NavHostController = rememberNavController()
-    val backStack by navController.currentBackStackEntryAsState()
-    val currentRoute = backStack?.destination?.route
+    val rootBackStack by rootNavController.currentBackStackEntryAsState()
+    val tabsBackStack by tabsNavController.currentBackStackEntryAsState()
+    val outerRoute = rootBackStack?.destination?.route
+    val activeTopLevelRoute = tabsBackStack?.destination?.route
     val pendingExternalImport by exportDraftHolder.pendingExternalImport.collectAsStateWithLifecycle()
+    val pendingTilePreferencesRoute by exportDraftHolder.pendingTilePreferencesRoute.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val requestNotificationPermission = rememberFirstStartNotificationRequester(container.settingsRepository)
     var pendingDeferredSaveNetworkId by rememberSaveable { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(container, currentRoute) {
-        container.engine.setLiveTelemetryActive(currentRoute in LIVE_TELEMETRY_ROUTES)
+    LaunchedEffect(container, outerRoute, activeTopLevelRoute) {
+        onLiveTelemetryActiveChanged(
+            isLiveTelemetryActive(
+                outerRoute = outerRoute,
+                activeTopLevelRoute = activeTopLevelRoute,
+            ),
+        )
+    }
+
+    LaunchedEffect(pendingTilePreferencesRoute?.requestId) {
+        val pending = pendingTilePreferencesRoute ?: return@LaunchedEffect
+        val route = exportDraftHolder.consumeTilePreferencesRoute(pending.requestId) ?: return@LaunchedEffect
+        rootNavController.navigate(route) {
+            launchSingleTop = true
+        }
     }
 
     LaunchedEffect(pendingExternalImport?.requestId) {
         val pending = pendingExternalImport ?: return@LaunchedEffect
         when (pending.payload) {
             is ExternalImportPayload.UrlPayload -> {
-                val currentDestRoute = navController.currentDestination?.route
-                if (currentDestRoute != "networks") {
-                    navController.navigate("networks") {
-                        popUpTo(navController.graph.findStartDestination().id) {
+                if (rootNavController.currentDestination?.route != TOP_LEVEL_SHELL_ROUTE) {
+                    rootNavController.navigate(TOP_LEVEL_SHELL_ROUTE) {
+                        popUpTo(rootNavController.graph.findStartDestination().id) {
                             inclusive = false
                         }
                         launchSingleTop = true
                     }
+                }
+                val currentTabRoute = tabsNavController.currentDestination?.route
+                if (currentTabRoute != null && currentTabRoute != "networks") {
+                    tabsNavController.navigateTopLevel("networks")
                 }
             }
 
             is ExternalImportPayload.UriPayload,
             is ExternalImportPayload.TextPayload,
             -> {
-                val currentDestRoute = navController.currentDestination?.route
-                navController.navigate("toml_io?mode=import&locked=true") {
+                val currentDestRoute = rootNavController.currentDestination?.route
+                rootNavController.navigate("toml_io?mode=import&locked=true") {
                     if (currentDestRoute != null && currentDestRoute.startsWith("toml_io")) {
                         popUpTo(currentDestRoute) { inclusive = true }
                     }
@@ -373,223 +467,137 @@ private fun EasyTierAppNavHost(
         }
     }
 
-    Scaffold(
-        bottomBar = {
-            // 进出子页时同步收缩/展开底栏高度，避免内容区底部留出黑带后突然跳变
-            AnimatedVisibility(
-                visible = currentRoute in TOP_LEVEL_ROUTES,
-                enter = expandVertically(tween(220, easing = FastOutSlowInEasing), expandFrom = Alignment.Bottom),
-                exit = shrinkVertically(tween(180, easing = FastOutSlowInEasing), shrinkTowards = Alignment.Bottom),
-            ) {
-                NavigationBar(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-                    tonalElevation = 0.dp,
-                ) {
-                    val itemColors =
-                        NavigationBarItemDefaults.colors(
-                            selectedIconColor = MaterialTheme.colorScheme.primary,
-                            selectedTextColor = MaterialTheme.colorScheme.primary,
-                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                            indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
-                        )
-                    TopDestination.entries.forEach { dest ->
-                        val route = dest.name.lowercase()
-                        NavigationBarItem(
-                            selected = currentRoute == route,
-                            onClick = {
-                                navController.navigateTopLevel(route)
-                            },
-                            colors = itemColors,
-                            icon = {
-                                Icon(
-                                    when (dest) {
-                                        TopDestination.Networks -> AppIcons.VpnKey
-                                        TopDestination.Status -> AppIcons.Speed
-                                        TopDestination.Settings -> Icons.Filled.Settings
-                                    },
-                                    // label 已提供文本，再写 contentDescription 会被 TalkBack 读两遍
-                                    contentDescription = null,
-                                )
-                            },
-                            label = { Text(stringResource(dest.labelRes)) },
-                        )
-                    }
-                }
+    NavHost(
+        navController = rootNavController,
+        startDestination = TOP_LEVEL_SHELL_ROUTE,
+        modifier = Modifier.fillMaxSize(),
+        enterTransition = {
+            if (isSubPageRoute(targetState.destination.route)) {
+                // 不透明全屏横向推入，避免两页同时半透明导致深色底闪穿
+                slideInHorizontally(tween(260, easing = EmphasizedDecelerate)) { it }
+            } else {
+                EnterTransition.None
             }
         },
-    ) { padding ->
-        NavHost(
-            navController = navController,
-            startDestination = "networks",
-            // consumeWindowInsets：消费掉已 pad 的 inset，编辑页内层 Scaffold 不会重复 pad navigationBars
-            modifier = Modifier.padding(padding).consumeWindowInsets(padding),
-            enterTransition = {
-                val toSubPage = targetState.destination.route !in TOP_LEVEL_ROUTES
-                if (toSubPage) {
-                    // 不透明全屏横向推入，避免两页同时半透明导致深色底闪穿
-                    slideInHorizontally(tween(260, easing = EmphasizedDecelerate)) { it }
-                } else {
-                    fadeIn(tween(210, delayMillis = 90, easing = LinearOutSlowInEasing)) +
-                        scaleIn(
-                            initialScale = 0.92f,
-                            animationSpec = tween(210, delayMillis = 90, easing = LinearOutSlowInEasing),
-                        )
-                }
-            },
-            exitTransition = {
-                val toSubPage = targetState.destination.route !in TOP_LEVEL_ROUTES
-                if (toSubPage) {
-                    slideOutHorizontally(tween(260, easing = EmphasizedDecelerate)) { -(it * 0.25f).toInt() }
-                } else {
-                    fadeOut(tween(90, easing = FastOutLinearInEasing))
-                }
-            },
-            popEnterTransition = {
-                val fromSubPage = initialState.destination.route !in TOP_LEVEL_ROUTES
-                if (fromSubPage) {
-                    slideInHorizontally(tween(220, easing = EmphasizedDecelerate)) { -(it * 0.25f).toInt() }
-                } else {
-                    fadeIn(tween(210, delayMillis = 90, easing = LinearOutSlowInEasing)) +
-                        scaleIn(
-                            initialScale = 0.92f,
-                            animationSpec = tween(210, delayMillis = 90, easing = LinearOutSlowInEasing),
-                        )
-                }
-            },
-            popExitTransition = {
-                val fromSubPage = initialState.destination.route !in TOP_LEVEL_ROUTES
-                if (fromSubPage) {
-                    slideOutHorizontally(tween(220, easing = EmphasizedDecelerate)) { it }
-                } else {
-                    fadeOut(tween(90, easing = FastOutLinearInEasing))
-                }
-            },
-            predictivePopEnterTransition = { EnterTransition.None },
-            predictivePopExitTransition = { swipeEdge ->
+        exitTransition = {
+            if (isSubPageRoute(targetState.destination.route)) {
+                slideOutHorizontally(tween(260, easing = EmphasizedDecelerate)) { -(it * 0.25f).toInt() }
+            } else {
+                ExitTransition.None
+            }
+        },
+        popEnterTransition = {
+            if (isSubPageRoute(initialState.destination.route)) {
+                slideInHorizontally(tween(220, easing = EmphasizedDecelerate)) { -(it * 0.25f).toInt() }
+            } else {
+                EnterTransition.None
+            }
+        },
+        popExitTransition = {
+            if (isSubPageRoute(initialState.destination.route)) {
+                slideOutHorizontally(tween(220, easing = EmphasizedDecelerate)) { it }
+            } else {
+                ExitTransition.None
+            }
+        },
+        predictivePopEnterTransition = { EnterTransition.None },
+        predictivePopExitTransition = { swipeEdge ->
+            if (!isSubPageRoute(initialState.destination.route)) {
+                ExitTransition.None
+            } else {
                 val pivotX = if (swipeEdge == BackEventCompat.EDGE_LEFT) 0.85f else 0.15f
                 scaleOut(
                     targetScale = 0.9f,
                     transformOrigin = TransformOrigin(pivotX, 0.5f),
                     animationSpec = tween(durationMillis = 80, easing = LinearEasing),
-                ) + fadeOut(animationSpec = tween(durationMillis = 30, delayMillis = 50, easing = LinearEasing))
-            },
-        ) {
-            composable("networks") {
-                val pendingExternalUrl =
-                    pendingExternalImport?.takeIf { it.payload is ExternalImportPayload.UrlPayload }
-                NetworksScreen(
-                    container = container,
-                    onCreateNetwork = { navController.navigate("editor/new") },
-                    onEditNetwork = { id -> navController.navigate("editor/$id") },
-                    onOpenStatus = { navController.navigateTopLevel("status") },
-                    onOpenTomlIo = { prefillToml, reviewReason ->
-                        exportDraftHolder.clearPendingBatchImport()
-                        if (prefillToml != null) {
-                            exportDraftHolder.setPendingImportText(prefillToml, reviewReason)
-                        } else {
-                            exportDraftHolder.clearPendingImportText()
-                        }
-                        navController.navigate("toml_io?mode=import&locked=true")
-                    },
-                    onOpenBatchImport = { archive, archiveName ->
-                        exportDraftHolder.setPendingBatchImport(archive, archiveName)
-                        navController.navigate("toml_io?mode=import&locked=true")
-                    },
-                    onExportNetworks = { selectedIds ->
-                        if (selectedIds.size == 1) {
-                            exportDraftHolder.clearPendingDraft()
-                            exportDraftHolder.clearPendingExportNetworkIds()
-                            navController.navigate("toml_io?mode=export&networkId=${selectedIds.first()}&locked=true")
-                        } else if (selectedIds.size > 1) {
-                            exportDraftHolder.setPendingExportNetworkIds(selectedIds)
-                            navController.navigate("toml_io?mode=export&locked=true")
-                        }
-                    },
-                    onOpenClashHelp = { navController.navigate("settings/clash") },
-                    onRequestNotificationPermission = requestNotificationPermission,
-                    pendingDeferredSaveNetworkId = pendingDeferredSaveNetworkId,
-                    onConsumeDeferredSaveNotice = { pendingDeferredSaveNetworkId = null },
-                    externalImportUrl = (pendingExternalUrl?.payload as? ExternalImportPayload.UrlPayload)?.url,
-                    externalImportUrlRequestId = pendingExternalUrl?.requestId ?: 0L,
-                    onConsumeExternalImportUrl = { requestId ->
-                        exportDraftHolder.consumeExternalImport(requestId)
-                    },
                 )
             }
-            composable("status") {
-                StatusScreen(
-                    container = container,
-                    onOpenLogs = { navController.navigate("settings/logs") },
-                    onOpenNetworks = { navController.navigateTopLevel("networks") },
-                    onOpenClashHelp = { navController.navigate("settings/clash") },
-                )
+        },
+    ) {
+        composable(TOP_LEVEL_SHELL_ROUTE) {
+            TopLevelTabShell(
+                container = container,
+                tabsNavController = tabsNavController,
+                rootNavController = rootNavController,
+                exportDraftHolder = exportDraftHolder,
+                pendingExternalImport = pendingExternalImport,
+                requestNotificationPermission = requestNotificationPermission,
+                pendingDeferredSaveNetworkId = pendingDeferredSaveNetworkId,
+                onConsumeDeferredSaveNotice = { pendingDeferredSaveNetworkId = null },
+            )
+        }
+        composable("settings/auto_tunnel") {
+            SubpageContainer {
+                AutoTunnelSettingsScreen(onBack = { rootNavController.popBackStack() })
             }
-            composable("settings") {
-                SettingsScreen(
-                    onOpenAutoTunnel = { navController.navigate("settings/auto_tunnel") },
-                    onOpenSplitTunnel = { navController.navigate("settings/split_tunnel") },
-                    onOpenDns = { navController.navigate("settings/dns") },
-                    onOpenClashHelp = { navController.navigate("settings/clash") },
-                    onOpenAutomation = { navController.navigate("settings/automation") },
-                    onOpenSleep = { navController.navigate("settings/sleep") },
-                    onOpenTomlIo = {
-                        exportDraftHolder.clearPendingDraft()
-                        exportDraftHolder.clearPendingExportNetworkIds()
-                        exportDraftHolder.clearPendingImportText()
-                        exportDraftHolder.clearPendingBatchImport()
-                        navController.navigate("toml_io?mode=import")
-                    },
-                    onOpenLogs = { navController.navigate("settings/logs") },
-                )
+        }
+        composable("settings/split_tunnel") {
+            SubpageContainer {
+                SplitTunnelSettingsScreen(onBack = { rootNavController.popBackStack() })
             }
-            composable("settings/auto_tunnel") {
-                AutoTunnelSettingsScreen(onBack = { navController.popBackStack() })
-            }
-            composable("settings/split_tunnel") {
-                SplitTunnelSettingsScreen(onBack = { navController.popBackStack() })
-            }
-            composable("settings/dns") {
+        }
+        composable("settings/dns") {
+            SubpageContainer {
                 DnsSettingsScreen(
-                    onBack = { navController.popBackStack() },
-                    onOpenNetworkEditor = { networkId -> navController.navigate("editor/$networkId") },
-                    onOpenNetworks = { navController.navigateTopLevel("networks") },
+                    onBack = { rootNavController.popBackStack() },
+                    onOpenNetworkEditor = { networkId -> rootNavController.navigate("editor/$networkId") },
+                    onOpenNetworks = {
+                        if (rootNavController.currentDestination?.route != TOP_LEVEL_SHELL_ROUTE) {
+                            rootNavController.navigate(TOP_LEVEL_SHELL_ROUTE) {
+                                popUpTo(rootNavController.graph.findStartDestination().id) {
+                                    inclusive = false
+                                }
+                                launchSingleTop = true
+                            }
+                        }
+                        tabsNavController.navigateTopLevel("networks")
+                    },
                 )
             }
-            composable("settings/clash") {
-                ClashHelpScreen(onBack = { navController.popBackStack() })
+        }
+        composable("settings/clash") {
+            SubpageContainer {
+                ClashHelpScreen(onBack = { rootNavController.popBackStack() })
             }
-            composable("settings/automation") {
-                AutomationSettingsScreen(onBack = { navController.popBackStack() })
+        }
+        composable("settings/automation") {
+            SubpageContainer {
+                AutomationSettingsScreen(onBack = { rootNavController.popBackStack() })
             }
-            composable("settings/sleep") {
-                SleepSettingsScreen(onBack = { navController.popBackStack() })
+        }
+        composable("settings/sleep") {
+            SubpageContainer {
+                SleepSettingsScreen(onBack = { rootNavController.popBackStack() })
             }
-            composable("settings/logs") {
+        }
+        composable("settings/logs") {
+            SubpageContainer {
                 DiagnosticLogsScreen(
                     container = container,
-                    onBack = { navController.popBackStack() },
+                    onBack = { rootNavController.popBackStack() },
                 )
             }
-            composable(
-                route = "toml_io?mode={mode}&networkId={networkId}&locked={locked}",
-                arguments =
-                    listOf(
-                        navArgument("mode") {
-                            type = NavType.StringType
-                            defaultValue = "import"
-                        },
-                        navArgument("networkId") {
-                            type = NavType.StringType
-                            nullable = true
-                            defaultValue = null
-                        },
-                        navArgument("locked") {
-                            type = NavType.BoolType
-                            defaultValue = false
-                        },
-                    ),
-            ) { entry ->
+        }
+        composable(
+            route = "toml_io?mode={mode}&networkId={networkId}&locked={locked}",
+            arguments =
+                listOf(
+                    navArgument("mode") {
+                        type = NavType.StringType
+                        defaultValue = "import"
+                    },
+                    navArgument("networkId") {
+                        type = NavType.StringType
+                        nullable = true
+                        defaultValue = null
+                    },
+                    navArgument("locked") {
+                        type = NavType.BoolType
+                        defaultValue = false
+                    },
+                ),
+        ) { entry ->
+            SubpageContainer {
                 val context = LocalContext.current
                 val resources = LocalResources.current
                 val modeArg = entry.arguments?.getString("mode")
@@ -667,7 +675,7 @@ private fun EasyTierAppNavHost(
                         exportDraftHolder.clearPendingImportText()
                         exportDraftHolder.clearPendingBatchImport()
                         exportDraftHolder.clearPendingExternalImport()
-                        navController.popBackStack()
+                        rootNavController.popBackStack()
                     },
                     onImported = { action ->
                         scope.launch {
@@ -696,7 +704,7 @@ private fun EasyTierAppNavHost(
                                             resources.getString(toastRes, resolved.networkName),
                                             Toast.LENGTH_SHORT,
                                         ).show()
-                                    navController.popBackStack()
+                                    rootNavController.popBackStack()
                                 }
                             }
                         }
@@ -749,12 +757,14 @@ private fun EasyTierAppNavHost(
                                     }
                                 }
                             Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
-                            navController.popBackStack()
+                            rootNavController.popBackStack()
                         }
                     },
                 )
             }
-            composable("editor/{networkId}") { entry ->
+        }
+        composable("editor/{networkId}") { entry ->
+            SubpageContainer {
                 // "new" 是新建哨兵值，转成 null；否则 get("new") 查不到导致空渲染（黑屏）
                 val id = entry.arguments?.getString("networkId")?.takeIf { it != "new" }
                 NetworkEditorScreen(
@@ -764,17 +774,192 @@ private fun EasyTierAppNavHost(
                         if (result.deferredOnRunningNetwork) {
                             pendingDeferredSaveNetworkId = result.networkId
                         }
-                        navController.popBackStack()
+                        rootNavController.popBackStack()
                     },
-                    onBack = { navController.popBackStack() },
+                    onBack = { rootNavController.popBackStack() },
                     onOpenExportToml = { draft ->
                         exportDraftHolder.setPendingDraft(draft)
-                        navController.navigate("toml_io?mode=export&networkId=${draft.id}&locked=true")
+                        rootNavController.navigate("toml_io?mode=export&networkId=${draft.id}&locked=true")
                     },
-                    onOpenClashHelp = { navController.navigate("settings/clash") },
+                    onOpenClashHelp = { rootNavController.navigate("settings/clash") },
                     onRequestNotificationPermission = requestNotificationPermission,
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun TopLevelTabShell(
+    container: AppContainer,
+    tabsNavController: NavHostController,
+    rootNavController: NavHostController,
+    exportDraftHolder: ExportDraftHolderViewModel,
+    pendingExternalImport: PendingExternalImport?,
+    requestNotificationPermission: () -> Unit,
+    pendingDeferredSaveNetworkId: String?,
+    onConsumeDeferredSaveNotice: () -> Unit,
+) {
+    val tabsBackStack by tabsNavController.currentBackStackEntryAsState()
+    val currentTabRoute = tabsBackStack?.destination?.route
+
+    Scaffold(
+        bottomBar = {
+            NavigationBar(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                tonalElevation = 0.dp,
+            ) {
+                val itemColors =
+                    NavigationBarItemDefaults.colors(
+                        selectedIconColor = MaterialTheme.colorScheme.primary,
+                        selectedTextColor = MaterialTheme.colorScheme.primary,
+                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
+                    )
+                TopDestination.entries.forEach { dest ->
+                    val route = dest.name.lowercase()
+                    NavigationBarItem(
+                        selected = currentTabRoute == route,
+                        onClick = {
+                            tabsNavController.navigateTopLevel(route)
+                        },
+                        colors = itemColors,
+                        icon = {
+                            Icon(
+                                when (dest) {
+                                    TopDestination.Networks -> AppIcons.VpnKey
+                                    TopDestination.Status -> AppIcons.Speed
+                                    TopDestination.Settings -> Icons.Filled.Settings
+                                },
+                                // label 已提供文本，再写 contentDescription 会被 TalkBack 读两遍
+                                contentDescription = null,
+                            )
+                        },
+                        label = { Text(stringResource(dest.labelRes)) },
+                    )
+                }
+            }
+        },
+    ) { padding ->
+        NavHost(
+            navController = tabsNavController,
+            startDestination = "networks",
+            // consumeWindowInsets：消费掉已 pad 的 inset，顶层内层 Scaffold 不会重复 pad navigationBars
+            modifier = Modifier.padding(padding).consumeWindowInsets(padding),
+            enterTransition = {
+                fadeIn(tween(210, delayMillis = 90, easing = LinearOutSlowInEasing)) +
+                    scaleIn(
+                        initialScale = 0.92f,
+                        animationSpec = tween(210, delayMillis = 90, easing = LinearOutSlowInEasing),
+                    )
+            },
+            exitTransition = {
+                fadeOut(tween(90, easing = FastOutLinearInEasing))
+            },
+            popEnterTransition = {
+                fadeIn(tween(210, delayMillis = 90, easing = LinearOutSlowInEasing)) +
+                    scaleIn(
+                        initialScale = 0.92f,
+                        animationSpec = tween(210, delayMillis = 90, easing = LinearOutSlowInEasing),
+                    )
+            },
+            popExitTransition = {
+                fadeOut(tween(90, easing = FastOutLinearInEasing))
+            },
+        ) {
+            composable("networks") {
+                val pendingExternalUrl =
+                    pendingExternalImport?.takeIf { it.payload is ExternalImportPayload.UrlPayload }
+                NetworksScreen(
+                    container = container,
+                    onCreateNetwork = { rootNavController.navigate("editor/new") },
+                    onEditNetwork = { id -> rootNavController.navigate("editor/$id") },
+                    onOpenStatus = { tabsNavController.navigateTopLevel("status") },
+                    onOpenTomlIo = { prefillToml, reviewReason ->
+                        exportDraftHolder.clearPendingBatchImport()
+                        if (prefillToml != null) {
+                            exportDraftHolder.setPendingImportText(prefillToml, reviewReason)
+                        } else {
+                            exportDraftHolder.clearPendingImportText()
+                        }
+                        rootNavController.navigate("toml_io?mode=import&locked=true")
+                    },
+                    onOpenBatchImport = { archive, archiveName ->
+                        exportDraftHolder.setPendingBatchImport(archive, archiveName)
+                        rootNavController.navigate("toml_io?mode=import&locked=true")
+                    },
+                    onExportNetworks = { selectedIds ->
+                        if (selectedIds.size == 1) {
+                            exportDraftHolder.clearPendingDraft()
+                            exportDraftHolder.clearPendingExportNetworkIds()
+                            rootNavController.navigate("toml_io?mode=export&networkId=${selectedIds.first()}&locked=true")
+                        } else if (selectedIds.size > 1) {
+                            exportDraftHolder.setPendingExportNetworkIds(selectedIds)
+                            rootNavController.navigate("toml_io?mode=export&locked=true")
+                        }
+                    },
+                    onOpenClashHelp = { rootNavController.navigate("settings/clash") },
+                    onRequestNotificationPermission = requestNotificationPermission,
+                    pendingDeferredSaveNetworkId = pendingDeferredSaveNetworkId,
+                    onConsumeDeferredSaveNotice = onConsumeDeferredSaveNotice,
+                    externalImportUrl = (pendingExternalUrl?.payload as? ExternalImportPayload.UrlPayload)?.url,
+                    externalImportUrlRequestId = pendingExternalUrl?.requestId ?: 0L,
+                    onConsumeExternalImportUrl = { requestId ->
+                        exportDraftHolder.consumeExternalImport(requestId)
+                    },
+                )
+            }
+            composable("status") {
+                StatusScreen(
+                    container = container,
+                    onOpenLogs = { rootNavController.navigate("settings/logs") },
+                    onOpenNetworks = { tabsNavController.navigateTopLevel("networks") },
+                    onOpenClashHelp = { rootNavController.navigate("settings/clash") },
+                )
+            }
+            composable("settings") {
+                SettingsScreen(
+                    onOpenAutoTunnel = { rootNavController.navigate("settings/auto_tunnel") },
+                    onOpenSplitTunnel = { rootNavController.navigate("settings/split_tunnel") },
+                    onOpenDns = { rootNavController.navigate("settings/dns") },
+                    onOpenClashHelp = { rootNavController.navigate("settings/clash") },
+                    onOpenAutomation = { rootNavController.navigate("settings/automation") },
+                    onOpenSleep = { rootNavController.navigate("settings/sleep") },
+                    onOpenTomlIo = {
+                        exportDraftHolder.clearPendingDraft()
+                        exportDraftHolder.clearPendingExportNetworkIds()
+                        exportDraftHolder.clearPendingImportText()
+                        exportDraftHolder.clearPendingBatchImport()
+                        rootNavController.navigate("toml_io?mode=import")
+                    },
+                    onOpenLogs = { rootNavController.navigate("settings/logs") },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AnimatedContentScope.SubpageContainer(content: @Composable () -> Unit) {
+    val cornerRadius by transition.animateDp(
+        transitionSpec = { tween(durationMillis = 80, easing = LinearEasing) },
+        label = "subpageCornerRadius",
+    ) { state ->
+        if (state == EnterExitState.PostExit) 28.dp else 0.dp
+    }
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background,
+        shape = RoundedCornerShape(cornerRadius),
+    ) {
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.systemBars),
+        ) {
+            content()
         }
     }
 }

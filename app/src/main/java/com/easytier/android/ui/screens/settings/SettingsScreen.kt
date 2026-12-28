@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.Resources
 import android.graphics.drawable.Icon
+import android.net.Uri
 import android.os.Build
 import android.service.quicksettings.TileService
 import androidx.activity.compose.BackHandler
@@ -137,7 +138,6 @@ import com.easytier.android.util.BackgroundPermission
 import com.easytier.android.util.BatteryExemptionStatus
 import com.easytier.android.util.Format
 import com.easytier.android.util.SettingsLaunchResult
-import com.easytier.android.util.runIgnoringExceptions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -447,6 +447,23 @@ internal fun formatAboutVersionCopyText(
     androidSdk: Int = Build.VERSION.SDK_INT,
 ): String = "EasyTier v$appVersion (Native)\nCore: $coreVersion\nAndroid SDK: $androidSdk"
 
+internal fun buildReportBugUri(
+    appVersion: String = BuildConfig.VERSION_NAME,
+    coreVersion: String = BuildConfig.EASYTIER_CORE_VERSION,
+    androidSdk: Int = Build.VERSION.SDK_INT,
+): Uri =
+    REPORT_BUG_URL
+        .toUri()
+        .buildUpon()
+        .appendQueryParameter(
+            "body",
+            formatAboutVersionCopyText(
+                appVersion = appVersion,
+                coreVersion = coreVersion,
+                androidSdk = androidSdk,
+            ),
+        ).build()
+
 internal data class AppSettingMeta(
     val id: AppSettingId,
     val section: AppSettingSection,
@@ -747,8 +764,8 @@ fun SettingsScreen(
     onOpenSleep: () -> Unit = {},
     onOpenTomlIo: () -> Unit = {},
     onOpenLogs: () -> Unit = {},
+    vm: SettingsViewModel = viewModel(),
 ) {
-    val vm: SettingsViewModel = viewModel()
     val settings by vm.settings.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val resources = LocalResources.current
@@ -766,6 +783,20 @@ fun SettingsScreen(
     var permissionsStatus by remember { mutableStateOf<PermissionsStatus?>(null) }
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
+
+    fun openExternalUrl(uri: Uri) {
+        runCatching {
+            context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+        }.onFailure {
+            scope.launch {
+                snackbar.currentSnackbarData?.dismiss()
+                snackbar.showSnackbar(
+                    message = resources.getString(R.string.settings_open_link_failed),
+                    duration = SnackbarDuration.Short,
+                )
+            }
+        }
+    }
 
     DisposableEffect(lifecycleOwner, context) {
         var refreshJob: Job? = null
@@ -1373,12 +1404,7 @@ fun SettingsScreen(
                         title = stringResource(R.string.settings_project_home),
                         icon = AppIcons.Language,
                         onClick = {
-                            context.startActivity(
-                                Intent(
-                                    Intent.ACTION_VIEW,
-                                    "https://github.com/xihale/easytier-android".toUri(),
-                                ),
-                            )
+                            openExternalUrl("https://github.com/xihale/easytier-android".toUri())
                         },
                         trailing = {
                             Icon(
@@ -1396,22 +1422,7 @@ fun SettingsScreen(
                         title = stringResource(R.string.settings_report_bug),
                         icon = AppIcons.BugReport,
                         onClick = {
-                            runCatching {
-                                context.startActivity(
-                                    Intent(
-                                        Intent.ACTION_VIEW,
-                                        REPORT_BUG_URL.toUri(),
-                                    ),
-                                )
-                            }.onFailure {
-                                scope.launch {
-                                    snackbar.currentSnackbarData?.dismiss()
-                                    snackbar.showSnackbar(
-                                        message = resources.getString(R.string.settings_open_link_failed),
-                                        duration = SnackbarDuration.Short,
-                                    )
-                                }
-                            }
+                            openExternalUrl(buildReportBugUri())
                         },
                         trailing = {
                             Icon(
@@ -1763,9 +1774,7 @@ fun SettingsScreen(
             onInstall = { file -> launchInstall(file) },
             onOpenBrowser = {
                 if (UpdateUrlValidator.isValidReleasePageUrl(info.url)) {
-                    runIgnoringExceptions {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, info.url.toUri()))
-                    }
+                    openExternalUrl(info.url.toUri())
                 }
                 isBackgrounded = false
                 updateDialogInfo = null

@@ -348,16 +348,22 @@ class SettingsRepository(
                     .toSet()
         }
 
-    suspend fun togglePinnedPeer(peerKey: String) {
+    suspend fun togglePinnedPeer(
+        peerKey: String,
+        legacyPeerKey: String? = null,
+    ) {
         val normalized = peerKey.trim()
         if (normalized.isEmpty()) return
+        val normalizedLegacy = legacyPeerKey?.trim()?.takeIf { it.isNotEmpty() && it != normalized }
         context.settingsDataStore.edit { prefs ->
             val current =
                 prefs[Keys.PINNED_PEERS]
                     .orEmpty()
                     .mapNotNull { it.trim().takeIf(String::isNotEmpty) }
                     .toMutableSet()
-            if (!current.remove(normalized)) {
+            val removedPrimary = current.remove(normalized)
+            val removedLegacy = normalizedLegacy != null && current.remove(normalizedLegacy)
+            if (!removedPrimary && !removedLegacy) {
                 current.add(normalized)
             }
             prefs[Keys.PINNED_PEERS] = current

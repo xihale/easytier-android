@@ -1538,7 +1538,7 @@ class VpnController internal constructor(
             val label =
                 route.hostname.trim().takeIf { it.isNotEmpty() }
                     ?: route.ipv4Addr
-                        ?.toIpString()
+                        .toIpString()
                         ?.trim()
                         ?.takeIf { it.isNotEmpty() }
                     ?: continue

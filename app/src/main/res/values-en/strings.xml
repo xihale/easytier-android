@@ -68,6 +68,8 @@
     <string name="networks_search_empty_hint">Try a different name, hostname, virtual IP, or server URL</string>
     <string name="networks_search_reset">Reset search</string>
     <string name="networks_sort">Sort networks</string>
+    <string name="networks_sort_cd">Sort networks: %1$s</string>
+    <string name="networks_selection_filter_indicator">Filtered: %1$s</string>
     <string name="networks_sort_created">Created</string>
     <string name="networks_sort_name">Name</string>
     <string name="networks_sort_active_first">Active first</string>
@@ -187,12 +189,15 @@
     <string name="status_peers_other_header">Other peers</string>
     <string name="status_peer_pin">Pin %1$s</string>
     <string name="status_peer_unpin">Unpin %1$s</string>
+    <string name="status_peer_pinned_snackbar">Pinned %1$s</string>
+    <string name="status_peer_unpinned_snackbar">Unpinned %1$s</string>
     <string name="status_local_node">This node</string>
     <string name="status_traffic">Traffic</string>
     <string name="status_downlink">Down</string>
     <string name="status_uplink">Up</string>
     <string name="status_total">Total %1$s</string>
     <string name="status_hostname">Hostname</string>
+    <string name="status_peer_id">Peer ID</string>
     <string name="status_nat_type">NAT type</string>
     <string name="status_public_ip">Public IP</string>
     <string name="status_version">Version</string>
@@ -312,7 +317,8 @@
     <string name="editor_err_cidr_invalid">Enter a valid CIDR subnet (e.g. 10.147.0.0/16)</string>
     <string name="editor_err_excluded_peer_subnet_invalid">Enter a valid non-default IPv4 subnet CIDR (/8 - /32, e.g. 192.168.1.0/24)</string>
     <string name="editor_err_whitelist_invalid">Enter a network name, wildcard (e.g. * or my-net-*), or CIDR (e.g. 172.16.0.0/12)</string>
-    <string name="editor_err_ip_invalid">Enter a valid IPv4 or IPv6 address</string>
+    <string name="editor_err_ip_invalid">Enter a valid non-zero IPv4 address (e.g. 10.126.126.1)</string>
+    <string name="editor_err_exit_node_conflict">Local exit-node hosting and remote exit nodes cannot be enabled together; clear one first</string>
     <string name="editor_err_pf_bind_ip_empty">Bind IP cannot be empty</string>
     <string name="editor_err_pf_dst_ip_empty">Target IP cannot be empty</string>
     <string name="editor_err_pf_ip_invalid">Enter a valid IPv4 address (or [IPv6])</string>
@@ -436,6 +442,11 @@
     <string name="editor_exit_nodes">Exit nodes</string>
     <string name="editor_exit_nodes_empty">No exit nodes configured</string>
     <string name="editor_exit_nodes_add">Add exit node</string>
+    <string name="editor_exit_nodes_manual_routes_notice">Manual routes are active with non-empty entries and will override remote exit-node routing when connected.</string>
+    <string name="editor_exit_node_conflict_basic_notice">This network also configures remote exit nodes. Local exit-node hosting and remote exit nodes cannot be enabled at the same time.</string>
+    <string name="editor_exit_node_clear_remote_action">Clear remote exit nodes</string>
+    <string name="editor_exit_node_conflict_advanced_notice">Local exit-node hosting is enabled in Basic settings. Turn it off before using remote exit nodes.</string>
+    <string name="editor_exit_node_disable_local_action">Turn off local exit node</string>
     <string name="editor_section_pf">Port forwarding</string>
     <string name="editor_pf_desc">Forward traffic from local ports to other nodes in the virtual network.</string>
     <string name="editor_pf_empty_title">No port forwarding rules</string>
@@ -704,8 +715,15 @@
     <string name="hosts_edit_title">Edit host entry</string>
     <string name="hosts_entry_label">Host rule</string>
     <string name="hosts_batch_edit">Batch edit</string>
+    <string name="hosts_batch_helper">One entry per line: IP domain [domain2 ...]. Inline # comments are kept; standalone # comment lines are skipped.</string>
     <string name="hosts_invalid_snack">Invalid format. Use: IP domain [domain2 ...] (IPv4/IPv6 and # comments supported)</string>
     <string name="hosts_batch_invalid_line">Invalid syntax on line %1$d: %2$s</string>
+    <string name="hosts_batch_invalid_lines">Invalid syntax on line %1$d: %2$s (+%3$d more invalid)</string>
+    <string name="hosts_batch_skipped_comments">Saved; skipped %1$d comment line(s)</string>
+    <string name="hosts_batch_skipped_duplicates">Saved; skipped %1$d duplicate entry/entries</string>
+    <string name="hosts_batch_skipped_comments_and_duplicates">Saved; skipped %1$d comment line(s) and %2$d duplicate(s)</string>
+    <string name="hosts_deleted_snackbar">Deleted %1$s</string>
+    <string name="hosts_cleared_snackbar">Cleared custom hosts</string>
     <string name="hosts_hint">Used only when Magic DNS is enabled. Exact domain match (does not hijack subdomains), supports IPv4/IPv6, reloads automatically.</string>
 
     <!-- Shared components -->
@@ -744,7 +762,6 @@
     <string name="toml_file_empty">Selected file is empty or unreadable</string>
     <string name="toml_file_invalid_utf8_or_binary">Selected file is not valid UTF-8 text</string>
     <string name="toml_file_too_large">Selected file exceeds the 1 MiB size limit</string>
-    <string name="toml_file_read_failed">Failed to read file: %1$s</string>
     <string name="toml_file_read_failed_generic">Failed to read file</string>
     <string name="toml_shared_text_empty">Shared text is empty</string>
     <string name="toml_shared_text_too_large">Shared text exceeds the 1 MiB size limit</string>
@@ -756,6 +773,7 @@
     <string name="toml_copied_clipboard">Copied to clipboard</string>
     <string name="toml_share">Share</string>
     <string name="toml_share_chooser">Share TOML config</string>
+    <string name="toml_share_failed">Failed to share config: %1$s</string>
     <string name="toml_export_all">All networks</string>
     <string name="toml_scan_qr">Scan QR</string>
     <string name="toml_qr_scanner_title">Scan config QR code</string>
@@ -1005,6 +1023,7 @@
     <string name="auto_tunnel_snackbar_already_trusted">\"%1$s\" is already trusted</string>
     <string name="auto_tunnel_snackbar_no_wifi">Not connected to Wi-Fi or SSID unavailable</string>
     <string name="auto_tunnel_snackbar_need_location">Grant location access first to read the current Wi-Fi name</string>
+    <string name="auto_tunnel_snackbar_open_settings_failed">Couldn\'t open app settings</string>
     <string name="auto_tunnel_section_triggers">Network triggers</string>
     <string name="auto_tunnel_trigger_untrusted_wifi_title">Untrusted Wi-Fi</string>
     <string name="auto_tunnel_trigger_untrusted_wifi_subtitle">Connect on any Wi-Fi not in the trusted list</string>
@@ -1051,14 +1070,18 @@
     <string name="widget_status_offline">Offline</string>
     <string name="widget_status_sleeping">Sleeping</string>
     <string name="widget_status_off">Off</string>
-    <string name="widget_status_no_network">No networks</string>
+    <string name="widget_status_no_network">None selected</string>
     <string name="widget_status_error">Error</string>
     <string name="widget_summary_networks">%1$s · %2$d/%3$d networks</string>
     <string name="widget_network_running_with_ip">%1$s · %2$s</string>
     <string name="widget_empty_title">No saved networks</string>
     <string name="widget_empty_hint">Tap to open EasyTier and add a network</string>
     <string name="widget_cd_open_app">Open EasyTier</string>
+    <string name="widget_cd_open_network">Open network %1$s</string>
     <string name="widget_cd_toggle_service_on">Start EasyTier service</string>
     <string name="widget_cd_toggle_service_off">Stop EasyTier service</string>
     <string name="widget_cd_toggle_network">Toggle network %1$s</string>
+    <string name="widget_preview_network_home">Home Mesh</string>
+    <string name="widget_preview_network_home_subtitle">Running · 10.144.0.1</string>
+    <string name="widget_preview_network_office">Office Lab</string>
 </resources>

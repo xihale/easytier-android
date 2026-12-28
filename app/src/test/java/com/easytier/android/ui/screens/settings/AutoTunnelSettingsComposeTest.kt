@@ -1,11 +1,16 @@
 package com.easytier.android.ui.screens.settings
 
+import android.content.ActivityNotFoundException
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
 import android.os.Looper
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -462,6 +467,61 @@ class AutoTunnelSettingsComposeTest {
             assertEquals(0, mainThreadCalls.get())
         } finally {
             blockLookupRelease.get()?.countDown()
+            repoScope.cancel()
+            bgDispatcher.close()
+            bgExecutor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `open app settings shows failure snackbar when startActivity throws ActivityNotFoundException`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val lifecycleOwner = TestLifecycleOwner(Lifecycle.State.STARTED)
+        val bgExecutor = Executors.newSingleThreadExecutor()
+        val bgDispatcher = bgExecutor.asCoroutineDispatcher()
+        val repoScope = CoroutineScope(SupervisorJob() + bgDispatcher)
+        val repo = SettingsRepository(context, scope = repoScope, ioDispatcher = bgDispatcher)
+
+        try {
+            val vm = createTestViewModel(repo, bgDispatcher)
+            val openSettingsLabel = context.getString(R.string.auto_tunnel_perm_action_settings)
+            val expectedError = context.getString(R.string.auto_tunnel_snackbar_open_settings_failed)
+
+            composeRule.setContent {
+                EasyTierTheme {
+                    val hostContext = LocalContext.current
+                    val failingContext =
+                        remember(hostContext) {
+                            object : ContextWrapper(hostContext) {
+                                override fun startActivity(intent: Intent?): Unit = throw ActivityNotFoundException("No settings activity")
+                            }
+                        }
+                    CompositionLocalProvider(
+                        LocalLifecycleOwner provides lifecycleOwner,
+                        LocalContext provides failingContext,
+                    ) {
+                        AutoTunnelSettingsScreen(
+                            vm = vm,
+                            onBack = {},
+                            ioDispatcher = bgDispatcher,
+                            readPermissionState = { WifiLocationPermissionState.DENIED },
+                            readCurrentWifiSsid = { null },
+                        )
+                    }
+                }
+            }
+
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithText(openSettingsLabel).fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithText(openSettingsLabel).performClick()
+            composeRule.waitForIdle()
+
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithText(expectedError).fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithText(expectedError).assertIsDisplayed()
+        } finally {
             repoScope.cancel()
             bgDispatcher.close()
             bgExecutor.shutdownNow()

@@ -674,6 +674,7 @@ fun InlineSearchBar(
     onClose: () -> Unit,
     placeholder: String,
     modifier: Modifier = Modifier,
+    autoFocus: Boolean = true,
 ) {
     val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
@@ -681,8 +682,10 @@ fun InlineSearchBar(
     val currentQuery by rememberUpdatedState(query)
     val currentOnQueryChange by rememberUpdatedState(onQueryChange)
 
-    LaunchedEffect(Unit) {
-        focusRequester.requestFocus()
+    LaunchedEffect(autoFocus) {
+        if (autoFocus) {
+            focusRequester.requestFocus()
+        }
     }
     LaunchedEffect(query) {
         if (textState.text.toString() != query) {

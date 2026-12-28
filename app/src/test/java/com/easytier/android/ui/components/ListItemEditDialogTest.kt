@@ -28,6 +28,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.test.core.app.ApplicationProvider
 import com.easytier.android.R
 import com.easytier.android.ui.theme.EasyTierTheme
+import com.easytier.android.util.CustomHosts
 import com.easytier.android.util.DnsServers
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -292,5 +293,44 @@ class ListItemEditDialogTest {
         composeRule.onNodeWithText("OK").assertIsEnabled().performClick()
         composeRule.waitForIdle()
         assertEquals(ownEntry, confirmed)
+    }
+
+    @Test
+    fun normalizeKey_rejectsNormalizedHostDuplicatesAndAllowsEditingOwnEntry() {
+        var confirmed: String? = null
+        val existing = listOf("192.168.1.10 nas.local", "2001:db8::1 ipv6.local")
+
+        openDialog {
+            ListItemEditDialog(
+                title = "Edit host",
+                label = "Host rule",
+                initialValue = existing[0],
+                placeholder = CustomHosts.PLACEHOLDER_ENTRY,
+                quickPrefixes = emptyList(),
+                monospace = true,
+                existingItems = existing,
+                editingIndex = 0,
+                validator = { value -> if (!CustomHosts.isValidLine(value)) "Invalid host" else null },
+                onDismiss = {},
+                onConfirm = { confirmed = it },
+                duplicateError = "Duplicate host",
+                normalizeKey = { CustomHosts.canonicalKey(it) ?: it.trim() },
+                properties = robolectricDialogProperties,
+            )
+        }
+
+        // Entering a spacing/casing/comment variant of another existing entry triggers duplicate error.
+        composeRule.onNode(hasSetTextAction()).performTextReplacement("2001:DB8::1   IPV6.LOCAL. # comment")
+        composeRule.onNodeWithText("Duplicate host").assertIsDisplayed()
+        composeRule.onNodeWithText("OK").performClick()
+        composeRule.waitForIdle()
+        assertNull(confirmed)
+
+        // Updating spacing/comment on the item's own entry (editingIndex = 0) is allowed.
+        composeRule.onNode(hasSetTextAction()).performTextReplacement("192.168.1.10  NAS.local # home")
+        composeRule.onNodeWithText("Duplicate host").assertDoesNotExist()
+        composeRule.onNodeWithText("OK").assertIsEnabled().performClick()
+        composeRule.waitForIdle()
+        assertEquals("192.168.1.10  NAS.local # home", confirmed)
     }
 }
