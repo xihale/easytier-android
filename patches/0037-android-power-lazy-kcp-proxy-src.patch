@@ -1,0 +1,793 @@
+diff --git a/easytier/src/gateway/kcp_proxy.rs b/easytier/src/gateway/kcp_proxy.rs
+index 521bbe71..3c46b806 100644
+--- a/easytier/src/gateway/kcp_proxy.rs
++++ b/easytier/src/gateway/kcp_proxy.rs
+@@ -106,9 +106,107 @@ async fn connect_kcp_source(
+         .context("failed to connect to peer")
+ }
+ 
++pub const DEFAULT_KCP_SRC_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
++
++struct KcpSrcActivity {
++    epoch: tokio::time::Instant,
++    active_streams: AtomicUsize,
++    activity_seq: AtomicU64,
++    last_activity_ms: AtomicU64,
++    notify: Notify,
++    #[cfg(test)]
++    watcher_notify_wakeups: AtomicU64,
++    #[cfg(test)]
++    watcher_timer_creations: AtomicU64,
++}
++
++impl KcpSrcActivity {
++    fn new() -> Arc<Self> {
++        Arc::new(Self {
++            epoch: tokio::time::Instant::now(),
++            active_streams: AtomicUsize::new(0),
++            activity_seq: AtomicU64::new(0),
++            last_activity_ms: AtomicU64::new(0),
++            notify: Notify::new(),
++            #[cfg(test)]
++            watcher_notify_wakeups: AtomicU64::new(0),
++            #[cfg(test)]
++            watcher_timer_creations: AtomicU64::new(0),
++        })
++    }
++
++    fn now_offset_ms(&self) -> u64 {
++        let elapsed = tokio::time::Instant::now().saturating_duration_since(self.epoch);
++        u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
++    }
++
++    fn touch_activity(&self) {
++        let now_ms = self.now_offset_ms();
++        self.last_activity_ms.fetch_max(now_ms, Ordering::Release);
++        self.activity_seq.fetch_add(1, Ordering::AcqRel);
++    }
++
++    fn record_datagram(&self) {
++        self.touch_activity();
++    }
++
++    fn on_stream_opened(&self) {
++        self.touch_activity();
++        self.active_streams.fetch_add(1, Ordering::AcqRel);
++    }
++
++    fn on_stream_closed(&self) {
++        self.touch_activity();
++        if self.active_streams.fetch_sub(1, Ordering::AcqRel) == 1 {
++            self.notify.notify_one();
++        }
++    }
++
++    fn active_stream_count(&self) -> usize {
++        self.active_streams.load(Ordering::Acquire)
++    }
++
++    fn seq(&self) -> u64 {
++        self.activity_seq.load(Ordering::Acquire)
++    }
++
++    fn last_activity(&self) -> tokio::time::Instant {
++        self.epoch + Duration::from_millis(self.last_activity_ms.load(Ordering::Acquire))
++    }
++
++    #[cfg(test)]
++    fn watcher_notify_wakeups(&self) -> u64 {
++        self.watcher_notify_wakeups.load(Ordering::Acquire)
++    }
++
++    #[cfg(test)]
++    fn watcher_timer_creations(&self) -> u64 {
++        self.watcher_timer_creations.load(Ordering::Acquire)
++    }
++}
++
++struct ActiveKcpSrcStreamGuard {
++    activity: Arc<KcpSrcActivity>,
++}
++
++impl ActiveKcpSrcStreamGuard {
++    fn new(activity: Arc<KcpSrcActivity>) -> Self {
++        activity.on_stream_opened();
++        Self { activity }
++    }
++}
++
++impl Drop for ActiveKcpSrcStreamGuard {
++    fn drop(&mut self) {
++        self.activity.on_stream_closed();
++    }
++}
++
+ pub struct KcpProxySrc {
+     kcp_endpoint: Arc<KcpEndpoint>,
++    activity: Arc<KcpSrcActivity>,
+     tasks: JoinSet<()>,
++    cancel: CancellationToken,
+ }
+ 
+ impl KcpProxySrc {
+@@ -129,7 +227,9 @@ impl KcpProxySrc {
+ 
+         Self {
+             kcp_endpoint,
++            activity: KcpSrcActivity::new(),
+             tasks,
++            cancel: CancellationToken::new(),
+         }
+     }
+ 
+@@ -138,6 +238,7 @@ impl KcpProxySrc {
+     }
+ 
+     async fn stop(&mut self) {
++        self.cancel.cancel();
+         self.tasks.shutdown().await;
+     }
+ }
+@@ -238,12 +339,12 @@ impl Drop for ActiveKcpDstStreamGuard {
+     }
+ }
+ 
+-struct TrackedKcpStream {
++struct TrackedKcpStream<G> {
+     inner: KcpStream,
+-    _guard: ActiveKcpDstStreamGuard,
++    _guard: G,
+ }
+ 
+-impl AsyncRead for TrackedKcpStream {
++impl<G: Unpin> AsyncRead for TrackedKcpStream<G> {
+     fn poll_read(
+         self: Pin<&mut Self>,
+         cx: &mut TaskContext<'_>,
+@@ -253,7 +354,7 @@ impl AsyncRead for TrackedKcpStream {
+     }
+ }
+ 
+-impl AsyncWrite for TrackedKcpStream {
++impl<G: Unpin> AsyncWrite for TrackedKcpStream<G> {
+     fn poll_write(
+         self: Pin<&mut Self>,
+         cx: &mut TaskContext<'_>,
+@@ -399,6 +500,11 @@ impl KcpProxyDst {
+     }
+ }
+ 
++#[derive(Clone)]
++struct KcpProxySrcConfig {
++    datagrams: tokio::sync::mpsc::Sender<WrappedTransportDatagram>,
++}
++
+ #[derive(Clone)]
+ struct KcpProxyDstConfig {
+     destination_ingress: Option<WrappedTransportDestinationIngress>,
+@@ -407,7 +513,9 @@ struct KcpProxyDstConfig {
+ 
+ #[derive(Default)]
+ struct KcpProxyServiceState {
++    src_config: Option<KcpProxySrcConfig>,
+     src: Option<KcpProxySrc>,
++    src_generation: u64,
+     dst_config: Option<KcpProxyDstConfig>,
+     dst_activated: bool,
+     dst: Option<KcpProxyDst>,
+@@ -426,14 +534,21 @@ impl KcpProxyServiceState {
+             src.stop().await;
+         }
+         self.src.take();
++        self.src_config.take();
+     }
+ }
+ 
+ pub struct KcpProxyService {
+     state: Arc<RwLock<Option<KcpProxyServiceState>>>,
++    src_init_lock: Mutex<()>,
++    src_idle_timeout: Duration,
+     dst_init_lock: Mutex<()>,
+     dst_idle_timeout: Duration,
+     #[cfg(test)]
++    src_init_pause: RwLock<Option<(Arc<Notify>, Arc<Notify>)>>,
++    #[cfg(test)]
++    orphaned_src_stops: AtomicUsize,
++    #[cfg(test)]
+     dst_init_pause: RwLock<Option<(Arc<Notify>, Arc<Notify>)>>,
+     #[cfg(test)]
+     orphaned_dst_stops: AtomicUsize,
+@@ -441,21 +556,54 @@ pub struct KcpProxyService {
+ 
+ impl KcpProxyService {
+     pub fn new() -> Self {
+-        Self::with_dst_idle_timeout(DEFAULT_KCP_DST_IDLE_TIMEOUT)
++        Self::with_idle_timeouts(DEFAULT_KCP_SRC_IDLE_TIMEOUT, DEFAULT_KCP_DST_IDLE_TIMEOUT)
+     }
+ 
+     pub fn with_dst_idle_timeout(dst_idle_timeout: Duration) -> Self {
++        Self::with_idle_timeouts(DEFAULT_KCP_SRC_IDLE_TIMEOUT, dst_idle_timeout)
++    }
++
++    pub fn with_src_idle_timeout(src_idle_timeout: Duration) -> Self {
++        Self::with_idle_timeouts(src_idle_timeout, DEFAULT_KCP_DST_IDLE_TIMEOUT)
++    }
++
++    pub fn with_idle_timeouts(src_idle_timeout: Duration, dst_idle_timeout: Duration) -> Self {
+         Self {
+             state: Arc::new(RwLock::new(None)),
++            src_init_lock: Mutex::new(()),
++            src_idle_timeout,
+             dst_init_lock: Mutex::new(()),
+             dst_idle_timeout,
+             #[cfg(test)]
++            src_init_pause: RwLock::new(None),
++            #[cfg(test)]
++            orphaned_src_stops: AtomicUsize::new(0),
++            #[cfg(test)]
+             dst_init_pause: RwLock::new(None),
+             #[cfg(test)]
+             orphaned_dst_stops: AtomicUsize::new(0),
+         }
+     }
+ 
++    #[cfg(test)]
++    pub(crate) async fn is_src_active(&self) -> bool {
++        self.state
++            .read()
++            .unwrap()
++            .as_ref()
++            .is_some_and(|state| state.src.is_some())
++    }
++
++    #[cfg(test)]
++    fn src_activity(&self) -> Option<Arc<KcpSrcActivity>> {
++        self.state
++            .read()
++            .unwrap()
++            .as_ref()
++            .and_then(|state| state.src.as_ref())
++            .map(|src| src.activity.clone())
++    }
++
+     #[cfg(test)]
+     pub(crate) async fn is_dst_active(&self) -> bool {
+         self.state
+@@ -475,6 +623,136 @@ impl KcpProxyService {
+             .map(|dst| dst.activity.clone())
+     }
+ 
++    fn spawn_src_idle_watcher(
++        weak_state: Weak<RwLock<Option<KcpProxyServiceState>>>,
++        generation: u64,
++        activity: Arc<KcpSrcActivity>,
++        cancel: CancellationToken,
++        idle_timeout: Duration,
++    ) {
++        tokio::spawn(async move {
++            loop {
++                if activity.active_stream_count() > 0 {
++                    let notified = activity.notify.notified();
++                    tokio::pin!(notified);
++                    notified.as_mut().enable();
++                    if activity.active_stream_count() > 0 {
++                        tokio::select! {
++                            _ = cancel.cancelled() => return,
++                            _ = &mut notified => {
++                                #[cfg(test)]
++                                activity
++                                    .watcher_notify_wakeups
++                                    .fetch_add(1, Ordering::AcqRel);
++                                continue;
++                            }
++                        }
++                    }
++                }
++
++                let seq_before = activity.seq();
++                let deadline = activity.last_activity() + idle_timeout;
++                let now = tokio::time::Instant::now();
++                if deadline > now {
++                    #[cfg(test)]
++                    activity
++                        .watcher_timer_creations
++                        .fetch_add(1, Ordering::AcqRel);
++                    tokio::select! {
++                        _ = cancel.cancelled() => return,
++                        _ = tokio::time::sleep_until(deadline) => {}
++                    }
++                    continue;
++                }
++
++                let Some(state_arc) = weak_state.upgrade() else {
++                    return;
++                };
++                let src_to_stop = {
++                    let mut guard = state_arc.write().unwrap();
++                    let Some(service_state) = guard.as_mut() else {
++                        return;
++                    };
++                    if service_state.src_generation != generation {
++                        return;
++                    }
++                    if activity.active_stream_count() > 0 || activity.seq() != seq_before {
++                        continue;
++                    }
++                    service_state.src.take()
++                };
++                if let Some(mut src) = src_to_stop {
++                    tracing::debug!(
++                        generation,
++                        ?idle_timeout,
++                        "tearing down idle KCP source endpoint"
++                    );
++                    src.stop().await;
++                }
++                return;
++            }
++        });
++    }
++
++    async fn get_or_init_src_endpoint(&self) -> Option<(Arc<KcpEndpoint>, ActiveKcpSrcStreamGuard)> {
++        let _init_guard = self.src_init_lock.lock().await;
++
++        let src_config = {
++            let state = self.state.read().unwrap();
++            let service_state = state.as_ref()?;
++            if let Some(src) = service_state.src.as_ref() {
++                let guard = ActiveKcpSrcStreamGuard::new(src.activity.clone());
++                return Some((src.get_kcp_endpoint(), guard));
++            }
++            service_state.src_config.clone()?
++        };
++
++        #[cfg(test)]
++        let pause = self.src_init_pause.read().unwrap().clone();
++        #[cfg(test)]
++        if let Some((entered, release)) = pause {
++            entered.notify_one();
++            release.notified().await;
++        }
++
++        let src = KcpProxySrc::new(src_config.datagrams).await;
++
++        let install_result = {
++            let mut state = self.state.write().unwrap();
++            if let Some(service_state) = state.as_mut() {
++                if service_state.src_config.is_some() {
++                    service_state.src_generation = service_state.src_generation.wrapping_add(1);
++                    let generation = service_state.src_generation;
++                    let guard = ActiveKcpSrcStreamGuard::new(src.activity.clone());
++                    let endpoint = src.get_kcp_endpoint();
++                    Self::spawn_src_idle_watcher(
++                        Arc::downgrade(&self.state),
++                        generation,
++                        src.activity.clone(),
++                        src.cancel.clone(),
++                        self.src_idle_timeout,
++                    );
++                    service_state.src = Some(src);
++                    Ok((endpoint, guard))
++                } else {
++                    Err(src)
++                }
++            } else {
++                Err(src)
++            }
++        };
++
++        match install_result {
++            Ok(result) => Some(result),
++            Err(mut orphaned_src) => {
++                orphaned_src.stop().await;
++                #[cfg(test)]
++                self.orphaned_src_stops.fetch_add(1, Ordering::AcqRel);
++                None
++            }
++        }
++    }
++
+     fn spawn_dst_idle_watcher(
+         weak_state: Weak<RwLock<Option<KcpProxyServiceState>>>,
+         generation: u64,
+@@ -619,7 +897,8 @@ impl KcpProxyService {
+ #[async_trait::async_trait]
+ impl WrappedTransportEngine for KcpProxyService {
+     async fn prepare(&self, options: WrappedTransportEngineStart) -> anyhow::Result<()> {
+-        let _init_guard = self.dst_init_lock.lock().await;
++        let _src_init_guard = self.src_init_lock.lock().await;
++        let _dst_init_guard = self.dst_init_lock.lock().await;
+         if self.state.read().unwrap().is_some() {
+             return Ok(());
+         }
+@@ -636,30 +915,25 @@ impl WrappedTransportEngine for KcpProxyService {
+         } else {
+             None
+         };
+-        let src = if directions.source {
+-            let src = KcpProxySrc::new(options.datagrams).await;
+-            Some(src)
++        let src_config = if directions.source {
++            Some(KcpProxySrcConfig {
++                datagrams: options.datagrams,
++            })
+         } else {
+             None
+         };
+ 
+-        let existing = {
+-            let mut state = self.state.write().unwrap();
+-            if state.is_some() {
+-                Some(src)
+-            } else {
+-                *state = Some(KcpProxyServiceState {
+-                    src,
+-                    dst_config,
+-                    dst_activated: false,
+-                    dst: None,
+-                    dst_generation: 0,
+-                });
+-                None
+-            }
+-        };
+-        if let Some(Some(mut src)) = existing {
+-            src.stop().await;
++        let mut state = self.state.write().unwrap();
++        if state.is_none() {
++            *state = Some(KcpProxyServiceState {
++                src_config,
++                src: None,
++                src_generation: 0,
++                dst_config,
++                dst_activated: false,
++                dst: None,
++                dst_generation: 0,
++            });
+         }
+         Ok(())
+     }
+@@ -689,7 +963,10 @@ impl WrappedTransportEngine for KcpProxyService {
+                 state
+                     .as_ref()
+                     .and_then(|state| state.src.as_ref())
+-                    .map(KcpProxySrc::get_kcp_endpoint)
++                    .map(|src| {
++                        src.activity.record_datagram();
++                        src.get_kcp_endpoint()
++                    })
+             }
+             WrappedTransportRole::Destination => {
+                 let fast_path = {
+@@ -729,14 +1006,30 @@ impl WrappedTransportEngine for KcpProxyService {
+         &self,
+         request: WrappedTransportConnect,
+     ) -> anyhow::Result<Box<dyn TcpProxyStream>> {
+-        let endpoint = {
++        let fast_path = {
+             let state = self.state.read().unwrap();
+-            state
+-                .as_ref()
+-                .and_then(|state| state.src.as_ref())
+-                .map(KcpProxySrc::get_kcp_endpoint)
++            match state.as_ref() {
++                Some(service_state) => {
++                    if let Some(src) = service_state.src.as_ref() {
++                        let guard = ActiveKcpSrcStreamGuard::new(src.activity.clone());
++                        Some(Ok((src.get_kcp_endpoint(), guard)))
++                    } else if service_state.src_config.is_some() {
++                        None
++                    } else {
++                        Some(Err(()))
++                    }
++                }
++                None => Some(Err(())),
++            }
++        };
++
++        let (endpoint, guard) = match fast_path {
++            Some(Ok(result)) => Some(result),
++            Some(Err(())) => None,
++            None => self.get_or_init_src_endpoint().await,
+         }
+         .ok_or_else(|| anyhow!("KCP source endpoint is not prepared"))?;
++
+         let stream = connect_kcp_source(
+             endpoint,
+             request.my_peer_id,
+@@ -745,7 +1038,10 @@ impl WrappedTransportEngine for KcpProxyService {
+             request.dst,
+         )
+         .await?;
+-        Ok(Box::new(stream))
++        Ok(Box::new(TrackedKcpStream {
++            inner: stream,
++            _guard: guard,
++        }))
+     }
+ 
+     async fn stop(&self) {
+@@ -767,9 +1063,12 @@ mod tests {
+             directions: WrappedTransportDirections,
+             datagrams: tokio::sync::mpsc::Sender<WrappedTransportDatagram>,
+         ) {
+-            let _init_guard = self.dst_init_lock.lock().await;
+-            let src = if directions.source {
+-                Some(KcpProxySrc::new(datagrams.clone()).await)
++            let _src_init_guard = self.src_init_lock.lock().await;
++            let _dst_init_guard = self.dst_init_lock.lock().await;
++            let src_config = if directions.source {
++                Some(KcpProxySrcConfig {
++                    datagrams: datagrams.clone(),
++                })
+             } else {
+                 None
+             };
+@@ -782,7 +1081,9 @@ mod tests {
+                 None
+             };
+             *self.state.write().unwrap() = Some(KcpProxyServiceState {
+-                src,
++                src_config,
++                src: None,
++                src_generation: 0,
+                 dst_config,
+                 dst_activated: false,
+                 dst: None,
+@@ -1042,6 +1343,13 @@ mod tests {
+             .await;
+         service.activate().await.unwrap();
+ 
++        // Warm up KcpProxySrc lazily so Source datagrams are accepted while Dst initializes.
++        let (_src_endpoint, _src_guard) = service
++            .get_or_init_src_endpoint()
++            .await
++            .expect("KcpProxySrc should initialize lazily");
++        assert!(service.is_src_active().await);
++
+         let init_entered = Arc::new(Notify::new());
+         let init_release = Arc::new(Notify::new());
+         *service.dst_init_pause.write().unwrap() =
+@@ -1101,4 +1409,243 @@ mod tests {
+             "newly initialized KcpProxyDst must be explicitly stopped when service stopped concurrently"
+         );
+     }
++
++    #[test]
++    fn kcp_src_activity_tracks_streams_and_datagrams() {
++        let activity = KcpSrcActivity::new();
++        assert_eq!(activity.active_stream_count(), 0);
++        let initial_seq = activity.seq();
++
++        activity.record_datagram();
++        assert_eq!(activity.seq(), initial_seq + 1);
++        assert_eq!(activity.active_stream_count(), 0);
++
++        let guard1 = ActiveKcpSrcStreamGuard::new(activity.clone());
++        let guard2 = ActiveKcpSrcStreamGuard::new(activity.clone());
++        assert_eq!(activity.active_stream_count(), 2);
++
++        drop(guard1);
++        assert_eq!(activity.active_stream_count(), 1);
++
++        drop(guard2);
++        assert_eq!(activity.active_stream_count(), 0);
++        assert!(activity.seq() > initial_seq + 1);
++    }
++
++    #[tokio::test]
++    async fn kcp_src_starts_lazily_and_drops_stale_source_datagrams_when_idle() {
++        assert_eq!(DEFAULT_KCP_SRC_IDLE_TIMEOUT, Duration::from_secs(60));
++        assert_eq!(
++            KcpProxyService::new().src_idle_timeout,
++            DEFAULT_KCP_SRC_IDLE_TIMEOUT
++        );
++        let service = KcpProxyService::with_src_idle_timeout(Duration::from_secs(60));
++        let (tx, _rx) = tokio::sync::mpsc::channel(64);
++        service
++            .prepare_for_test(
++                WrappedTransportDirections {
++                    source: true,
++                    destination: false,
++                },
++                tx,
++            )
++            .await;
++        service.activate().await.unwrap();
++
++        assert!(
++            !service.is_src_active().await,
++            "KcpProxySrc must not start eagerly in prepare()"
++        );
++
++        let stale_result = service
++            .inject_peer_datagram(
++                WrappedTransportRole::Source,
++                1,
++                Bytes::from(KcpPacket::new_with_payload(b"stale-src")),
++            )
++            .await;
++        assert!(
++            stale_result.is_err(),
++            "stale Source datagrams must be dropped when KcpProxySrc is idle"
++        );
++        assert!(
++            !service.is_src_active().await,
++            "stale Source datagrams must not wake an idle KcpProxySrc"
++        );
++
++        let (_endpoint, guard) = service
++            .get_or_init_src_endpoint()
++            .await
++            .expect("KcpProxySrc should initialize on first outbound demand");
++        assert!(service.is_src_active().await);
++
++        let activity = service.src_activity().expect("src activity should exist");
++        assert_eq!(activity.active_stream_count(), 1);
++        let seq_before = activity.seq();
++
++        service
++            .inject_peer_datagram(
++                WrappedTransportRole::Source,
++                1,
++                Bytes::from(KcpPacket::new_with_payload(b"active-src")),
++            )
++            .await
++            .expect("Source datagram should succeed while KcpProxySrc is active");
++        assert!(
++            activity.seq() > seq_before,
++            "Source datagram must record activity while KcpProxySrc is active"
++        );
++
++        drop(guard);
++        assert_eq!(activity.active_stream_count(), 0);
++        service.stop().await;
++        assert!(!service.is_src_active().await);
++    }
++
++    #[tokio::test]
++    async fn kcp_src_active_stream_guard_blocks_idle_teardown_and_tears_down_after_idle_timeout() {
++        let idle_timeout = Duration::from_millis(180);
++        let service = KcpProxyService::with_src_idle_timeout(idle_timeout);
++        let (tx, _rx) = tokio::sync::mpsc::channel(64);
++        service
++            .prepare_for_test(
++                WrappedTransportDirections {
++                    source: true,
++                    destination: false,
++                },
++                tx,
++            )
++            .await;
++        service.activate().await.unwrap();
++
++        let (_endpoint, stream_guard) = service
++            .get_or_init_src_endpoint()
++            .await
++            .expect("KcpProxySrc should initialize lazily");
++        assert!(service.is_src_active().await);
++        let activity = service.src_activity().expect("src activity should exist");
++
++        // Let the idle watcher enter the active-stream wait state.
++        for _ in 0..4 {
++            tokio::task::yield_now().await;
++        }
++        assert_eq!(activity.watcher_notify_wakeups(), 0);
++        assert_eq!(activity.watcher_timer_creations(), 0);
++
++        // Sleep past idle_timeout while stream_guard is held: KcpProxySrc must stay active
++        // and repeated record_datagram() calls must not wake the watcher.
++        for _ in 0..5 {
++            tokio::time::sleep(Duration::from_millis(50)).await;
++            for _ in 0..50 {
++                activity.record_datagram();
++            }
++            tokio::task::yield_now().await;
++        }
++        assert!(
++            service.is_src_active().await,
++            "KcpProxySrc must stay active while an outbound stream guard is held"
++        );
++        assert_eq!(activity.watcher_notify_wakeups(), 0);
++        assert_eq!(activity.watcher_timer_creations(), 0);
++
++        // Dropping the last stream guard wakes the watcher once and starts a single idle timer.
++        drop(stream_guard);
++        tokio::time::sleep(Duration::from_millis(20)).await;
++        assert_eq!(activity.watcher_notify_wakeups(), 1);
++        assert_eq!(activity.watcher_timer_creations(), 1);
++        assert!(service.is_src_active().await);
++
++        // Wait for idle teardown once idle_timeout elapses.
++        tokio::time::timeout(Duration::from_secs(2), async {
++            while service.is_src_active().await {
++                tokio::time::sleep(Duration::from_millis(20)).await;
++            }
++        })
++        .await
++        .expect("KcpProxySrc should tear down after idle_timeout");
++
++        // Stale source datagram after teardown must not re-spawn KcpProxySrc.
++        assert!(
++            service
++                .inject_peer_datagram(
++                    WrappedTransportRole::Source,
++                    1,
++                    Bytes::from(KcpPacket::new_with_payload(b"post-teardown-src")),
++                )
++                .await
++                .is_err()
++        );
++        assert!(!service.is_src_active().await);
++
++        // Next outbound demand cleanly reinitializes KcpProxySrc.
++        let (_endpoint2, guard2) = service
++            .get_or_init_src_endpoint()
++            .await
++            .expect("KcpProxySrc should reinitialize after idle teardown");
++        assert!(service.is_src_active().await);
++        drop(guard2);
++        service.stop().await;
++    }
++
++    #[tokio::test]
++    async fn kcp_src_concurrent_stop_during_cold_start_stops_orphan() {
++        let service = Arc::new(KcpProxyService::with_src_idle_timeout(Duration::from_secs(
++            60,
++        )));
++        let (tx, _rx) = tokio::sync::mpsc::channel(64);
++        service
++            .prepare_for_test(
++                WrappedTransportDirections {
++                    source: true,
++                    destination: false,
++                },
++                tx,
++            )
++            .await;
++        service.activate().await.unwrap();
++
++        let init_entered = Arc::new(Notify::new());
++        let init_release = Arc::new(Notify::new());
++        *service.src_init_pause.write().unwrap() =
++            Some((init_entered.clone(), init_release.clone()));
++
++        let src_service = service.clone();
++        let cold_src_task = tokio::spawn(async move {
++            src_service
++                .connect_source(WrappedTransportConnect {
++                    my_peer_id: 1,
++                    dst_peer_id: 2,
++                    src: "10.0.0.1:40000".parse().unwrap(),
++                    dst: "10.0.0.2:80".parse().unwrap(),
++                })
++                .await
++        });
++
++        tokio::time::timeout(Duration::from_secs(2), init_entered.notified())
++            .await
++            .expect("cold-start src init should enter pause hook");
++
++        tokio::time::timeout(Duration::from_secs(2), service.stop())
++            .await
++            .expect("stop() must not block on in-flight KcpProxySrc initialization");
++
++        init_release.notify_one();
++        let cold_result = tokio::time::timeout(Duration::from_secs(2), cold_src_task)
++            .await
++            .expect("cold-start src task should finish after release")
++            .expect("cold-start src task should not panic");
++        assert!(
++            cold_result.is_err(),
++            "cold-start connect_source() should fail after concurrent stop()"
++        );
++        assert!(
++            !service.is_src_active().await,
++            "concurrent stop() must leave no active KcpProxySrc"
++        );
++        assert_eq!(
++            service.orphaned_src_stops.load(Ordering::Acquire),
++            1,
++            "newly initialized KcpProxySrc must be explicitly stopped when service stopped concurrently"
++        );
++    }
+ }
