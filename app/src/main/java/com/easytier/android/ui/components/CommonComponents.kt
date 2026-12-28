@@ -40,8 +40,10 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
@@ -71,6 +73,8 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
@@ -673,9 +677,24 @@ fun InlineSearchBar(
 ) {
     val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
+    val textState = rememberTextFieldState(initialText = query)
+    val currentQuery by rememberUpdatedState(query)
+    val currentOnQueryChange by rememberUpdatedState(onQueryChange)
 
     LaunchedEffect(Unit) {
         focusRequester.requestFocus()
+    }
+    LaunchedEffect(query) {
+        if (textState.text.toString() != query) {
+            textState.setTextAndPlaceCursorAtEnd(query)
+        }
+    }
+    LaunchedEffect(textState) {
+        snapshotFlow { textState.text.toString() }.collect { text ->
+            if (text != currentQuery) {
+                currentOnQueryChange(text)
+            }
+        }
     }
 
     Row(
@@ -723,16 +742,15 @@ fun InlineSearchBar(
                         )
                     }
                     BasicTextField(
-                        value = query,
-                        onValueChange = onQueryChange,
-                        singleLine = true,
+                        state = textState,
+                        lineLimits = TextFieldLineLimits.SingleLine,
                         textStyle =
                             MaterialTheme.typography.bodyMedium.copy(
                                 color = MaterialTheme.colorScheme.onSurface,
                             ),
                         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
+                        onKeyboardAction = { keyboard?.hide() },
                         modifier =
                             Modifier
                                 .fillMaxWidth()

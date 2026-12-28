@@ -47,6 +47,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.OutputTransformation
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -75,8 +78,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -100,10 +105,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TextFieldValue
-import androidx.compose.ui.text.input.TransformedText
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -264,20 +266,19 @@ internal data class CachedTomlHighlight(
     val annotated: AnnotatedString,
 )
 
-internal fun createLiveTomlVisualTransformation(
+internal fun createLiveTomlOutputTransformation(
     cached: CachedTomlHighlight?,
     palette: TomlPalette,
     maxChars: Int = MAX_LIVE_HIGHLIGHT_CHARS,
-): VisualTransformation =
-    VisualTransformation { text ->
-        val raw = text.text
-        val styled =
-            if (raw.length <= maxChars && cached != null && cached.palette == palette && cached.annotated.text == raw) {
-                cached.annotated
-            } else {
-                AnnotatedString(raw)
+): OutputTransformation =
+    OutputTransformation {
+        if (length <= maxChars && cached != null && cached.palette == palette) {
+            if (cached.annotated.text.contentEquals(asCharSequence())) {
+                for (span in cached.annotated.spanStyles) {
+                    addStyle(span.item, span.start, span.end)
+                }
             }
-        TransformedText(styled, OffsetMapping.Identity)
+        }
     }
 
 internal object LineNumberGutterCache {
@@ -2170,9 +2171,30 @@ internal fun ImportContent(
             }
         this.value = CachedTomlHighlight(palette = palette, annotated = annotated)
     }
-    val visualTransformation =
+    val textState =
+        rememberTextFieldState(
+            initialText = value.text,
+            initialSelection = value.selection,
+        )
+    val currentValue by rememberUpdatedState(value)
+    val currentOnValueChange by rememberUpdatedState(onValueChange)
+
+    LaunchedEffect(value.text) {
+        if (textState.text.toString() != value.text) {
+            textState.setTextAndPlaceCursorAtEnd(value.text)
+        }
+    }
+    LaunchedEffect(textState) {
+        snapshotFlow { textState.text.toString() to textState.selection }.collect { (text, selection) ->
+            if (text != currentValue.text || selection != currentValue.selection) {
+                currentOnValueChange(TextFieldValue(text = text, selection = selection))
+            }
+        }
+    }
+
+    val outputTransformation =
         remember(cachedHighlight, palette) {
-            createLiveTomlVisualTransformation(cachedHighlight, palette)
+            createLiveTomlOutputTransformation(cachedHighlight, palette)
         }
 
     val lineCount =
@@ -2320,18 +2342,17 @@ internal fun ImportContent(
                                 .padding(end = 14.dp),
                     ) {
                         BasicTextField(
-                            value = value,
-                            onValueChange = onValueChange,
+                            state = textState,
                             textStyle = MonoCodeStyle.copy(color = palette.codeFg),
                             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                            visualTransformation = visualTransformation,
+                            outputTransformation = outputTransformation,
                             modifier =
                                 Modifier
                                     .fillMaxWidth()
                                     .widthIn(min = 240.dp),
-                            decorationBox = { innerTextField ->
+                            decorator = { innerTextField ->
                                 Box {
-                                    if (value.text.isEmpty()) {
+                                    if (textState.text.isEmpty()) {
                                         Text(
                                             text = stringResource(R.string.toml_import_placeholder),
                                             style = MonoCodeStyle.copy(color = palette.codeMuted),
