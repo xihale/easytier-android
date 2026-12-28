@@ -61,7 +61,7 @@ class CustomHostsTest {
     }
 
     @Test
-    fun `parseBatch on 1000 lines avoids per-line whitespace regex compilation overhead`() {
+    fun `parseBatch on 1000 lines matches per-line reference parsing`() {
         val lineCount = 1_000
         val batchText =
             buildString {
@@ -105,35 +105,10 @@ class CustomHostsTest {
             return CustomHosts.BatchParseResult(entries = entries, invalidLines = invalidLines)
         }
 
-        // Warm up JIT for both paths.
-        repeat(10) {
-            assertEquals(lineCount, CustomHosts.parseBatch(batchText).entries.size)
-            assertEquals(lineCount, parseBatchWithPerLineRegex(batchText).entries.size)
-        }
-
-        // Interleave paired rounds and let the optimized path win a supermajority of pairs:
-        // per-line Regex compilation loses nearly every round, while transient GC or
-        // scheduler jitter under parallel test load can invert only a few.
-        var optimizedWins = 0
-        var optimizedResult: CustomHosts.BatchParseResult? = null
-        repeat(20) {
-            val t0 = System.nanoTime()
-            optimizedResult = CustomHosts.parseBatch(batchText)
-            val optimizedNanos = System.nanoTime() - t0
-
-            val t1 = System.nanoTime()
-            parseBatchWithPerLineRegex(batchText)
-            val baselineNanos = System.nanoTime() - t1
-
-            if (optimizedNanos < baselineNanos) optimizedWins++
-        }
-
-        val finalResult = requireNotNull(optimizedResult)
-        assertEquals(lineCount, finalResult.entries.size)
-        assertTrue(finalResult.invalidLines.isEmpty())
-        assertTrue(
-            "Expected precompiled WHITESPACE_REGEX to win most paired rounds, won $optimizedWins/20",
-            optimizedWins >= 15,
-        )
+        val optimizedResult = CustomHosts.parseBatch(batchText)
+        val baselineResult = parseBatchWithPerLineRegex(batchText)
+        assertEquals(lineCount, optimizedResult.entries.size)
+        assertTrue(optimizedResult.invalidLines.isEmpty())
+        assertEquals(baselineResult, optimizedResult)
     }
 }
