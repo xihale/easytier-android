@@ -641,9 +641,7 @@ private fun RenderSearchSettingItem(
             PortForwardsControl(config.portForwards, update, validation)
         }
 
-        else -> {
-            Unit
-        }
+        else -> {}
     }
 }
 

@@ -753,7 +753,6 @@
     <string name="toml_file_empty">所选文件为空或无法读取</string>
     <string name="toml_file_invalid_utf8_or_binary">所选文件不是有效的 UTF-8 文本配置</string>
     <string name="toml_file_too_large">所选文件超过 1 MiB 大小限制</string>
-    <string name="toml_file_read_failed">读取文件失败：%1$s</string>
     <string name="toml_file_read_failed_generic">读取文件失败</string>
     <string name="toml_shared_text_empty">分享的文本内容为空</string>
     <string name="toml_shared_text_too_large">分享的文本超过 1 MiB 大小限制</string>
