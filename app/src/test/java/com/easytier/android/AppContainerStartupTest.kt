@@ -4,11 +4,14 @@ import android.app.Activity
 import android.app.Application
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
 import android.content.SharedPreferences
 import android.os.Looper
 import android.os.StrictMode
 import com.easytier.android.core.diagnostics.DiagnosticLogLevel
+import com.easytier.android.core.vpn.AutoTunnelService
 import com.easytier.android.core.vpn.ControllableShadowTileService
+import com.easytier.android.core.vpn.PackageReplacedReceiver
 import com.easytier.android.core.vpn.QuickSettingsTileService
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.SavedNetwork
@@ -365,6 +368,109 @@ class AppContainerStartupTest {
             }
             assertTrue(app.container.isUpdateCheckerInitialized)
             controller.stop().destroy()
+        }
+
+    @Test
+    fun autoTunnelServiceIdleMonitoringAndActionsKeepVpnControllerUninitialized(): Unit =
+        runBlocking {
+            val baseApp = RuntimeEnvironment.getApplication() as EasyTierApp
+            baseApp.container.settingsRepository.setAutoTunnelEnabled(true)
+            withTimeout(5_000) {
+                baseApp.container.settingsRepository.settings
+                    .first { it.autoTunnelEnabled }
+            }
+
+            val freshApp = EasyTierApp()
+            val attachMethod = ContextWrapper::class.java.getDeclaredMethod("attachBaseContext", Context::class.java)
+            attachMethod.isAccessible = true
+            attachMethod.invoke(freshApp, baseApp)
+            freshApp.onCreate()
+            val freshAppContext =
+                object : ContextWrapper(freshApp) {
+                    override fun getApplicationContext(): Context = freshApp
+                }
+
+            val serviceController = Robolectric.buildService(AutoTunnelService::class.java).create()
+            val service = serviceController.get()
+            val baseField = ContextWrapper::class.java.getDeclaredField("mBase")
+            baseField.isAccessible = true
+            baseField.set(service, freshAppContext)
+
+            val actions = service.createActions(freshApp)
+            // stopVpn on an uninitialized container must return early without touching container or vpnController
+            actions.stopVpn()
+            assertFalse(freshApp.isContainerInitialized)
+
+            try {
+                // Start idle monitoring
+                service.onStartCommand(Intent(freshAppContext, AutoTunnelService::class.java), 0, 1)
+                withTimeout(5_000) {
+                    while (!freshApp.isContainerInitialized || !freshApp.container.isSettingsRepositoryInitialized) {
+                        delay(10)
+                    }
+                }
+                delay(150L)
+                shadowOf(Looper.getMainLooper()).idle()
+
+                assertTrue(freshApp.container.isSettingsRepositoryInitialized)
+                assertFalse(freshApp.container.isVpnControllerInitialized)
+                assertFalse(freshApp.container.isEngineInitialized)
+
+                // isVpnPermissionNeeded and stopVpn with initialized container must still keep vpnController uninitialized
+                actions.isVpnPermissionNeeded()
+                actions.stopVpn()
+
+                assertFalse(freshApp.container.isVpnControllerInitialized)
+                assertFalse(freshApp.container.isEngineInitialized)
+            } finally {
+                serviceController.destroy()
+                baseApp.container.settingsRepository.setAutoTunnelEnabled(false)
+                withTimeout(5_000) {
+                    baseApp.container.settingsRepository.settings
+                        .first { !it.autoTunnelEnabled }
+                }
+                freshApp.applicationScope.coroutineContext[Job]?.cancelAndJoin()
+                shadowOf(Looper.getMainLooper()).idle()
+            }
+        }
+
+    @Test
+    fun packageReplacedReceiverWithServiceDesiredRunningFalseKeepsVpnControllerUninitialized(): Unit =
+        runBlocking {
+            val baseApp = RuntimeEnvironment.getApplication() as EasyTierApp
+            baseApp.container.settingsRepository.setServiceDesiredRunning(false)
+            withTimeout(5_000) {
+                baseApp.container.settingsRepository.settings
+                    .first { !it.serviceDesiredRunning }
+            }
+
+            val freshApp = EasyTierApp()
+            val attachMethod = ContextWrapper::class.java.getDeclaredMethod("attachBaseContext", Context::class.java)
+            attachMethod.isAccessible = true
+            attachMethod.invoke(freshApp, baseApp)
+            freshApp.onCreate()
+            assertFalse(freshApp.isContainerInitialized)
+            val freshAppContext =
+                object : ContextWrapper(freshApp) {
+                    override fun getApplicationContext(): Context = freshApp
+                }
+
+            val receiver = PackageReplacedReceiver()
+            receiver.onReceive(freshAppContext, Intent(Intent.ACTION_MY_PACKAGE_REPLACED))
+            withTimeout(5_000) {
+                while (!freshApp.isContainerInitialized || !freshApp.container.isSettingsRepositoryInitialized) {
+                    delay(10)
+                }
+            }
+            delay(150L)
+            shadowOf(Looper.getMainLooper()).idle()
+
+            assertTrue(freshApp.container.isSettingsRepositoryInitialized)
+            assertFalse(freshApp.container.isVpnControllerInitialized)
+            assertFalse(freshApp.container.isEngineInitialized)
+
+            freshApp.applicationScope.coroutineContext[Job]?.cancelAndJoin()
+            shadowOf(Looper.getMainLooper()).idle()
         }
 
     private class TrackingSharedPrefsContext(

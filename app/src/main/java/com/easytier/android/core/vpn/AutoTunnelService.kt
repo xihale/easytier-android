@@ -9,6 +9,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.net.VpnService
 import android.os.Build
 import android.os.IBinder
 import android.util.Log
@@ -21,6 +22,7 @@ import com.easytier.android.util.runIgnoringExceptions
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -30,6 +32,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -363,6 +367,7 @@ class AutoTunnelService : Service() {
         )
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     private fun ensureMonitoringStarted() {
         val app = applicationContext as? EasyTierApp ?: return
         if (coordinator == null) {
@@ -417,15 +422,23 @@ class AutoTunnelService : Service() {
         if (vpnStateJob == null) {
             vpnStateJob =
                 scope.launch {
-                    val controller = app.container.vpnController
-                    combine(
-                        controller.serviceRunning,
-                        controller.isSleeping,
-                    ) { running, sleeping ->
-                        running to sleeping
-                    }.collect { (running, sleeping) ->
-                        activeCoordinator.updateVpnState(running = running, sleeping = sleeping)
-                    }
+                    val container = app.container
+                    container.vpnControllerInitialized
+                        .flatMapLatest { initialized ->
+                            if (initialized || container.isVpnControllerInitialized) {
+                                val controller = container.vpnController
+                                combine(
+                                    controller.serviceRunning,
+                                    controller.isSleeping,
+                                ) { running, sleeping ->
+                                    running to sleeping
+                                }
+                            } else {
+                                flowOf(false to false)
+                            }
+                        }.collect { (running, sleeping) ->
+                            activeCoordinator.updateVpnState(running = running, sleeping = sleeping)
+                        }
                 }
         }
 
@@ -435,12 +448,16 @@ class AutoTunnelService : Service() {
         }
     }
 
-    private fun createActions(app: EasyTierApp): AutoTunnelActions =
+    internal fun createActions(app: EasyTierApp): AutoTunnelActions =
         object : AutoTunnelActions {
             override fun isVpnPermissionNeeded(): Boolean {
                 val settings = app.container.settingsRepository.initialSettings()
                 if (!settings.enableVpn) return false
-                return app.container.vpnController.needsPermission() != null
+                return if (app.container.isVpnControllerInitialized) {
+                    app.container.vpnController.needsPermission() != null
+                } else {
+                    VpnService.prepare(app) != null
+                }
             }
 
             override suspend fun startVpn(): Boolean {
@@ -468,6 +485,7 @@ class AutoTunnelService : Service() {
             }
 
             override suspend fun stopVpn() {
+                if (!app.isContainerInitialized || !app.container.isVpnControllerInitialized) return
                 app.container.vpnController.stopService()
             }
 
