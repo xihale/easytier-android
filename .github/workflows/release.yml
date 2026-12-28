@@ -147,7 +147,7 @@ jobs:
             printf 'gh attestation verify %s --repo %s\n' "$APK_NAME" "$GITHUB_REPOSITORY"
             printf '```\n\n'
             printf '> 核心引擎为 [EasyTier](https://github.com/EasyTier/EasyTier)（LGPL-3.0），以预编译\n'
-            printf '> `libeasytier_android_jni.so` 动态链接，对应源码见上游仓库（版本/commit 以 `jni-*` Release 标注为准）。\n'
+            printf "> \`libeasytier_android_jni.so\` 动态链接，对应源码见上游仓库（版本/commit 以 \`jni-*\` Release 标注为准）。\n"
           } > "$RUNNER_TEMP/release-artifacts/release-notes.md"
 
       - name: Upload release artifacts
