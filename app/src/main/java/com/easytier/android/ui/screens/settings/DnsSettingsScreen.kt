@@ -33,7 +33,9 @@ import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -119,6 +121,8 @@ internal fun DnsSettingsContent(
     onBack: () -> Unit,
     customHosts: List<String> = emptyList(),
     onSetCustomHosts: (List<String>) -> Unit = {},
+    batchParseDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    dialogProperties: DialogProperties = DialogProperties(),
 ) {
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -456,7 +460,20 @@ internal fun DnsSettingsContent(
                             entry = entry,
                             onEdit = { editingHostIndex = index },
                             onDelete = {
+                                val previousHosts = customHosts
                                 onSetCustomHosts(customHosts.filterIndexed { i, _ -> i != index })
+                                scope.launch {
+                                    snackbar.currentSnackbarData?.dismiss()
+                                    val snackResult =
+                                        snackbar.showSnackbar(
+                                            message = resources.getString(R.string.hosts_deleted_snackbar, entry),
+                                            actionLabel = resources.getString(R.string.common_undo),
+                                            duration = SnackbarDuration.Long,
+                                        )
+                                    if (snackResult == SnackbarResult.ActionPerformed) {
+                                        onSetCustomHosts(previousHosts)
+                                    }
+                                }
                             },
                         )
                     }
@@ -562,6 +579,7 @@ internal fun DnsSettingsContent(
                 textFieldShape = RoundedCornerShape(12.dp),
                 placeholderFontFamily = FontFamily.Monospace,
                 fontFeatureSettings = "tnum",
+                properties = dialogProperties,
             )
         }
 
@@ -593,12 +611,14 @@ internal fun DnsSettingsContent(
                 textFieldShape = RoundedCornerShape(12.dp),
                 placeholderFontFamily = FontFamily.Monospace,
                 fontFeatureSettings = "tnum",
+                properties = dialogProperties,
             )
         }
 
         val hostsInvalidMsg = stringResource(R.string.hosts_invalid_snack)
         val hostsDupMsg = stringResource(R.string.dns_dup_snack)
         val hostsFieldLabel = stringResource(R.string.hosts_entry_label)
+        val hostNormalizeKey: (String) -> String = remember { { CustomHosts.canonicalKey(it) ?: it.trim() } }
 
         if (showAddHostDialog) {
             ListItemEditDialog(
@@ -617,6 +637,7 @@ internal fun DnsSettingsContent(
                     showAddHostDialog = false
                 },
                 duplicateError = hostsDupMsg,
+                normalizeKey = hostNormalizeKey,
                 shape = RoundedCornerShape(16.dp),
                 containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
                 tonalElevation = 0.dp,
@@ -625,6 +646,7 @@ internal fun DnsSettingsContent(
                 textFieldShape = RoundedCornerShape(12.dp),
                 placeholderFontFamily = FontFamily.Monospace,
                 fontFeatureSettings = "tnum",
+                properties = dialogProperties,
             )
         }
 
@@ -648,6 +670,7 @@ internal fun DnsSettingsContent(
                     editingHostIndex = null
                 },
                 duplicateError = hostsDupMsg,
+                normalizeKey = hostNormalizeKey,
                 shape = RoundedCornerShape(16.dp),
                 containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
                 tonalElevation = 0.dp,
@@ -656,6 +679,7 @@ internal fun DnsSettingsContent(
                 textFieldShape = RoundedCornerShape(12.dp),
                 placeholderFontFamily = FontFamily.Monospace,
                 fontFeatureSettings = "tnum",
+                properties = dialogProperties,
             )
         }
 
@@ -663,9 +687,58 @@ internal fun DnsSettingsContent(
             BatchHostsEditDialog(
                 initialText = customHosts.joinToString("\n"),
                 onDismiss = { showBatchHostsDialog = false },
-                onConfirm = { parsedEntries ->
-                    onSetCustomHosts(parsedEntries)
+                parseDispatcher = batchParseDispatcher,
+                properties = dialogProperties,
+                onConfirm = { result ->
+                    val previousHosts = customHosts
+                    onSetCustomHosts(result.entries)
                     showBatchHostsDialog = false
+                    if (previousHosts.isNotEmpty() && result.entries.isEmpty()) {
+                        scope.launch {
+                            snackbar.currentSnackbarData?.dismiss()
+                            val snackResult =
+                                snackbar.showSnackbar(
+                                    message = resources.getString(R.string.hosts_cleared_snackbar),
+                                    actionLabel = resources.getString(R.string.common_undo),
+                                    duration = SnackbarDuration.Long,
+                                )
+                            if (snackResult == SnackbarResult.ActionPerformed) {
+                                onSetCustomHosts(previousHosts)
+                            }
+                        }
+                    } else if (result.skippedCommentCount > 0 || result.skippedDuplicateCount > 0) {
+                        val skippedMessage =
+                            when {
+                                result.skippedCommentCount > 0 && result.skippedDuplicateCount > 0 -> {
+                                    resources.getString(
+                                        R.string.hosts_batch_skipped_comments_and_duplicates,
+                                        result.skippedCommentCount,
+                                        result.skippedDuplicateCount,
+                                    )
+                                }
+
+                                result.skippedCommentCount > 0 -> {
+                                    resources.getString(
+                                        R.string.hosts_batch_skipped_comments,
+                                        result.skippedCommentCount,
+                                    )
+                                }
+
+                                else -> {
+                                    resources.getString(
+                                        R.string.hosts_batch_skipped_duplicates,
+                                        result.skippedDuplicateCount,
+                                    )
+                                }
+                            }
+                        scope.launch {
+                            snackbar.currentSnackbarData?.dismiss()
+                            snackbar.showSnackbar(
+                                message = skippedMessage,
+                                duration = SnackbarDuration.Short,
+                            )
+                        }
+                    }
                 },
             )
         }
@@ -837,8 +910,8 @@ private fun HostRow(
     onEdit: () -> Unit,
     onDelete: () -> Unit,
 ) {
-    val editLabel = stringResource(R.string.common_edit)
-    val deleteLabel = stringResource(R.string.common_delete)
+    val editLabel = stringResource(R.string.common_edit_item, entry)
+    val deleteLabel = stringResource(R.string.common_delete_item, entry)
     val secondaryIconTint = appSecondaryIconTint()
     val rowShape = RoundedCornerShape(12.dp)
 
@@ -908,7 +981,7 @@ private fun HostRow(
 internal fun BatchHostsEditDialog(
     initialText: String,
     onDismiss: () -> Unit,
-    onConfirm: (List<String>) -> Unit,
+    onConfirm: (CustomHosts.BatchParseResult) -> Unit,
     parseDispatcher: CoroutineDispatcher = Dispatchers.Default,
     properties: DialogProperties = DialogProperties(),
 ) {
@@ -937,6 +1010,11 @@ internal fun BatchHostsEditDialog(
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = stringResource(R.string.hosts_batch_helper),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 OutlinedTextField(
                     value = text,
                     onValueChange = {
@@ -978,9 +1056,19 @@ internal fun BatchHostsEditDialog(
                             val result = withContext(parseDispatcher) { CustomHosts.parseBatch(snapshot) }
                             if (result.invalidLines.isNotEmpty()) {
                                 val (lineNo, content) = result.invalidLines.first()
-                                errorText = resources.getString(R.string.hosts_batch_invalid_line, lineNo, content)
+                                errorText =
+                                    if (result.invalidLines.size == 1) {
+                                        resources.getString(R.string.hosts_batch_invalid_line, lineNo, content)
+                                    } else {
+                                        resources.getString(
+                                            R.string.hosts_batch_invalid_lines,
+                                            lineNo,
+                                            content,
+                                            result.invalidLines.size - 1,
+                                        )
+                                    }
                             } else {
-                                currentOnConfirm(result.entries)
+                                currentOnConfirm(result)
                             }
                         } finally {
                             isSaving = false

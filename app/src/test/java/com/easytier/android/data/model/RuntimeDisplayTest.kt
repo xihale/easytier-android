@@ -139,6 +139,174 @@ class RuntimeDisplayTest {
         assertEquals("128.0.0.1", Ipv4Addr(0x80000001L).toDottedString())
         assertEquals("10.147.0.3", Ipv4Addr(0x0A930003L).toDottedString())
     }
+
+    @Test
+    fun `runtimeJson ignores unread wire keys while decoding retained fields`() {
+        val raw =
+            """
+            {
+              "dev_name": "et0",
+              "running": true,
+              "my_node_info": {
+                "hostname": "pixel",
+                "peer_id": 100,
+                "stun_info": {
+                  "udp_nat_type": "FullCone",
+                  "tcp_nat_type": "Symmetric",
+                  "public_ip": ["203.0.113.10"]
+                }
+              },
+              "routes": [
+                {
+                  "peer_id": 200,
+                  "hostname": "relay",
+                  "stun_info": {
+                    "udp_nat_type": "OpenInternet",
+                    "tcp_nat_type": "PortRestricted",
+                    "public_ip": ["198.51.100.2"]
+                  },
+                  "feature_flag": {
+                    "is_public_server": true,
+                    "avoid_relay_data": true
+                  }
+                }
+              ],
+              "peers": [
+                {
+                  "peer_id": 200,
+                  "conns": [
+                    {
+                      "conn_id": "conn-1",
+                      "features": ["kcp", "quic"],
+                      "tunnel": {
+                        "tunnel_type": "udp"
+                      },
+                      "stats": {
+                        "rx_bytes": "1024",
+                        "tx_bytes": "2048",
+                        "latency_us": "15000"
+                      },
+                      "loss_rate": 0.05,
+                      "is_client": true,
+                      "is_closed": false
+                    }
+                  ]
+                }
+              ]
+            }
+            """.trimIndent()
+
+        val decoded = RuntimeJson.json.decodeFromString<NetworkInstanceRunningInfo>(raw)
+
+        assertEquals("et0", decoded.devName)
+        assertTrue(decoded.running)
+        assertEquals(NatType.FullCone, decoded.myNodeInfo?.stunInfo?.udpNatType)
+        assertEquals(listOf("203.0.113.10"), decoded.myNodeInfo?.stunInfo?.publicIp)
+        assertEquals(1, decoded.routes.size)
+        assertTrue(decoded.routes.first().isPublicServer)
+        assertEquals(
+            NatType.OpenInternet,
+            decoded.routes
+                .first()
+                .stunInfo
+                ?.udpNatType,
+        )
+        val conn =
+            decoded.peers
+                .single()
+                .conns
+                .single()
+        assertEquals("conn-1", conn.connId)
+        assertEquals("udp", conn.tunnel?.tunnelType)
+        assertEquals(1024L, conn.stats?.rxBytesLong)
+        assertEquals(2048L, conn.stats?.txBytesLong)
+        assertEquals(15L, conn.stats?.latencyMs)
+        assertEquals(0.05f, conn.lossRate)
+        assertFalse(conn.isClosed)
+    }
+
+    @Test
+    fun `payloads differing only in ignored wire keys decode to equal running info`() {
+        fun buildPayload(
+            tcpNatType: String,
+            avoidRelayData: Boolean,
+            featuresJson: String,
+            isClient: Boolean,
+        ): String =
+            """
+            {
+              "dev_name": "et0",
+              "running": true,
+              "my_node_info": {
+                "hostname": "pixel",
+                "peer_id": 100,
+                "stun_info": {
+                  "udp_nat_type": "Restricted",
+                  "tcp_nat_type": "$tcpNatType",
+                  "public_ip": ["203.0.113.10"]
+                }
+              },
+              "routes": [
+                {
+                  "peer_id": 200,
+                  "hostname": "node-a",
+                  "stun_info": {
+                    "udp_nat_type": "FullCone",
+                    "tcp_nat_type": "$tcpNatType",
+                    "public_ip": ["198.51.100.2"]
+                  },
+                  "feature_flag": {
+                    "is_public_server": false,
+                    "avoid_relay_data": $avoidRelayData
+                  }
+                }
+              ],
+              "peers": [
+                {
+                  "peer_id": 200,
+                  "conns": [
+                    {
+                      "conn_id": "conn-1",
+                      "features": $featuresJson,
+                      "tunnel": {
+                        "tunnel_type": "tcp"
+                      },
+                      "stats": {
+                        "rx_bytes": "512",
+                        "tx_bytes": "1024",
+                        "latency_us": "20000"
+                      },
+                      "loss_rate": 0.0,
+                      "is_client": $isClient,
+                      "is_closed": false
+                    }
+                  ]
+                }
+              ]
+            }
+            """.trimIndent()
+
+        val first =
+            RuntimeJson.json.decodeFromString<NetworkInstanceRunningInfo>(
+                buildPayload(
+                    tcpNatType = "FullCone",
+                    avoidRelayData = false,
+                    featuresJson = """["kcp"]""",
+                    isClient = false,
+                ),
+            )
+        val second =
+            RuntimeJson.json.decodeFromString<NetworkInstanceRunningInfo>(
+                buildPayload(
+                    tcpNatType = "Symmetric",
+                    avoidRelayData = true,
+                    featuresJson = """["quic","ws"]""",
+                    isClient = true,
+                ),
+            )
+
+        assertEquals(first, second)
+    }
 }
 
 class PeerLatencyBadgeTest {

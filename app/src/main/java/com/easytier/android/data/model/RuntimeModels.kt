@@ -137,7 +137,6 @@ data class Ipv4Addr(
 @Serializable
 data class StunInfo(
     @SerialName("udp_nat_type") val udpNatType: NatType = NatType.Unknown,
-    @SerialName("tcp_nat_type") val tcpNatType: NatType = NatType.Unknown,
     @SerialName("public_ip") val publicIp: List<String> = emptyList(),
 )
 
@@ -217,7 +216,6 @@ data class Route(
 @Serializable
 data class PeerFeatureFlag(
     @SerialName("is_public_server") val isPublicServer: Boolean = false,
-    @SerialName("avoid_relay_data") val avoidRelayData: Boolean = false,
 )
 
 /** 路由表节点 + 可选直连隧道（镜像官方 peer_route_pairs）。 */
@@ -256,11 +254,9 @@ data class PeerInfo(
 @Serializable
 data class PeerConnInfo(
     @SerialName("conn_id") val connId: String = "",
-    val features: List<String> = emptyList(),
     val tunnel: TunnelInfo? = null,
     val stats: PeerConnStats? = null,
     @SerialName("loss_rate") val lossRate: Float = 0f,
-    @SerialName("is_client") val isClient: Boolean = false,
     @SerialName("is_closed") val isClosed: Boolean = false,
 )
 

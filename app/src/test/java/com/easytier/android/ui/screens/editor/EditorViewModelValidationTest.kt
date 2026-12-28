@@ -515,4 +515,89 @@ class EditorViewModelValidationTest {
             assertFalse(savedConfig.acceptPeerSubnets)
             assertEquals(listOf("10.50.0.0/16", "192.168.1.0/24"), savedConfig.excludedPeerSubnets)
         }
+
+    @Test
+    fun `save rejects zero IPv4 and IPv6 exitNodes, focuses Advanced tab, and succeeds when fixed`() =
+        runTest(testDispatcher) {
+            val gateway = FakeEditorGateway()
+            val vm = EditorViewModel(gateway, TestErrorFormatter)
+            vm.load(null)
+            advanceUntilIdle()
+
+            vm.update { it.copy(exitNodes = listOf("0.0.0.0")) }
+            var savedId: String? = null
+            vm.save(startEnabled = false) { savedId = it }
+            advanceUntilIdle()
+
+            assertNull(savedId)
+            assertTrue(gateway.savedCalls.isEmpty())
+            assertEquals(1, vm.focusTab.value)
+            assertTrue(ConfigValidator.EXIT_NODES in vm.fieldErrors.value)
+
+            vm.update { it.copy(exitNodes = listOf("2001:db8::1")) }
+            vm.consumeFocusTab()
+            vm.save(startEnabled = false) { savedId = it }
+            advanceUntilIdle()
+
+            assertNull(savedId)
+            assertEquals(1, vm.focusTab.value)
+            assertTrue(ConfigValidator.EXIT_NODES in vm.fieldErrors.value)
+
+            vm.update { it.copy(exitNodes = listOf("10.126.126.1")) }
+            assertFalse(ConfigValidator.EXIT_NODES in vm.fieldErrors.value)
+
+            vm.save(startEnabled = false) { savedId = it }
+            advanceUntilIdle()
+
+            assertNotNull(savedId)
+            assertEquals(1, gateway.savedCalls.size)
+            assertEquals(
+                listOf("10.126.126.1"),
+                gateway.savedCalls
+                    .single()
+                    .config.exitNodes,
+            )
+        }
+
+    @Test
+    fun `save rejects conflicting local and remote exit nodes and clears error once resolved`() =
+        runTest(testDispatcher) {
+            val gateway = FakeEditorGateway()
+            val vm = EditorViewModel(gateway, TestErrorFormatter)
+            vm.load(null)
+            advanceUntilIdle()
+
+            vm.update { it.copy(enableExitNode = true, exitNodes = listOf("10.126.126.1")) }
+            var savedId: String? = null
+            vm.save(startEnabled = false) { savedId = it }
+            advanceUntilIdle()
+
+            assertNull(savedId)
+            assertTrue(gateway.savedCalls.isEmpty())
+            assertEquals(0, vm.focusTab.value)
+            assertTrue(ConfigValidator.ENABLE_EXIT_NODE in vm.fieldErrors.value)
+
+            // Clearing remote exit nodes resolves the conflict immediately
+            vm.update { it.copy(exitNodes = emptyList()) }
+            assertFalse(ConfigValidator.ENABLE_EXIT_NODE in vm.fieldErrors.value)
+
+            vm.save(startEnabled = false) { savedId = it }
+            advanceUntilIdle()
+
+            assertNotNull(savedId)
+            assertEquals(1, gateway.savedCalls.size)
+            assertEquals(
+                true,
+                gateway.savedCalls
+                    .single()
+                    .config.enableExitNode,
+            )
+            assertTrue(
+                gateway.savedCalls
+                    .single()
+                    .config.exitNodes
+                    .orEmpty()
+                    .isEmpty(),
+            )
+        }
 }

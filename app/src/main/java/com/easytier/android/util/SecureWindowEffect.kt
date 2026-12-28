@@ -1,10 +1,8 @@
 package com.easytier.android.util
 
-import android.app.Activity
-import android.content.Context
-import android.content.ContextWrapper
 import android.view.Window
 import android.view.WindowManager
+import androidx.activity.compose.LocalActivity
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -65,14 +63,15 @@ internal fun SecureWindowEffect(
     onStop: (() -> Unit)? = null,
 ) {
     val view = LocalView.current
+    val activity = LocalActivity.current
     val currentOnStop by rememberUpdatedState(onStop)
     val token = remember { Any() }
 
     val windows =
-        remember(view) {
+        remember(view, activity) {
             buildList {
                 (view.parent as? DialogWindowProvider)?.window?.let(::add)
-                view.context.findActivity()?.window?.let { activityWindow ->
+                activity?.window?.let { activityWindow ->
                     if (activityWindow !in this) add(activityWindow)
                 }
             }
@@ -115,13 +114,4 @@ internal fun SecureWindowEffect(
             releaseAll()
         }
     }
-}
-
-private fun Context.findActivity(): Activity? {
-    var current: Context? = this
-    while (current is ContextWrapper) {
-        if (current is Activity) return current
-        current = current.baseContext
-    }
-    return current as? Activity
 }

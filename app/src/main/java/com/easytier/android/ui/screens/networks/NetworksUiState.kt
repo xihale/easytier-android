@@ -375,3 +375,36 @@ fun filterAndSortNetworks(
     if (filtered.size <= 1) return filtered
     return filtered.sortedWith(networkSortComparator(sortMode, rowStatuses))
 }
+
+/**
+ * 仅保留当前可见列表 [displayedNetworks] 中仍存在的选中项，避免隐藏或过滤掉的网络滞留在多选集合中。
+ */
+fun pruneSelectedIds(
+    selectedIds: Set<String>,
+    displayedNetworks: List<SavedNetwork>,
+): Set<String> {
+    if (selectedIds.isEmpty()) return emptySet()
+    if (displayedNetworks.isEmpty()) return emptySet()
+    val visibleIds = displayedNetworks.mapTo(HashSet(displayedNetworks.size)) { it.id }
+    val pruned = selectedIds.filterTo(LinkedHashSet()) { it in visibleIds }
+    return if (pruned.size == selectedIds.size) selectedIds else pruned
+}
+
+/**
+ * 按当前可见列表 [displayedNetworks] 的顺序提取已选网络，确保批量复制/导出/删除仅作用于可见项。
+ */
+fun selectedDisplayedNetworks(
+    displayedNetworks: List<SavedNetwork>,
+    selectedIds: Set<String>,
+): List<SavedNetwork> {
+    if (selectedIds.isEmpty() || displayedNetworks.isEmpty()) return emptyList()
+    return displayedNetworks.filter { it.id in selectedIds }
+}
+
+/**
+ * 判断当前可见列表 [displayedNetworks] 是否已全部选中。
+ */
+fun isAllDisplayedSelected(
+    displayedNetworks: List<SavedNetwork>,
+    selectedIds: Set<String>,
+): Boolean = displayedNetworks.isNotEmpty() && displayedNetworks.all { it.id in selectedIds }

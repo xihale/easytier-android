@@ -19,6 +19,7 @@ object ConfigValidator {
     const val NETWORK_LENGTH = "network_length"
     const val PUBLIC_SERVER_URL = "public_server_url"
     const val PEER_URLS = "peer_urls"
+    const val ENABLE_EXIT_NODE = "enable_exit_node"
 
     const val MTU = "mtu"
     const val LISTENER_URLS = "listener_urls"
@@ -64,7 +65,8 @@ object ConfigValidator {
                 fieldKey == VIRTUAL_IPV4 ||
                 fieldKey == NETWORK_LENGTH ||
                 fieldKey == PUBLIC_SERVER_URL ||
-                fieldKey == PEER_URLS -> 0
+                fieldKey == PEER_URLS ||
+                fieldKey == ENABLE_EXIT_NODE -> 0
 
             fieldKey == MTU ||
                 fieldKey == LISTENER_URLS ||
@@ -107,6 +109,10 @@ object ConfigValidator {
 
                 PEER_URLS -> {
                     5
+                }
+
+                ENABLE_EXIT_NODE -> {
+                    6
                 }
 
                 MTU -> {
@@ -251,8 +257,12 @@ object ConfigValidator {
             errors[PROXY_CIDRS] = ValidationError.InvalidProxyCidr
         }
 
-        if (config.exitNodes.orEmpty().any { !isValidIp(it) }) {
+        if (config.exitNodes.orEmpty().any { !isValidExitNodeIp(it) }) {
             errors[EXIT_NODES] = ValidationError.InvalidIpAddress
+        }
+
+        if (config.enableExitNode == true && config.exitNodes.orEmpty().any { it.isNotBlank() }) {
+            errors[ENABLE_EXIT_NODE] = ValidationError.ExitNodeConflict
         }
 
         config.instanceRecvBpsLimit?.let { bps ->
@@ -344,11 +354,14 @@ object ConfigValidator {
         return if (hasCompression) totalGroups < 8 else totalGroups == 8
     }
 
-    /** 合法 IPv4 或 IPv6 地址（用于出口节点列表等）。 */
+    /** 合法 IPv4 或 IPv6 地址。 */
     fun isValidIp(raw: String): Boolean {
         val s = raw.trim()
         return isValidIpv4(s) || isValidIpv6(s)
     }
+
+    /** 出口节点 IP 校验：与 [TunRoutePlanner.isValidExitNodeIpv4] 保持一致，仅接受合法非零 IPv4 地址。 */
+    fun isValidExitNodeIp(raw: String): Boolean = TunRoutePlanner.isValidExitNodeIpv4(raw)
 
     /** 端口转发 bind_ip / dst_ip：接受 IPv4 或方括号包裹的 IPv6（可直接拼 `:port`）。 */
     fun isValidSocketHostIp(raw: String): Boolean {
@@ -510,6 +523,8 @@ sealed class ValidationError {
     data object InvalidWhitelistEntry : ValidationError()
 
     data object InvalidIpAddress : ValidationError()
+
+    data object ExitNodeConflict : ValidationError()
 
     data object EmptyBindIp : ValidationError()
 

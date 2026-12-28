@@ -16,7 +16,6 @@ import com.easytier.android.data.model.PeerConnStats
 import com.easytier.android.data.model.PeerFeatureFlag
 import com.easytier.android.data.model.PeerInfo
 import com.easytier.android.data.model.PeerLatencyBadge
-import com.easytier.android.data.model.PeerRoutePair
 import com.easytier.android.data.model.Route
 import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.data.model.StunInfo
@@ -2138,6 +2137,85 @@ class StatusProjectionTest {
 
             collectJob.cancel()
         }
+
+    @Test
+    fun `projectStatusUiState and resolvePeerDetail key pins by SavedNetwork id, survive rename, and match legacy keys`() {
+        val info =
+            NetworkInstanceRunningInfo(
+                routes =
+                    listOf(
+                        makeRoute(peerId = 101L, ipAddr = 0x0A7E7E02L, hostname = "Home-NAS", cost = 1L),
+                        makeRoute(peerId = 102L, ipAddr = 0x0A7E7E09L, hostname = "", cost = 1L),
+                    ),
+                peers = listOf(makePeer(peerId = 101L), makePeer(peerId = 102L)),
+                running = true,
+            )
+        val savedHome =
+            SavedNetwork(
+                id = "net-uuid-1",
+                config = NetworkConfig(networkName = "Home"),
+            )
+        val states = mapOf("net-uuid-1" to InstanceState.Running(info))
+
+        val canonicalHostKey = peerPinKey("net-uuid-1", "Home-NAS", "10.126.126.2")!!
+        val legacyHostKey = peerPinKey("Home", "Home-NAS", "10.126.126.2")!!
+        val canonicalIpKey = peerPinKey("net-uuid-1", "", "10.126.126.9")!!
+        val legacyIpKey = peerPinKey("Home", "", "10.126.126.9")!!
+
+        // Pre-upgrade legacy display-name keys still match as pinned in both row and detail models.
+        val withLegacyPins =
+            projectStatusUiState(
+                states = states,
+                savedNetworks = listOf(savedHome),
+                pinnedPeers = setOf(legacyHostKey, legacyIpKey),
+            )
+        val legacyHostRow = withLegacyPins.peers.first { it.peerId == 101L }
+        val legacyIpRow = withLegacyPins.peers.first { it.peerId == 102L }
+        assertEquals(canonicalHostKey, legacyHostRow.pinKey)
+        assertEquals(legacyHostKey, legacyHostRow.legacyPinKey)
+        assertTrue(legacyHostRow.isPinned)
+        assertEquals(canonicalIpKey, legacyIpRow.pinKey)
+        assertEquals(legacyIpKey, legacyIpRow.legacyPinKey)
+        assertTrue(legacyIpRow.isPinned)
+
+        val legacyDetail =
+            resolvePeerDetail(
+                running = withLegacyPins.running,
+                network = "Home",
+                peerId = 101L,
+                pinnedPeers = withLegacyPins.pinnedPeers,
+                networkPinScopes = withLegacyPins.networkPinScopes,
+            )
+        assertNotNull(legacyDetail)
+        assertEquals(canonicalHostKey, legacyDetail!!.pinKey)
+        assertEquals(legacyHostKey, legacyDetail.legacyPinKey)
+        assertTrue(legacyDetail.isPinned)
+
+        // Canonical stable-ID pin survives renaming the saved network from "Home" to "Studio".
+        val renamedNetwork = savedHome.copy(config = savedHome.config.copy(networkName = "Studio"))
+        val afterRename =
+            projectStatusUiState(
+                states = states,
+                savedNetworks = listOf(renamedNetwork),
+                pinnedPeers = setOf(canonicalHostKey),
+            )
+        val renamedRow = afterRename.peers.first { it.peerId == 101L }
+        assertEquals("Studio", renamedRow.network)
+        assertEquals(canonicalHostKey, renamedRow.pinKey)
+        assertTrue(renamedRow.isPinned)
+
+        val renamedDetail =
+            resolvePeerDetail(
+                running = afterRename.running,
+                network = "Studio",
+                peerId = 101L,
+                pinnedPeers = afterRename.pinnedPeers,
+                networkPinScopes = afterRename.networkPinScopes,
+            )
+        assertNotNull(renamedDetail)
+        assertEquals(canonicalHostKey, renamedDetail!!.pinKey)
+        assertTrue(renamedDetail.isPinned)
+    }
 
     @Test
     fun `applyExitNodeSelection and applyToggleExcludedSubnet skip loadSavedNetworks on invalid input`() =

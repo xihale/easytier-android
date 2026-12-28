@@ -90,6 +90,7 @@ class EasyTierGlanceWidget : GlanceAppWidget() {
         internal val COMPACT_SIZE = DpSize(110.dp, 56.dp)
         internal val ROW_SIZE = DpSize(250.dp, 56.dp)
         internal val EXPANDED_SIZE = DpSize(250.dp, 180.dp)
+        internal const val MIN_TOUCH_TARGET_DP = 48
     }
 }
 
@@ -122,7 +123,7 @@ private fun CompactWidget(snapshot: WidgetSnapshot) {
         modifier =
             GlanceModifier
                 .widgetCardBackground()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(
@@ -144,7 +145,7 @@ private fun CompactWidget(snapshot: WidgetSnapshot) {
                 maxLines = 1,
             )
         }
-        Spacer(modifier = GlanceModifier.width(8.dp))
+        Spacer(modifier = GlanceModifier.width(4.dp))
         GlobalPowerButton(
             serviceActive = snapshot.serviceActive,
             buttonSizeDp = 36,
@@ -174,7 +175,7 @@ private fun RowWidget(snapshot: WidgetSnapshot) {
         modifier =
             GlanceModifier
                 .widgetCardBackground()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .padding(start = 14.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(
@@ -206,7 +207,7 @@ private fun RowWidget(snapshot: WidgetSnapshot) {
                 )
             }
         }
-        Spacer(modifier = GlanceModifier.width(10.dp))
+        Spacer(modifier = GlanceModifier.width(6.dp))
         GlobalPowerButton(
             serviceActive = snapshot.serviceActive,
             buttonSizeDp = 40,
@@ -239,14 +240,19 @@ private fun ExpandedCardWidget(snapshot: WidgetSnapshot) {
             ) {
                 WidgetShieldBadge(
                     size = 42.dp,
-                    backgroundRes = R.drawable.widget_bg_row,
+                    backgroundRes = R.drawable.widget_bg_circle,
                 )
                 Spacer(modifier = GlanceModifier.width(10.dp))
-                WidgetTitleText()
-                Spacer(modifier = GlanceModifier.width(8.dp))
-                StatusPill(status = snapshot.status)
+                Column(
+                    modifier = GlanceModifier.defaultWeight(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    WidgetTitleText()
+                    Spacer(modifier = GlanceModifier.height(3.dp))
+                    StatusPill(status = snapshot.status)
+                }
             }
-            Spacer(modifier = GlanceModifier.width(8.dp))
+            Spacer(modifier = GlanceModifier.width(6.dp))
             GlobalPowerButton(
                 serviceActive = snapshot.serviceActive,
                 buttonSizeDp = 42,
@@ -422,24 +428,34 @@ private fun GlobalPowerButton(
             },
         )
 
+    val touchTargetSize = maxOf(buttonSizeDp, EasyTierGlanceWidget.MIN_TOUCH_TARGET_DP).dp
+
     Box(
         modifier =
             GlanceModifier
-                .size(buttonSizeDp.dp)
-                .background(
-                    imageProvider = ImageProvider(R.drawable.widget_bg_circle),
-                    contentScale = ContentScale.FillBounds,
-                    colorFilter = ColorFilter.tint(bgColor),
-                ).clickable(actionRunCallback<ToggleGlobalVpnAction>())
+                .size(touchTargetSize)
+                .clickable(actionRunCallback<ToggleGlobalVpnAction>())
                 .semantics { contentDescription = toggleCd },
         contentAlignment = Alignment.Center,
     ) {
-        Image(
-            provider = ImageProvider(R.drawable.ic_widget_power),
-            contentDescription = null,
-            modifier = GlanceModifier.size(iconSizeDp.dp),
-            colorFilter = ColorFilter.tint(iconColor),
-        )
+        Box(
+            modifier =
+                GlanceModifier
+                    .size(buttonSizeDp.dp)
+                    .background(
+                        imageProvider = ImageProvider(R.drawable.widget_bg_circle),
+                        contentScale = ContentScale.FillBounds,
+                        colorFilter = ColorFilter.tint(bgColor),
+                    ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Image(
+                provider = ImageProvider(R.drawable.ic_widget_power),
+                contentDescription = null,
+                modifier = GlanceModifier.size(iconSizeDp.dp),
+                colorFilter = ColorFilter.tint(iconColor),
+            )
+        }
     }
 }
 
@@ -448,6 +464,7 @@ private fun NetworkRowItem(item: WidgetNetworkItem) {
     val context = LocalContext.current
     val subtitle = networkSubtitle(context, item)
     val subtitleColor = networkSubtitleColor(item.status)
+    val openNetworkCd = context.getString(R.string.widget_cd_open_network, item.name)
     val toggleCd = context.getString(R.string.widget_cd_toggle_network, item.name)
 
     Row(
@@ -465,7 +482,8 @@ private fun NetworkRowItem(item: WidgetNetworkItem) {
             modifier =
                 GlanceModifier
                     .defaultWeight()
-                    .clickable(actionStartActivity<MainActivity>()),
+                    .clickable(actionStartActivity<MainActivity>())
+                    .semantics { contentDescription = openNetworkCd },
         ) {
             Text(
                 text = item.name,
