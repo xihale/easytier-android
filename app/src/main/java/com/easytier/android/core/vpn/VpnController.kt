@@ -861,6 +861,8 @@ class VpnController internal constructor(
             var prevSplitTunnelOptions: SplitTunnelOptions? = null
             var prevAllowLanAccess: Boolean? = null
             var globalNetReloadJob: Job? = null
+            val socks5ChangeSeq = AtomicLong(0L)
+            val completedSocks5Seq = AtomicLong(0L)
             var tunPolicyReloadJob: Job? = null
             settingsSource.settings.collect { settings ->
                 // VPN 开关变化实时生效：关闭即拆 TUN；开启且服务运行中则补建
@@ -972,23 +974,45 @@ class VpnController internal constructor(
                         dnsServers = settings.dnsServers,
                         customHosts = settings.customHosts,
                     )
-                if (prevGlobalNetOptions == null) {
+                val prevGlobal = prevGlobalNetOptions
+                if (prevGlobal == null) {
                     prevGlobalNetOptions = globalNet
-                } else if (globalNet != prevGlobalNetOptions) {
+                } else if (globalNet != prevGlobal) {
+                    val socks5Changed =
+                        globalNet.enableSocks5 != prevGlobal.enableSocks5 ||
+                            globalNet.socks5Port != prevGlobal.socks5Port
+                    if (socks5Changed) {
+                        socks5ChangeSeq.incrementAndGet()
+                    }
                     prevGlobalNetOptions = globalNet
                     globalNetReloadJob?.cancel()
                     globalNetReloadJob =
                         scope.launch {
                             delay(globalNetReloadDebounceMs)
-                            if (!_serviceRunning.value || _isSleeping.value) return@launch
-                            val latestSettings = settingsSource.settings.first()
+                            val targetSocks5Seq = socks5ChangeSeq.get()
+                            val reloadAll = targetSocks5Seq > completedSocks5Seq.get()
+                            if (!_serviceRunning.value || _isSleeping.value) {
+                                completedSocks5Seq.updateAndGet { maxOf(it, targetSocks5Seq) }
+                                return@launch
+                            }
                             val reloadPlan =
                                 startMutex.withLock {
                                     if (!isServiceActive() || _isSleeping.value || runningNetworks.isEmpty()) {
+                                        completedSocks5Seq.updateAndGet { maxOf(it, targetSocks5Seq) }
                                         return@withLock null
                                     }
-                                    lifecycleEpoch.get() to runningNetworks.values.toList()
+                                    val targets =
+                                        if (reloadAll) {
+                                            runningNetworks.values.toList()
+                                        } else {
+                                            runningNetworks.values.filter { it.config.enableMagicDns }
+                                        }
+                                    if (targets.isEmpty()) {
+                                        return@withLock null
+                                    }
+                                    lifecycleEpoch.get() to targets
                                 } ?: return@launch
+                            val latestSettings = settingsSource.settings.first()
                             val (reloadEpoch, snapshot) = reloadPlan
                             activeBatchSyncCount.incrementAndGet()
                             var batchGuardReleased = false
@@ -1000,6 +1024,7 @@ class VpnController internal constructor(
                                         settings = latestSettings,
                                         expectedEpoch = reloadEpoch,
                                     )
+                                completedSocks5Seq.updateAndGet { maxOf(it, targetSocks5Seq) }
                                 val text =
                                     startMutex.withLock {
                                         batchGuardReleased = true
@@ -1819,13 +1844,14 @@ class VpnController internal constructor(
         occupiedConfigsById: Map<String, NetworkConfig>,
     ): ResolvedNetworkConfig {
         // 应用层设置覆盖网络配置里的同名项（编辑器已不再暴露 SOCKS5）；
-        // DNS 上游与 SOCKS5 同为全局设置，注入全部网络
+        // DNS 上游与自定义 Hosts 仅在启用 Magic DNS 时注入，未启用时清空
+        val magicDnsEnabled = network.config.enableMagicDns
         val config =
             network.config.copy(
                 enableSocks5 = settings.enableSocks5,
                 socks5Port = if (settings.enableSocks5) settings.socks5Port else null,
-                dnsForwardServers = settings.dnsServers.takeIf { it.isNotEmpty() },
-                customHosts = settings.customHosts.takeIf { it.isNotEmpty() },
+                dnsForwardServers = if (magicDnsEnabled) settings.dnsServers.takeIf { it.isNotEmpty() } else null,
+                customHosts = if (magicDnsEnabled) settings.customHosts.takeIf { it.isNotEmpty() } else null,
             )
         val effective = network.copy(config = config)
         // 多实例端口避让：监听/SOCKS5/VPN Portal 端口被其他运行实例占用时改用空闲端口，
