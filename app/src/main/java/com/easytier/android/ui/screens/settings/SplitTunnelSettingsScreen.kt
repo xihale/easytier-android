@@ -3,6 +3,7 @@ package com.easytier.android.ui.screens.settings
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.os.Build
 import android.util.LruCache
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -771,8 +772,7 @@ internal suspend fun loadInstalledApps(context: Context): List<InstalledAppItem>
             val pm = context.packageManager
             val selfPkg = context.packageName
             runCatching {
-                pm
-                    .getInstalledApplications(0)
+                getInstalledApplicationsCompat(pm)
                     .mapNotNull { info ->
                         if (info.packageName == selfPkg) return@mapNotNull null
                         val label =
@@ -811,7 +811,7 @@ internal suspend fun loadAppLabels(
                 if (pkg in this) continue
                 val label =
                     try {
-                        val info = pm.getApplicationInfo(pkg, 0)
+                        val info = getApplicationInfoCompat(pm, pkg)
                         pm
                             .getApplicationLabel(info)
                             .toString()
@@ -843,7 +843,7 @@ internal suspend fun loadInstalledAppsForPackages(
                 if (pkg == selfPkg || !seen.add(pkg)) continue
                 val info =
                     try {
-                        pm.getApplicationInfo(pkg, 0)
+                        getApplicationInfoCompat(pm, pkg)
                     } catch (_: PackageManager.NameNotFoundException) {
                         continue
                     } catch (e: RuntimeException) {
@@ -869,6 +869,25 @@ internal suspend fun loadInstalledAppsForPackages(
         }
     }
 }
+
+private fun getInstalledApplicationsCompat(pm: PackageManager): List<ApplicationInfo> =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        pm.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(0L))
+    } else {
+        @Suppress("DEPRECATION")
+        pm.getInstalledApplications(0)
+    }
+
+private fun getApplicationInfoCompat(
+    pm: PackageManager,
+    packageName: String,
+): ApplicationInfo =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        pm.getApplicationInfo(packageName, PackageManager.ApplicationInfoFlags.of(0L))
+    } else {
+        @Suppress("DEPRECATION")
+        pm.getApplicationInfo(packageName, 0)
+    }
 
 internal fun countInstalledSelectedApps(
     selectedPackages: Set<String>,

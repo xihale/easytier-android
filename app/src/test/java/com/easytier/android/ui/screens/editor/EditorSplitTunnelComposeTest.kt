@@ -3,6 +3,8 @@ package com.easytier.android.ui.screens.editor
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -26,6 +28,7 @@ import com.easytier.android.data.store.SplitTunnelMode
 import com.easytier.android.ui.screens.settings.InstalledAppItem
 import com.easytier.android.ui.screens.settings.SplitTunnelPicker
 import com.easytier.android.ui.screens.settings.loadAppLabels
+import com.easytier.android.ui.screens.settings.loadInstalledApps
 import com.easytier.android.ui.theme.EasyTierTheme
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -174,6 +177,22 @@ class EditorSplitTunnelComposeTest {
                 TrackingPackageManagerShadow.applicationInfoRequests.toList(),
             )
             assertEquals(0, TrackingPackageManagerShadow.installedApplicationsCalls.get())
+        }
+
+    @Test
+    fun `loadInstalledApps intercepts API 33 getInstalledApplications once and excludes self`() =
+        runTest {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            installFakeApp(context, "com.alpha.app", "Alpha App")
+            installFakeApp(context, "com.beta.app", "Beta App")
+            TrackingPackageManagerShadow.reset()
+
+            val apps = loadInstalledApps(context)
+
+            assertEquals(1, TrackingPackageManagerShadow.installedApplicationsCalls.get())
+            assertTrue(apps.any { it.packageName == "com.alpha.app" && it.label == "Alpha App" })
+            assertTrue(apps.any { it.packageName == "com.beta.app" && it.label == "Beta App" })
+            assertTrue(apps.none { it.packageName == context.packageName })
         }
 
     @Test
@@ -505,8 +524,23 @@ class EditorSplitTunnelComposeTest {
             return super.getApplicationInfo(packageName, flags)
         }
 
+        @Implementation(minSdk = Build.VERSION_CODES.TIRAMISU)
+        fun getApplicationInfo(
+            packageName: String,
+            flags: PackageManager.ApplicationInfoFlags,
+        ): ApplicationInfo {
+            applicationInfoRequests += packageName
+            return super.getApplicationInfo(packageName, flags.value.toInt())
+        }
+
         @Implementation
         override fun getInstalledApplications(flags: Int): MutableList<ApplicationInfo> {
+            installedApplicationsCalls.incrementAndGet()
+            return super.getInstalledApplications(flags)
+        }
+
+        @Implementation(minSdk = Build.VERSION_CODES.TIRAMISU)
+        fun getInstalledApplications(flags: PackageManager.ApplicationInfoFlags): MutableList<ApplicationInfo> {
             installedApplicationsCalls.incrementAndGet()
             return super.getInstalledApplications(flags)
         }
