@@ -894,6 +894,7 @@ class EasyTierEngine internal constructor(
             val nextHopPeerId: Long,
             val cost: Long,
             val proxyCidrs: List<String>,
+            val hostname: String,
         )
 
         private fun isSameRouteFields(
@@ -904,7 +905,8 @@ class EasyTierEngine internal constructor(
                 ra.ipv4Addr == rb.ipv4Addr &&
                 ra.nextHopPeerId == rb.nextHopPeerId &&
                 ra.cost == rb.cost &&
-                ra.proxyCidrs == rb.proxyCidrs
+                ra.proxyCidrs == rb.proxyCidrs &&
+                ra.hostname == rb.hostname
 
         /**
          * 判断两个实例状态在「核心拓扑与连接可用性」层面是否一致（忽略字节计数与微秒延迟抖动）。
@@ -961,12 +963,12 @@ class EasyTierEngine internal constructor(
             val counts = HashMap<RouteTopologyKey, Int>(remaining * 2)
             for (i in mismatchIndex until routesA.size) {
                 val r = routesA[i]
-                val key = RouteTopologyKey(r.peerId, r.ipv4Addr, r.nextHopPeerId, r.cost, r.proxyCidrs)
+                val key = RouteTopologyKey(r.peerId, r.ipv4Addr, r.nextHopPeerId, r.cost, r.proxyCidrs, r.hostname)
                 counts[key] = (counts[key] ?: 0) + 1
             }
             for (i in mismatchIndex until routesB.size) {
                 val r = routesB[i]
-                val key = RouteTopologyKey(r.peerId, r.ipv4Addr, r.nextHopPeerId, r.cost, r.proxyCidrs)
+                val key = RouteTopologyKey(r.peerId, r.ipv4Addr, r.nextHopPeerId, r.cost, r.proxyCidrs, r.hostname)
                 val count = counts[key] ?: return false
                 if (count == 1) counts.remove(key) else counts[key] = count - 1
             }

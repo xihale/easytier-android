@@ -64,7 +64,7 @@ internal object EasyTierWidgetUpdater {
                                 combine(
                                     controller.lifecycleState,
                                     controller.isSleeping,
-                                    container.engine.states,
+                                    container.engine.topologyStates,
                                 ) { lifecycleState, isSleeping, states ->
                                     WidgetRuntimeSnapshot(
                                         lifecycleState = lifecycleState,

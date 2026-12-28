@@ -217,12 +217,27 @@ class EasyTierEnginePollingTest {
                     routes =
                         listOf(
                             r1.copy(pathLatency = 99),
-                            r3.copy(hostname = "node-3"),
+                            r3.copy(pathLatency = 15),
                             r2.copy(pathLatency = 10),
                         ),
                 ),
             )
         assertTrue(EasyTierEngine.isSameTopologyState(base, reordered))
+
+        val changedHostnameReordered =
+            InstanceState.Running(
+                NetworkInstanceRunningInfo(
+                    running = true,
+                    myNodeInfo = MyNodeInfo(virtualIpv4 = ip),
+                    routes =
+                        listOf(
+                            r1.copy(pathLatency = 99),
+                            r3.copy(hostname = "node-3"),
+                            r2.copy(pathLatency = 10),
+                        ),
+                ),
+            )
+        assertFalse(EasyTierEngine.isSameTopologyState(base, changedHostnameReordered))
 
         val changedCost =
             InstanceState.Running(
@@ -244,6 +259,92 @@ class EasyTierEnginePollingTest {
             )
         assertFalse(EasyTierEngine.isSameTopologyState(base, duplicateMismatch))
     }
+
+    @Test
+    fun `isSameTopologyState detects route hostname changes while ignoring byte counters and latency`() =
+        runBlocking {
+            val ip = Ipv4Inet(Ipv4Addr(0x0A909002L), 24)
+            val peerIp = Ipv4Inet(Ipv4Addr(0x0A909001L), 24)
+            val baseInfo =
+                NetworkInstanceRunningInfo(
+                    running = true,
+                    myNodeInfo = MyNodeInfo(virtualIpv4 = ip),
+                    routes =
+                        listOf(
+                            Route(
+                                peerId = 10,
+                                ipv4Addr = peerIp,
+                                nextHopPeerId = 10,
+                                cost = 1,
+                                hostname = "tokyo-gw-01",
+                                proxyCidrs = listOf("0.0.0.0/0"),
+                                pathLatency = 15,
+                            ),
+                        ),
+                    peers =
+                        listOf(
+                            PeerInfo(
+                                peerId = 10,
+                                conns = listOf(PeerConnInfo(stats = PeerConnStats("1024", "2048", "15000"))),
+                            ),
+                        ),
+                )
+            val trafficAndLatencyOnly =
+                baseInfo.copy(
+                    routes = listOf(baseInfo.routes.single().copy(pathLatency = 65)),
+                    peers =
+                        listOf(
+                            PeerInfo(
+                                peerId = 10,
+                                conns = listOf(PeerConnInfo(stats = PeerConnStats("999999", "888888", "65000"))),
+                            ),
+                        ),
+                )
+            val hostnameChanged =
+                baseInfo.copy(
+                    routes = listOf(baseInfo.routes.single().copy(hostname = "tokyo-gw-02")),
+                )
+
+            assertTrue(
+                EasyTierEngine.isSameTopologyState(
+                    InstanceState.Running(baseInfo),
+                    InstanceState.Running(trafficAndLatencyOnly),
+                ),
+            )
+            assertFalse(
+                EasyTierEngine.isSameTopologyState(
+                    InstanceState.Running(baseInfo),
+                    InstanceState.Running(hostnameChanged),
+                ),
+            )
+
+            val engine = EasyTierEngine()
+            try {
+                engine.setForeground(true)
+                engine.setLiveTelemetryActive(true)
+                engine.registerRunningInstance("mesh", baseInfo)
+
+                val topologyEmissions = mutableListOf<Map<String, InstanceState>>()
+                val job =
+                    launch(Dispatchers.Unconfined) {
+                        engine.topologyStates.collect { topologyEmissions.add(it) }
+                    }
+                assertEquals(1, topologyEmissions.size)
+
+                engine.applyPolledInfos(mapOf("mesh" to trafficAndLatencyOnly), nowElapsed = 2_000L)
+                assertEquals(1, topologyEmissions.size)
+
+                engine.applyPolledInfos(mapOf("mesh" to hostnameChanged), nowElapsed = 4_000L)
+                assertEquals(2, topologyEmissions.size)
+                val latestRoute =
+                    (topologyEmissions.last()["mesh"] as InstanceState.Running).info.routes.single()
+                assertEquals("tokyo-gw-02", latestRoute.hostname)
+
+                job.cancel()
+            } finally {
+                engine.shutdown()
+            }
+        }
 
     @Test
     fun `foreground without live telemetry uses background backoff intervals while keeping fast bootstrap`() {
