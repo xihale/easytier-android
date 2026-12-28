@@ -13,16 +13,26 @@ on:
       - '**/*.md'
       - 'docs/**'
       - 'LICENSE*'
+  workflow_dispatch:
+    inputs:
+      refresh_gradle_cache:
+        description: 'Refresh Gradle caches on main (and prune superseded gradle-* caches)'
+        type: boolean
+        required: false
+        default: true
+  schedule:
+    - cron: '0 4 * * 0'
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'schedule' && 'schedule' || 'ci' }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' && github.event_name != 'schedule' }}
 
 jobs:
   checks:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       # fetch-depth: 0 拉全量历史和 tag，构建脚本用 git describe 派生版本号且提交检查需完整历史
@@ -42,10 +52,17 @@ jobs:
       - name: Test release tag check script
         run: bash .github/scripts/test_check_release_tag.sh
 
+      - name: Test Gradle cache write-gating script
+        run: bash .github/scripts/test_should_write_gradle_cache.sh
+
+      - name: Test Gradle cache pruning script
+        run: bash .github/scripts/test_prune_gradle_caches.sh
+
       - name: Verify workflow action SHA pins
         run: bash .github/scripts/check_action_pins.sh
 
       - name: Check commit messages
+        if: github.event_name == 'push' || github.event_name == 'pull_request'
         env:
           EVENT_NAME: ${{ github.event_name }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -75,12 +92,23 @@ jobs:
         run: ./gradlew :app:verifyLocalization
 
   unit-tests:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       # fetch-depth: 0 拉全量历史和 tag，构建脚本用 git describe 派生版本号
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+
+      - name: Determine Gradle cache write mode
+        id: gradle-cache
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          BEFORE_SHA: ${{ github.event.before }}
+          AFTER_SHA: ${{ github.sha }}
+          REFRESH_GRADLE_CACHE: ${{ inputs.refresh_gradle_cache }}
+        run: bash .github/scripts/should_write_gradle_cache.sh
 
       - name: Set up JDK 17
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
@@ -91,7 +119,12 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         with:
-          cache-read-only: true
+          cache-read-only: ${{ steps.gradle-cache.outputs.read_only != 'false' }}
+          cache-cleanup: on-success
+          gradle-home-cache-excludes: |
+            caches/*/transforms
+            caches/transforms-*
+            caches/build-cache-1
 
       - name: Unit tests
         run: ./gradlew :app:testDebugUnitTest
@@ -107,12 +140,23 @@ jobs:
           if-no-files-found: ignore
 
   lint-debug:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       # fetch-depth: 0 拉全量历史和 tag，构建脚本用 git describe 派生版本号
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+
+      - name: Determine Gradle cache write mode
+        id: gradle-cache
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          BEFORE_SHA: ${{ github.event.before }}
+          AFTER_SHA: ${{ github.sha }}
+          REFRESH_GRADLE_CACHE: ${{ inputs.refresh_gradle_cache }}
+        run: bash .github/scripts/should_write_gradle_cache.sh
 
       - name: Set up JDK 17
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
@@ -123,8 +167,12 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         with:
-          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+          cache-read-only: ${{ steps.gradle-cache.outputs.read_only != 'false' }}
           cache-cleanup: on-success
+          gradle-home-cache-excludes: |
+            caches/*/transforms
+            caches/transforms-*
+            caches/build-cache-1
 
       - name: Android Lint
         run: ./gradlew :app:lintDebug
@@ -140,6 +188,7 @@ jobs:
           if-no-files-found: ignore
 
   release-check:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       # fetch-depth: 0 拉全量历史和 tag，构建脚本用 git describe 派生版本号
@@ -172,6 +221,7 @@ jobs:
           if-no-files-found: ignore
 
   debug-apk:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       # fetch-depth: 0 拉全量历史和 tag，构建脚本用 git describe 派生版本号
@@ -207,7 +257,7 @@ jobs:
 
   build:
     needs: [checks, unit-tests, lint-debug, release-check, debug-apk]
-    if: always()
+    if: always() && github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - name: Verify all CI jobs succeeded
@@ -236,3 +286,28 @@ jobs:
             echo "One or more upstream CI jobs did not succeed." >&2
             exit 1
           fi
+
+  prune-gradle-cache:
+    needs: [build]
+    if: >-
+      always() &&
+      github.ref == 'refs/heads/main' &&
+      (
+        github.event_name == 'schedule' ||
+        (
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+          needs.build.result == 'success'
+        )
+      )
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Prune superseded Gradle caches on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: bash .github/scripts/prune_gradle_caches.sh
