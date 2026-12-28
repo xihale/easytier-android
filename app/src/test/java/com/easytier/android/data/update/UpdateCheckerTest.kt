@@ -205,6 +205,53 @@ class UpdateCheckerTest {
             assertEquals("https://github.com/xihale/easytier-android/releases/tag/v0.3.0", newer.info.url)
         }
 
+    @Test
+    fun `checkNow enforces MAX_RESPONSE_BYTES streaming cap`() =
+        runBlocking {
+            val prefix =
+                """{"tag_name":"v0.3.0","html_url":"https://github.com/xihale/easytier-android/releases/tag/v0.3.0","body":""""
+            val suffix = """"}"""
+            val exactBodyPadding =
+                "a".repeat(UpdateChecker.MAX_RESPONSE_BYTES - prefix.toByteArray().size - suffix.toByteArray().size)
+            val exactJsonBytes = (prefix + exactBodyPadding + suffix).toByteArray(Charsets.UTF_8)
+            assertEquals(UpdateChecker.MAX_RESPONSE_BYTES, exactJsonBytes.size)
+
+            val exactChecker =
+                UpdateChecker(
+                    settingsRepository = null,
+                    ioDispatcher = Dispatchers.IO,
+                    connectionFactory = { url ->
+                        BlockingHttpURLConnection(
+                            url = url,
+                            statusCode = 200,
+                            inputStreamProvider = { ByteArrayInputStream(exactJsonBytes) },
+                        )
+                    },
+                    currentVersionProvider = { "0.2.0" },
+                )
+
+            val exactResult = exactChecker.checkNow()
+            assertTrue(exactResult is UpdateCheckResult.Newer)
+            assertEquals("0.3.0", (exactResult as UpdateCheckResult.Newer).info.version)
+
+            val oversizedBytes = ByteArray(UpdateChecker.MAX_RESPONSE_BYTES + 1) { 'a'.code.toByte() }
+            val oversizedChecker =
+                UpdateChecker(
+                    settingsRepository = null,
+                    ioDispatcher = Dispatchers.IO,
+                    connectionFactory = { url ->
+                        BlockingHttpURLConnection(
+                            url = url,
+                            statusCode = 200,
+                            inputStreamProvider = { ByteArrayInputStream(oversizedBytes) },
+                        )
+                    },
+                    currentVersionProvider = { "0.2.0" },
+                )
+
+            assertEquals(UpdateCheckResult.Error, oversizedChecker.checkNow())
+        }
+
     private class BlockingHttpURLConnection(
         url: URL,
         private val statusCode: Int = 200,

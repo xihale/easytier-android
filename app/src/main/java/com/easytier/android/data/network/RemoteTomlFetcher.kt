@@ -5,22 +5,15 @@ import com.easytier.android.core.toml.TomlUtf8Decoder
 import com.easytier.android.ui.screens.toml.MAX_IMPORT_TOML_BYTES
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
 import java.io.IOException
-import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.URL
-import java.util.concurrent.atomic.AtomicBoolean
 
 internal sealed interface RemoteTomlUrlValidationError {
     data object Empty : RemoteTomlUrlValidationError
@@ -219,7 +212,13 @@ internal class RemoteTomlFetcher(
                 val bytes =
                     withCancellationDisconnect(connection) {
                         connection.inputStream.use { input ->
-                            readBytesLimited(input, maxBytes)
+                            readBytesLimited(
+                                input = input,
+                                maxBytes = maxBytes,
+                                onLimitExceeded = {
+                                    throw RemoteTomlFetchException(RemoteTomlFetchError.ResponseTooLarge(maxBytes))
+                                },
+                            )
                         }
                     }
                 return decodeAndValidateTomlBytes(bytes)
@@ -227,56 +226,6 @@ internal class RemoteTomlFetcher(
                 runCatching { connection.disconnect() }
             }
         }
-    }
-
-    private suspend fun <T> withCancellationDisconnect(
-        connection: HttpURLConnection,
-        block: suspend () -> T,
-    ): T {
-        val finished = AtomicBoolean(false)
-        return coroutineScope {
-            val watcher =
-                launch(start = CoroutineStart.UNDISPATCHED) {
-                    suspendCancellableCoroutine<Unit> { cont ->
-                        cont.invokeOnCancellation {
-                            if (!finished.get()) {
-                                runCatching { connection.disconnect() }
-                            }
-                        }
-                    }
-                }
-            try {
-                currentCoroutineContext().ensureActive()
-                block()
-            } catch (e: IOException) {
-                currentCoroutineContext().ensureActive()
-                throw e
-            } finally {
-                finished.set(true)
-                watcher.cancel()
-            }
-        }
-    }
-
-    private suspend fun readBytesLimited(
-        input: InputStream,
-        limit: Int,
-    ): ByteArray {
-        val buffer = ByteArray(8 * 1024)
-        val out = ByteArrayOutputStream()
-        var total = 0
-        while (true) {
-            currentCoroutineContext().ensureActive()
-            val read = input.read(buffer)
-            if (read < 0) break
-            total += read
-            if (total > limit) {
-                throw RemoteTomlFetchException(RemoteTomlFetchError.ResponseTooLarge(limit))
-            }
-            out.write(buffer, 0, read)
-        }
-        currentCoroutineContext().ensureActive()
-        return out.toByteArray()
     }
 
     private fun decodeAndValidateTomlBytes(bytes: ByteArray): RemoteTomlFetchResult =
