@@ -1,0 +1,463 @@
+diff --git a/easytier/src/tunnel/wireguard.rs b/easytier/src/tunnel/wireguard.rs
+index ac44558..7d85686 100644
+--- a/easytier/src/tunnel/wireguard.rs
++++ b/easytier/src/tunnel/wireguard.rs
+@@ -300,25 +300,27 @@ impl WgPeerData {
+                         return;
+                     }
+                 };
+-                let mut peer = self.tunn.lock().await;
+                 loop {
+-                    match peer.decapsulate(None, &[], send_buf) {
+-                        TunnResult::WriteToNetwork(packet) => {
+-                            match self.session.send(packet).await {
+-                                Ok(_) => {}
+-                                Err(e) => {
+-                                    tracing::error!(
+-                                        "Failed to send decapsulation-instructed packet to WireGuard endpoint: {:?}",
+-                                        e
+-                                    );
+-                                    break;
+-                                }
+-                            };
++                    let next_len = {
++                        let mut peer = self.tunn.lock().await;
++                        match peer.decapsulate(None, &[], send_buf) {
++                            TunnResult::WriteToNetwork(packet) => Some(packet.len()),
++                            _ => None,
+                         }
+-                        _ => {
++                    };
++                    let Some(len) = next_len else {
++                        break;
++                    };
++                    match self.session.send(&send_buf[..len]).await {
++                        Ok(_) => {}
++                        Err(e) => {
++                            tracing::error!(
++                                "Failed to send decapsulation-instructed packet to WireGuard endpoint: {:?}",
++                                e
++                            );
+                             break;
+                         }
+-                    }
++                    };
+                 }
+             }
+             TunnResult::WriteToTunnelV4(packet, _) | TunnResult::WriteToTunnelV6(packet, _) => {
+@@ -1377,4 +1379,170 @@ pub mod tests {
+ 
+         gc_task.abort();
+     }
++
++    #[tokio::test]
++    async fn handle_one_packet_from_peer_drops_tunn_mutex_before_drain_send() {
++        use easytier_core::socket::udp::UdpSessionKind;
++        use std::sync::atomic::AtomicUsize;
++
++        struct PausingUdpSession {
++            local: SocketAddr,
++            peer: SocketAddr,
++            tx: tokio::sync::mpsc::UnboundedSender<Vec<u8>>,
++            send_count: AtomicUsize,
++            pause_on_send_index: usize,
++            pause_started: Arc<Notify>,
++            release_pause: Arc<Notify>,
++        }
++
++        #[async_trait]
++        impl UdpSessionSocket for PausingUdpSession {
++            fn kind(&self) -> UdpSessionKind {
++                UdpSessionKind::WireGuard
++            }
++
++            fn local_addr(&self) -> std::io::Result<SocketAddr> {
++                Ok(self.local)
++            }
++
++            fn peer_addr(&self) -> std::io::Result<SocketAddr> {
++                Ok(self.peer)
++            }
++
++            async fn send(&self, data: &[u8]) -> std::io::Result<usize> {
++                let idx = self.send_count.fetch_add(1, Ordering::AcqRel);
++                if idx == self.pause_on_send_index {
++                    self.pause_started.notify_one();
++                    self.release_pause.notified().await;
++                }
++                self.tx
++                    .send(data.to_vec())
++                    .map_err(|_| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "closed"))?;
++                Ok(data.len())
++            }
++
++            async fn recv(&self, _buf: &mut [u8]) -> std::io::Result<usize> {
++                std::future::pending().await
++            }
++        }
++
++        let client_addr: SocketAddr = "127.0.0.1:41101".parse().unwrap();
++        let server_addr: SocketAddr = "127.0.0.1:41102".parse().unwrap();
++        let (c2s_tx, mut c2s_rx) = unbounded_channel();
++        let (s2c_tx, mut s2c_rx) = unbounded_channel();
++
++        let drain_send_started = Arc::new(Notify::new());
++        let drain_send_release = Arc::new(Notify::new());
++
++        // Send #0 = handshake initiation, #1 = initial decapsulate keepalive,
++        // #2 = first packet emitted by the post-handshake drain loop.
++        let client_session: Arc<dyn UdpSessionSocket> = Arc::new(PausingUdpSession {
++            local: client_addr,
++            peer: server_addr,
++            tx: c2s_tx,
++            send_count: AtomicUsize::new(0),
++            pause_on_send_index: 2,
++            pause_started: drain_send_started.clone(),
++            release_pause: drain_send_release.clone(),
++        });
++        let server_session: Arc<dyn UdpSessionSocket> = Arc::new(PausingUdpSession {
++            local: server_addr,
++            peer: client_addr,
++            tx: s2c_tx,
++            send_count: AtomicUsize::new(0),
++            pause_on_send_index: usize::MAX,
++            pause_started: Arc::new(Notify::new()),
++            release_pause: Arc::new(Notify::new()),
++        });
++
++        let cfg = test_wg_config();
++        let make_peer_data = |session: Arc<dyn UdpSessionSocket>, endpoint: SocketAddr, idx: u32| {
++            let tunn = Tunn::new(
++                StaticSecret::from(<[u8; 32]>::try_from(cfg.my_secret_key()).unwrap()),
++                PublicKey::from(<[u8; 32]>::try_from(cfg.peer_public_key()).unwrap()),
++                None,
++                None,
++                idx,
++                None,
++            );
++            WgPeerData {
++                session,
++                endpoint,
++                tunn: Arc::new(Mutex::new(tunn)),
++                internal_use: true,
++                access_time: Arc::new(AtomicCell::new(Instant::now())),
++                created_at: tokio::time::Instant::now(),
++                last_activity_ms: Arc::new(AtomicU64::new(0)),
++                routine_notify: Arc::new(Notify::new()),
++                gc_notify: None,
++                stopped: Arc::new(AtomicBool::new(false)),
++            }
++        };
++
++        let client = make_peer_data(client_session, server_addr, 1);
++        let server = make_peer_data(server_session, client_addr, 2);
++
++        let (client_in, _client_out) = create_ring_tunnel_pair();
++        let (_client_stream, mut client_sink) = client_in.split();
++        let (server_in, server_out) = create_ring_tunnel_pair();
++        let (_server_stream, mut server_sink) = server_in.split();
++        let (mut server_app_stream, _server_app_sink) = server_out.split();
++
++        let mut client_tx_buf = vec![0u8; MAX_PACKET];
++        let mut server_rx_buf = vec![0u8; MAX_PACKET];
++
++        // Queue a packet before handshake so handle_one_packet_from_peer's drain loop flushes it.
++        let queued_payload = b"queued-during-handshake-drain-lock-test".to_vec();
++        client
++            .handle_one_packet_from_me(
++                ZCPacket::new_with_payload(&queued_payload),
++                &mut client_tx_buf,
++            )
++            .await
++            .unwrap();
++
++        let handshake_init = c2s_rx.recv().await.unwrap();
++        server
++            .handle_one_packet_from_peer(&mut server_sink, &handshake_init, &mut server_rx_buf)
++            .await;
++
++        let handshake_resp = s2c_rx.recv().await.unwrap();
++
++        let client_for_task = client.clone();
++        let handle_task = tokio::spawn(async move {
++            let mut client_rx_buf = vec![0u8; MAX_PACKET];
++            client_for_task
++                .handle_one_packet_from_peer(&mut client_sink, &handshake_resp, &mut client_rx_buf)
++                .await;
++        });
++
++        // Wait until the post-handshake drain loop pauses inside self.session.send().await.
++        tokio::time::timeout(Duration::from_secs(2), drain_send_started.notified())
++            .await
++            .expect("drain loop should pause on the queued packet send");
++
++        assert!(
++            client.tunn.try_lock().is_ok(),
++            "self.tunn mutex must be dropped before self.session.send().await during drain"
++        );
++
++        drain_send_release.notify_one();
++        tokio::time::timeout(Duration::from_secs(2), handle_task)
++            .await
++            .expect("handle_one_packet_from_peer should finish after releasing send")
++            .unwrap();
++
++        while let Ok(wire_pkt) = c2s_rx.try_recv() {
++            server
++                .handle_one_packet_from_peer(&mut server_sink, &wire_pkt, &mut server_rx_buf)
++                .await;
++        }
++
++        let received = tokio::time::timeout(Duration::from_secs(2), server_app_stream.next())
++            .await
++            .expect("server should receive drained packet")
++            .unwrap()
++            .unwrap();
++        assert_eq!(received.payload(), queued_payload.as_slice());
++    }
+ }
+diff --git a/easytier/src/vpn_portal/wireguard/engine.rs b/easytier/src/vpn_portal/wireguard/engine.rs
+index 084a584..8c3c26c 100644
+--- a/easytier/src/vpn_portal/wireguard/engine.rs
++++ b/easytier/src/vpn_portal/wireguard/engine.rs
+@@ -29,7 +29,6 @@ use tokio::{
+ };
+ use tokio_util::sync::CancellationToken;
+ 
+-use crate::socket::udp::RuntimeUdpSocket;
+ const MIN_WIREGUARD_PACKET_CAPACITY: usize = 148;
+ // We pre-verify through this shared limiter and BoringTun verifies again inside
+ // each Tunn. Doubling the threshold preserves the intended 100 datagrams/s
+@@ -98,12 +97,12 @@ impl EngineSlots {
+ 
+ #[derive(Clone)]
+ struct Endpoint {
+-    socket: Arc<RuntimeUdpSocket>,
++    socket: Arc<dyn VirtualUdpSocket>,
+     remote: SocketAddr,
+ }
+ 
+ impl ClientSession {
+-    fn update_endpoint(&mut self, socket: Arc<RuntimeUdpSocket>, remote: SocketAddr) {
++    fn update_endpoint(&mut self, socket: Arc<dyn VirtualUdpSocket>, remote: SocketAddr) {
+         let changed = self
+             .endpoint
+             .as_ref()
+@@ -289,7 +288,7 @@ impl PortalEngine {
+ 
+     pub(super) async fn handle_datagram(
+         self: &Arc<Self>,
+-        socket: Arc<RuntimeUdpSocket>,
++        socket: Arc<dyn VirtualUdpSocket>,
+         remote: SocketAddr,
+         datagram: &[u8],
+     ) {
+@@ -448,7 +447,7 @@ impl PortalEngine {
+     fn new_session(
+         self: &Arc<Self>,
+         slot: &Arc<ClientSlot>,
+-        socket: Arc<RuntimeUdpSocket>,
++        socket: Arc<dyn VirtualUdpSocket>,
+         remote: SocketAddr,
+     ) -> ClientSession {
+         let generation = slot.next_generation.fetch_add(1, Ordering::Relaxed);
+@@ -598,6 +597,7 @@ impl PortalEngine {
+                 .collect::<Vec<_>>();
+             let mut has_active_session = false;
+             let mut any_handshake_pending = false;
++            let mut pending_sends: Vec<(Endpoint, [u8; 148], usize)> = Vec::new();
+             for slot in slots {
+                 let mut output = [0u8; 148];
+                 let mut guard = slot.session.lock().await;
+@@ -610,9 +610,12 @@ impl PortalEngine {
+                 }
+                 match session.tunnel.update_timers(&mut output) {
+                     TunnResult::WriteToNetwork(packet) => {
++                        let len = packet.len();
++                        let endpoint = session.endpoint.clone();
++                        drop(guard);
+                         self.record_activity();
+-                        if let Some(endpoint) = session.endpoint.clone() {
+-                            let _ = endpoint.socket.send_to(packet, endpoint.remote).await;
++                        if let Some(endpoint) = endpoint {
++                            pending_sends.push((endpoint, output, len));
+                         }
+                     }
+                     TunnResult::Err(WireGuardError::ConnectionExpired) => {
+@@ -624,6 +627,13 @@ impl PortalEngine {
+                 }
+             }
+ 
++            for (endpoint, output, len) in pending_sends {
++                let _ = endpoint
++                    .socket
++                    .send_to(&output[..len], endpoint.remote)
++                    .await;
++            }
++
+             if !has_active_session || self.is_idle() {
+                 continue;
+             }
+@@ -912,4 +922,162 @@ mod tests {
+             "lazy rate limiter reset should clear cookie mode after idle period"
+         );
+     }
++
++    #[tokio::test]
++    async fn run_timers_drops_session_mutex_before_udp_send_and_ticks_other_slots() {
++        struct PausingUdpSocket {
++            local: SocketAddr,
++            send_started: Arc<Notify>,
++            release_send: Arc<Notify>,
++            sent_packets: Arc<Mutex<Vec<(SocketAddr, Vec<u8>)>>>,
++            pause_first_send: AtomicBool,
++        }
++
++        #[async_trait::async_trait]
++        impl VirtualUdpSocket for PausingUdpSocket {
++            fn local_addr(&self) -> std::io::Result<SocketAddr> {
++                Ok(self.local)
++            }
++
++            async fn send_to(&self, data: &[u8], addr: SocketAddr) -> std::io::Result<usize> {
++                if self.pause_first_send.swap(false, Ordering::AcqRel) {
++                    self.send_started.notify_one();
++                    self.release_send.notified().await;
++                }
++                self.sent_packets.lock().await.push((addr, data.to_vec()));
++                Ok(data.len())
++            }
++
++            async fn recv_from(&self, _buf: &mut [u8]) -> std::io::Result<(usize, SocketAddr)> {
++                std::future::pending().await
++            }
++        }
++
++        let server_secret = [6; 32];
++        let server_public = PublicKey::from(&StaticSecret::from(server_secret));
++        let alice = derived("alice", 40);
++        let bob = derived("bob", 41);
++        let alice_secret = StaticSecret::from(alice.wireguard_private);
++        let bob_secret = StaticSecret::from(bob.wireguard_private);
++
++        let (accepted, _rx) = mpsc::unbounded_channel();
++        let engine = PortalEngine::new(server_secret, vec![alice, bob], accepted);
++
++        let send_started = Arc::new(Notify::new());
++        let release_send = Arc::new(Notify::new());
++        let sent_packets = Arc::new(Mutex::new(Vec::new()));
++        let pausing_socket: Arc<dyn VirtualUdpSocket> = Arc::new(PausingUdpSocket {
++            local: "127.0.0.1:42000".parse().unwrap(),
++            send_started: send_started.clone(),
++            release_send: release_send.clone(),
++            sent_packets: sent_packets.clone(),
++            pause_first_send: AtomicBool::new(true),
++        });
++
++        let alice_remote: SocketAddr = "127.0.0.1:42001".parse().unwrap();
++        let bob_remote: SocketAddr = "127.0.0.1:42002".parse().unwrap();
++
++        let install_keepalive_session = |name: &str, client_secret: StaticSecret, remote: SocketAddr| {
++            let slot = engine
++                .slots
++                .read()
++                .unwrap()
++                .by_name
++                .get(name)
++                .unwrap()
++                .clone();
++            let mut server_tunn = Tunn::new(
++                StaticSecret::from(server_secret),
++                slot.client.wireguard_public,
++                None,
++                Some(1),
++                slot.index,
++                None,
++            );
++            let mut client_tunn = Tunn::new(client_secret, server_public, None, None, 1, None);
++            let mut buf = [0u8; 256];
++            let init = match client_tunn.format_handshake_initiation(&mut buf, false) {
++                TunnResult::WriteToNetwork(pkt) => pkt.to_vec(),
++                other => panic!("expected handshake init, got {other:?}"),
++            };
++            let resp = match server_tunn.decapsulate(None, &init, &mut buf) {
++                TunnResult::WriteToNetwork(pkt) => pkt.to_vec(),
++                other => panic!("expected handshake resp, got {other:?}"),
++            };
++            let keepalive = match client_tunn.decapsulate(None, &resp, &mut buf) {
++                TunnResult::WriteToNetwork(pkt) => pkt.to_vec(),
++                other => panic!("expected handshake completion, got {other:?}"),
++            };
++            let _ = server_tunn.decapsulate(None, &keepalive, &mut buf);
++            assert!(server_tunn.time_since_last_handshake().is_some());
++
++            let (from_client, _portal_from_client) = mpsc::channel(PORTAL_PACKET_CAPACITY);
++            let (endpoint_updates, _portal_endpoint) = watch::channel(remote.to_string());
++            let session = ClientSession {
++                generation: 1,
++                identity_private_key: new_attached_identity_private_key(),
++                endpoint: Some(Endpoint {
++                    socket: pausing_socket.clone(),
++                    remote,
++                }),
++                endpoint_updates,
++                tunnel: server_tunn,
++                from_client,
++                portal_channels: None,
++                drain_capacity: MIN_WIREGUARD_PACKET_CAPACITY,
++                tasks: JoinSet::new(),
++            };
++            (slot, session)
++        };
++
++        let (alice_slot, alice_session) =
++            install_keepalive_session("alice", alice_secret, alice_remote);
++        let (bob_slot, bob_session) = install_keepalive_session("bob", bob_secret, bob_remote);
++
++        *alice_slot.session.lock().await = Some(alice_session);
++        *bob_slot.session.lock().await = Some(bob_session);
++        engine.active_sessions.store(2, Ordering::Release);
++        engine.record_activity();
++
++        // Wait past the 1-second persistent keepalive interval so update_timers emits packets.
++        tokio::time::sleep(Duration::from_millis(1100)).await;
++
++        let timer_task = tokio::spawn(engine.clone().run_timers());
++
++        // Wait until run_timers enters the paused UDP send_to.
++        tokio::time::timeout(Duration::from_secs(2), send_started.notified())
++            .await
++            .expect("run_timers should emit a timer packet and hit the paused UDP send");
++
++        // Both slot mutexes must be unlocked while run_timers awaits send_to.
++        assert!(
++            alice_slot.session.try_lock().is_ok(),
++            "alice slot.session mutex must be dropped before UDP send_to().await"
++        );
++        assert!(
++            bob_slot.session.try_lock().is_ok(),
++            "bob slot.session mutex must be dropped before UDP send_to().await"
++        );
++
++        // Removing bob must also complete immediately without blocking on the paused UDP send.
++        tokio::time::timeout(Duration::from_millis(200), engine.remove_client("bob"))
++            .await
++            .expect("remove_client must not block while run_timers awaits a slow UDP send");
++
++        // Release the paused send and confirm both queued timer packets were sent.
++        release_send.notify_one();
++        tokio::time::timeout(Duration::from_secs(2), async {
++            while sent_packets.lock().await.len() < 2 {
++                tokio::time::sleep(Duration::from_millis(10)).await;
++            }
++        })
++        .await
++        .expect("both timer packets collected before sending should be transmitted");
++
++        engine.cancel();
++        tokio::time::timeout(Duration::from_millis(500), timer_task)
++            .await
++            .expect("run_timers should exit on cancel")
++            .unwrap();
++    }
+ }
