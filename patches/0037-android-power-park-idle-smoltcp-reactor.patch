@@ -1,0 +1,351 @@
+diff --git a/easytier-core/src/gateway/smoltcp/tokio_smoltcp/reactor.rs b/easytier-core/src/gateway/smoltcp/tokio_smoltcp/reactor.rs
+index 46dd7f4..5cfc9e3 100644
+--- a/easytier-core/src/gateway/smoltcp/tokio_smoltcp/reactor.rs
++++ b/easytier-core/src/gateway/smoltcp/tokio_smoltcp/reactor.rs
+@@ -212,14 +212,11 @@ async fn run(
+     notify: Arc<Notify>,
+     stopper: Arc<Notify>,
+ ) -> io::Result<()> {
+-    let default_timeout = Duration::from_secs(60);
+-    let timer = sleep(default_timeout.into());
+     let max_burst_size = async_iface
+         .capabilities()
+         .max_burst_size
+         .unwrap_or(MAX_BURST_SIZE);
+     let mut recv_buf = VecDeque::with_capacity(max_burst_size);
+-    pin!(timer);
+ 
+     loop {
+         let packets = device.take_send_queue();
+@@ -228,23 +225,29 @@ async fn run(
+ 
+         if recv_buf.is_empty() && device.need_wait() {
+             let start = Instant::now();
+-            let deadline = {
+-                iface
+-                    .lock()
+-                    .poll_delay(start, &socket_allocator.sockets().lock())
+-                    .unwrap_or(default_timeout)
+-            };
++            let deadline = iface
++                .lock()
++                .poll_delay(start, &socket_allocator.sockets().lock());
+ 
+-            if deadline != Duration::ZERO {
+-                timer
+-                    .as_mut()
+-                    .reset(crate::foundation::time::Instant::now() + deadline.into());
+-                select! {
+-                    _ = &mut timer => {},
+-                    _ = receive(&mut async_iface,&mut recv_buf) => {}
+-                    _ = notify.notified() => {}
+-                    _ = stopper.notified() => break,
+-                };
++            match deadline {
++                Some(Duration::ZERO) => {}
++                Some(delay) => {
++                    let timer = sleep(delay.into());
++                    pin!(timer);
++                    select! {
++                        _ = &mut timer => {},
++                        _ = receive(&mut async_iface, &mut recv_buf) => {}
++                        _ = notify.notified() => {}
++                        _ = stopper.notified() => break,
++                    };
++                }
++                None => {
++                    select! {
++                        _ = receive(&mut async_iface, &mut recv_buf) => {}
++                        _ = notify.notified() => {}
++                        _ = stopper.notified() => break,
++                    };
++                }
+             }
+ 
+             while let (true, Some(Ok(p))) = (
+@@ -477,3 +480,285 @@ impl Drop for Reactor {
+         }
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use std::{
++        pin::Pin,
++        sync::{
++            Arc,
++            atomic::{AtomicUsize, Ordering},
++        },
++        task::{Context as TaskContext, Poll},
++        time::Duration as StdDuration,
++    };
++
++    use futures::{Sink, Stream};
++    use smoltcp::{
++        iface::{Config, Interface},
++        phy::{DeviceCapabilities, Medium},
++        socket::tcp,
++        time::{Duration, Instant},
++        wire::{HardwareAddress, IpAddress, IpCidr, IpEndpoint, Ipv4Address, TcpControl},
++    };
++    use tokio::sync::{Notify, mpsc};
++
++    use super::{
++        super::{
++            channel_device::ChannelDevice,
++            device::{AsyncDevice, BufferDevice, Packet},
++            socket_allocator::BufferSize,
++            test_utils::{TcpPackets, recv_tcp_for_port},
++        },
++        Reactor,
++    };
++
++    const LOCAL_ADDR: Ipv4Address = Ipv4Address::new(10, 126, 126, 1);
++    const CLIENT_ADDR: Ipv4Address = Ipv4Address::new(10, 126, 126, 2);
++    const LISTEN_PORT: u16 = 34570;
++
++    struct CountingDevice {
++        inner: ChannelDevice,
++        loop_iterations: Arc<AtomicUsize>,
++    }
++
++    impl Stream for CountingDevice {
++        type Item = std::io::Result<Packet>;
++
++        fn poll_next(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Option<Self::Item>> {
++            Pin::new(&mut self.inner).poll_next(cx)
++        }
++    }
++
++    impl Sink<Packet> for CountingDevice {
++        type Error = std::io::Error;
++
++        fn poll_ready(
++            mut self: Pin<&mut Self>,
++            cx: &mut TaskContext<'_>,
++        ) -> Poll<Result<(), Self::Error>> {
++            Pin::new(&mut self.inner).poll_ready(cx)
++        }
++
++        fn start_send(mut self: Pin<&mut Self>, item: Packet) -> Result<(), Self::Error> {
++            Pin::new(&mut self.inner).start_send(item)
++        }
++
++        fn poll_flush(
++            mut self: Pin<&mut Self>,
++            cx: &mut TaskContext<'_>,
++        ) -> Poll<Result<(), Self::Error>> {
++            let res = Pin::new(&mut self.inner).poll_flush(cx);
++            if matches!(res, Poll::Ready(Ok(()))) {
++                self.loop_iterations.fetch_add(1, Ordering::Relaxed);
++            }
++            res
++        }
++
++        fn poll_close(
++            mut self: Pin<&mut Self>,
++            cx: &mut TaskContext<'_>,
++        ) -> Poll<Result<(), Self::Error>> {
++            Pin::new(&mut self.inner).poll_close(cx)
++        }
++    }
++
++    impl AsyncDevice for CountingDevice {
++        fn capabilities(&self) -> &DeviceCapabilities {
++            self.inner.capabilities()
++        }
++    }
++
++    struct TestReactor {
++        reactor: Reactor,
++        stopper: Arc<Notify>,
++        ingress: mpsc::Sender<std::io::Result<Packet>>,
++        egress: mpsc::Receiver<Packet>,
++        loop_iterations: Arc<AtomicUsize>,
++        task: tokio::task::JoinHandle<std::io::Result<()>>,
++    }
++
++    fn spawn_test_reactor() -> TestReactor {
++        let mut caps = DeviceCapabilities::default();
++        caps.max_transmission_unit = 1280;
++        caps.medium = Medium::Ip;
++
++        let (channel_device, ingress, egress) = ChannelDevice::new(caps.clone());
++        let loop_iterations = Arc::new(AtomicUsize::new(0));
++        let async_device = CountingDevice {
++            inner: channel_device,
++            loop_iterations: loop_iterations.clone(),
++        };
++
++        let mut buffer_device = BufferDevice::new(caps);
++        let mut iface = Interface::new(
++            Config::new(HardwareAddress::Ip),
++            &mut buffer_device,
++            Instant::now(),
++        );
++        iface.update_ip_addrs(|addrs| {
++            addrs
++                .push(IpCidr::new(IpAddress::Ipv4(LOCAL_ADDR), 24))
++                .unwrap();
++        });
++
++        let stopper = Arc::new(Notify::new());
++        let (reactor, fut) = Reactor::new(
++            async_device,
++            iface,
++            buffer_device,
++            BufferSize::default(),
++            stopper.clone(),
++        );
++        let task = tokio::spawn(fut);
++
++        TestReactor {
++            reactor,
++            stopper,
++            ingress,
++            egress,
++            loop_iterations,
++            task,
++        }
++    }
++
++    async fn yield_turns(turns: usize) {
++        for _ in 0..turns {
++            tokio::task::yield_now().await;
++        }
++    }
++
++    #[tokio::test(flavor = "current_thread")]
++    async fn idle_reactor_parks_without_timer_and_wakes_on_notify_and_stopper() {
++        let domain = 9_370_001;
++        crate::wasi::time::clear_domain(domain);
++        let _guard = crate::wasi::time::enter_domain(domain);
++
++        let fixture = spawn_test_reactor();
++        yield_turns(8).await;
++
++        assert_eq!(
++            crate::wasi::time::next_deadline_millis(domain),
++            None,
++            "idle smoltcp reactor must not arm a 60s fallback timer"
++        );
++        let initial_iterations = fixture.loop_iterations.load(Ordering::Relaxed);
++        assert_eq!(initial_iterations, 1);
++
++        // Remain idle briefly and confirm no spurious polls or timers appear.
++        tokio::time::sleep(StdDuration::from_millis(30)).await;
++        yield_turns(4).await;
++        assert_eq!(
++            fixture.loop_iterations.load(Ordering::Relaxed),
++            initial_iterations,
++            "idle reactor should not perform extra polls without events"
++        );
++        assert_eq!(crate::wasi::time::next_deadline_millis(domain), None);
++
++        // Reactor::notify() must wake the parked reactor and re-park without a timer.
++        fixture.reactor.notify();
++        yield_turns(8).await;
++        assert_eq!(
++            fixture.loop_iterations.load(Ordering::Relaxed),
++            initial_iterations + 1,
++            "Reactor::notify() must wake the parked reactor loop"
++        );
++        assert_eq!(crate::wasi::time::next_deadline_millis(domain), None);
++
++        // Stopper must wake the parked reactor and exit cleanly.
++        fixture.stopper.notify_one();
++        let res = tokio::time::timeout(StdDuration::from_secs(1), fixture.task)
++            .await
++            .expect("stopper must wake parked reactor")
++            .expect("reactor task must not panic");
++        assert!(res.is_ok());
++        assert_eq!(crate::wasi::time::next_deadline_millis(domain), None);
++
++        crate::wasi::time::clear_domain(domain);
++    }
++
++    #[tokio::test(flavor = "current_thread")]
++    async fn reactor_wakes_on_device_packet_and_fires_poll_delay_timer() {
++        let domain = 9_370_002;
++        crate::wasi::time::clear_domain(domain);
++        let _guard = crate::wasi::time::enter_domain(domain);
++
++        let mut fixture = spawn_test_reactor();
++        let listener_id = fixture
++            .reactor
++            .register_tcp_listener(IpEndpoint::new(IpAddress::Ipv4(LOCAL_ADDR), LISTEN_PORT))
++            .unwrap();
++        yield_turns(8).await;
++
++        assert_eq!(
++            crate::wasi::time::next_deadline_millis(domain),
++            None,
++            "idle reactor with only a registered listener should park without timers"
++        );
++
++        // Sending a SYN over the device channel must wake the parked reactor and emit SYN-ACK.
++        let packets = TcpPackets::new(LOCAL_ADDR, LISTEN_PORT);
++        let client_port = 40001;
++        fixture
++            .ingress
++            .send(Ok(packets.syn(CLIENT_ADDR, client_port, 100)))
++            .await
++            .unwrap();
++
++        let syn_ack = recv_tcp_for_port(&mut fixture.egress, client_port).await;
++        assert_eq!(syn_ack.control, TcpControl::Syn);
++        yield_turns(8).await;
++
++        // An active SynReceived socket has a non-None smoltcp poll_delay, so the reactor
++        // must register a real timer in this domain.
++        let pending_deadline = crate::wasi::time::next_deadline_millis(domain)
++            .expect("active TCP socket must register a poll_delay timer");
++        assert!(
++            pending_deadline <= 10_000,
++            "expected smoltcp TCP poll_delay timer, got {pending_deadline}ms"
++        );
++
++        // Shorten the pending socket timeout so the Some(delay) timer branch fires quickly
++        // and reclaims the timed-out socket, returning the reactor to an idle parked state.
++        let handles = fixture.reactor.tcp_listener_handles(listener_id);
++        assert_eq!(handles.len(), 1);
++        fixture
++            .reactor
++            .get_socket::<tcp::Socket>(handles[0])
++            .set_timeout(Some(Duration::from_millis(40)));
++        fixture.reactor.notify();
++        yield_turns(8).await;
++
++        let short_deadline = crate::wasi::time::next_deadline_millis(domain)
++            .expect("shortened socket timeout should register a short poll_delay timer");
++        assert!(
++            short_deadline <= 100,
++            "expected short timeout deadline, got {short_deadline}ms"
++        );
++
++        let deadline = tokio::time::Instant::now() + StdDuration::from_secs(1);
++        loop {
++            if fixture.reactor.tcp_listener_handles(listener_id).is_empty()
++                && crate::wasi::time::next_deadline_millis(domain).is_none()
++            {
++                break;
++            }
++            assert!(
++                tokio::time::Instant::now() < deadline,
++                "timed-out TCP socket was not reclaimed or timer remained registered"
++            );
++            tokio::time::sleep(StdDuration::from_millis(10)).await;
++        }
++
++        fixture.reactor.unregister_tcp_listener(listener_id);
++        fixture.stopper.notify_one();
++        let res = tokio::time::timeout(StdDuration::from_secs(1), fixture.task)
++            .await
++            .expect("stopper must wake reactor after returning to idle")
++            .expect("reactor task must not panic");
++        assert!(res.is_ok());
++        assert_eq!(crate::wasi::time::next_deadline_millis(domain), None);
++
++        crate::wasi::time::clear_domain(domain);
++    }
++}
