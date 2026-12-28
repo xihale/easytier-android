@@ -1647,46 +1647,18 @@ private fun ExportContent(
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
                     }
-                Surface(
-                    modifier =
-                        Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable(enabled = zipReady, onClick = onShare),
-                    shape = RoundedCornerShape(12.dp),
-                    color = palette.secondaryButtonBg,
-                    tonalElevation = 0.dp,
-                    shadowElevation = 0.dp,
-                ) {
-                    Row(
-                        modifier =
-                            Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = 8.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Share,
-                            contentDescription = null,
-                            tint = shareTint,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = stringResource(R.string.toml_share),
-                            style =
-                                MaterialTheme.typography.labelLarge.copy(
-                                    fontWeight = FontWeight.Medium,
-                                    letterSpacing = 0.sp,
-                                ),
-                            color = shareTint,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
+                TomlActionButton(
+                    text = stringResource(R.string.toml_share),
+                    onClick = onShare,
+                    palette = palette,
+                    style = TomlActionButtonStyle.Secondary,
+                    enabled = zipReady,
+                    icon = Icons.Filled.Share,
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                    iconSpacing = 6.dp,
+                    contentColor = shareTint,
+                    modifier = Modifier.weight(1f),
+                )
             } else {
                 val qrActive = payload != null && payload.isSingleNetwork && payload.toml.isNotBlank()
                 val qrTint =
@@ -1695,46 +1667,18 @@ private fun ExportContent(
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
                     }
-                Surface(
-                    modifier =
-                        Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable(enabled = isPayloadReady, onClick = onShowQr),
-                    shape = RoundedCornerShape(12.dp),
-                    color = palette.secondaryButtonBg,
-                    tonalElevation = 0.dp,
-                    shadowElevation = 0.dp,
-                ) {
-                    Row(
-                        modifier =
-                            Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = 8.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            imageVector = AppIcons.QrCode2,
-                            contentDescription = null,
-                            tint = qrTint,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = stringResource(R.string.toml_qr_export_action),
-                            style =
-                                MaterialTheme.typography.labelLarge.copy(
-                                    fontWeight = FontWeight.Medium,
-                                    letterSpacing = 0.sp,
-                                ),
-                            color = qrTint,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
+                TomlActionButton(
+                    text = stringResource(R.string.toml_qr_export_action),
+                    onClick = onShowQr,
+                    palette = palette,
+                    style = TomlActionButtonStyle.Secondary,
+                    enabled = isPayloadReady,
+                    icon = AppIcons.QrCode2,
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                    iconSpacing = 6.dp,
+                    contentColor = qrTint,
+                    modifier = Modifier.weight(1f),
+                )
 
                 val copyActive = isPayloadReady
                 val copyTint =
@@ -1743,91 +1687,37 @@ private fun ExportContent(
                         copyActive -> MaterialTheme.colorScheme.onSurface
                         else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
                     }
-                Surface(
-                    modifier =
-                        Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable(enabled = isPayloadReady) {
-                                onCopy {
-                                    if (copyActive) {
-                                        copied = true
-                                    }
-                                }
-                            },
-                    shape = RoundedCornerShape(12.dp),
-                    color = palette.secondaryButtonBg,
-                    tonalElevation = 0.dp,
-                    shadowElevation = 0.dp,
-                ) {
-                    Row(
-                        modifier =
-                            Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = 8.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            imageVector = if (copied && copyActive) AppIcons.Check else AppIcons.ContentCopy,
-                            contentDescription = null,
-                            tint = copyTint,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = stringResource(if (copied && copyActive) R.string.common_copied else R.string.common_copy),
-                            style =
-                                MaterialTheme.typography.labelLarge.copy(
-                                    fontWeight = FontWeight.Medium,
-                                    letterSpacing = 0.sp,
-                                ),
-                            color = copyTint,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
+                TomlActionButton(
+                    text = stringResource(if (copied && copyActive) R.string.common_copied else R.string.common_copy),
+                    onClick = {
+                        onCopy {
+                            if (copyActive) {
+                                copied = true
+                            }
+                        }
+                    },
+                    palette = palette,
+                    style = TomlActionButtonStyle.Secondary,
+                    enabled = isPayloadReady,
+                    icon = if (copied && copyActive) AppIcons.Check else AppIcons.ContentCopy,
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                    iconSpacing = 6.dp,
+                    contentColor = copyTint,
+                    modifier = Modifier.weight(1f),
+                )
             }
 
-            Button(
+            TomlActionButton(
+                text = stringResource(R.string.common_save),
                 onClick = onSave,
+                palette = palette,
+                style = TomlActionButtonStyle.Primary,
                 enabled = if (isZipScope) (zipArchive?.networkCount ?: 0) > 0 else isPayloadReady,
-                shape = RoundedCornerShape(12.dp),
+                icon = AppIcons.Download,
                 contentPadding = PaddingValues(horizontal = 12.dp),
-                colors =
-                    ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary,
-                    ),
-                elevation =
-                    ButtonDefaults.buttonElevation(
-                        defaultElevation = 0.dp,
-                        pressedElevation = 0.dp,
-                    ),
-                modifier =
-                    Modifier
-                        .weight(1f)
-                        .height(48.dp),
-            ) {
-                Icon(
-                    imageVector = AppIcons.Download,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = stringResource(R.string.common_save),
-                    style =
-                        MaterialTheme.typography.labelLarge.copy(
-                            fontWeight = FontWeight.Medium,
-                            letterSpacing = 0.sp,
-                        ),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+                iconSpacing = 6.dp,
+                modifier = Modifier.weight(1f),
+            )
         }
     }
 }
@@ -2448,8 +2338,16 @@ internal fun ImportContent(
         }
 
         // Bottom full-width primary button
-        Button(
+        TomlActionButton(
+            text =
+                if (isBatchMode) {
+                    stringResource(R.string.toml_zip_import_action, selectedReadyCount)
+                } else {
+                    stringResource(R.string.common_import)
+                },
             onClick = onConfirmImport,
+            palette = palette,
+            style = TomlActionButtonStyle.Primary,
             enabled =
                 !isImportingFile &&
                     if (isBatchMode) {
@@ -2458,38 +2356,17 @@ internal fun ImportContent(
                         validation is ImportValidation.Valid ||
                             validation is ImportValidation.Duplicate
                     },
-            shape = RoundedCornerShape(12.dp),
-            colors =
-                ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                ),
-            elevation =
-                ButtonDefaults.buttonElevation(
-                    defaultElevation = 0.dp,
-                    pressedElevation = 0.dp,
+            textStyle =
+                MaterialTheme.typography.labelLarge.copy(
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    letterSpacing = 0.sp,
                 ),
             modifier =
                 Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 16.dp)
-                    .height(48.dp),
-        ) {
-            Text(
-                text =
-                    if (isBatchMode) {
-                        stringResource(R.string.toml_zip_import_action, selectedReadyCount)
-                    } else {
-                        stringResource(R.string.common_import)
-                    },
-                style =
-                    MaterialTheme.typography.labelLarge.copy(
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Medium,
-                        letterSpacing = 0.sp,
-                    ),
-            )
-        }
+                    .padding(bottom = 16.dp),
+        )
     }
 }
 

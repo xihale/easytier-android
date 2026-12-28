@@ -10,7 +10,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -19,17 +18,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -344,69 +338,23 @@ internal fun TomlQrExportSheet(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Button(
+                        TomlActionButton(
+                            text = stringResource(R.string.toml_qr_share_toml),
                             onClick = onShareToml,
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 14.dp),
-                            colors =
-                                ButtonDefaults.buttonColors(
-                                    containerColor = palette.secondaryButtonBg,
-                                    contentColor = MaterialTheme.colorScheme.onSurface,
-                                ),
-                            elevation =
-                                ButtonDefaults.buttonElevation(
-                                    defaultElevation = 0.dp,
-                                    pressedElevation = 0.dp,
-                                ),
-                            modifier =
-                                Modifier
-                                    .weight(1f)
-                                    .height(48.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Share,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = stringResource(R.string.toml_qr_share_toml),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
+                            palette = palette,
+                            style = TomlActionButtonStyle.Secondary,
+                            icon = Icons.Filled.Share,
+                            modifier = Modifier.weight(1f),
+                        )
 
-                        Button(
+                        TomlActionButton(
+                            text = stringResource(R.string.toml_qr_save_toml),
                             onClick = onSaveToml,
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 14.dp),
-                            colors =
-                                ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.primary,
-                                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                                ),
-                            elevation =
-                                ButtonDefaults.buttonElevation(
-                                    defaultElevation = 0.dp,
-                                    pressedElevation = 0.dp,
-                                ),
-                            modifier =
-                                Modifier
-                                    .weight(1f)
-                                    .height(48.dp),
-                        ) {
-                            Icon(
-                                imageVector = AppIcons.Download,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = stringResource(R.string.toml_qr_save_toml),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
+                            palette = palette,
+                            style = TomlActionButtonStyle.Primary,
+                            icon = AppIcons.Download,
+                            modifier = Modifier.weight(1f),
+                        )
                     }
                     Spacer(Modifier.height(10.dp))
                     OutlinedButton(
@@ -491,71 +439,25 @@ internal fun TomlQrExportSheet(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Button(
+                        TomlActionButton(
+                            text = stringResource(R.string.toml_qr_share_image),
                             onClick = ::sharePng,
+                            palette = palette,
+                            style = TomlActionButtonStyle.Secondary,
                             enabled = currentBitmap != null && !isSharingPng,
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 14.dp),
-                            colors =
-                                ButtonDefaults.buttonColors(
-                                    containerColor = palette.secondaryButtonBg,
-                                    contentColor = MaterialTheme.colorScheme.onSurface,
-                                ),
-                            elevation =
-                                ButtonDefaults.buttonElevation(
-                                    defaultElevation = 0.dp,
-                                    pressedElevation = 0.dp,
-                                ),
-                            modifier =
-                                Modifier
-                                    .weight(1f)
-                                    .height(48.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Share,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = stringResource(R.string.toml_qr_share_image),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
+                            icon = Icons.Filled.Share,
+                            modifier = Modifier.weight(1f),
+                        )
 
-                        Button(
+                        TomlActionButton(
+                            text = stringResource(R.string.toml_qr_save_image),
                             onClick = onSavePng,
+                            palette = palette,
+                            style = TomlActionButtonStyle.Primary,
                             enabled = currentBitmap != null,
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 14.dp),
-                            colors =
-                                ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.primary,
-                                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                                ),
-                            elevation =
-                                ButtonDefaults.buttonElevation(
-                                    defaultElevation = 0.dp,
-                                    pressedElevation = 0.dp,
-                                ),
-                            modifier =
-                                Modifier
-                                    .weight(1f)
-                                    .height(48.dp),
-                        ) {
-                            Icon(
-                                imageVector = AppIcons.Download,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = stringResource(R.string.toml_qr_save_image),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
+                            icon = AppIcons.Download,
+                            modifier = Modifier.weight(1f),
+                        )
                     }
                 }
             }

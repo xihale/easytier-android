@@ -12,10 +12,15 @@ import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.result.ActivityResultRegistry
 import androidx.activity.result.ActivityResultRegistryOwner
 import androidx.activity.result.contract.ActivityResultContract
+import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -1349,5 +1354,145 @@ class TomlIoScreenQrComposeTest {
                 .isNotEmpty()
         }
         assertEquals(1, pickerLaunches.get())
+    }
+
+    @Test
+    fun tomlActionButtonExposesButtonRoleAndRespectsEnabledState() {
+        var primaryClicks = 0
+        var secondaryClicks = 0
+        var disabledClicks = 0
+
+        composeRule.setContent {
+            EasyTierTheme {
+                Column {
+                    TomlActionButton(
+                        text = "Primary Action",
+                        onClick = { primaryClicks++ },
+                        palette = LightTomlPalette,
+                        style = TomlActionButtonStyle.Primary,
+                    )
+                    TomlActionButton(
+                        text = "Secondary Action",
+                        onClick = { secondaryClicks++ },
+                        palette = LightTomlPalette,
+                        style = TomlActionButtonStyle.Secondary,
+                    )
+                    TomlActionButton(
+                        text = "Disabled Secondary",
+                        onClick = { disabledClicks++ },
+                        palette = LightTomlPalette,
+                        style = TomlActionButtonStyle.Secondary,
+                        enabled = false,
+                    )
+                }
+            }
+        }
+
+        val isButton = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button)
+
+        composeRule
+            .onNodeWithText("Primary Action")
+            .assertIsDisplayed()
+            .assertIsEnabled()
+            .assert(isButton)
+            .performClick()
+        composeRule
+            .onNodeWithText("Secondary Action")
+            .assertIsDisplayed()
+            .assertIsEnabled()
+            .assert(isButton)
+            .performClick()
+        composeRule
+            .onNodeWithText("Disabled Secondary")
+            .assertIsDisplayed()
+            .assertIsNotEnabled()
+            .assert(isButton)
+            .performClick()
+
+        assertEquals(1, primaryClicks)
+        assertEquals(1, secondaryClicks)
+        assertEquals(0, disabledClicks)
+    }
+
+    @Test
+    fun exportSecondaryActionButtonsExposeButtonRoleAndCopyFeedback() {
+        val networks =
+            listOf(
+                SavedNetwork(
+                    id = "net-1",
+                    config = NetworkConfig(networkName = "alpha-net", networkingMethod = NetworkingMethod.Standalone),
+                ),
+                SavedNetwork(
+                    id = "net-2",
+                    config = NetworkConfig(networkName = "beta-net", networkingMethod = NetworkingMethod.Standalone),
+                ),
+            )
+
+        composeRule.setContent {
+            EasyTierTheme {
+                TomlIoScreen(
+                    networks = networks,
+                    onBack = {},
+                    onImported = {},
+                    initialMode = TomlIoMode.Export,
+                    initialNetworkId = "net-1",
+                )
+            }
+        }
+
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("alpha-net.toml").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        val isButton = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button)
+        val qrLabel = context.getString(R.string.toml_qr_export_action)
+        val copyLabel = context.getString(R.string.common_copy)
+        val copiedLabel = context.getString(R.string.common_copied)
+        val saveLabel = context.getString(R.string.common_save)
+
+        composeRule
+            .onNodeWithText(qrLabel)
+            .assertIsDisplayed()
+            .assertIsEnabled()
+            .assert(isButton)
+        composeRule
+            .onNodeWithText(saveLabel)
+            .assertIsDisplayed()
+            .assertIsEnabled()
+            .assert(isButton)
+        composeRule
+            .onNodeWithText(copyLabel)
+            .assertIsDisplayed()
+            .assertIsEnabled()
+            .assert(isButton)
+            .performClick()
+
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText(copiedLabel).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText(copiedLabel).assertIsDisplayed().assert(isButton)
+
+        // Switch to ZIP export scope and verify ZIP Share button exposes Role.Button and is enabled.
+        composeRule
+            .onNodeWithText(context.getString(R.string.toml_export_all))
+            .assertIsDisplayed()
+            .performClick()
+
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule
+                .onAllNodesWithText(context.getString(R.string.toml_zip_contents_title))
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+
+        val shareLabel = context.getString(R.string.toml_share)
+        composeRule
+            .onNode(hasText(shareLabel) and isButton)
+            .assertIsDisplayed()
+            .assertIsEnabled()
+        composeRule
+            .onNode(hasText(saveLabel) and isButton)
+            .assertIsDisplayed()
+            .assertIsEnabled()
     }
 }
