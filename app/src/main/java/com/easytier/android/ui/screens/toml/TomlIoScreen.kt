@@ -117,8 +117,6 @@ import com.easytier.android.R
 import com.easytier.android.core.toml.TomlGenerator
 import com.easytier.android.core.toml.TomlImporter
 import com.easytier.android.core.toml.TomlParseOutput
-import com.easytier.android.core.toml.TomlUtf8DecodeResult
-import com.easytier.android.core.toml.TomlUtf8Decoder
 import com.easytier.android.core.toml.TomlZipCodec
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.SavedNetwork
@@ -133,19 +131,15 @@ import com.easytier.android.util.SecureWindowEffect
 import com.easytier.android.util.SensitiveClipboard
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
-import java.io.InputStream
 import java.io.OutputStream
-import java.io.PushbackInputStream
 
 /** TOML 导入/导出子页面模式。 */
 enum class TomlIoMode {
@@ -397,16 +391,6 @@ internal data class BatchImportItem(
     val config: NetworkConfig?,
     val warnings: List<String> = emptyList(),
 )
-
-internal sealed interface OpenedImportFile {
-    data class SingleToml(
-        val content: String?,
-    ) : OpenedImportFile
-
-    data class ZipArchive(
-        val archive: TomlZipCodec.ImportArchive,
-    ) : OpenedImportFile
-}
 
 /**
  * TOML 配置导入与导出全屏子页面（DESIGN.md §5.6）。
@@ -3125,45 +3109,6 @@ internal suspend fun writeZipBytesToCacheFile(
         }
     }
 
-internal suspend fun readImportFileFromStream(
-    mimeType: String? = null,
-    fileName: String? = null,
-    maxTomlBytes: Int = MAX_IMPORT_TOML_BYTES,
-    dispatcher: CoroutineDispatcher = Dispatchers.IO,
-    openInputStream: () -> InputStream?,
-): Result<OpenedImportFile> {
-    require(maxTomlBytes >= 0) { "maxTomlBytes must be non-negative" }
-    return withContext(dispatcher) {
-        try {
-            val rawStream = openInputStream() ?: return@withContext Result.success(OpenedImportFile.SingleToml(null))
-            PushbackInputStream(rawStream, 4).use { pushback ->
-                val header = ByteArray(4)
-                var headerRead = 0
-                while (headerRead < header.size) {
-                    ensureActive()
-                    val r = pushback.read(header, headerRead, header.size - headerRead)
-                    if (r == -1) break
-                    headerRead += r
-                }
-                if (headerRead > 0) {
-                    pushback.unread(header, 0, headerRead)
-                }
-                val actualHeader = if (headerRead == header.size) header else header.copyOf(headerRead)
-                if (TomlZipCodec.isZipData(actualHeader, mimeType = mimeType, fileName = fileName)) {
-                    val decoded = TomlZipCodec.decode(pushback).getOrThrow()
-                    Result.success(OpenedImportFile.ZipArchive(decoded))
-                } else {
-                    Result.success(OpenedImportFile.SingleToml(readBoundedUtf8(pushback, maxTomlBytes)))
-                }
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
-    }
-}
-
 internal fun buildBatchImportItems(
     archive: TomlZipCodec.ImportArchive,
     existingNetworkNames: Set<String>,
@@ -3383,18 +3328,6 @@ internal fun resolveImportReadErrorMessage(
             resources.getString(R.string.toml_file_read_failed_generic)
         }
     }
-
-private fun CoroutineScope.readBoundedUtf8(
-    input: InputStream,
-    maxBytes: Int,
-): String {
-    val bytes = readBoundedBytes(input, maxBytes)
-    return when (val decoded = TomlUtf8Decoder.decode(bytes)) {
-        is TomlUtf8DecodeResult.Success -> decoded.text
-        TomlUtf8DecodeResult.Empty -> ""
-        TomlUtf8DecodeResult.InvalidUtf8OrBinary -> throw InvalidUtf8OrBinaryException()
-    }
-}
 
 private enum class DuplicateImportChoice {
     Replace,

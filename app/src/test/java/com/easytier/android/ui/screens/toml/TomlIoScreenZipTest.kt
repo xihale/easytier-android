@@ -30,7 +30,6 @@ import com.easytier.android.resolveBatchImportedNetworks
 import com.easytier.android.ui.theme.EasyTierTheme
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
@@ -161,26 +160,6 @@ class TomlIoScreenZipTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText(context.getString(R.string.toml_export_all)).assertDoesNotExist()
     }
-
-    @Test
-    fun `readImportFileFromStream auto-detects ZIP archive vs plain TOML`() =
-        runBlocking {
-            val archive = TomlZipCodec.encode(sampleNetworks())
-            val zipResult =
-                readImportFileFromStream {
-                    ByteArrayInputStream(archive.zipBytes)
-                }.getOrThrow()
-            assertTrue(zipResult is OpenedImportFile.ZipArchive)
-            assertEquals(3, (zipResult as OpenedImportFile.ZipArchive).archive.entries.size)
-
-            val plainToml = "[network_identity]\nnetwork_name = \"single-net\"\n"
-            val tomlResult =
-                readImportFileFromStream {
-                    ByteArrayInputStream(plainToml.toByteArray(Charsets.UTF_8))
-                }.getOrThrow()
-            assertTrue(tomlResult is OpenedImportFile.SingleToml)
-            assertEquals(plainToml, (tomlResult as OpenedImportFile.SingleToml).content)
-        }
 
     @Test
     fun `batch import review displays ready, duplicate, error badges and toggles selection`() {

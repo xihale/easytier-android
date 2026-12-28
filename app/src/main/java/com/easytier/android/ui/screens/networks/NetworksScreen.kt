@@ -151,13 +151,8 @@ import com.easytier.android.ui.screens.status.exitNodePendingKey
 import com.easytier.android.ui.screens.toml.IMPORT_DOCUMENT_MIME_TYPES
 import com.easytier.android.ui.screens.toml.LocalConfigImportPipeline
 import com.easytier.android.ui.screens.toml.LocalConfigImportResult
-import com.easytier.android.ui.screens.toml.OpenedImportFile
-import com.easytier.android.ui.screens.toml.QrDecodeOutcome
 import com.easytier.android.ui.screens.toml.TomlQrScannerDialog
-import com.easytier.android.ui.screens.toml.decodeGalleryQrPayload
 import com.easytier.android.ui.screens.toml.localConfigImportErrorMessage
-import com.easytier.android.ui.screens.toml.readImportFileFromStream
-import com.easytier.android.ui.screens.toml.resolveImportReadErrorMessage
 import com.easytier.android.ui.screens.toml.suggestUniqueNetworkName
 import com.easytier.android.ui.theme.LocalStatusColors
 import com.easytier.android.util.Format
@@ -178,9 +173,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.InputStream
 import java.util.Locale
-import com.easytier.android.ui.screens.toml.isImportImageFile as isSharedImportImageFile
 
 enum class DirectImportReviewReason {
     ParseError,
@@ -583,97 +576,6 @@ class NetworksViewModel(
             networksRepository = container.networksRepository,
         )
 }
-
-internal fun isImportImageFile(
-    mimeType: String?,
-    displayName: String?,
-): Boolean = isSharedImportImageFile(mimeType = mimeType, displayName = displayName)
-
-internal sealed interface PickedQrImageOutcome {
-    data class DecodedToml(
-        val rawToml: String,
-    ) : PickedQrImageOutcome
-
-    data object NoQrFound : PickedQrImageOutcome
-
-    data object PayloadTooLarge : PickedQrImageOutcome
-
-    data object InvalidPayload : PickedQrImageOutcome
-
-    data object ReadFailed : PickedQrImageOutcome
-}
-
-internal suspend fun decodePickedQrImage(
-    decodeQrRaw: suspend () -> Result<String?>,
-    decodePayload: suspend (String) -> QrDecodeOutcome = { raw ->
-        decodeGalleryQrPayload(raw = raw)
-    },
-): PickedQrImageOutcome =
-    decodeQrRaw().fold(
-        onSuccess = { raw ->
-            if (raw.isNullOrBlank()) {
-                PickedQrImageOutcome.NoQrFound
-            } else {
-                when (val outcome = decodePayload(raw)) {
-                    is QrDecodeOutcome.Success -> PickedQrImageOutcome.DecodedToml(outcome.decodedToml)
-                    QrDecodeOutcome.PayloadTooLarge -> PickedQrImageOutcome.PayloadTooLarge
-                    QrDecodeOutcome.InvalidPayload -> PickedQrImageOutcome.InvalidPayload
-                }
-            }
-        },
-        onFailure = { PickedQrImageOutcome.ReadFailed },
-    )
-
-internal sealed interface PickedImportFileAction {
-    data object EmptyFile : PickedImportFileAction
-
-    data object EmptyZipArchive : PickedImportFileAction
-
-    data class DirectToml(
-        val rawToml: String,
-    ) : PickedImportFileAction
-
-    data class BatchZip(
-        val archive: TomlZipCodec.ImportArchive,
-        val archiveName: String,
-    ) : PickedImportFileAction
-}
-
-internal suspend fun classifyPickedImportFile(
-    mimeType: String? = null,
-    displayName: String? = null,
-    dispatcher: CoroutineDispatcher = Dispatchers.IO,
-    openInputStream: () -> InputStream?,
-): Result<PickedImportFileAction> =
-    readImportFileFromStream(
-        mimeType = mimeType,
-        fileName = displayName,
-        dispatcher = dispatcher,
-        openInputStream = openInputStream,
-    ).map { opened ->
-        when (opened) {
-            is OpenedImportFile.ZipArchive -> {
-                if (opened.archive.entries.isEmpty()) {
-                    PickedImportFileAction.EmptyZipArchive
-                } else {
-                    val resolvedName =
-                        displayName?.takeIf { it.isNotBlank() } ?: TomlZipCodec.suggestedZipFileName()
-                    PickedImportFileAction.BatchZip(
-                        archive = opened.archive,
-                        archiveName = resolvedName,
-                    )
-                }
-            }
-
-            is OpenedImportFile.SingleToml -> {
-                if (opened.content.isNullOrBlank()) {
-                    PickedImportFileAction.EmptyFile
-                } else {
-                    PickedImportFileAction.DirectToml(opened.content)
-                }
-            }
-        }
-    }
 
 /**
  * 网络（首页）：Calm Instrument 分组清单。

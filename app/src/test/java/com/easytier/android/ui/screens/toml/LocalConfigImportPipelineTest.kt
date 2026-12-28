@@ -4,20 +4,55 @@ import com.easytier.android.core.toml.TomlZipCodec
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.SavedNetwork
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class LocalConfigImportPipelineTest {
+    private fun newBackgroundDispatcher(name: String) =
+        Executors
+            .newSingleThreadExecutor { runnable ->
+                Thread(runnable, name).apply { isDaemon = true }
+            }.asCoroutineDispatcher()
+
+    @Test
+    fun `isImportImageFile matches image MIME types and supported image extensions`() {
+        assertTrue(isImportImageFile(mimeType = "image/png", displayName = null))
+        assertTrue(isImportImageFile(mimeType = "image/jpeg", displayName = "photo"))
+        assertTrue(isImportImageFile(mimeType = "IMAGE/WEBP", displayName = "qr"))
+        assertTrue(isImportImageFile(mimeType = "application/octet-stream", displayName = "qr-code.png"))
+        assertTrue(isImportImageFile(mimeType = "application/octet-stream", displayName = "SCAN.JPG"))
+        assertTrue(isImportImageFile(mimeType = null, displayName = "share.jpeg"))
+        assertTrue(isImportImageFile(mimeType = null, displayName = "export.webp"))
+
+        assertFalse(isImportImageFile(mimeType = "application/zip", displayName = "backup.zip"))
+        assertFalse(isImportImageFile(mimeType = "text/plain", displayName = "office.toml"))
+        assertFalse(isImportImageFile(mimeType = "application/toml", displayName = "qr.png.toml"))
+        assertFalse(isImportImageFile(mimeType = "application/octet-stream", displayName = "archive.zip"))
+        assertFalse(isImportImageFile(mimeType = null, displayName = null))
+    }
+
     @Test
     fun `IMPORT_DOCUMENT_MIME_TYPES includes image wildcard alongside zip and text`() {
         assertTrue("image/*" in IMPORT_DOCUMENT_MIME_TYPES)
@@ -55,6 +90,16 @@ class LocalConfigImportPipelineTest {
                     ioDispatcher = dispatcher,
                     queryMetadata = { "image/jpeg" to "photo.jpg" },
                     decodeQrRaw = { Result.success(null) },
+                    openInputStream = { null },
+                ),
+            )
+
+            assertEquals(
+                LocalConfigImportResult.QrNotFound,
+                LocalConfigImportPipeline.importSource(
+                    ioDispatcher = dispatcher,
+                    queryMetadata = { "image/jpeg" to "blank.jpg" },
+                    decodeQrRaw = { Result.success("   ") },
                     openInputStream = { null },
                 ),
             )
@@ -240,6 +285,160 @@ class LocalConfigImportPipelineTest {
                 fail("Expected CancellationException to be propagated")
             } catch (e: CancellationException) {
                 assertEquals("cancelled", e.message)
+            }
+        }
+
+    @Test
+    fun `importSource runs on injected dispatcher and round trips UTF-8`() =
+        runBlocking {
+            val callerThread = Thread.currentThread().name
+            val workerThread = AtomicReference<String>()
+            val dispatcher = newBackgroundDispatcher("toml-read-worker")
+            try {
+                val content = "# 配置导出\n[network_identity]\nnetwork_name = \"测试网络\"\n"
+                val output = ByteArrayOutputStream()
+
+                val writeResult =
+                    writeBytesToStream(
+                        bytes = content.toByteArray(Charsets.UTF_8),
+                        nullStreamErrorMessage = "Cannot write",
+                        dispatcher = dispatcher,
+                    ) { output }
+                assertTrue(writeResult.isSuccess)
+
+                val readResult =
+                    LocalConfigImportPipeline.importSource(
+                        ioDispatcher = dispatcher,
+                        queryMetadata = { "text/plain" to "export.toml" },
+                        decodeQrRaw = { Result.success(null) },
+                        openInputStream = {
+                            workerThread.set(Thread.currentThread().name)
+                            ByteArrayInputStream(output.toByteArray())
+                        },
+                    )
+
+                assertTrue(
+                    "Expected worker thread prefix 'toml-read-worker', got '${workerThread.get()}'",
+                    workerThread.get()?.startsWith("toml-read-worker") == true,
+                )
+                assertNotEquals(callerThread, workerThread.get())
+                assertEquals(LocalConfigImportResult.DecodedToml(content), readResult)
+            } finally {
+                dispatcher.close()
+            }
+        }
+
+    @Test
+    fun `importSource accepts exact MAX_IMPORT_TOML_BYTES limit and stops early on oversized input`() =
+        runBlocking {
+            val dispatcher = newBackgroundDispatcher("toml-read-limit")
+            try {
+                val exactBytes = ByteArray(MAX_IMPORT_TOML_BYTES) { 'a'.code.toByte() }
+                val exactResult =
+                    LocalConfigImportPipeline.importSource(
+                        ioDispatcher = dispatcher,
+                        queryMetadata = { "text/plain" to "exact.toml" },
+                        decodeQrRaw = { Result.success(null) },
+                        openInputStream = { ByteArrayInputStream(exactBytes) },
+                    )
+                assertTrue(exactResult is LocalConfigImportResult.DecodedToml)
+                assertEquals(
+                    MAX_IMPORT_TOML_BYTES,
+                    (exactResult as LocalConfigImportResult.DecodedToml).rawToml.length,
+                )
+
+                val readCalls = AtomicInteger(0)
+                val oversizedStream =
+                    object : InputStream() {
+                        private var remaining = MAX_IMPORT_TOML_BYTES + 65_536
+
+                        override fun read(): Int = if (remaining-- > 0) 'x'.code else -1
+
+                        override fun read(
+                            b: ByteArray,
+                            off: Int,
+                            len: Int,
+                        ): Int {
+                            readCalls.incrementAndGet()
+                            if (remaining <= 0) return -1
+                            val toRead = minOf(len, remaining)
+                            b.fill('x'.code.toByte(), off, off + toRead)
+                            remaining -= toRead
+                            return toRead
+                        }
+                    }
+
+                val oversizedResult =
+                    LocalConfigImportPipeline.importSource(
+                        ioDispatcher = dispatcher,
+                        queryMetadata = { "text/plain" to "oversized.toml" },
+                        decodeQrRaw = { Result.success(null) },
+                        openInputStream = { oversizedStream },
+                    )
+                assertTrue(oversizedResult is LocalConfigImportResult.ReadFailed)
+                val cause = (oversizedResult as LocalConfigImportResult.ReadFailed).cause
+                assertTrue(
+                    "Expected size limit error message, got: ${cause.message}",
+                    cause.message?.contains(MAX_IMPORT_TOML_BYTES.toString()) == true,
+                )
+                // Verify reading stopped promptly once limit was exceeded rather than draining the whole stream.
+                assertTrue(readCalls.get() <= (MAX_IMPORT_TOML_BYTES / DEFAULT_BUFFER_SIZE) + 2)
+            } finally {
+                dispatcher.close()
+            }
+        }
+
+    @Test
+    fun `importSource cancels in-flight chunked read`() =
+        runBlocking {
+            val dispatcher = newBackgroundDispatcher("toml-read-inflight-cancel")
+            try {
+                val firstChunkRead = CountDownLatch(1)
+                val allowSecondChunk = CountDownLatch(1)
+                val completedNormally = AtomicReference(false)
+
+                val job =
+                    launch(start = CoroutineStart.UNDISPATCHED) {
+                        LocalConfigImportPipeline.importSource(
+                            ioDispatcher = dispatcher,
+                            queryMetadata = { "text/plain" to "chunked.toml" },
+                            decodeQrRaw = { Result.success(null) },
+                            openInputStream = {
+                                object : InputStream() {
+                                    private var chunks = 0
+
+                                    override fun read(): Int = 'a'.code
+
+                                    override fun read(
+                                        b: ByteArray,
+                                        off: Int,
+                                        len: Int,
+                                    ): Int {
+                                        chunks++
+                                        if (chunks == 1) {
+                                            b[off] = 'a'.code.toByte()
+                                            firstChunkRead.countDown()
+                                            return 1
+                                        }
+                                        allowSecondChunk.await(5, TimeUnit.SECONDS)
+                                        b[off] = 'b'.code.toByte()
+                                        return 1
+                                    }
+                                }
+                            },
+                        )
+                        completedNormally.set(true)
+                    }
+
+                assertTrue(firstChunkRead.await(5, TimeUnit.SECONDS))
+                job.cancel()
+                allowSecondChunk.countDown()
+                job.join()
+
+                assertTrue(job.isCancelled)
+                assertEquals(false, completedNormally.get())
+            } finally {
+                dispatcher.close()
             }
         }
 }
