@@ -312,7 +312,8 @@
     <string name="editor_err_cidr_invalid">Enter a valid CIDR subnet (e.g. 10.147.0.0/16)</string>
     <string name="editor_err_excluded_peer_subnet_invalid">Enter a valid non-default IPv4 subnet CIDR (/8 - /32, e.g. 192.168.1.0/24)</string>
     <string name="editor_err_whitelist_invalid">Enter a network name, wildcard (e.g. * or my-net-*), or CIDR (e.g. 172.16.0.0/12)</string>
-    <string name="editor_err_ip_invalid">Enter a valid IPv4 or IPv6 address</string>
+    <string name="editor_err_ip_invalid">Enter a valid non-zero IPv4 address (e.g. 10.126.126.1)</string>
+    <string name="editor_err_exit_node_conflict">Local exit-node hosting and remote exit nodes cannot be enabled together; clear one first</string>
     <string name="editor_err_pf_bind_ip_empty">Bind IP cannot be empty</string>
     <string name="editor_err_pf_dst_ip_empty">Target IP cannot be empty</string>
     <string name="editor_err_pf_ip_invalid">Enter a valid IPv4 address (or [IPv6])</string>
@@ -436,6 +437,11 @@
     <string name="editor_exit_nodes">Exit nodes</string>
     <string name="editor_exit_nodes_empty">No exit nodes configured</string>
     <string name="editor_exit_nodes_add">Add exit node</string>
+    <string name="editor_exit_nodes_manual_routes_notice">Manual routes are active with non-empty entries and will override remote exit-node routing when connected.</string>
+    <string name="editor_exit_node_conflict_basic_notice">This network also configures remote exit nodes. Local exit-node hosting and remote exit nodes cannot be enabled at the same time.</string>
+    <string name="editor_exit_node_clear_remote_action">Clear remote exit nodes</string>
+    <string name="editor_exit_node_conflict_advanced_notice">Local exit-node hosting is enabled in Basic settings. Turn it off before using remote exit nodes.</string>
+    <string name="editor_exit_node_disable_local_action">Turn off local exit node</string>
     <string name="editor_section_pf">Port forwarding</string>
     <string name="editor_pf_desc">Forward traffic from local ports to other nodes in the virtual network.</string>
     <string name="editor_pf_empty_title">No port forwarding rules</string>

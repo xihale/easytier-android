@@ -426,4 +426,89 @@ class ConfigValidatorTest {
             )
         assertTrue(validConfigErrors.isEmpty())
     }
+
+    @Test
+    fun `isValidExitNodeIp accepts non-zero IPv4 only and rejects zero address and IPv6`() {
+        val valid = listOf("10.126.126.1", " 10.126.126.1 ", "192.168.1.1", "255.255.255.255")
+        valid.forEach { assertTrue("Should accept $it", ConfigValidator.isValidExitNodeIp(it)) }
+
+        val invalid =
+            listOf(
+                "",
+                "   ",
+                "0.0.0.0",
+                " 0.0.0.0 ",
+                "::1",
+                "2001:db8::1",
+                "::ffff:192.0.2.1",
+                "10.126.126.1/24",
+                "10.126.126.256",
+                "exit.example.com",
+            )
+        invalid.forEach { assertFalse("Should reject $it", ConfigValidator.isValidExitNodeIp(it)) }
+    }
+
+    @Test
+    fun `validate rejects zero IPv4, IPv6, and blank-trimmed invalid exitNodes`() {
+        val invalidCases = listOf("0.0.0.0", " 0.0.0.0 ", "2001:db8::1", "::1", "   ", " 10.126.126.256 ")
+        invalidCases.forEach { entry ->
+            val errors =
+                ConfigValidator.validate(
+                    NetworkConfig(
+                        networkName = "mesh",
+                        publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+                        exitNodes = listOf(entry),
+                    ),
+                )
+            assertEquals("Expected InvalidIpAddress for '$entry'", ValidationError.InvalidIpAddress, errors[ConfigValidator.EXIT_NODES])
+        }
+
+        val validErrors =
+            ConfigValidator.validate(
+                NetworkConfig(
+                    networkName = "mesh",
+                    publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+                    exitNodes = listOf("10.126.126.1", " 10.126.126.2 "),
+                ),
+            )
+        assertTrue("Expected no errors, got $validErrors", validErrors.isEmpty())
+    }
+
+    @Test
+    fun `validate rejects simultaneous local exit node hosting and remote exit nodes`() {
+        val conflictErrors =
+            ConfigValidator.validate(
+                NetworkConfig(
+                    networkName = "mesh",
+                    publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+                    enableExitNode = true,
+                    exitNodes = listOf("10.126.126.1"),
+                ),
+            )
+        assertEquals(ValidationError.ExitNodeConflict, conflictErrors[ConfigValidator.ENABLE_EXIT_NODE])
+        assertEquals(0, ConfigValidator.tabIndexForField(ConfigValidator.ENABLE_EXIT_NODE))
+        assertFalse(ConfigValidator.EXIT_NODES in conflictErrors)
+
+        val clearedRemote =
+            ConfigValidator.validate(
+                NetworkConfig(
+                    networkName = "mesh",
+                    publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+                    enableExitNode = true,
+                    exitNodes = emptyList(),
+                ),
+            )
+        assertTrue("Clearing remote exit nodes should resolve conflict", clearedRemote.isEmpty())
+
+        val clearedLocal =
+            ConfigValidator.validate(
+                NetworkConfig(
+                    networkName = "mesh",
+                    publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+                    enableExitNode = false,
+                    exitNodes = listOf("10.126.126.1"),
+                ),
+            )
+        assertTrue("Disabling local exit node should resolve conflict", clearedLocal.isEmpty())
+    }
 }
