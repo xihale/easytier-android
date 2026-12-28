@@ -83,6 +83,7 @@ import com.easytier.android.ui.components.SwitchRow
 import com.easytier.android.ui.components.appSwitchColors
 import com.easytier.android.ui.components.rememberHaptics
 import com.easytier.android.ui.icons.AppIcons
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -186,6 +187,12 @@ internal fun AutoTunnelSettingsScreen(
         }
     }
 
+    fun openAppSettingsOrShowError() {
+        if (!openAppDetailsSettings(context)) {
+            showMessage(resources.getString(R.string.auto_tunnel_snackbar_open_settings_failed))
+        }
+    }
+
     fun requestLocationPermission() {
         when (permissionState) {
             WifiLocationPermissionState.DENIED -> {
@@ -202,7 +209,7 @@ internal fun AutoTunnelSettingsScreen(
                     runCatching {
                         backgroundLocationLauncher.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
                     }.onFailure {
-                        openAppDetailsSettings(context)
+                        openAppSettingsOrShowError()
                     }
                 } else {
                     refreshWifiAndPermissionState()
@@ -222,7 +229,7 @@ internal fun AutoTunnelSettingsScreen(
         snackbarHostState = snackbar,
         onToggleEnabled = { enabled -> vm.setAutoTunnelEnabled(context, enabled) },
         onRequestLocationPermission = ::requestLocationPermission,
-        onOpenAppSettings = { openAppDetailsSettings(context) },
+        onOpenAppSettings = ::openAppSettingsOrShowError,
         onAddCurrentWifi = {
             val latestPermission = readPermissionState(context)
             permissionState = latestPermission
@@ -960,7 +967,7 @@ private fun AddTrustedWifiDialog(
     }
 }
 
-private fun openAppDetailsSettings(context: Context) {
+private fun openAppDetailsSettings(context: Context): Boolean =
     try {
         context.startActivity(
             Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
@@ -968,7 +975,9 @@ private fun openAppDetailsSettings(context: Context) {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             },
         )
+        true
+    } catch (e: CancellationException) {
+        throw e
     } catch (_: Exception) {
-        // Ignore if settings activity cannot be resolved in restricted environments.
+        false
     }
-}

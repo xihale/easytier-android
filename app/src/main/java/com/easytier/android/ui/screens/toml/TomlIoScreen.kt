@@ -704,6 +704,10 @@ fun TomlIoScreen(
                 context.startActivity(
                     Intent.createChooser(send, resources.getString(R.string.toml_share_chooser)),
                 )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                toast(resources.getString(R.string.toml_share_failed, e.message ?: ""))
             } finally {
                 isSharingExport = false
             }

@@ -1,11 +1,16 @@
 package com.easytier.android.ui.screens.toml
 
+import android.content.ActivityNotFoundException
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
 import android.os.Looper
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -44,6 +49,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowToast
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -701,5 +707,58 @@ class TomlIoScreenTest {
         composeRule
             .onNode(hasText(context.getString(R.string.common_save)) and hasClickAction())
             .assertIsEnabled()
+    }
+
+    @Test
+    fun `plain-text share catches startActivity failure, shows toast, and resets sharing state`() {
+        ShadowToast.reset()
+        val launchAttempts = AtomicInteger(0)
+        val networks = listOf(SavedNetwork(id = "id-1", config = NetworkConfig(networkName = "alpha-net")))
+
+        composeRule.setContent {
+            EasyTierTheme {
+                val hostContext = LocalContext.current
+                val failingContext =
+                    remember(hostContext) {
+                        object : ContextWrapper(hostContext) {
+                            override fun startActivity(intent: Intent?) {
+                                launchAttempts.incrementAndGet()
+                                throw ActivityNotFoundException("No share target")
+                            }
+                        }
+                    }
+                CompositionLocalProvider(LocalContext provides failingContext) {
+                    Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                        TomlIoScreen(
+                            networks = networks,
+                            initialMode = TomlIoMode.Export,
+                            lockMode = true,
+                            onBack = {},
+                            onImported = {},
+                        )
+                    }
+                }
+            }
+        }
+
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("alpha-net.toml").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+
+        val shareButton = composeRule.onNodeWithContentDescription(context.getString(R.string.toml_share))
+        shareButton.assertIsEnabled().performClick()
+        composeRule.waitForIdle()
+
+        val expectedToast = context.getString(R.string.toml_share_failed, "No share target")
+        assertEquals(1, launchAttempts.get())
+        assertEquals(expectedToast, ShadowToast.getTextOfLatestToast())
+
+        // Verify isSharingExport was reset in finally so a subsequent tap retries cleanly.
+        ShadowToast.reset()
+        shareButton.assertIsEnabled().performClick()
+        composeRule.waitForIdle()
+        assertEquals(2, launchAttempts.get())
+        assertEquals(expectedToast, ShadowToast.getTextOfLatestToast())
     }
 }
