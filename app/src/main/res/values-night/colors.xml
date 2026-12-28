@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="widget_card_surface">#FF15171C</color>
+    <color name="widget_row_surface">#FF1C1F26</color>
+    <color name="widget_badge_surface">#FF20242C</color>
+    <color name="widget_divider">#FF232730</color>
+    <color name="widget_primary">#FF5B9BFF</color>
+    <color name="widget_on_primary">#FF09224D</color>
+    <color name="widget_on_surface">#FFF3F4F6</color>
+    <color name="widget_muted_text">#FF8E95A2</color>
+    <color name="widget_success">#FF34D399</color>
+    <color name="widget_success_container">#FF0D2F22</color>
+    <color name="widget_on_success_container">#FF6EE7B7</color>
+    <color name="widget_switch_unchecked_track">#FF687082</color>
+    <color name="widget_switch_unchecked_thumb">#FF15171C</color>
+</resources>

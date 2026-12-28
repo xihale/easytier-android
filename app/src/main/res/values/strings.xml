@@ -1049,7 +1049,11 @@
     <string name="widget_empty_title">暂无已保存网络</string>
     <string name="widget_empty_hint">点按打开 EasyTier 添加网络</string>
     <string name="widget_cd_open_app">打开 EasyTier</string>
+    <string name="widget_cd_open_network">打开网络 %1$s</string>
     <string name="widget_cd_toggle_service_on">启动 EasyTier 服务</string>
     <string name="widget_cd_toggle_service_off">停止 EasyTier 服务</string>
     <string name="widget_cd_toggle_network">切换网络 %1$s</string>
+    <string name="widget_preview_network_home">家庭组网</string>
+    <string name="widget_preview_network_home_subtitle">运行中 · 10.144.0.1</string>
+    <string name="widget_preview_network_office">办公实验网</string>
 </resources>
