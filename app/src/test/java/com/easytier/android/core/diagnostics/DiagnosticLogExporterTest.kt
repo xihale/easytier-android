@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Looper
 import android.os.StrictMode
+import androidx.core.content.IntentCompat
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -185,8 +186,7 @@ class DiagnosticLogExporterTest {
                 assertEquals(Intent.ACTION_SEND, intent.action)
                 assertEquals("text/plain", intent.type)
                 assertEquals("EasyTier Diagnostic Logs", intent.getStringExtra(Intent.EXTRA_SUBJECT))
-                @Suppress("DEPRECATION")
-                val streamUri = intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+                val streamUri = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
                 assertNotNull(streamUri)
                 assertEquals("content", streamUri?.scheme)
                 assertNotNull(intent.clipData)
