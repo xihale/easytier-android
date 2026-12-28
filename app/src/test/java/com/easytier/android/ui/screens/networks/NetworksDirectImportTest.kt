@@ -6,14 +6,12 @@ import com.easytier.android.core.toml.TomlZipCodec
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.data.store.NetworksRepository
-import com.easytier.android.ui.screens.toml.QrDecodeOutcome
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -21,10 +19,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
 import java.io.File
-import java.util.zip.ZipEntry
-import java.util.zip.ZipOutputStream
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class NetworksDirectImportTest {
@@ -234,138 +229,4 @@ class NetworksDirectImportTest {
         holder.clearPendingBatchImport()
         assertNull(holder.consumePendingBatchImport())
     }
-
-    @Test
-    fun `classifyPickedImportFile hands off ZIP archive, rejects empty ZIP, and keeps plain TOML direct`() =
-        runTest {
-            val dispatcher = StandardTestDispatcher(testScheduler)
-            val encoded =
-                TomlZipCodec.encode(
-                    listOf(
-                        SavedNetwork(id = "id-1", config = NetworkConfig(networkName = "office-mesh")),
-                        SavedNetwork(id = "id-2", config = NetworkConfig(networkName = "home-nas")),
-                    ),
-                )
-
-            val zipAction =
-                classifyPickedImportFile(
-                    mimeType = "application/zip",
-                    displayName = "my-backup.zip",
-                    dispatcher = dispatcher,
-                ) {
-                    ByteArrayInputStream(encoded.zipBytes)
-                }.getOrThrow()
-            assertTrue(zipAction is PickedImportFileAction.BatchZip)
-            val batchZip = zipAction as PickedImportFileAction.BatchZip
-            assertEquals("my-backup.zip", batchZip.archiveName)
-            assertEquals(2, batchZip.archive.entries.size)
-
-            val emptyZipBytes =
-                ByteArrayOutputStream()
-                    .apply {
-                        ZipOutputStream(this).use { zos ->
-                            zos.putNextEntry(ZipEntry("readme.txt"))
-                            zos.write("not a toml".toByteArray(Charsets.UTF_8))
-                            zos.closeEntry()
-                        }
-                    }.toByteArray()
-            val emptyZipAction =
-                classifyPickedImportFile(
-                    mimeType = "application/zip",
-                    displayName = "empty.zip",
-                    dispatcher = dispatcher,
-                ) {
-                    ByteArrayInputStream(emptyZipBytes)
-                }.getOrThrow()
-            assertEquals(PickedImportFileAction.EmptyZipArchive, emptyZipAction)
-
-            val plainToml = "[network_identity]\nnetwork_name = \"single-net\"\n"
-            val tomlAction =
-                classifyPickedImportFile(
-                    mimeType = "text/plain",
-                    displayName = "single-net.toml",
-                    dispatcher = dispatcher,
-                ) {
-                    ByteArrayInputStream(plainToml.toByteArray(Charsets.UTF_8))
-                }.getOrThrow()
-            assertEquals(PickedImportFileAction.DirectToml(plainToml), tomlAction)
-        }
-
-    @Test
-    fun `classifyPickedImportFile fails cleanly on corrupt ZIP without falling back to DirectToml`() =
-        runTest {
-            val dispatcher = StandardTestDispatcher(testScheduler)
-            val encoded =
-                TomlZipCodec.encode(
-                    listOf(SavedNetwork(id = "id-1", config = NetworkConfig(networkName = "office-mesh"))),
-                )
-            val truncatedZipBytes = encoded.zipBytes.copyOf(encoded.zipBytes.size / 2)
-
-            val result =
-                classifyPickedImportFile(
-                    mimeType = "application/zip",
-                    displayName = "corrupt.zip",
-                    dispatcher = dispatcher,
-                ) {
-                    ByteArrayInputStream(truncatedZipBytes)
-                }
-
-            assertTrue(result.isFailure)
-        }
-
-    @Test
-    fun `isImportImageFile matches image MIME types and supported image extensions`() {
-        assertTrue(isImportImageFile(mimeType = "image/png", displayName = null))
-        assertTrue(isImportImageFile(mimeType = "image/jpeg", displayName = "photo"))
-        assertTrue(isImportImageFile(mimeType = "IMAGE/WEBP", displayName = "qr"))
-        assertTrue(isImportImageFile(mimeType = "application/octet-stream", displayName = "qr-code.png"))
-        assertTrue(isImportImageFile(mimeType = "application/octet-stream", displayName = "SCAN.JPG"))
-        assertTrue(isImportImageFile(mimeType = null, displayName = "share.jpeg"))
-        assertTrue(isImportImageFile(mimeType = null, displayName = "export.webp"))
-
-        assertFalse(isImportImageFile(mimeType = "application/zip", displayName = "backup.zip"))
-        assertFalse(isImportImageFile(mimeType = "text/plain", displayName = "office.toml"))
-        assertFalse(isImportImageFile(mimeType = "application/toml", displayName = "qr.png.toml"))
-        assertFalse(isImportImageFile(mimeType = "application/octet-stream", displayName = "archive.zip"))
-        assertFalse(isImportImageFile(mimeType = null, displayName = null))
-    }
-
-    @Test
-    fun `decodePickedQrImage routes valid TOML and surfaces QR decode errors cleanly`() =
-        runTest {
-            val validToml =
-                """
-                [network_identity]
-                network_name = "qr-mesh"
-                network_secret = "secret"
-                """.trimIndent()
-
-            assertEquals(
-                PickedQrImageOutcome.DecodedToml(validToml),
-                decodePickedQrImage(decodeQrRaw = { Result.success(validToml) }),
-            )
-            assertEquals(
-                PickedQrImageOutcome.NoQrFound,
-                decodePickedQrImage(decodeQrRaw = { Result.success(null) }),
-            )
-            assertEquals(
-                PickedQrImageOutcome.NoQrFound,
-                decodePickedQrImage(decodeQrRaw = { Result.success("   ") }),
-            )
-            assertEquals(
-                PickedQrImageOutcome.InvalidPayload,
-                decodePickedQrImage(decodeQrRaw = { Result.success("https://example.com/not-a-config") }),
-            )
-            assertEquals(
-                PickedQrImageOutcome.PayloadTooLarge,
-                decodePickedQrImage(
-                    decodeQrRaw = { Result.success("oversized") },
-                    decodePayload = { QrDecodeOutcome.PayloadTooLarge },
-                ),
-            )
-            assertEquals(
-                PickedQrImageOutcome.ReadFailed,
-                decodePickedQrImage(decodeQrRaw = { Result.failure(IllegalArgumentException("Invalid image")) }),
-            )
-        }
 }

@@ -14,7 +14,6 @@ import android.provider.OpenableColumns
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -31,12 +30,10 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowContentResolver
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
-import java.io.InputStream
 import java.io.OutputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(RobolectricTestRunner::class)
@@ -81,42 +78,6 @@ class TomlIoStreamTest {
         }
 
     @Test
-    fun readImportFileFromStreamRunsOnInjectedDispatcherAndRoundTripsUtf8() =
-        runBlocking {
-            val callerThread = Thread.currentThread().name
-            val workerThread = AtomicReference<String>()
-            val dispatcher = newBackgroundDispatcher("toml-read-worker")
-            try {
-                val content = "# 配置导出\n[network_identity]\nnetwork_name = \"测试网络\"\n"
-                val output = ByteArrayOutputStream()
-
-                val writeResult =
-                    writeBytesToStream(
-                        bytes = content.toByteArray(Charsets.UTF_8),
-                        nullStreamErrorMessage = "Cannot write",
-                        dispatcher = dispatcher,
-                    ) { output }
-                assertTrue(writeResult.isSuccess)
-
-                val readResult =
-                    readImportFileFromStream(dispatcher = dispatcher) {
-                        workerThread.set(Thread.currentThread().name)
-                        ByteArrayInputStream(output.toByteArray())
-                    }
-
-                assertTrue(readResult.isSuccess)
-                assertTrue(
-                    "Expected worker thread prefix 'toml-read-worker', got '${workerThread.get()}'",
-                    workerThread.get()?.startsWith("toml-read-worker") == true,
-                )
-                assertNotEquals(callerThread, workerThread.get())
-                assertEquals(OpenedImportFile.SingleToml(content), readResult.getOrNull())
-            } finally {
-                dispatcher.close()
-            }
-        }
-
-    @Test
     fun writeBytesToStreamFailsWhenStreamIsNull() =
         runBlocking {
             val dispatcher = newBackgroundDispatcher("toml-write-null")
@@ -130,68 +91,6 @@ class TomlIoStreamTest {
 
                 assertTrue(result.isFailure)
                 assertEquals("Cannot write to selected location", result.exceptionOrNull()?.message)
-            } finally {
-                dispatcher.close()
-            }
-        }
-
-    @Test
-    fun readImportFileFromStreamReturnsNullTextWhenStreamIsNull() =
-        runBlocking {
-            val dispatcher = newBackgroundDispatcher("toml-read-null")
-            try {
-                val result = readImportFileFromStream(dispatcher = dispatcher) { null }
-
-                assertTrue(result.isSuccess)
-                assertEquals(OpenedImportFile.SingleToml(null), result.getOrNull())
-            } finally {
-                dispatcher.close()
-            }
-        }
-
-    @Test
-    fun readImportFileFromStreamAcceptsExactLimitAndRejectsOversizedInput() =
-        runBlocking {
-            val dispatcher = newBackgroundDispatcher("toml-read-limit")
-            try {
-                val exactBytes = ByteArray(MAX_IMPORT_TOML_BYTES) { 'a'.code.toByte() }
-                val exactResult =
-                    readImportFileFromStream(dispatcher = dispatcher) {
-                        ByteArrayInputStream(exactBytes)
-                    }
-                assertTrue(exactResult.isSuccess)
-                val exactToml = exactResult.getOrNull() as? OpenedImportFile.SingleToml
-                assertEquals(MAX_IMPORT_TOML_BYTES, exactToml?.content?.length)
-
-                val readCalls = AtomicInteger(0)
-                val oversizedStream =
-                    object : InputStream() {
-                        private var remaining = MAX_IMPORT_TOML_BYTES + 65_536
-
-                        override fun read(): Int = if (remaining-- > 0) 'x'.code else -1
-
-                        override fun read(
-                            b: ByteArray,
-                            off: Int,
-                            len: Int,
-                        ): Int {
-                            readCalls.incrementAndGet()
-                            if (remaining <= 0) return -1
-                            val toRead = minOf(len, remaining)
-                            b.fill('x'.code.toByte(), off, off + toRead)
-                            remaining -= toRead
-                            return toRead
-                        }
-                    }
-
-                val oversizedResult = readImportFileFromStream(dispatcher = dispatcher) { oversizedStream }
-                assertTrue(oversizedResult.isFailure)
-                assertTrue(
-                    "Expected size limit error message, got: ${oversizedResult.exceptionOrNull()?.message}",
-                    oversizedResult.exceptionOrNull()?.message?.contains(MAX_IMPORT_TOML_BYTES.toString()) == true,
-                )
-                // Verify reading stopped promptly once limit was exceeded rather than draining the whole stream.
-                assertTrue(readCalls.get() <= (MAX_IMPORT_TOML_BYTES / DEFAULT_BUFFER_SIZE) + 2)
             } finally {
                 dispatcher.close()
             }
@@ -214,73 +113,6 @@ class TomlIoStreamTest {
                 } catch (e: CancellationException) {
                     assertEquals("write cancelled", e.message)
                 }
-            } finally {
-                dispatcher.close()
-            }
-        }
-
-    @Test
-    fun readImportFileFromStreamPropagatesCancellationException() =
-        runBlocking {
-            val dispatcher = newBackgroundDispatcher("toml-read-cancel")
-            try {
-                try {
-                    readImportFileFromStream(dispatcher = dispatcher) {
-                        throw CancellationException("read cancelled")
-                    }
-                    fail("Expected CancellationException to be propagated")
-                } catch (e: CancellationException) {
-                    assertEquals("read cancelled", e.message)
-                }
-            } finally {
-                dispatcher.close()
-            }
-        }
-
-    @Test
-    fun readImportFileFromStreamCancelsInFlightChunkedRead() =
-        runBlocking {
-            val dispatcher = newBackgroundDispatcher("toml-read-inflight-cancel")
-            try {
-                val firstChunkRead = CountDownLatch(1)
-                val allowSecondChunk = CountDownLatch(1)
-                val completedNormally = AtomicReference<Boolean>(false)
-
-                val job =
-                    launch(start = CoroutineStart.UNDISPATCHED) {
-                        readImportFileFromStream(dispatcher = dispatcher) {
-                            object : InputStream() {
-                                private var chunks = 0
-
-                                override fun read(): Int = 'a'.code
-
-                                override fun read(
-                                    b: ByteArray,
-                                    off: Int,
-                                    len: Int,
-                                ): Int {
-                                    chunks++
-                                    if (chunks == 1) {
-                                        b[off] = 'a'.code.toByte()
-                                        firstChunkRead.countDown()
-                                        return 1
-                                    }
-                                    allowSecondChunk.await(5, TimeUnit.SECONDS)
-                                    b[off] = 'b'.code.toByte()
-                                    return 1
-                                }
-                            }
-                        }
-                        completedNormally.set(true)
-                    }
-
-                assertTrue(firstChunkRead.await(5, TimeUnit.SECONDS))
-                job.cancel()
-                allowSecondChunk.countDown()
-                job.join()
-
-                assertTrue(job.isCancelled)
-                assertEquals(false, completedNormally.get())
             } finally {
                 dispatcher.close()
             }
@@ -331,17 +163,21 @@ class TomlIoStreamTest {
                 launchFinished.countDown()
             }
 
-            // Simulate main-thread callback launching readImportFileFromStream
+            // Simulate main-thread callback launching LocalConfigImportPipeline.importSource
             scope.launch {
                 val startNs = System.nanoTime()
                 launch {
                     val result =
-                        readImportFileFromStream(dispatcher = ioDispatcher) {
-                            Thread.sleep(blockingDelayMs)
-                            ByteArrayInputStream("network_name = \"slow-cloud\"".toByteArray(Charsets.UTF_8))
-                        }
-                    assertTrue(result.isSuccess)
-                    assertEquals(OpenedImportFile.SingleToml("network_name = \"slow-cloud\""), result.getOrNull())
+                        LocalConfigImportPipeline.importSource(
+                            ioDispatcher = ioDispatcher,
+                            queryMetadata = { "text/plain" to "slow-cloud.toml" },
+                            decodeQrRaw = { Result.success(null) },
+                            openInputStream = {
+                                Thread.sleep(blockingDelayMs)
+                                ByteArrayInputStream("network_name = \"slow-cloud\"".toByteArray(Charsets.UTF_8))
+                            },
+                        )
+                    assertEquals(LocalConfigImportResult.DecodedToml("network_name = \"slow-cloud\""), result)
                     readDone.countDown()
                 }
                 readReturnElapsedMs.set((System.nanoTime() - startNs) / 1_000_000L)

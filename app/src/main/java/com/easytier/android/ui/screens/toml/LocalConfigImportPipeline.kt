@@ -43,8 +43,6 @@ internal fun isImportImageFile(
     return IMAGE_IMPORT_EXTENSIONS.any { normalizedName.endsWith(it) }
 }
 
-internal class InvalidUtf8OrBinaryException : IllegalArgumentException("Selected file is not valid UTF-8 text")
-
 internal sealed interface LocalConfigImportResult {
     data class DecodedToml(
         val rawToml: String,
