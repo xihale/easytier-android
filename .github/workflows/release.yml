@@ -4,6 +4,10 @@ on:
   push:
     tags: ['v*']
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 permissions:
   contents: read
 
@@ -37,6 +41,11 @@ jobs:
           TAG_MSG="$(git for-each-ref --format='%(contents)' "refs/tags/${TAG}" | sed '/^-----BEGIN PGP SIGNATURE-----$/,$d' | sed -e '/./,$!d' -e :a -e '/^\n*$/{$d;N;ba' -e '}')"
           if [ -z "$TAG_MSG" ]; then
             echo "::error::发布标签 ${TAG} 的 release message 不能为空，请按 AGENTS.md 规范填写发布说明"
+            exit 1
+          fi
+          git fetch --force --no-tags origin "refs/heads/main:refs/remotes/origin/main"
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::发布标签 ${TAG} 指向的提交 $(git rev-parse --short HEAD) 不在 origin/main 历史上，请先合并到 main 后再打标发布"
             exit 1
           fi
           echo "Validated annotated tag ${TAG}"
@@ -163,6 +172,7 @@ jobs:
   publish:
     needs: build
     runs-on: ubuntu-latest
+    environment: release
     permissions:
       contents: write
     steps:

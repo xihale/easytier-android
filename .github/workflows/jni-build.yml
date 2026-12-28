@@ -237,6 +237,7 @@ jobs:
   publish:
     needs: build
     runs-on: ubuntu-latest
+    environment: jni-release
     permissions:
       contents: write
     steps:
