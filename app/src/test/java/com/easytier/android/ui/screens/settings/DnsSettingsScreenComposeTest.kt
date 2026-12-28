@@ -14,13 +14,16 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.window.DialogProperties
 import androidx.test.core.app.ApplicationProvider
 import com.easytier.android.R
 import com.easytier.android.ui.theme.EasyTierTheme
+import com.easytier.android.util.CustomHosts
 import com.easytier.android.util.DnsServers
 import kotlinx.coroutines.test.StandardTestDispatcher
 import org.junit.Assert.assertEquals
@@ -143,7 +146,7 @@ class DnsSettingsScreenComposeTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val saveLabel = context.getString(R.string.common_save)
         val parseDispatcher = StandardTestDispatcher()
-        var confirmed: List<String>? = null
+        var confirmed: CustomHosts.BatchParseResult? = null
 
         openDialog {
             BatchHostsEditDialog(
@@ -177,7 +180,7 @@ class DnsSettingsScreenComposeTest {
 
         parseDispatcher.scheduler.advanceUntilIdle()
         composeRule.waitForIdle()
-        assertEquals(listOf("192.168.1.10 nas.local", "::1 v6.local"), confirmed)
+        assertEquals(listOf("192.168.1.10 nas.local", "::1 v6.local"), confirmed?.entries)
     }
 
     @Test
@@ -186,7 +189,7 @@ class DnsSettingsScreenComposeTest {
         val saveLabel = context.getString(R.string.common_save)
         val parseDispatcher = StandardTestDispatcher()
         var showDialog by mutableStateOf(true)
-        var confirmed: List<String>? = null
+        var confirmed: CustomHosts.BatchParseResult? = null
 
         openDialog {
             if (showDialog) {
@@ -211,5 +214,196 @@ class DnsSettingsScreenComposeTest {
         parseDispatcher.scheduler.advanceUntilIdle()
         composeRule.waitForIdle()
         assertNull(confirmed)
+    }
+
+    @Test
+    fun `BatchHostsEditDialog shows persistent helper text and multi-line error summary`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val helperText = context.getString(R.string.hosts_batch_helper)
+        val saveLabel = context.getString(R.string.common_save)
+        val parseDispatcher = StandardTestDispatcher()
+        var confirmed: CustomHosts.BatchParseResult? = null
+
+        openDialog {
+            BatchHostsEditDialog(
+                initialText = "192.168.1.10 nas.local\nbad line one\nbad line two\nbad line three",
+                onDismiss = {},
+                onConfirm = { confirmed = it },
+                parseDispatcher = parseDispatcher,
+                properties = robolectricDialogProperties,
+            )
+        }
+
+        // Helper text stays visible even when populated
+        composeRule.onNodeWithText(helperText).assertIsDisplayed()
+
+        // Save with 3 invalid lines reports line 2 plus "+2 more invalid"
+        composeRule.onNodeWithText(saveLabel).performClick()
+        composeRule.waitForIdle()
+        parseDispatcher.scheduler.advanceUntilIdle()
+        composeRule.waitForIdle()
+
+        val expectedError = context.getString(R.string.hosts_batch_invalid_lines, 2, "bad line one", 2)
+        composeRule.onNodeWithText(expectedError).assertIsDisplayed()
+        composeRule.onNodeWithText(helperText).assertIsDisplayed()
+        assertNull(confirmed)
+    }
+
+    @Test
+    fun `HostRow uses parameterized labels and supports undo snackbar on delete`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val entry1 = "192.168.1.10 nas.local"
+        val entry2 = "10.0.0.2 router.lan"
+        var hosts by mutableStateOf(listOf(entry1, entry2))
+
+        composeRule.setContent {
+            EasyTierTheme {
+                DnsSettingsContent(
+                    dnsServers = DnsServers.DEFAULT_SERVERS,
+                    onSetDnsServers = {},
+                    onResetDnsServers = {},
+                    onBack = {},
+                    customHosts = hosts,
+                    onSetCustomHosts = { hosts = it },
+                )
+            }
+        }
+
+        val editCd = context.getString(R.string.common_edit_item, entry1)
+        val deleteCd = context.getString(R.string.common_delete_item, entry1)
+        composeRule.onNodeWithContentDescription(editCd).assertIsDisplayed()
+        composeRule.onNodeWithContentDescription(deleteCd).assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(listOf(entry2), hosts)
+        val deletedMsg = context.getString(R.string.hosts_deleted_snackbar, entry1)
+        val undoLabel = context.getString(R.string.common_undo)
+        composeRule.onNodeWithText(deletedMsg).assertIsDisplayed()
+        composeRule.onNodeWithText(undoLabel).assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(listOf(entry1, entry2), hosts)
+    }
+
+    @Test
+    fun `batch clear shows undo snackbar and restores previous hosts, while cancel ignores undo`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val batchEditLabel = context.getString(R.string.hosts_batch_edit)
+        val saveLabel = context.getString(R.string.common_save)
+        val cancelLabel = context.getString(R.string.common_cancel)
+        val clearedMsg = context.getString(R.string.hosts_cleared_snackbar)
+        val undoLabel = context.getString(R.string.common_undo)
+        val parseDispatcher = StandardTestDispatcher()
+        val initialHosts = listOf("192.168.1.10 nas.local", "10.0.0.2 router.lan")
+        var hosts by mutableStateOf(initialHosts)
+
+        composeRule.setContent {
+            EasyTierTheme {
+                DnsSettingsContent(
+                    dnsServers = DnsServers.DEFAULT_SERVERS,
+                    onSetDnsServers = {},
+                    onResetDnsServers = {},
+                    onBack = {},
+                    customHosts = hosts,
+                    onSetCustomHosts = { hosts = it },
+                    batchParseDispatcher = parseDispatcher,
+                    dialogProperties = robolectricDialogProperties,
+                )
+            }
+        }
+
+        // Open batch edit, clear text, then cancel -> no change and no snackbar
+        composeRule.onNodeWithText(batchEditLabel).performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNode(hasSetTextAction()).performTextReplacement("")
+        composeRule.onNodeWithText(cancelLabel).performClick()
+        composeRule.waitForIdle()
+        assertEquals(initialHosts, hosts)
+        composeRule.onNodeWithText(clearedMsg).assertDoesNotExist()
+
+        // Open batch edit, clear text, then save -> clears and shows undo snackbar
+        composeRule.onNodeWithText(batchEditLabel).performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNode(hasSetTextAction()).performTextReplacement("")
+        composeRule.onNodeWithText(saveLabel).performClick()
+        composeRule.waitForIdle()
+        parseDispatcher.scheduler.advanceUntilIdle()
+        composeRule.waitForIdle()
+
+        assertEquals(emptyList<String>(), hosts)
+        composeRule.onNodeWithText(clearedMsg).assertIsDisplayed()
+        composeRule.onNodeWithText(undoLabel).assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals(initialHosts, hosts)
+    }
+
+    @Test
+    fun `batch save shows snackbar when standalone comments and duplicates are skipped`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val batchEditLabel = context.getString(R.string.hosts_batch_edit)
+        val saveLabel = context.getString(R.string.common_save)
+        val parseDispatcher = StandardTestDispatcher()
+        var hosts by mutableStateOf<List<String>>(emptyList())
+
+        composeRule.setContent {
+            EasyTierTheme {
+                DnsSettingsContent(
+                    dnsServers = DnsServers.DEFAULT_SERVERS,
+                    onSetDnsServers = {},
+                    onResetDnsServers = {},
+                    onBack = {},
+                    customHosts = hosts,
+                    onSetCustomHosts = { hosts = it },
+                    batchParseDispatcher = parseDispatcher,
+                    dialogProperties = robolectricDialogProperties,
+                )
+            }
+        }
+
+        composeRule.onNodeWithText(batchEditLabel).performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNode(hasSetTextAction()).performTextReplacement(
+            "# standalone comment\n192.168.1.10 nas.local # inline\n192.168.1.10  NAS.LOCAL.",
+        )
+        composeRule.onNodeWithText(saveLabel).performClick()
+        composeRule.waitForIdle()
+        parseDispatcher.scheduler.advanceUntilIdle()
+        composeRule.waitForIdle()
+
+        assertEquals(listOf("192.168.1.10 nas.local # inline"), hosts)
+        val expectedSkipped =
+            context.getString(R.string.hosts_batch_skipped_comments_and_duplicates, 1, 1)
+        composeRule.onNodeWithText(expectedSkipped).assertIsDisplayed()
+    }
+
+    @Test
+    fun `add host dialog rejects normalized duplicate variants`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val addEntryLabel = context.getString(R.string.hosts_add_entry)
+        val dupMsg = context.getString(R.string.dns_dup_snack)
+        val okLabel = context.getString(R.string.common_ok)
+        var hosts by mutableStateOf(listOf("192.168.1.10 nas.local"))
+
+        composeRule.setContent {
+            EasyTierTheme {
+                DnsSettingsContent(
+                    dnsServers = DnsServers.DEFAULT_SERVERS,
+                    onSetDnsServers = {},
+                    onResetDnsServers = {},
+                    onBack = {},
+                    customHosts = hosts,
+                    onSetCustomHosts = { hosts = it },
+                    dialogProperties = robolectricDialogProperties,
+                )
+            }
+        }
+
+        composeRule.onNodeWithText(addEntryLabel).performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNode(hasSetTextAction()).performTextReplacement("192.168.1.10   NAS.LOCAL. # dup")
+        composeRule.onNodeWithText(dupMsg).assertIsDisplayed()
+        composeRule.onNodeWithText(okLabel).performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf("192.168.1.10 nas.local"), hosts)
     }
 }

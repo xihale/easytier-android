@@ -694,8 +694,15 @@
     <string name="hosts_edit_title">Edit host entry</string>
     <string name="hosts_entry_label">Host rule</string>
     <string name="hosts_batch_edit">Batch edit</string>
+    <string name="hosts_batch_helper">One entry per line: IP domain [domain2 ...]. Inline # comments are kept; standalone # comment lines are skipped.</string>
     <string name="hosts_invalid_snack">Invalid format. Use: IP domain [domain2 ...] (IPv4/IPv6 and # comments supported)</string>
     <string name="hosts_batch_invalid_line">Invalid syntax on line %1$d: %2$s</string>
+    <string name="hosts_batch_invalid_lines">Invalid syntax on line %1$d: %2$s (+%3$d more invalid)</string>
+    <string name="hosts_batch_skipped_comments">Saved; skipped %1$d comment line(s)</string>
+    <string name="hosts_batch_skipped_duplicates">Saved; skipped %1$d duplicate entry/entries</string>
+    <string name="hosts_batch_skipped_comments_and_duplicates">Saved; skipped %1$d comment line(s) and %2$d duplicate(s)</string>
+    <string name="hosts_deleted_snackbar">Deleted %1$s</string>
+    <string name="hosts_cleared_snackbar">Cleared custom hosts</string>
     <string name="hosts_hint">Used only when Magic DNS is enabled. Exact domain match (does not hijack subdomains), supports IPv4/IPv6, reloads automatically.</string>
 
     <!-- Shared components -->

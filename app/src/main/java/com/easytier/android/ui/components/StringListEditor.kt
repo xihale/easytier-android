@@ -261,6 +261,7 @@ fun ListItemEditDialog(
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit,
     duplicateError: String? = null,
+    normalizeKey: (String) -> String = { it.trim() },
     shape: Shape = AlertDialogDefaults.shape,
     containerColor: Color = AlertDialogDefaults.containerColor,
     tonalElevation: Dp = AlertDialogDefaults.TonalElevation,
@@ -286,10 +287,10 @@ fun ListItemEditDialog(
     }
 
     val existingSet =
-        remember(existingItems, editingIndex) {
+        remember(existingItems, editingIndex, normalizeKey) {
             HashSet<String>(existingItems.size).apply {
                 existingItems.forEachIndexed { idx, item ->
-                    if (idx != editingIndex) add(item)
+                    if (idx != editingIndex) add(normalizeKey(item))
                 }
             }
         }
@@ -297,7 +298,7 @@ fun ListItemEditDialog(
     fun validate(raw: String): String? {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return null
-        if (trimmed in existingSet) return dupError
+        if (normalizeKey(trimmed) in existingSet) return dupError
         return validator?.invoke(trimmed)
     }
 
