@@ -16,6 +16,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Calendar
+import java.util.TimeZone
 import java.util.concurrent.atomic.AtomicInteger
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -447,5 +449,286 @@ class AutoTunnelCoordinatorTest {
             } finally {
                 workerScope.cancel()
             }
+        }
+
+    @Test
+    fun `sleeping vpn stays asleep across transient network loss and missing internet flaps`() =
+        runTest {
+            val actions = FakeAutoTunnelActions()
+            val coordinator = AutoTunnelCoordinator(this, actions)
+            coordinator.updateConfig(defaultConfig)
+            coordinator.updateVpnState(running = true, sleeping = true)
+
+            val cellular =
+                AutoTunnelNetworkState(
+                    transport = NetworkTransport.CELLULAR,
+                    hasInternet = true,
+                    hasValidatedInternet = true,
+                )
+            coordinator.updateNetworkState(cellular)
+            runCurrent()
+
+            // Brief drop to NONE and !hasInternet must not stop or restart a sleeping VPN.
+            coordinator.updateNetworkState(AutoTunnelNetworkState(transport = NetworkTransport.NONE))
+            advanceTimeBy(10_000L)
+            runCurrent()
+            assertEquals(0, actions.stopCalls)
+            assertEquals(0, actions.startCalls)
+            assertFalse(coordinator.isManualOverrideActive)
+
+            coordinator.updateNetworkState(cellular.copy(hasInternet = false, hasValidatedInternet = false))
+            advanceTimeBy(10_000L)
+            runCurrent()
+            assertEquals(0, actions.stopCalls)
+            assertEquals(0, actions.startCalls)
+            assertFalse(coordinator.isManualOverrideActive)
+
+            // Returning to cellular keeps the sleeping VPN untouched.
+            coordinator.updateNetworkState(cellular)
+            runCurrent()
+            assertEquals(0, actions.stopCalls)
+            assertEquals(0, actions.startCalls)
+            assertFalse(coordinator.isManualOverrideActive)
+
+            // Moving onto trusted Wi-Fi still stops the sleeping VPN after wifiStopDelaySec.
+            coordinator.updateNetworkState(
+                AutoTunnelNetworkState(
+                    transport = NetworkTransport.WIFI,
+                    wifiSsid = "\"Home_WiFi\"",
+                    hasInternet = true,
+                    hasValidatedInternet = true,
+                    locationPermissionGranted = true,
+                ),
+            )
+            advanceTimeBy(5_100L)
+            runCurrent()
+            assertEquals(1, actions.stopCalls)
+            assertFalse(coordinator.isManualOverrideActive)
+        }
+
+    @Test
+    fun `screen off defers cold start until user unlocks without setting manual override`() =
+        runTest {
+            val actions = FakeAutoTunnelActions()
+            val coordinator = AutoTunnelCoordinator(this, actions)
+            coordinator.updateConfig(defaultConfig.copy(idleSleepMinutes = 10, sleepScheduleEnabled = false))
+            coordinator.updateScreenSleepState(
+                ScreenSleepSnapshot(
+                    screenInteractive = false,
+                    userUnlocked = false,
+                    isCharging = false,
+                    isWirelessDebugging = false,
+                ),
+            )
+            runCurrent()
+
+            // Trusted Wi-Fi drops to cellular overnight while screen is off.
+            coordinator.updateNetworkState(
+                AutoTunnelNetworkState(
+                    transport = NetworkTransport.WIFI,
+                    wifiSsid = "\"Home_WiFi\"",
+                    hasInternet = true,
+                    hasValidatedInternet = true,
+                    locationPermissionGranted = true,
+                ),
+            )
+            runCurrent()
+            coordinator.updateNetworkState(
+                AutoTunnelNetworkState(
+                    transport = NetworkTransport.CELLULAR,
+                    hasInternet = true,
+                    hasValidatedInternet = true,
+                ),
+            )
+            runCurrent()
+            assertEquals(0, actions.startCalls)
+            assertFalse(coordinator.isManualOverrideActive)
+
+            // Screen turns on but remains locked -> still deferred.
+            coordinator.updateScreenSleepState(
+                ScreenSleepSnapshot(
+                    screenInteractive = true,
+                    userUnlocked = false,
+                    isCharging = false,
+                    isWirelessDebugging = false,
+                ),
+            )
+            runCurrent()
+            assertEquals(0, actions.startCalls)
+            assertFalse(coordinator.isManualOverrideActive)
+
+            // User unlocks phone -> starts VPN immediately once.
+            coordinator.updateScreenSleepState(
+                ScreenSleepSnapshot(
+                    screenInteractive = true,
+                    userUnlocked = true,
+                    isCharging = false,
+                    isWirelessDebugging = false,
+                ),
+            )
+            runCurrent()
+            assertEquals(1, actions.startCalls)
+            assertFalse(coordinator.isManualOverrideActive)
+
+            coordinator.updateVpnState(running = true, sleeping = false)
+            runCurrent()
+            assertEquals(1, actions.startCalls)
+            assertFalse(coordinator.isManualOverrideActive)
+        }
+
+    @Test
+    fun `deferred screen off start wakes when keep awake charging activates`() =
+        runTest {
+            val actions = FakeAutoTunnelActions()
+            val coordinator = AutoTunnelCoordinator(this, actions)
+            coordinator.updateConfig(
+                defaultConfig.copy(
+                    idleSleepMinutes = 10,
+                    sleepScheduleEnabled = false,
+                    keepAwakeWhileCharging = true,
+                ),
+            )
+            coordinator.updateScreenSleepState(
+                ScreenSleepSnapshot(
+                    screenInteractive = false,
+                    userUnlocked = false,
+                    isCharging = false,
+                    isWirelessDebugging = false,
+                ),
+            )
+            coordinator.updateNetworkState(
+                AutoTunnelNetworkState(
+                    transport = NetworkTransport.CELLULAR,
+                    hasInternet = true,
+                    hasValidatedInternet = true,
+                ),
+            )
+            runCurrent()
+            assertEquals(0, actions.startCalls)
+            assertFalse(coordinator.isManualOverrideActive)
+
+            // Plugging in charger activates keep-awake -> starts VPN once.
+            coordinator.updateScreenSleepState(
+                ScreenSleepSnapshot(
+                    screenInteractive = false,
+                    userUnlocked = false,
+                    isCharging = true,
+                    isWirelessDebugging = false,
+                ),
+            )
+            runCurrent()
+            assertEquals(1, actions.startCalls)
+            assertFalse(coordinator.isManualOverrideActive)
+        }
+
+    @Test
+    fun `deferred start during sleep schedule starts once when schedule boundary elapses`() =
+        runTest {
+            val utc = TimeZone.getTimeZone("UTC")
+            val baseWallClockMs =
+                Calendar
+                    .getInstance(utc)
+                    .apply {
+                        set(2026, Calendar.JANUARY, 15, 6, 55, 0)
+                        set(Calendar.MILLISECOND, 0)
+                    }.timeInMillis
+            val actions = FakeAutoTunnelActions()
+            val coordinator =
+                AutoTunnelCoordinator(
+                    scope = this,
+                    actions = actions,
+                    nowWallClockMs = { baseWallClockMs + testScheduler.currentTime },
+                    timeZoneProvider = { utc },
+                )
+            coordinator.updateConfig(
+                defaultConfig.copy(
+                    idleSleepMinutes = 10,
+                    sleepScheduleEnabled = true,
+                    sleepScheduleStartMinutes = 23 * 60,
+                    sleepScheduleEndMinutes = 7 * 60,
+                ),
+            )
+            coordinator.updateScreenSleepState(
+                ScreenSleepSnapshot(
+                    screenInteractive = false,
+                    userUnlocked = false,
+                    isCharging = false,
+                    isWirelessDebugging = false,
+                ),
+            )
+            coordinator.updateNetworkState(
+                AutoTunnelNetworkState(
+                    transport = NetworkTransport.CELLULAR,
+                    hasInternet = true,
+                    hasValidatedInternet = true,
+                ),
+            )
+            runCurrent()
+            assertEquals(0, actions.startCalls)
+            assertFalse(coordinator.isManualOverrideActive)
+
+            // 4 minutes later (06:59) -> still inside schedule.
+            advanceTimeBy(4 * 60_000L)
+            runCurrent()
+            assertEquals(0, actions.startCalls)
+
+            // 1 more minute (07:00) -> schedule boundary fires and starts VPN once.
+            advanceTimeBy(60_000L)
+            runCurrent()
+            assertEquals(1, actions.startCalls)
+            assertFalse(coordinator.isManualOverrideActive)
+
+            coordinator.close()
+        }
+
+    @Test
+    fun `close cancels pending schedule boundary timer`() =
+        runTest {
+            val utc = TimeZone.getTimeZone("UTC")
+            val baseWallClockMs =
+                Calendar
+                    .getInstance(utc)
+                    .apply {
+                        set(2026, Calendar.JANUARY, 15, 6, 55, 0)
+                        set(Calendar.MILLISECOND, 0)
+                    }.timeInMillis
+            val actions = FakeAutoTunnelActions()
+            val coordinator =
+                AutoTunnelCoordinator(
+                    scope = this,
+                    actions = actions,
+                    nowWallClockMs = { baseWallClockMs + testScheduler.currentTime },
+                    timeZoneProvider = { utc },
+                )
+            coordinator.updateConfig(
+                defaultConfig.copy(
+                    idleSleepMinutes = 10,
+                    sleepScheduleEnabled = true,
+                    sleepScheduleStartMinutes = 23 * 60,
+                    sleepScheduleEndMinutes = 7 * 60,
+                ),
+            )
+            coordinator.updateScreenSleepState(
+                ScreenSleepSnapshot(
+                    screenInteractive = false,
+                    userUnlocked = false,
+                    isCharging = false,
+                    isWirelessDebugging = false,
+                ),
+            )
+            coordinator.updateNetworkState(
+                AutoTunnelNetworkState(
+                    transport = NetworkTransport.CELLULAR,
+                    hasInternet = true,
+                    hasValidatedInternet = true,
+                ),
+            )
+            runCurrent()
+            assertEquals(0, actions.startCalls)
+
+            coordinator.close()
+            advanceTimeBy(10 * 60_000L)
+            runCurrent()
+            assertEquals(0, actions.startCalls)
         }
 }

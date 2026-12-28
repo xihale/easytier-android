@@ -6,6 +6,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.util.TimeZone
 
 /** 自动隧道协调器与外部（VpnController / 通知）交互的端口抽象，便于纯 JVM 单元测试。 */
 internal interface AutoTunnelActions {
@@ -31,6 +32,8 @@ internal class AutoTunnelCoordinator(
     private val scope: CoroutineScope,
     private val actions: AutoTunnelActions,
     private val captivePortalDebounceMs: Long = DEFAULT_CAPTIVE_PORTAL_DEBOUNCE_MS,
+    private val nowWallClockMs: () -> Long = { System.currentTimeMillis() },
+    private val timeZoneProvider: () -> TimeZone = { TimeZone.getDefault() },
 ) {
     private sealed interface CoordinatorEvent {
         data class UpdateConfig(
@@ -46,6 +49,10 @@ internal class AutoTunnelCoordinator(
             val sleeping: Boolean,
         ) : CoordinatorEvent
 
+        data class UpdateScreenSleepState(
+            val snapshot: ScreenSleepSnapshot,
+        ) : CoordinatorEvent
+
         data object ClearManualOverride : CoordinatorEvent
 
         data class CaptivePortalDebounceElapsed(
@@ -53,6 +60,10 @@ internal class AutoTunnelCoordinator(
         ) : CoordinatorEvent
 
         data class StopDelayElapsed(
+            val generation: Long,
+        ) : CoordinatorEvent
+
+        data class ScheduleBoundaryElapsed(
             val generation: Long,
         ) : CoordinatorEvent
 
@@ -73,6 +84,7 @@ internal class AutoTunnelCoordinator(
     private var vpnRunning: Boolean = false
     private var isSleeping: Boolean = false
     private var wasOnWifi: Boolean = false
+    private var screenSleepState: ScreenSleepSnapshot = DEFAULT_SCREEN_SLEEP_SNAPSHOT
 
     private var lastFingerprint: NetworkFingerprint? = null
     private var manualOverrideFingerprint: NetworkFingerprint? = null
@@ -84,6 +96,8 @@ internal class AutoTunnelCoordinator(
     private var pendingStopGen: Long = 0L
     private var captivePortalDebounceJob: Job? = null
     private var captivePortalDebounceGen: Long = 0L
+    private var scheduleBoundaryJob: Job? = null
+    private var scheduleBoundaryGen: Long = 0L
     private var startVpnJob: Job? = null
     private var startVpnGen: Long = 0L
     private var stopVpnJob: Job? = null
@@ -107,6 +121,10 @@ internal class AutoTunnelCoordinator(
         enqueue(CoordinatorEvent.UpdateVpnState(running = running, sleeping = sleeping))
     }
 
+    fun updateScreenSleepState(snapshot: ScreenSleepSnapshot) {
+        enqueue(CoordinatorEvent.UpdateScreenSleepState(snapshot))
+    }
+
     fun clearManualOverride() {
         enqueue(CoordinatorEvent.ClearManualOverride)
     }
@@ -127,6 +145,7 @@ internal class AutoTunnelCoordinator(
                         drainJob,
                         pendingStopJob,
                         captivePortalDebounceJob,
+                        scheduleBoundaryJob,
                         startVpnJob,
                         stopVpnJob,
                     )
@@ -135,6 +154,8 @@ internal class AutoTunnelCoordinator(
                 pendingStopJob = null
                 captivePortalDebounceGen++
                 captivePortalDebounceJob = null
+                scheduleBoundaryGen++
+                scheduleBoundaryJob = null
                 startVpnGen++
                 startVpnJob = null
                 stopVpnJob = null
@@ -193,6 +214,11 @@ internal class AutoTunnelCoordinator(
                 processUpdateVpnState(event.running, event.sleeping)
             }
 
+            is CoordinatorEvent.UpdateScreenSleepState -> {
+                screenSleepState = event.snapshot
+                reconcile()
+            }
+
             CoordinatorEvent.ClearManualOverride -> {
                 manualOverrideFingerprint = null
                 syncManualOverrideState()
@@ -219,12 +245,20 @@ internal class AutoTunnelCoordinator(
                         isSleeping = isSleeping,
                         manualOverrideActive = computeManualOverrideActive(),
                         wasOnWifi = wasOnWifi,
+                        screenSleep = screenSleepState,
+                        minuteOfDay = currentMinuteOfDay(nowWallClockMs(), timeZoneProvider()),
                     )
                 if (rechecked is AutoTunnelDecision.StopVpn && vpnRunning) {
                     expectedVpnRunningFromAuto = false
                     expectedStartFingerprint = null
                     launchStopVpn()
                 }
+            }
+
+            is CoordinatorEvent.ScheduleBoundaryElapsed -> {
+                if (event.generation != scheduleBoundaryGen) return
+                scheduleBoundaryJob = null
+                reconcile()
             }
 
             is CoordinatorEvent.StartVpnCompleted -> {
@@ -352,6 +386,12 @@ internal class AutoTunnelCoordinator(
         captivePortalDebounceJob = null
     }
 
+    private fun cancelScheduleBoundaryTimer() {
+        scheduleBoundaryGen++
+        scheduleBoundaryJob?.cancel()
+        scheduleBoundaryJob = null
+    }
+
     private fun cancelTimersAndStart() {
         synchronized(eventLock) {
             cancelTimersLocked()
@@ -365,6 +405,9 @@ internal class AutoTunnelCoordinator(
         captivePortalDebounceGen++
         captivePortalDebounceJob?.cancel()
         captivePortalDebounceJob = null
+        scheduleBoundaryGen++
+        scheduleBoundaryJob?.cancel()
+        scheduleBoundaryJob = null
         startVpnGen++
         startVpnJob?.cancel()
         startVpnJob = null
@@ -375,9 +418,13 @@ internal class AutoTunnelCoordinator(
 
         val currentFingerprint = stableNetwork.fingerprint
         val manualOverrideActive = computeManualOverrideActive()
+        val nowMs = nowWallClockMs()
+        val zone = timeZoneProvider()
+        val minuteOfDay = currentMinuteOfDay(nowMs, zone)
 
         if (stableNetwork.otherVpnActive && !vpnRunning && !isSleeping && !manualOverrideActive) {
             cancelPendingStop()
+            cancelScheduleBoundaryTimer()
             if (shouldAttemptStartOnTransport(config, stableNetwork)) {
                 notifyBlockedOnceForTransition(currentFingerprint, AutoTunnelBlockReason.OTHER_VPN_ACTIVE)
             }
@@ -392,11 +439,14 @@ internal class AutoTunnelCoordinator(
                 isSleeping = isSleeping,
                 manualOverrideActive = manualOverrideActive,
                 wasOnWifi = wasOnWifi,
+                screenSleep = screenSleepState,
+                minuteOfDay = minuteOfDay,
             )
 
         when (decision) {
             AutoTunnelDecision.StartVpn -> {
                 cancelPendingStop()
+                cancelScheduleBoundaryTimer()
                 if (startVpnJob?.isActive == true ||
                     (expectedVpnRunningFromAuto == true && expectedStartFingerprint == currentFingerprint)
                 ) {
@@ -425,6 +475,7 @@ internal class AutoTunnelCoordinator(
             }
 
             is AutoTunnelDecision.StopVpn -> {
+                cancelScheduleBoundaryTimer()
                 scheduleStop(decision.delaySeconds)
             }
 
@@ -433,8 +484,33 @@ internal class AutoTunnelCoordinator(
                 if (decision.reason != "manual_override") {
                     cancelPendingStop()
                 }
+                if (decision.reason == AUTO_TUNNEL_SKIP_SCREEN_OFF_DEFERRED && config.sleepScheduleEnabled) {
+                    scheduleBoundaryTimer(nowMs = nowMs, zone = zone)
+                } else {
+                    cancelScheduleBoundaryTimer()
+                }
             }
         }
+    }
+
+    private fun scheduleBoundaryTimer(
+        nowMs: Long,
+        zone: TimeZone,
+    ) {
+        cancelScheduleBoundaryTimer()
+        val delayMs =
+            millisUntilNextScheduleBoundary(
+                nowMillis = nowMs,
+                startMinutes = config.sleepScheduleStartMinutes,
+                endMinutes = config.sleepScheduleEndMinutes,
+                zone = zone,
+            ) ?: return
+        val gen = scheduleBoundaryGen
+        scheduleBoundaryJob =
+            scope.launch {
+                delay(delayMs)
+                enqueue(CoordinatorEvent.ScheduleBoundaryElapsed(gen))
+            }
     }
 
     private fun scheduleStop(delaySeconds: Int) {

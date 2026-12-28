@@ -23,6 +23,15 @@ internal fun normalizeWifiSsid(raw: String?): String? {
 }
 
 private const val UNKNOWN_SSID_SENTINEL = "<unknown ssid>"
+internal const val AUTO_TUNNEL_SKIP_SCREEN_OFF_DEFERRED = "screen_off_deferred"
+
+internal val DEFAULT_SCREEN_SLEEP_SNAPSHOT =
+    ScreenSleepSnapshot(
+        screenInteractive = true,
+        userUnlocked = true,
+        isCharging = false,
+        isWirelessDebugging = false,
+    )
 
 /** 自动隧道规则配置投影（源自 [AppSettings]）。 */
 internal data class AutoTunnelConfig(
@@ -34,11 +43,20 @@ internal data class AutoTunnelConfig(
     val stopOnNoInternet: Boolean = true,
     val pauseOnCaptivePortal: Boolean = true,
     val wifiStopDelaySec: Int = DEFAULT_WIFI_STOP_DELAY_SEC,
+    val idleSleepMinutes: Int = DEFAULT_IDLE_SLEEP_MINUTES,
+    val sleepScheduleEnabled: Boolean = false,
+    val sleepScheduleStartMinutes: Int = DEFAULT_SLEEP_SCHEDULE_START_MINUTES,
+    val sleepScheduleEndMinutes: Int = DEFAULT_SLEEP_SCHEDULE_END_MINUTES,
+    val keepAwakeWhileCharging: Boolean = true,
+    val keepAwakeOnWirelessDebugging: Boolean = false,
 ) {
     companion object {
         const val DEFAULT_WIFI_STOP_DELAY_SEC = 5
         const val MIN_WIFI_STOP_DELAY_SEC = 0
         const val MAX_WIFI_STOP_DELAY_SEC = 60
+        const val DEFAULT_IDLE_SLEEP_MINUTES = 10
+        const val DEFAULT_SLEEP_SCHEDULE_START_MINUTES = 23 * 60
+        const val DEFAULT_SLEEP_SCHEDULE_END_MINUTES = 7 * 60
 
         fun fromAppSettings(settings: AppSettings): AutoTunnelConfig =
             AutoTunnelConfig(
@@ -50,6 +68,12 @@ internal data class AutoTunnelConfig(
                 stopOnNoInternet = settings.autoTunnelStopOnNoInternet,
                 pauseOnCaptivePortal = settings.autoTunnelPauseOnCaptivePortal,
                 wifiStopDelaySec = settings.autoTunnelWifiStopDelaySec.coerceIn(MIN_WIFI_STOP_DELAY_SEC, MAX_WIFI_STOP_DELAY_SEC),
+                idleSleepMinutes = settings.idleSleepMinutes,
+                sleepScheduleEnabled = settings.sleepScheduleEnabled,
+                sleepScheduleStartMinutes = settings.sleepScheduleStartMinutes,
+                sleepScheduleEndMinutes = settings.sleepScheduleEndMinutes,
+                keepAwakeWhileCharging = settings.keepAwakeWhileCharging,
+                keepAwakeOnWirelessDebugging = settings.keepAwakeOnWirelessDebugging,
             )
     }
 }
@@ -109,8 +133,68 @@ internal sealed interface AutoTunnelDecision {
     ) : AutoTunnelDecision
 }
 
+private fun shouldDeferScreenOffStart(
+    config: AutoTunnelConfig,
+    screenSleep: ScreenSleepSnapshot,
+    minuteOfDay: Int,
+): Boolean {
+    if (config.idleSleepMinutes <= 0) return false
+    if (screenSleep.isUserEngaged) return false
+    if (
+        isKeepAwakeHeld(
+            keepAwakeWhileCharging = config.keepAwakeWhileCharging,
+            isCharging = screenSleep.isCharging,
+            keepAwakeOnWirelessDebugging = config.keepAwakeOnWirelessDebugging,
+            isWirelessDebugging = screenSleep.isWirelessDebugging,
+        )
+    ) {
+        return false
+    }
+    if (
+        config.sleepScheduleEnabled &&
+        !isInSleepSchedule(
+            minuteOfDay = minuteOfDay,
+            startMinutes = config.sleepScheduleStartMinutes,
+            endMinutes = config.sleepScheduleEndMinutes,
+        )
+    ) {
+        return false
+    }
+    return true
+}
+
+private fun evaluateStartBranch(
+    config: AutoTunnelConfig,
+    network: AutoTunnelNetworkState,
+    vpnRunning: Boolean,
+    isSleeping: Boolean,
+    screenSleep: ScreenSleepSnapshot,
+    minuteOfDay: Int,
+): AutoTunnelDecision =
+    when {
+        isSleeping -> {
+            AutoTunnelDecision.Skip("sleeping")
+        }
+
+        !network.hasValidatedInternet && config.stopOnNoInternet -> {
+            AutoTunnelDecision.Skip("internet_unvalidated")
+        }
+
+        !vpnRunning && shouldDeferScreenOffStart(config, screenSleep, minuteOfDay) -> {
+            AutoTunnelDecision.Skip(AUTO_TUNNEL_SKIP_SCREEN_OFF_DEFERRED)
+        }
+
+        !vpnRunning -> {
+            AutoTunnelDecision.StartVpn
+        }
+
+        else -> {
+            AutoTunnelDecision.Skip("already_running")
+        }
+    }
+
 /**
- * 纯函数：根据自动隧道规则、当前网络快照、VPN 运行态、休眠态与手动覆盖标记计算下一步动作。
+ * 纯函数：根据自动隧道规则、当前网络快照、VPN 运行态、休眠态、息屏/时段状态与手动覆盖标记计算下一步动作。
  */
 internal fun evaluateAutoTunnelDecision(
     config: AutoTunnelConfig,
@@ -119,6 +203,8 @@ internal fun evaluateAutoTunnelDecision(
     isSleeping: Boolean,
     manualOverrideActive: Boolean,
     wasOnWifi: Boolean = false,
+    screenSleep: ScreenSleepSnapshot = DEFAULT_SCREEN_SLEEP_SNAPSHOT,
+    minuteOfDay: Int = 0,
 ): AutoTunnelDecision {
     if (!config.enabled) {
         return AutoTunnelDecision.Skip("disabled")
@@ -130,8 +216,8 @@ internal fun evaluateAutoTunnelDecision(
         return AutoTunnelDecision.Skip("other_vpn_active")
     }
 
-    // 处于受信任 Wi-Fi 且未开启/或需要断开时，即使正在休眠也允许停止服务；
-    // 但在空闲休眠态下绝不触发重新连接，避免与 ScreenSleepMonitor 冲突。
+    // 处于受信任 Wi-Fi 或持续强制门户时，即使正在休眠也允许停止服务，避免后续在受信任网络下唤醒；
+    // 但在空闲休眠态下绝不因短暂断网触发停止或重新连接，避免与 ScreenSleepMonitor 冲突。
     if (config.pauseOnCaptivePortal && network.isCaptivePortal) {
         return if (vpnRunning) {
             AutoTunnelDecision.StopVpn(delaySeconds = 0)
@@ -141,20 +227,36 @@ internal fun evaluateAutoTunnelDecision(
     }
 
     if (network.transport == NetworkTransport.NONE) {
-        return if (config.stopOnNoInternet && vpnRunning) {
-            val delay = if (wasOnWifi) config.wifiStopDelaySec else 0
-            AutoTunnelDecision.StopVpn(delaySeconds = delay)
-        } else {
-            AutoTunnelDecision.Skip("no_network")
+        return when {
+            vpnRunning && isSleeping -> {
+                AutoTunnelDecision.Skip("sleeping")
+            }
+
+            config.stopOnNoInternet && vpnRunning -> {
+                val delay = if (wasOnWifi) config.wifiStopDelaySec else 0
+                AutoTunnelDecision.StopVpn(delaySeconds = delay)
+            }
+
+            else -> {
+                AutoTunnelDecision.Skip("no_network")
+            }
         }
     }
 
     if (config.stopOnNoInternet && !network.hasInternet) {
-        return if (vpnRunning) {
-            val delay = if (network.transport == NetworkTransport.WIFI || wasOnWifi) config.wifiStopDelaySec else 0
-            AutoTunnelDecision.StopVpn(delaySeconds = delay)
-        } else {
-            AutoTunnelDecision.Skip("no_internet")
+        return when {
+            vpnRunning && isSleeping -> {
+                AutoTunnelDecision.Skip("sleeping")
+            }
+
+            vpnRunning -> {
+                val delay = if (network.transport == NetworkTransport.WIFI || wasOnWifi) config.wifiStopDelaySec else 0
+                AutoTunnelDecision.StopVpn(delaySeconds = delay)
+            }
+
+            else -> {
+                AutoTunnelDecision.Skip("no_internet")
+            }
         }
     }
 
@@ -171,15 +273,14 @@ internal fun evaluateAutoTunnelDecision(
                     AutoTunnelDecision.Skip("trusted_wifi")
                 }
             } else if (config.connectOnUntrustedWifi) {
-                if (isSleeping) {
-                    AutoTunnelDecision.Skip("sleeping")
-                } else if (!network.hasValidatedInternet && config.stopOnNoInternet) {
-                    AutoTunnelDecision.Skip("internet_unvalidated")
-                } else if (!vpnRunning) {
-                    AutoTunnelDecision.StartVpn
-                } else {
-                    AutoTunnelDecision.Skip("already_running")
-                }
+                evaluateStartBranch(
+                    config = config,
+                    network = network,
+                    vpnRunning = vpnRunning,
+                    isSleeping = isSleeping,
+                    screenSleep = screenSleep,
+                    minuteOfDay = minuteOfDay,
+                )
             } else {
                 AutoTunnelDecision.Skip("untrusted_wifi_disabled")
             }
@@ -187,15 +288,14 @@ internal fun evaluateAutoTunnelDecision(
 
         NetworkTransport.CELLULAR -> {
             if (config.connectOnMobileData) {
-                if (isSleeping) {
-                    AutoTunnelDecision.Skip("sleeping")
-                } else if (!network.hasValidatedInternet && config.stopOnNoInternet) {
-                    AutoTunnelDecision.Skip("internet_unvalidated")
-                } else if (!vpnRunning) {
-                    AutoTunnelDecision.StartVpn
-                } else {
-                    AutoTunnelDecision.Skip("already_running")
-                }
+                evaluateStartBranch(
+                    config = config,
+                    network = network,
+                    vpnRunning = vpnRunning,
+                    isSleeping = isSleeping,
+                    screenSleep = screenSleep,
+                    minuteOfDay = minuteOfDay,
+                )
             } else {
                 AutoTunnelDecision.Skip("mobile_data_disabled")
             }
@@ -203,15 +303,14 @@ internal fun evaluateAutoTunnelDecision(
 
         NetworkTransport.ETHERNET -> {
             if (config.connectOnEthernet) {
-                if (isSleeping) {
-                    AutoTunnelDecision.Skip("sleeping")
-                } else if (!network.hasValidatedInternet && config.stopOnNoInternet) {
-                    AutoTunnelDecision.Skip("internet_unvalidated")
-                } else if (!vpnRunning) {
-                    AutoTunnelDecision.StartVpn
-                } else {
-                    AutoTunnelDecision.Skip("already_running")
-                }
+                evaluateStartBranch(
+                    config = config,
+                    network = network,
+                    vpnRunning = vpnRunning,
+                    isSleeping = isSleeping,
+                    screenSleep = screenSleep,
+                    minuteOfDay = minuteOfDay,
+                )
             } else {
                 AutoTunnelDecision.Skip("ethernet_disabled")
             }

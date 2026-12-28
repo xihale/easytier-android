@@ -275,6 +275,7 @@ class AutoTunnelService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var coordinator: AutoTunnelCoordinator? = null
     private var networkPipeline: AutoTunnelNetworkPipeline? = null
+    private var screenSleepMonitor: ScreenSleepMonitor? = null
     private var settingsJob: Job? = null
     private var vpnStateJob: Job? = null
     private var connectivityManager: ConnectivityManager? = null
@@ -373,6 +374,16 @@ class AutoTunnelService : Service() {
                 )
         }
         val activeCoordinator = coordinator ?: return
+
+        if (screenSleepMonitor == null) {
+            val monitor =
+                ScreenSleepMonitor(this) { snapshot ->
+                    activeCoordinator.updateScreenSleepState(snapshot)
+                }
+            monitor.start()
+            screenSleepMonitor = monitor
+            activeCoordinator.updateScreenSleepState(monitor.currentSnapshot())
+        }
 
         if (networkPipeline == null) {
             networkPipeline =
@@ -629,6 +640,8 @@ class AutoTunnelService : Service() {
         }
         networkPipeline?.close()
         networkPipeline = null
+        screenSleepMonitor?.stop()
+        screenSleepMonitor = null
         coordinator?.close()
         settingsJob?.cancel()
         vpnStateJob?.cancel()
