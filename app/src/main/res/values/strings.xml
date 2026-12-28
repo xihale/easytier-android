@@ -318,7 +318,8 @@
     <string name="editor_err_cidr_invalid">请输入有效的 CIDR 网段（如 10.147.0.0/16）</string>
     <string name="editor_err_excluded_peer_subnet_invalid">请输入有效的非默认 IPv4 子网 CIDR（前缀 /8 - /32，如 192.168.1.0/24）</string>
     <string name="editor_err_whitelist_invalid">请输入网络名称、通配符（如 * 或 my-net-*）或 CIDR 网段（如 172.16.0.0/12）</string>
-    <string name="editor_err_ip_invalid">请输入有效的 IPv4 或 IPv6 地址</string>
+    <string name="editor_err_ip_invalid">请输入有效的非零 IPv4 地址（如 10.126.126.1）</string>
+    <string name="editor_err_exit_node_conflict">不能同时启用本机出口节点和远端出口节点，请先清除其中一项</string>
     <string name="editor_err_pf_bind_ip_empty">绑定 IP 不能为空</string>
     <string name="editor_err_pf_dst_ip_empty">目标 IP 不能为空</string>
     <string name="editor_err_pf_ip_invalid">请输入有效的 IPv4 地址（或 [IPv6]）</string>
@@ -442,6 +443,11 @@
     <string name="editor_exit_nodes">出口节点列表</string>
     <string name="editor_exit_nodes_empty">尚未指定出口节点</string>
     <string name="editor_exit_nodes_add">添加出口节点</string>
+    <string name="editor_exit_nodes_manual_routes_notice">当前已启用非空手动路由，连接时将覆盖此处的远端出口节点路由。</string>
+    <string name="editor_exit_node_conflict_basic_notice">当前网络同时配置了远端出口节点。不能同时作为出口节点并指定远端出口节点。</string>
+    <string name="editor_exit_node_clear_remote_action">清除远端出口节点</string>
+    <string name="editor_exit_node_conflict_advanced_notice">基础设置中已开启「作为出口节点」。使用远端出口节点前请先关闭本机出口节点。</string>
+    <string name="editor_exit_node_disable_local_action">关闭本机出口节点</string>
     <string name="editor_section_pf">端口转发</string>
     <string name="editor_pf_desc">将本机端口的流量转发到虚拟网络中的其他节点。</string>
     <string name="editor_pf_empty_title">暂无端口转发规则</string>

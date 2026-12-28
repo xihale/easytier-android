@@ -1,6 +1,7 @@
 package com.easytier.android.ui.screens.editor
 
 import android.content.Context
+import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
@@ -16,6 +17,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -208,7 +210,11 @@ internal fun BasicTab(
     )
     GroupedSection {
         Column(Modifier.padding(vertical = 4.dp)) {
-            ExitNodeSwitch(config.enableExitNode, update)
+            ExitNodeSwitch(
+                enableExitNode = config.enableExitNode,
+                hasRemoteExitNodes = config.exitNodes.orEmpty().any { it.isNotBlank() },
+                update = update,
+            )
         }
     }
 }
@@ -348,7 +354,13 @@ internal fun AdvancedTab(
     Spacer(Modifier.height(12.dp))
     GroupedSection {
         Column(Modifier.padding(vertical = 10.dp)) {
-            ExitNodesField(config.exitNodes, update, validation)
+            ExitNodesField(
+                exitNodes = config.exitNodes,
+                enableExitNode = config.enableExitNode == true,
+                manualRoutesActive = manualRoutesActive,
+                update = update,
+                validation = validation,
+            )
         }
     }
 
@@ -528,7 +540,11 @@ private fun RenderSearchSettingItem(
         }
 
         EditorSettingId.EnableExitNode -> {
-            ExitNodeSwitch(config.enableExitNode, update)
+            ExitNodeSwitch(
+                enableExitNode = config.enableExitNode,
+                hasRemoteExitNodes = config.exitNodes.orEmpty().any { it.isNotBlank() },
+                update = update,
+            )
         }
 
         EditorSettingId.SplitTunnel -> {
@@ -608,7 +624,13 @@ private fun RenderSearchSettingItem(
         }
 
         EditorSettingId.ExitNodes -> {
-            ExitNodesField(config.exitNodes, update, validation)
+            ExitNodesField(
+                exitNodes = config.exitNodes,
+                enableExitNode = config.enableExitNode == true,
+                manualRoutesActive = config.enableManualRoutes == true && !config.routes.isNullOrEmpty(),
+                update = update,
+                validation = validation,
+            )
         }
 
         EditorSettingId.RecvBpsLimit -> {
@@ -1106,16 +1128,69 @@ private fun PeerUrlsField(
 }
 
 @Composable
+private fun ExitNodeConflictNotice(
+    visible: Boolean,
+    message: String,
+    actionLabel: String,
+    onAction: () -> Unit,
+) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = expandVertically(tween(200, easing = FastOutSlowInEasing)) + fadeIn(tween(160)),
+        exit = shrinkVertically(tween(160, easing = FastOutSlowInEasing)) + fadeOut(tween(120)),
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.errorContainer,
+            shape = RoundedCornerShape(12.dp),
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+        ) {
+            Column(
+                modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 4.dp),
+            ) {
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                )
+                TextButton(
+                    onClick = onAction,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier.align(Alignment.End),
+                ) {
+                    Text(
+                        text = actionLabel,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun ExitNodeSwitch(
     enableExitNode: Boolean?,
+    hasRemoteExitNodes: Boolean,
     update: ((NetworkConfig) -> NetworkConfig) -> Unit,
 ) {
-    SwitchRow(
-        title = stringResource(R.string.editor_exit_node),
-        subtitle = stringResource(R.string.editor_exit_node_subtitle),
-        checked = enableExitNode ?: false,
-        onCheckedChange = { v -> update { it.copy(enableExitNode = v) } },
-    )
+    Column {
+        SwitchRow(
+            title = stringResource(R.string.editor_exit_node),
+            subtitle = stringResource(R.string.editor_exit_node_subtitle),
+            checked = enableExitNode ?: false,
+            onCheckedChange = { v -> update { it.copy(enableExitNode = v) } },
+        )
+        ExitNodeConflictNotice(
+            visible = enableExitNode == true && hasRemoteExitNodes,
+            message = stringResource(R.string.editor_exit_node_conflict_basic_notice),
+            actionLabel = stringResource(R.string.editor_exit_node_clear_remote_action),
+            onAction = { update { it.copy(exitNodes = emptyList()) } },
+        )
+    }
 }
 
 @Composable
@@ -1340,7 +1415,10 @@ private fun ManualRoutesControl(
 }
 
 @Composable
-private fun ManualRoutesOverrideNotice(visible: Boolean) {
+private fun ManualRoutesOverrideNotice(
+    visible: Boolean,
+    @StringRes messageRes: Int = R.string.editor_peer_subnets_manual_routes_notice,
+) {
     val statusColors = LocalStatusColors.current
     AnimatedVisibility(
         visible = visible,
@@ -1356,7 +1434,7 @@ private fun ManualRoutesOverrideNotice(visible: Boolean) {
                     .padding(horizontal = 16.dp, vertical = 6.dp),
         ) {
             Text(
-                text = stringResource(R.string.editor_peer_subnets_manual_routes_notice),
+                text = stringResource(messageRes),
                 style = MaterialTheme.typography.bodySmall,
                 color = statusColors.onWarningContainer,
                 modifier = Modifier.padding(12.dp),
@@ -1462,22 +1540,37 @@ internal fun RelayWhitelistControl(
 @Composable
 private fun ExitNodesField(
     exitNodes: List<String>?,
+    enableExitNode: Boolean,
+    manualRoutesActive: Boolean,
     update: ((NetworkConfig) -> NetworkConfig) -> Unit,
     validation: EditorValidationCallbacks,
 ) {
     val invalidIpMsg = stringResource(R.string.editor_err_ip_invalid)
-    StringListEditor(
-        label = stringResource(R.string.editor_exit_nodes),
-        items = exitNodes ?: emptyList(),
-        onChange = { list -> update { it.copy(exitNodes = list) } },
-        placeholder = "10.126.126.1",
-        emptyHint = stringResource(R.string.editor_exit_nodes_empty),
-        addButtonText = stringResource(R.string.editor_exit_nodes_add),
-        validator = { raw -> if (ConfigValidator.isValidIp(raw)) null else invalidIpMsg },
-        embedded = true,
-        error = validation.fieldErrors[ConfigValidator.EXIT_NODES],
-        modifier = CardInnerModifier,
-    )
+    val hasRemoteExitNodes = exitNodes.orEmpty().any { it.isNotBlank() }
+    Column {
+        ManualRoutesOverrideNotice(
+            visible = manualRoutesActive,
+            messageRes = R.string.editor_exit_nodes_manual_routes_notice,
+        )
+        ExitNodeConflictNotice(
+            visible = enableExitNode && hasRemoteExitNodes,
+            message = stringResource(R.string.editor_exit_node_conflict_advanced_notice),
+            actionLabel = stringResource(R.string.editor_exit_node_disable_local_action),
+            onAction = { update { it.copy(enableExitNode = false) } },
+        )
+        StringListEditor(
+            label = stringResource(R.string.editor_exit_nodes),
+            items = exitNodes ?: emptyList(),
+            onChange = { list -> update { it.copy(exitNodes = list) } },
+            placeholder = "10.126.126.1",
+            emptyHint = stringResource(R.string.editor_exit_nodes_empty),
+            addButtonText = stringResource(R.string.editor_exit_nodes_add),
+            validator = { raw -> if (ConfigValidator.isValidExitNodeIp(raw)) null else invalidIpMsg },
+            embedded = true,
+            error = validation.fieldErrors[ConfigValidator.EXIT_NODES],
+            modifier = CardInnerModifier,
+        )
+    }
 }
 
 @Composable
