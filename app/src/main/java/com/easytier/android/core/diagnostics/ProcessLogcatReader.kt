@@ -657,8 +657,8 @@ class DefaultProcessLogcatReader(
     }
 
     companion object {
-        private const val DEFAULT_BATCH_SIZE = 64
-        private const val DEFAULT_FLUSH_INTERVAL_MS = 100L
+        internal const val DEFAULT_BATCH_SIZE = 64
+        internal const val DEFAULT_FLUSH_INTERVAL_MS = 100L
         private const val MIN_CHANNEL_CAPACITY = 128
         private const val MAX_CHANNEL_CAPACITY = 8_192
         private const val NANOS_PER_MS = 1_000_000L

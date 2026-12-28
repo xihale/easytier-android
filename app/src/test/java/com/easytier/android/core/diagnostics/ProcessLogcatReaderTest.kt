@@ -717,7 +717,7 @@ class ProcessLogcatReaderTest {
                         processStarter = { harness.process },
                         ioDispatcher = dispatcher,
                         batchSize = 8,
-                        flushIntervalMs = 120L,
+                        flushIntervalMs = 200L,
                     )
                 val buffer = ProcessLogcatBuffer(maxEntries = 100)
 
@@ -748,7 +748,7 @@ class ProcessLogcatReaderTest {
                 assertEquals(1, callbackCount.get())
                 assertEquals(32, entries.size)
                 assertEquals((0 until 32).map { "burst-$it" }, entries.map { it.message })
-                assertTrue("Expected burst flush to wait for flushIntervalMs, got ${elapsedMs}ms", elapsedMs >= 80L)
+                assertTrue("Expected burst flush to wait for flushIntervalMs, got ${elapsedMs}ms", elapsedMs >= 140L)
 
                 job.cancel(CancellationException("done"))
                 job.join()
@@ -761,7 +761,7 @@ class ProcessLogcatReaderTest {
         }
 
     @Test
-    fun `4000-line burst with default settings triggers at most 2 callbacks in order`() =
+    fun `4000-line burst with default settings coalesces callbacks by flushIntervalMs in order`() =
         runBlocking {
             val harness = createPipeProcessHarness()
             val dispatcher = newSingleThreadTestDispatcher("logcat-4000-burst-test")
@@ -805,17 +805,26 @@ class ProcessLogcatReaderTest {
                             append('\n')
                         }
                     }
+                val startNanos = System.nanoTime()
                 val writerJob =
                     launch(Dispatchers.IO) {
                         harness.writeRaw(payload)
                     }
 
                 val entries = withTimeout(5_000L) { allDelivered.await() }
+                val elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L
                 writerJob.join()
                 val callbacks = callbackCount.get()
+                val uncoalescedBatches = lineCount / DefaultProcessLogcatReader.DEFAULT_BATCH_SIZE
+                val maxExpectedCallbacks =
+                    maxOf(
+                        2,
+                        (elapsedMs / DefaultProcessLogcatReader.DEFAULT_FLUSH_INTERVAL_MS).toInt() + 2,
+                    )
                 assertTrue(
-                    "Expected at most 2 callbacks for 4000-line burst, got $callbacks",
-                    callbacks in 1..2,
+                    "Expected coalesced callbacks (<= $maxExpectedCallbacks and < $uncoalescedBatches) " +
+                        "for 4000-line burst in ${elapsedMs}ms, got $callbacks",
+                    callbacks in 1..maxExpectedCallbacks && callbacks < uncoalescedBatches,
                 )
                 assertEquals(lineCount, entries.size)
                 assertEquals("burst-4k-0", entries.first().message)

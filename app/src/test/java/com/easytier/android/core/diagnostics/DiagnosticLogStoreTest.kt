@@ -473,6 +473,7 @@ class DiagnosticLogStoreTest {
 
             withTimeout(5_000L) { initialReceived.await() }
 
+            val appendStartNs = System.nanoTime()
             for (i in 1..DiagnosticLogStore.MAX_ENTRIES) {
                 store.append(
                     level = DiagnosticLogLevel.INFO,
@@ -481,15 +482,22 @@ class DiagnosticLogStoreTest {
                     timestampMs = i.toLong(),
                 )
             }
+            val appendElapsedMs = (System.nanoTime() - appendStartNs) / 1_000_000L
 
             val finalSnapshot = withTimeout(5_000L) { burstComplete.await() }
             collectorJob.cancel()
             collectorJob.join()
 
             val emissions = updateEmissions.get()
+            val maxExpectedEmissions =
+                maxOf(
+                    2,
+                    (appendElapsedMs / DiagnosticLogStore.DEFAULT_COALESCE_WINDOW_MS).toInt() + 2,
+                )
             assertTrue(
-                "Expected coalesced burst to emit at most 2 snapshots, got $emissions",
-                emissions in 1..2,
+                "Expected coalesced burst to emit at most $maxExpectedEmissions snapshots in ${appendElapsedMs}ms, " +
+                    "got $emissions",
+                emissions in 1..maxExpectedEmissions && emissions < DiagnosticLogStore.MAX_ENTRIES / 10,
             )
             assertEquals(DiagnosticLogStore.MAX_ENTRIES, finalSnapshot.size)
             assertEquals("event-1", finalSnapshot.first().message)

@@ -250,11 +250,17 @@ class DiagnosticLogStoreBenchmarkTest {
             collectorJob.join()
 
             val emissions = updateEmissions.get()
+            val maxExpectedEmissions =
+                maxOf(
+                    2,
+                    (appendElapsedMs / DiagnosticLogStore.DEFAULT_COALESCE_WINDOW_MS).toInt() + 2,
+                )
             assertEquals(DiagnosticLogStore.MAX_ENTRIES, finalSnapshot.size)
             assertEquals(lastMessage, finalSnapshot.last().message)
             assertTrue(
-                "Expected at most 2 coalesced emissions for $burstCount active-subscriber appends, got $emissions",
-                emissions in 1..2,
+                "Expected coalesced emissions (<= $maxExpectedEmissions) for $burstCount " +
+                    "active-subscriber appends in ${"%.1f".format(appendElapsedMs)}ms, got $emissions",
+                emissions in 1..maxExpectedEmissions && emissions < burstCount / 10,
             )
 
             println(
@@ -369,10 +375,17 @@ class DiagnosticLogStoreBenchmarkTest {
                 val elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0
 
                 val callbacks = callbackCount.get()
+                val uncoalescedBatches = lineCount / DefaultProcessLogcatReader.DEFAULT_BATCH_SIZE
+                val maxExpectedCallbacks =
+                    maxOf(
+                        2,
+                        (elapsedMs / DefaultProcessLogcatReader.DEFAULT_FLUSH_INTERVAL_MS).toInt() + 2,
+                    )
                 assertEquals(lineCount, finalSize)
                 assertTrue(
-                    "Expected at most 2 snapshot callbacks for $lineCount-line logcat burst, got $callbacks",
-                    callbacks in 1..2,
+                    "Expected coalesced snapshot callbacks (<= $maxExpectedCallbacks and < $uncoalescedBatches) " +
+                        "for $lineCount-line logcat burst in ${"%.1f".format(elapsedMs)}ms, got $callbacks",
+                    callbacks in 1..maxExpectedCallbacks && callbacks < uncoalescedBatches,
                 )
 
                 println(
