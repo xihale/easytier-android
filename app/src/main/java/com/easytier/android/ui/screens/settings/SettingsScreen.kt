@@ -759,8 +759,8 @@ fun SettingsScreen(
         onOpenSleep = onOpenSleep,
         onOpenTomlIo = onOpenTomlIo,
         onOpenLogs = onOpenLogs,
-        readWifiReadinessState = WifiSsidHelper::permissionState,
         vm = vm,
+        readWifiReadinessState = WifiSsidHelper::permissionState,
     )
 }
 
@@ -774,8 +774,8 @@ internal fun SettingsScreen(
     onOpenSleep: () -> Unit = {},
     onOpenTomlIo: () -> Unit = {},
     onOpenLogs: () -> Unit = {},
-    readWifiReadinessState: (Context) -> WifiLocationPermissionState,
     vm: SettingsViewModel = viewModel(),
+    readWifiReadinessState: (Context) -> WifiLocationPermissionState,
 ) {
     val settings by vm.settings.collectAsStateWithLifecycle()
     val context = LocalContext.current
