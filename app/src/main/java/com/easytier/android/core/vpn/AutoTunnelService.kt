@@ -36,6 +36,9 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -488,7 +491,18 @@ class AutoTunnelService : Service() {
                         postWatchingNotificationUpdate(readiness, evaluatedGeneration.get())
                     },
                     onSnapshot = { snapshot ->
-                        activeCoordinator.updateNetworkState(snapshot)
+                        val published =
+                            synchronized(liveStateLock) {
+                                if (isDestroyed) {
+                                    false
+                                } else {
+                                    publishLiveNetworkState(snapshot)
+                                    true
+                                }
+                            }
+                        if (published) {
+                            activeCoordinator.updateNetworkState(snapshot)
+                        }
                     },
                 ).also { it.start() }
         }
@@ -786,7 +800,10 @@ class AutoTunnelService : Service() {
     }
 
     override fun onDestroy() {
-        isDestroyed = true
+        synchronized(liveStateLock) {
+            isDestroyed = true
+            publishLiveNetworkState(null)
+        }
         notificationGeneration.incrementAndGet()
         mainHandler.removeCallbacksAndMessages(null)
         startGate.clearPendingStart()
@@ -833,6 +850,15 @@ class AutoTunnelService : Service() {
         const val ACTION_STOP = "com.easytier.android.STOP_AUTO_TUNNEL_SERVICE"
 
         private val startGate = ForegroundStartGate()
+        private val liveStateLock = Any()
+        private val liveNetworkStateFlow = MutableStateFlow<AutoTunnelNetworkState?>(null)
+        internal val liveNetworkState: StateFlow<AutoTunnelNetworkState?> = liveNetworkStateFlow.asStateFlow()
+
+        internal fun publishLiveNetworkState(snapshot: AutoTunnelNetworkState?) {
+            synchronized(liveStateLock) {
+                liveNetworkStateFlow.value = snapshot
+            }
+        }
 
         fun start(context: Context) {
             val intent = Intent(context, AutoTunnelService::class.java)
