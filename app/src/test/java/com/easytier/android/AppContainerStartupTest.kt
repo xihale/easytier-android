@@ -245,6 +245,11 @@ class AppContainerStartupTest {
                 baseApp.container.settingsRepository.settings
                     .first { !it.quickTileAdded }
             }
+            // handleToggleClick() resolves applicationContext to baseApp via guardedApp's base;
+            // cancel baseApp.applicationScope and drain the main looper so no in-flight Toast
+            // runnable leaks into the next Robolectric test.
+            baseApp.applicationScope.coroutineContext[Job]?.cancelAndJoin()
+            shadowOf(Looper.getMainLooper()).idle()
 
             assertEquals(0, mainThreadContainerAccesses.get())
         }

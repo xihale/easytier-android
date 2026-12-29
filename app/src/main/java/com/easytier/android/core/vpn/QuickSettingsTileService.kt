@@ -111,7 +111,10 @@ class QuickSettingsTileService : TileService() {
         app.applicationScope.launch {
             val container = app.container
             val settings = container.settingsRepository.settings.first()
-            if (container.appLockManager.shouldBlockQuickControl(settings)) {
+            if (settings.appLockEnabled &&
+                settings.lockQuickControls &&
+                container.appLockManager.shouldBlockQuickControl(settings)
+            ) {
                 Log.d(TAG, "onClick: blocked by app lock quick-control guard")
                 val unlockIntent =
                     Intent(this@QuickSettingsTileService, MainActivity::class.java).apply {

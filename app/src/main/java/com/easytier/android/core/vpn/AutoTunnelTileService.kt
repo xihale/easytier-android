@@ -89,7 +89,10 @@ class AutoTunnelTileService : TileService() {
             val container = app.container
             val repo = container.settingsRepository
             val current = repo.settings.first()
-            if (container.appLockManager.shouldBlockQuickControl(current)) {
+            if (current.appLockEnabled &&
+                current.lockQuickControls &&
+                container.appLockManager.shouldBlockQuickControl(current)
+            ) {
                 Log.d(TAG, "onClick: blocked by app lock quick-control guard")
                 val unlockIntent =
                     Intent(this@AutoTunnelTileService, MainActivity::class.java).apply {
