@@ -18,6 +18,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,6 +32,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -61,6 +64,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
@@ -3754,59 +3758,81 @@ private fun PeerDetailDialog(
                         )
                     }
                     if (ip != null) {
-                        Row(
+                        val ipInteraction = remember { MutableInteractionSource() }
+                        Box(
                             Modifier
-                                .padding(top = 6.dp)
+                                .offset(x = (-8).dp)
                                 .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                                .clip(MaterialTheme.shapes.small)
-                                .clickable(onClickLabel = copyIpLabel) { handleCopyAddress(ip) }
-                                .padding(vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                                .clickable(
+                                    interactionSource = ipInteraction,
+                                    indication = null,
+                                    onClickLabel = copyIpLabel,
+                                ) { handleCopyAddress(ip) },
+                            contentAlignment = Alignment.CenterStart,
                         ) {
-                            Text(
-                                ip,
-                                style =
-                                    MaterialTheme.typography.bodyMedium.copy(
-                                        fontFamily = FontFamily.Monospace,
-                                        fontFeatureSettings = "tnum",
-                                    ),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Icon(
-                                AppIcons.ContentCopy,
-                                contentDescription = copyIpLabel,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(start = 6.dp).size(14.dp),
-                            )
+                            Row(
+                                Modifier
+                                    .clip(MaterialTheme.shapes.small)
+                                    .indication(ipInteraction, ripple())
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    ip,
+                                    style =
+                                        MaterialTheme.typography.bodyMedium.copy(
+                                            fontFamily = FontFamily.Monospace,
+                                            fontFeatureSettings = "tnum",
+                                        ),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Icon(
+                                    AppIcons.ContentCopy,
+                                    contentDescription = copyIpLabel,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(start = 6.dp).size(14.dp),
+                                )
+                            }
                         }
                     }
                     if (magicDnsFqdn != null) {
-                        Row(
+                        val dnsInteraction = remember { MutableInteractionSource() }
+                        Box(
                             Modifier
-                                .padding(top = if (ip != null) 4.dp else 6.dp)
+                                .offset(x = (-8).dp)
                                 .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                                .clip(MaterialTheme.shapes.small)
-                                .clickable(onClickLabel = copyMagicDnsLabel) { handleCopyAddress(magicDnsFqdn) }
-                                .padding(vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                                .clickable(
+                                    interactionSource = dnsInteraction,
+                                    indication = null,
+                                    onClickLabel = copyMagicDnsLabel,
+                                ) { handleCopyAddress(magicDnsFqdn) },
+                            contentAlignment = Alignment.CenterStart,
                         ) {
-                            Text(
-                                magicDnsFqdn,
-                                style =
-                                    MaterialTheme.typography.bodyMedium.copy(
-                                        fontFamily = FontFamily.Monospace,
-                                    ),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                            Icon(
-                                AppIcons.ContentCopy,
-                                contentDescription = copyMagicDnsLabel,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(start = 6.dp).size(14.dp),
-                            )
+                            Row(
+                                Modifier
+                                    .clip(MaterialTheme.shapes.small)
+                                    .indication(dnsInteraction, ripple())
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    magicDnsFqdn,
+                                    style =
+                                        MaterialTheme.typography.bodyMedium.copy(
+                                            fontFamily = FontFamily.Monospace,
+                                        ),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                Icon(
+                                    AppIcons.ContentCopy,
+                                    contentDescription = copyMagicDnsLabel,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(start = 6.dp).size(14.dp),
+                                )
+                            }
                         }
                     }
                 }
