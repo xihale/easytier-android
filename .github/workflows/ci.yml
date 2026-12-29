@@ -82,6 +82,9 @@ jobs:
       - name: Test patch verification script
         run: bash .github/scripts/test_verify_patches.sh
 
+      - name: Test JNI symbol verification script
+        run: bash .github/scripts/test_verify_jni_symbols.sh
+
       - name: Test JNI lockfile PR script
         run: bash .github/scripts/test_update_jni_lockfile_pr.sh
 
