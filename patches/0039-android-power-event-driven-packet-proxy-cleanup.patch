@@ -1,8 +1,182 @@
 diff --git a/easytier-core/src/gateway/proxy/icmp_proxy_engine.rs b/easytier-core/src/gateway/proxy/icmp_proxy_engine.rs
-index fa066cb..153d220 100644
+index fa066cb..4d98840 100644
 --- a/easytier-core/src/gateway/proxy/icmp_proxy_engine.rs
 +++ b/easytier-core/src/gateway/proxy/icmp_proxy_engine.rs
-@@ -201,6 +201,14 @@ impl IcmpProxyEngine {
+@@ -8,7 +8,9 @@ use crate::packet::{PacketType, ZCPacket};
+ 
+ use super::{
+     cidr_table::ProxyCidrTable,
+-    ip_reassembler::{ComposeIpv4PacketArgs, IpProtocol, IpReassembler, compose_ipv4_packet},
++    ip_reassembler::{
++        AddFragmentResult, ComposeIpv4PacketArgs, IpProtocol, IpReassembler, compose_ipv4_packet,
++    },
+ };
+ 
+ #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+@@ -28,6 +30,23 @@ pub enum IcmpProxyAction {
+     SendToPeer(Vec<ZCPacket>),
+ }
+ 
++#[derive(Debug)]
++pub struct IcmpProxyPacketResult {
++    pub action: IcmpProxyAction,
++    pub new_fragment: bool,
++    pub new_entry: bool,
++}
++
++impl IcmpProxyPacketResult {
++    fn pass() -> Self {
++        Self {
++            action: IcmpProxyAction::Pass,
++            new_fragment: false,
++            new_entry: false,
++        }
++    }
++}
++
+ #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+ struct IcmpNatKey {
+     real_destination: Ipv4Addr,
+@@ -66,62 +85,75 @@ impl IcmpProxyEngine {
+         &self,
+         packet: &ZCPacket,
+         context: IcmpProxyContext,
+-    ) -> IcmpProxyAction {
++    ) -> IcmpProxyPacketResult {
+         if self.cidr_table.is_empty() && !context.enable_exit_node && !context.no_tun {
+-            return IcmpProxyAction::Pass;
++            return IcmpProxyPacketResult::pass();
+         }
+         let Some(virtual_ipv4) = context.virtual_ipv4 else {
+-            return IcmpProxyAction::Pass;
++            return IcmpProxyPacketResult::pass();
+         };
+         let Some(header) = packet.peer_manager_header() else {
+-            return IcmpProxyAction::Pass;
++            return IcmpProxyPacketResult::pass();
+         };
+         if header.packet_type != PacketType::Data as u8 || header.is_no_proxy() {
+-            return IcmpProxyAction::Pass;
++            return IcmpProxyPacketResult::pass();
+         }
+         let Ok(ipv4) = Ipv4Packet::new_checked(packet.payload()) else {
+-            return IcmpProxyAction::Pass;
++            return IcmpProxyPacketResult::pass();
+         };
+         if ipv4.version() != 4
+             || usize::from(ipv4.header_len()) < IPV4_HEADER_LEN
+             || ipv4.next_header() != IpProtocol::Icmp
+         {
+-            return IcmpProxyAction::Pass;
++            return IcmpProxyPacketResult::pass();
+         }
+ 
+         let mapped_destination = ipv4.dst_addr();
+         let real_destination = self.cidr_table.lookup_v4(mapped_destination);
+         let is_local_no_tun = context.no_tun && mapped_destination == virtual_ipv4;
+         if real_destination.is_none() && !header.is_exit_node() && !is_local_no_tun {
+-            return IcmpProxyAction::Pass;
++            return IcmpProxyPacketResult::pass();
+         }
+ 
+         let reassembled;
+         let request_bytes = if IpReassembler::is_packet_fragmented(&ipv4) {
+-            reassembled = self.reassembler.add_fragment(&ipv4);
+-            let Some(reassembled) = reassembled.as_ref() else {
+-                return IcmpProxyAction::Pass;
+-            };
+-            reassembled.as_slice()
++            match self.reassembler.add_fragment_with_status(&ipv4) {
++                AddFragmentResult::Complete(data) => {
++                    reassembled = data;
++                    reassembled.as_slice()
++                }
++                AddFragmentResult::Pending { new_entry } => {
++                    return IcmpProxyPacketResult {
++                        action: IcmpProxyAction::Pass,
++                        new_fragment: new_entry,
++                        new_entry: false,
++                    };
++                }
++                AddFragmentResult::Invalid => return IcmpProxyPacketResult::pass(),
++            }
+         } else {
+             ipv4.payload()
+         };
+         if request_bytes.len() < ICMP_ECHO_HEADER_LEN {
+-            return IcmpProxyAction::Pass;
++            return IcmpProxyPacketResult::pass();
+         }
+         let request = Icmpv4Packet::new_unchecked(request_bytes);
+         if request.msg_type() != Icmpv4Message::EchoRequest {
+-            return IcmpProxyAction::Pass;
++            return IcmpProxyPacketResult::pass();
+         }
+ 
+         if is_local_no_tun {
+-            return self.local_reply(
+-                mapped_destination,
+-                ipv4.src_addr(),
+-                header.to_peer_id.get(),
+-                header.from_peer_id.get(),
+-                &request,
+-            );
++            return IcmpProxyPacketResult {
++                action: self.local_reply(
++                    mapped_destination,
++                    ipv4.src_addr(),
++                    header.to_peer_id.get(),
++                    header.from_peer_id.get(),
++                    &request,
++                ),
++                new_fragment: false,
++                new_entry: false,
++            };
+         }
+ 
+         let real_destination = real_destination.unwrap_or(mapped_destination);
+@@ -130,20 +162,27 @@ impl IcmpProxyEngine {
+             identifier: request.echo_ident(),
+             sequence: request.echo_seq_no(),
+         };
+-        self.nat_table.insert(
+-            key,
+-            IcmpNatEntry {
+-                source_peer_id: header.from_peer_id.get(),
+-                local_peer_id: header.to_peer_id.get(),
+-                source_ip: ipv4.src_addr(),
+-                mapped_destination,
+-                started_at: Instant::now(),
+-            },
+-        );
++        let new_entry = self
++            .nat_table
++            .insert(
++                key,
++                IcmpNatEntry {
++                    source_peer_id: header.from_peer_id.get(),
++                    local_peer_id: header.to_peer_id.get(),
++                    source_ip: ipv4.src_addr(),
++                    mapped_destination,
++                    started_at: Instant::now(),
++                },
++            )
++            .is_none();
+ 
+-        IcmpProxyAction::SendToSocket {
+-            destination: real_destination,
+-            packet: request.as_ref().to_vec(),
++        IcmpProxyPacketResult {
++            action: IcmpProxyAction::SendToSocket {
++                destination: real_destination,
++                packet: request.as_ref().to_vec(),
++            },
++            new_fragment: false,
++            new_entry,
+         }
+     }
+ 
+@@ -201,6 +240,14 @@ impl IcmpProxyEngine {
          responses
      }
  
@@ -17,8 +191,177 @@ index fa066cb..153d220 100644
      pub fn remove_expired_entries(&self, max_age: Duration) {
          self.nat_table
              .retain(|_, entry| entry.started_at.elapsed() < max_age);
+@@ -308,13 +355,15 @@ mod tests {
+         let packet = echo_request("10.0.0.2".parse().unwrap(), "192.0.2.2".parse().unwrap());
+ 
+         assert!(matches!(
+-            engine.handle_peer_packet(
+-                &packet,
+-                IcmpProxyContext {
+-                    virtual_ipv4: Some("10.0.0.1".parse().unwrap()),
+-                    ..Default::default()
+-                }
+-            ),
++            engine
++                .handle_peer_packet(
++                    &packet,
++                    IcmpProxyContext {
++                        virtual_ipv4: Some("10.0.0.1".parse().unwrap()),
++                        ..Default::default()
++                    }
++                )
++                .action,
+             IcmpProxyAction::Pass
+         ));
+     }
+@@ -324,14 +373,17 @@ mod tests {
+         let engine = engine(None);
+         let packet = echo_request("10.0.0.2".parse().unwrap(), "10.0.0.1".parse().unwrap());
+ 
+-        let IcmpProxyAction::SendToPeer(replies) = engine.handle_peer_packet(
+-            &packet,
+-            IcmpProxyContext {
+-                virtual_ipv4: Some("10.0.0.1".parse().unwrap()),
+-                no_tun: true,
+-                ..Default::default()
+-            },
+-        ) else {
++        let IcmpProxyAction::SendToPeer(replies) = engine
++            .handle_peer_packet(
++                &packet,
++                IcmpProxyContext {
++                    virtual_ipv4: Some("10.0.0.1".parse().unwrap()),
++                    no_tun: true,
++                    ..Default::default()
++                },
++            )
++            .action
++        else {
+             panic!("expected local reply");
+         };
+         let [reply] = replies.as_slice() else {
+@@ -356,14 +408,16 @@ mod tests {
+         Ipv4Packet::new_unchecked(packet.mut_payload()).set_header_len(16);
+ 
+         assert!(matches!(
+-            engine.handle_peer_packet(
+-                &packet,
+-                IcmpProxyContext {
+-                    virtual_ipv4: Some("8.0.0.1".parse().unwrap()),
+-                    no_tun: true,
+-                    ..Default::default()
+-                }
+-            ),
++            engine
++                .handle_peer_packet(
++                    &packet,
++                    IcmpProxyContext {
++                        virtual_ipv4: Some("8.0.0.1".parse().unwrap()),
++                        no_tun: true,
++                        ..Default::default()
++                    }
++                )
++                .action,
+             IcmpProxyAction::Pass
+         ));
+     }
+@@ -379,13 +433,15 @@ mod tests {
+         let IcmpProxyAction::SendToSocket {
+             destination,
+             packet: request,
+-        } = engine.handle_peer_packet(
+-            &packet,
+-            IcmpProxyContext {
+-                virtual_ipv4: Some("10.0.0.1".parse().unwrap()),
+-                ..Default::default()
+-            },
+-        )
++        } = engine
++            .handle_peer_packet(
++                &packet,
++                IcmpProxyContext {
++                    virtual_ipv4: Some("10.0.0.1".parse().unwrap()),
++                    ..Default::default()
++                },
++            )
++            .action
+         else {
+             panic!("expected socket request");
+         };
+@@ -426,13 +482,15 @@ mod tests {
+         let destination = "127.0.0.42".parse().unwrap();
+         let request = echo_request("10.0.0.2".parse().unwrap(), "10.10.10.42".parse().unwrap());
+         assert!(matches!(
+-            engine.handle_peer_packet(
+-                &request,
+-                IcmpProxyContext {
+-                    virtual_ipv4: Some("10.0.0.1".parse().unwrap()),
+-                    ..Default::default()
+-                },
+-            ),
++            engine
++                .handle_peer_packet(
++                    &request,
++                    IcmpProxyContext {
++                        virtual_ipv4: Some("10.0.0.1".parse().unwrap()),
++                        ..Default::default()
++                    },
++                )
++                .action,
+             IcmpProxyAction::SendToSocket { .. }
+         ));
+ 
+@@ -471,14 +529,17 @@ mod tests {
+             &[0; 2400],
+         );
+ 
+-        let IcmpProxyAction::SendToPeer(replies) = engine.handle_peer_packet(
+-            &packet,
+-            IcmpProxyContext {
+-                virtual_ipv4: Some("10.0.0.1".parse().unwrap()),
+-                no_tun: true,
+-                ..Default::default()
+-            },
+-        ) else {
++        let IcmpProxyAction::SendToPeer(replies) = engine
++            .handle_peer_packet(
++                &packet,
++                IcmpProxyContext {
++                    virtual_ipv4: Some("10.0.0.1".parse().unwrap()),
++                    no_tun: true,
++                    ..Default::default()
++                },
++            )
++            .action
++        else {
+             panic!("expected local replies");
+         };
+ 
+@@ -502,13 +563,15 @@ mod tests {
+             &[0; 2400],
+         );
+         assert!(matches!(
+-            engine.handle_peer_packet(
+-                &packet,
+-                IcmpProxyContext {
+-                    virtual_ipv4: Some("10.0.0.1".parse().unwrap()),
+-                    ..Default::default()
+-                },
+-            ),
++            engine
++                .handle_peer_packet(
++                    &packet,
++                    IcmpProxyContext {
++                        virtual_ipv4: Some("10.0.0.1".parse().unwrap()),
++                        ..Default::default()
++                    },
++                )
++                .action,
+             IcmpProxyAction::SendToSocket { .. }
+         ));
+         assert!(engine.nat_table.contains_key(&IcmpNatKey {
 diff --git a/easytier-core/src/gateway/proxy/icmp_proxy_service.rs b/easytier-core/src/gateway/proxy/icmp_proxy_service.rs
-index 1c167f4..24f17af 100644
+index 1c167f4..962f5a2 100644
 --- a/easytier-core/src/gateway/proxy/icmp_proxy_service.rs
 +++ b/easytier-core/src/gateway/proxy/icmp_proxy_service.rs
 @@ -8,7 +8,10 @@ use std::{
@@ -156,7 +499,7 @@ index 1c167f4..24f17af 100644
      async fn handle_peer_packet(self: Arc<Self>, packet: ZCPacket) -> Option<ZCPacket> {
          let snapshot = self.runtime.proxy_runtime_snapshot();
 -        match self.engine.handle_peer_packet(
-+        let action = self.engine.handle_peer_packet(
++        let result = self.engine.handle_peer_packet(
              &packet,
              IcmpProxyContext {
                  virtual_ipv4: snapshot.virtual_ipv4,
@@ -165,17 +508,17 @@ index 1c167f4..24f17af 100644
              },
 -        ) {
 +        );
-+        if self.engine.has_fragments() {
++        if result.new_fragment {
 +            self.fragment_cleanup_notify.notify_one();
 +        }
-+        if matches!(action, IcmpProxyAction::SendToSocket { .. }) && self.engine.has_entries() {
++        if result.new_entry {
 +            self.entry_cleanup_notify.notify_one();
 +        }
-+        match action {
++        match result.action {
              IcmpProxyAction::Pass => Some(packet),
              IcmpProxyAction::SendToSocket {
                  destination,
-@@ -334,4 +388,236 @@ mod tests {
+@@ -334,4 +388,314 @@ mod tests {
          }
          assert_eq!(runtime.stop_count.load(Ordering::Acquire), 1);
      }
@@ -411,12 +754,177 @@ index 1c167f4..24f17af 100644
 +        yield_tasks().await;
 +        crate::wasi::time::clear_domain(domain);
 +    }
++
++    #[tokio::test(flavor = "current_thread")]
++    async fn icmp_proxy_pass_through_and_steady_state_packets_do_not_notify_cleanup_loops() {
++        let (peer_manager, service) = build_icmp_service(Duration::from_secs(10));
++        peer_manager.clear_resources().await;
++
++        async fn check_notifications(
++            service: &Arc<IcmpProxyService<TestIcmpRuntime>>,
++            packet: ZCPacket,
++        ) -> (Option<ZCPacket>, bool, bool) {
++            let frag_notified = service.fragment_cleanup_notify.notified();
++            tokio::pin!(frag_notified);
++            frag_notified.as_mut().enable();
++
++            let entry_notified = service.entry_cleanup_notify.notified();
++            tokio::pin!(entry_notified);
++            entry_notified.as_mut().enable();
++
++            let out = service.clone().handle_peer_packet(packet).await;
++
++            let frag_woken = tokio::select! {
++                biased;
++                _ = &mut frag_notified => true,
++                _ = std::future::ready(()) => false,
++            };
++            let entry_woken = tokio::select! {
++                biased;
++                _ = &mut entry_notified => true,
++                _ = std::future::ready(()) => false,
++            };
++            (out, frag_woken, entry_woken)
++        }
++
++        // Pass-through packet (non-mapped destination) must not notify either cleanup loop.
++        let mut pass_packet = build_icmp_echo_packet(false, 11, 1);
++        {
++            let mut ipv4 = smoltcp::wire::Ipv4Packet::new_unchecked(pass_packet.mut_payload());
++            ipv4.set_dst_addr(Ipv4Addr::new(192, 0, 2, 10));
++            ipv4.fill_checksum();
++        }
++        let (out, frag_woken, entry_woken) = check_notifications(&service, pass_packet).await;
++        assert!(out.is_some());
++        assert!(!frag_woken);
++        assert!(!entry_woken);
++
++        // First EchoRequest inserts a new NAT entry and wakes only entry_cleanup_notify.
++        let (out, frag_woken, entry_woken) =
++            check_notifications(&service, build_icmp_echo_packet(false, 12, 1)).await;
++        assert!(out.is_none());
++        assert!(!frag_woken);
++        assert!(entry_woken);
++
++        // Steady-state EchoRequest on the same NAT key must not notify either cleanup loop.
++        let (out, frag_woken, entry_woken) =
++            check_notifications(&service, build_icmp_echo_packet(false, 12, 1)).await;
++        assert!(out.is_none());
++        assert!(!frag_woken);
++        assert!(!entry_woken);
++
++        // First incomplete fragment inserts a new pending key and wakes only fragment_cleanup_notify.
++        let (out, frag_woken, entry_woken) =
++            check_notifications(&service, build_icmp_echo_packet(true, 13, 1)).await;
++        assert!(out.is_some());
++        assert!(frag_woken);
++        assert!(!entry_woken);
++
++        // Subsequent incomplete fragment for the same key must not notify either cleanup loop.
++        let mut second_frag = build_icmp_echo_packet(true, 13, 1);
++        {
++            let mut ipv4 = smoltcp::wire::Ipv4Packet::new_unchecked(second_frag.mut_payload());
++            ipv4.set_frag_offset(16);
++            ipv4.fill_checksum();
++        }
++        let (out, frag_woken, entry_woken) = check_notifications(&service, second_frag).await;
++        assert!(out.is_some());
++        assert!(!frag_woken);
++        assert!(!entry_woken);
++    }
  }
 diff --git a/easytier-core/src/gateway/proxy/ip_reassembler.rs b/easytier-core/src/gateway/proxy/ip_reassembler.rs
-index 8c8da48..5ed4a4e 100644
+index 8c8da48..8885756 100644
 --- a/easytier-core/src/gateway/proxy/ip_reassembler.rs
 +++ b/easytier-core/src/gateway/proxy/ip_reassembler.rs
-@@ -168,6 +168,10 @@ impl IpReassembler {
+@@ -3,7 +3,7 @@ use std::{
+     time::{Duration, Instant},
+ };
+ 
+-use dashmap::DashMap;
++use dashmap::{DashMap, mapref::entry::Entry};
+ pub use smoltcp::wire::IpProtocol;
+ use smoltcp::wire::Ipv4Packet;
+ 
+@@ -99,6 +99,13 @@ struct IpReassemblerValue {
+     timestamp: Instant,
+ }
+ 
++#[derive(Debug, PartialEq, Eq)]
++pub enum AddFragmentResult {
++    Complete(Vec<u8>),
++    Pending { new_entry: bool },
++    Invalid,
++}
++
+ #[derive(Debug)]
+ pub struct IpReassembler {
+     packets: DashMap<IpReassemblerKey, IpReassemblerValue>,
+@@ -121,10 +128,21 @@ impl IpReassembler {
+         !packet.more_frags()
+     }
+ 
++    #[cfg(test)]
+     pub fn add_fragment<T: AsRef<[u8]> + ?Sized>(
+         &self,
+         packet: &Ipv4Packet<&T>,
+     ) -> Option<Vec<u8>> {
++        match self.add_fragment_with_status(packet) {
++            AddFragmentResult::Complete(data) => Some(data),
++            AddFragmentResult::Pending { .. } | AddFragmentResult::Invalid => None,
++        }
++    }
++
++    pub fn add_fragment_with_status<T: AsRef<[u8]> + ?Sized>(
++        &self,
++        packet: &Ipv4Packet<&T>,
++    ) -> AddFragmentResult {
+         let total_length = packet.total_len() - packet.header_len() as u16;
+         if total_length != packet.payload().len() as u16 {
+             tracing::trace!(
+@@ -132,7 +150,7 @@ impl IpReassembler {
+                 payload_len = ?packet.payload().len(),
+                 "unexpected total length",
+             );
+-            return None;
++            return AddFragmentResult::Invalid;
+         }
+ 
+         let key = IpReassemblerKey {
+@@ -144,11 +162,16 @@ impl IpReassembler {
+ 
+         tracing::trace!(?key, offset = fragment.offset, total_length, "add fragment");
+ 
+-        let mut entry = self.packets.entry(key.clone()).or_insert_with(|| {
+-            let packet = IpPacket::new();
+-            let timestamp = Instant::now();
+-            IpReassemblerValue { packet, timestamp }
+-        });
++        let (mut entry, inserted) = match self.packets.entry(key.clone()) {
++            Entry::Occupied(entry) => (entry.into_ref(), false),
++            Entry::Vacant(entry) => (
++                entry.insert(IpReassemblerValue {
++                    packet: IpPacket::new(),
++                    timestamp: Instant::now(),
++                }),
++                true,
++            ),
++        };
+         let value_mut = entry.value_mut();
+ 
+         if Self::is_last_fragment(packet) {
+@@ -161,13 +184,19 @@ impl IpReassembler {
+         if let Some(data) = value_mut.packet.assemble() {
+             drop(entry);
+             self.packets.remove(&key);
+-            Some(data)
++            AddFragmentResult::Complete(data)
+         } else {
+             value_mut.timestamp = Instant::now();
+-            None
++            AddFragmentResult::Pending {
++                new_entry: inserted,
++            }
          }
      }
  
@@ -427,6 +935,61 @@ index 8c8da48..5ed4a4e 100644
      pub fn remove_expired_packets(&self) {
          let timeout = self.timeout;
          self.packets
+@@ -318,4 +347,54 @@ mod tests {
+         reassembler.remove_expired_packets();
+         assert_eq!(0, reassembler.packets.len());
+     }
++
++    #[test]
++    fn add_fragment_with_status_reports_new_pending_entries() {
++        let raw_packets = [
++            vec![
++                0x45, 0x00, 0x00, 0x1c, 0x1c, 0x46, 0x20, 0x01, 0x40, 0x06, 0xb1, 0xe6, 0xc0, 0xa8,
++                0x00, 0x01, 0xc0, 0xa8, 0x00, 0x02, 0x04, 0x05, 0x06, 0x07, 0x04, 0x05, 0x06, 0x07,
++            ],
++            vec![
++                0x45, 0x00, 0x00, 0x1c, 0x1c, 0x46, 0x00, 0x02, 0x40, 0x06, 0xb1, 0xe6, 0xc0, 0xa8,
++                0x00, 0x01, 0xc0, 0xa8, 0x00, 0x02, 0x08, 0x09, 0x0a, 0x0b, 0x04, 0x05, 0x06, 0x07,
++            ],
++            vec![
++                0x45, 0x00, 0x00, 0x1c, 0x1c, 0x46, 0x20, 0x00, 0x40, 0x06, 0xb1, 0xe6, 0xc0, 0xa8,
++                0x00, 0x01, 0xc0, 0xa8, 0x00, 0x02, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
++            ],
++            vec![
++                0x45, 0x00, 0x00, 0x1c, 0x1c, 0x47, 0x20, 0x00, 0x40, 0x06, 0xb1, 0xe6, 0xc0, 0xa8,
++                0x00, 0x01, 0xc0, 0xa8, 0x00, 0x02, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
++            ],
++        ];
++
++        let reassembler = IpReassembler::new(Duration::from_secs(10));
++
++        let p0 = Ipv4Packet::new_checked(raw_packets[0].as_slice()).unwrap();
++        assert_eq!(
++            reassembler.add_fragment_with_status(&p0),
++            AddFragmentResult::Pending { new_entry: true }
++        );
++
++        let p1 = Ipv4Packet::new_checked(raw_packets[1].as_slice()).unwrap();
++        assert_eq!(
++            reassembler.add_fragment_with_status(&p1),
++            AddFragmentResult::Pending { new_entry: false }
++        );
++
++        let p2 = Ipv4Packet::new_checked(raw_packets[2].as_slice()).unwrap();
++        assert!(matches!(
++            reassembler.add_fragment_with_status(&p2),
++            AddFragmentResult::Complete(_)
++        ));
++        assert!(reassembler.is_empty());
++
++        let p3 = Ipv4Packet::new_checked(raw_packets[3].as_slice()).unwrap();
++        assert_eq!(
++            reassembler.add_fragment_with_status(&p3),
++            AddFragmentResult::Pending { new_entry: true }
++        );
++        assert!(!reassembler.is_empty());
++    }
+ }
 diff --git a/easytier-core/src/gateway/proxy/tcp_proxy_engine.rs b/easytier-core/src/gateway/proxy/tcp_proxy_engine.rs
 index 5ea13d4..0c628ce 100644
 --- a/easytier-core/src/gateway/proxy/tcp_proxy_engine.rs
@@ -975,10 +1538,45 @@ index 964c7b3..a9c5728 100644
 +    }
  }
 diff --git a/easytier-core/src/gateway/proxy/udp_proxy_engine.rs b/easytier-core/src/gateway/proxy/udp_proxy_engine.rs
-index 6873ecd..eaee413 100644
+index 6873ecd..dcaf2f3 100644
 --- a/easytier-core/src/gateway/proxy/udp_proxy_engine.rs
 +++ b/easytier-core/src/gateway/proxy/udp_proxy_engine.rs
-@@ -159,6 +159,21 @@ impl UdpProxyEngine {
+@@ -18,7 +18,9 @@ use crate::{
+ 
+ use super::{
+     cidr_table::ProxyCidrTable,
+-    ip_reassembler::{ComposeIpv4PacketArgs, IpReassembler, compose_ipv4_packet},
++    ip_reassembler::{
++        AddFragmentResult, ComposeIpv4PacketArgs, IpReassembler, compose_ipv4_packet,
++    },
+     traits::UdpProxyRuntime,
+ };
+ 
+@@ -133,6 +135,23 @@ pub enum UdpProxyAction {
+     Pass,
+ }
+ 
++#[derive(Debug)]
++pub struct UdpProxyPacketResult {
++    pub action: UdpProxyAction,
++    pub new_fragment: bool,
++    pub new_entry: bool,
++}
++
++impl UdpProxyPacketResult {
++    fn pass() -> Self {
++        Self {
++            action: UdpProxyAction::Pass,
++            new_fragment: false,
++            new_entry: false,
++        }
++    }
++}
++
+ #[derive(Debug)]
+ pub struct UdpProxyEngine {
+     cidr_table: Arc<ProxyCidrTable>,
+@@ -159,6 +178,21 @@ impl UdpProxyEngine {
          self.nat_ids.iter().map(|entry| *entry.key()).collect()
      }
  
@@ -1000,8 +1598,157 @@ index 6873ecd..eaee413 100644
      pub fn remove_expired_entries(&self) -> Vec<UdpNatEntryId> {
          let mut removed = Vec::new();
          self.nat_table.retain(|_, entry| {
+@@ -194,27 +228,27 @@ impl UdpProxyEngine {
+         packet: &ZCPacket,
+         ctx: UdpProxyPeerContext,
+         runtime: &impl UdpProxyRuntime,
+-    ) -> UdpProxyAction {
++    ) -> UdpProxyPacketResult {
+         if self.cidr_table.is_empty() && !ctx.enable_exit_node && !ctx.no_tun {
+-            return UdpProxyAction::Pass;
++            return UdpProxyPacketResult::pass();
+         }
+ 
+         let Some(virtual_ipv4) = ctx.virtual_ipv4 else {
+-            return UdpProxyAction::Pass;
++            return UdpProxyPacketResult::pass();
+         };
+         let Some(hdr) = packet.peer_manager_header() else {
+-            return UdpProxyAction::Pass;
++            return UdpProxyPacketResult::pass();
+         };
+         let is_exit_node = hdr.is_exit_node();
+         if hdr.packet_type != PacketType::Data as u8 || hdr.is_no_proxy() {
+-            return UdpProxyAction::Pass;
++            return UdpProxyPacketResult::pass();
+         };
+ 
+         let Ok(ipv4) = Ipv4Packet::new_checked(packet.payload()) else {
+-            return UdpProxyAction::Pass;
++            return UdpProxyPacketResult::pass();
+         };
+         if ipv4.version() != 4 || ipv4.next_header() != IpProtocol::Udp {
+-            return UdpProxyAction::Pass;
++            return UdpProxyPacketResult::pass();
+         }
+ 
+         let origin_dst_ip = ipv4.dst_addr();
+@@ -224,22 +258,37 @@ impl UdpProxyEngine {
+         if let Some(mapped_real_ip) = self.cidr_table.lookup_v4(origin_dst_ip) {
+             real_dst_ip = mapped_real_ip;
+         } else if !is_exit_node && !no_tun_local_virtual_ip {
+-            return UdpProxyAction::Pass;
++            return UdpProxyPacketResult::pass();
+         }
+ 
+         let reassembled_buf;
+         let udp_packet = if IpReassembler::is_packet_fragmented(&ipv4) {
+-            let Some(buf) = self.ip_reassembler.add_fragment(&ipv4) else {
+-                return UdpProxyAction::Drop;
+-            };
+-            reassembled_buf = buf;
+-            let Ok(udp_packet) = UdpPacket::new_checked(reassembled_buf.as_slice()) else {
+-                return UdpProxyAction::Pass;
+-            };
+-            udp_packet
++            match self.ip_reassembler.add_fragment_with_status(&ipv4) {
++                AddFragmentResult::Complete(buf) => {
++                    reassembled_buf = buf;
++                    let Ok(udp_packet) = UdpPacket::new_checked(reassembled_buf.as_slice()) else {
++                        return UdpProxyPacketResult::pass();
++                    };
++                    udp_packet
++                }
++                AddFragmentResult::Pending { new_entry } => {
++                    return UdpProxyPacketResult {
++                        action: UdpProxyAction::Drop,
++                        new_fragment: new_entry,
++                        new_entry: false,
++                    };
++                }
++                AddFragmentResult::Invalid => {
++                    return UdpProxyPacketResult {
++                        action: UdpProxyAction::Drop,
++                        new_fragment: false,
++                        new_entry: false,
++                    };
++                }
++            }
+         } else {
+             let Ok(udp_packet) = UdpPacket::new_checked(ipv4.payload()) else {
+-                return UdpProxyAction::Pass;
++                return UdpProxyPacketResult::pass();
+             };
+             udp_packet
+         };
+@@ -262,8 +311,8 @@ impl UdpProxyEngine {
+             SocketAddr::new(origin_dst_ip.into(), udp_packet.dst_port()),
+         );
+         let deny_dst = SocketAddr::new(real_dst_ip.into(), udp_packet.dst_port());
+-        let nat_entry = match self.nat_table.entry(nat_key) {
+-            Entry::Occupied(entry) => entry.get().clone(),
++        let (nat_entry, new_entry) = match self.nat_table.entry(nat_key) {
++            Entry::Occupied(entry) => (entry.get().clone(), false),
+             Entry::Vacant(entry) => {
+                 let denied = runtime.should_deny_udp_proxy(deny_dst);
+                 let nat_entry = Arc::new(UdpNatEntry::new(
+@@ -277,7 +326,7 @@ impl UdpProxyEngine {
+                 ));
+                 self.nat_ids.insert(nat_entry.id(), nat_key);
+                 tracing::info!(?packet, ?ipv4, ?udp_packet, "udp nat table entry created");
+-                entry.insert(nat_entry).clone()
++                (entry.insert(nat_entry).clone(), true)
+             }
+         };
+ 
+@@ -286,14 +335,22 @@ impl UdpProxyEngine {
+                 dst_port = udp_packet.dst_port(),
+                 "dst socket is in running listeners, ignore it"
+             );
+-            return UdpProxyAction::Drop;
++            return UdpProxyPacketResult {
++                action: UdpProxyAction::Drop,
++                new_fragment: false,
++                new_entry,
++            };
+         }
+ 
+         nat_entry.mark_active();
+-        UdpProxyAction::ForwardToSocket {
+-            entry_id: nat_entry.id(),
+-            dst: dst_socket,
+-            payload: Bytes::copy_from_slice(udp_packet.payload()),
++        UdpProxyPacketResult {
++            action: UdpProxyAction::ForwardToSocket {
++                entry_id: nat_entry.id(),
++                dst: dst_socket,
++                payload: Bytes::copy_from_slice(udp_packet.payload()),
++            },
++            new_fragment: false,
++            new_entry,
+         }
+     }
+ 
+@@ -479,7 +536,7 @@ mod tests {
+         let mut zc = ZCPacket::new_with_payload(&request);
+         zc.fill_peer_manager_hdr(1, 2, PacketType::Data as u8);
+ 
+-        let action = engine.handle_peer_packet(
++        let result = engine.handle_peer_packet(
+             &zc,
+             UdpProxyPeerContext {
+                 virtual_ipv4: Some("10.144.144.204".parse().unwrap()),
+@@ -488,7 +545,7 @@ mod tests {
+             },
+             &TestRuntime,
+         );
+-        let UdpProxyAction::ForwardToSocket { entry_id, .. } = action else {
++        let UdpProxyAction::ForwardToSocket { entry_id, .. } = result.action else {
+             panic!("expected forward action");
+         };
+ 
 diff --git a/easytier-core/src/gateway/proxy/udp_proxy_service.rs b/easytier-core/src/gateway/proxy/udp_proxy_service.rs
-index e06d4e1..b19d105 100644
+index e06d4e1..db9b48d 100644
 --- a/easytier-core/src/gateway/proxy/udp_proxy_service.rs
 +++ b/easytier-core/src/gateway/proxy/udp_proxy_service.rs
 @@ -5,6 +5,7 @@ use std::sync::{
@@ -1102,23 +1849,39 @@ index e06d4e1..b19d105 100644
                  let Some(service) = service.upgrade() else {
                      break;
                  };
-@@ -136,6 +181,15 @@ impl<R: UdpProxyRuntime + 'static> UdpProxyService<R> {
+@@ -126,7 +171,7 @@ impl<R: UdpProxyRuntime + 'static> UdpProxyService<R> {
+ 
+     async fn handle_peer_packet(self: Arc<Self>, packet: ZCPacket) -> Option<ZCPacket> {
+         let snapshot = self.runtime.proxy_runtime_snapshot();
+-        let action = self.engine.handle_peer_packet(
++        let result = self.engine.handle_peer_packet(
+             &packet,
+             UdpProxyPeerContext {
+                 virtual_ipv4: snapshot.virtual_ipv4,
+@@ -136,13 +181,20 @@ impl<R: UdpProxyRuntime + 'static> UdpProxyService<R> {
              self.runtime.as_ref(),
          );
  
-+        if !matches!(action, UdpProxyAction::Pass) {
-+            if self.engine.has_fragments() {
-+                self.fragment_cleanup_notify.notify_one();
-+            }
-+            if self.engine.has_entries() {
-+                self.entry_cleanup_notify.notify_one();
-+            }
++        if result.new_fragment {
++            self.fragment_cleanup_notify.notify_one();
++        }
++        if result.new_entry {
++            self.entry_cleanup_notify.notify_one();
 +        }
 +
          let UdpProxyAction::ForwardToSocket {
              entry_id,
              dst,
-@@ -215,3 +269,318 @@ impl<R: UdpProxyRuntime + 'static> PeerPacketFilter for UdpProxyServiceFilter<R>
+             payload,
+-        } = action
++        } = result.action
+         else {
+-            return matches!(action, UdpProxyAction::Pass).then_some(packet);
++            return matches!(result.action, UdpProxyAction::Pass).then_some(packet);
+         };
+ 
+         let sink: Arc<dyn UdpProxyResponseSink> = self.clone();
+@@ -215,3 +267,419 @@ impl<R: UdpProxyRuntime + 'static> PeerPacketFilter for UdpProxyServiceFilter<R>
          service.handle_peer_packet(packet).await
      }
  }
@@ -1435,5 +2198,106 @@ index e06d4e1..b19d105 100644
 +        service.tasks.lock().unwrap().abort_all();
 +        yield_tasks().await;
 +        crate::wasi::time::clear_domain(domain);
++    }
++
++    #[tokio::test(flavor = "current_thread")]
++    async fn udp_proxy_pass_through_and_steady_state_packets_do_not_notify_cleanup_loops() {
++        let peer_manager = build_peer_manager();
++        let runtime = Arc::new(TestUdpRuntime::default());
++        let service = UdpProxyService::new(
++            peer_manager.clone(),
++            runtime.clone(),
++            build_cidr_table(),
++            Duration::from_secs(10),
++        );
++        peer_manager.clear_resources().await;
++
++        async fn check_notifications(
++            service: &Arc<UdpProxyService<TestUdpRuntime>>,
++            packet: ZCPacket,
++        ) -> (Option<ZCPacket>, bool, bool) {
++            let frag_notified = service.fragment_cleanup_notify.notified();
++            tokio::pin!(frag_notified);
++            frag_notified.as_mut().enable();
++
++            let entry_notified = service.entry_cleanup_notify.notified();
++            tokio::pin!(entry_notified);
++            entry_notified.as_mut().enable();
++
++            let out = service.clone().handle_peer_packet(packet).await;
++
++            let frag_woken = tokio::select! {
++                biased;
++                _ = &mut frag_notified => true,
++                _ = std::future::ready(()) => false,
++            };
++            let entry_woken = tokio::select! {
++                biased;
++                _ = &mut entry_notified => true,
++                _ = std::future::ready(()) => false,
++            };
++            (out, frag_woken, entry_woken)
++        }
++
++        // Pass-through packet (non-mapped destination) must not notify either cleanup loop.
++        let mut pass_packet = build_udp_packet(42001, 5353, false, 20);
++        {
++            let mut ipv4 = Ipv4Packet::new_unchecked(pass_packet.mut_payload());
++            ipv4.set_dst_addr(Ipv4Addr::new(192, 0, 2, 10));
++            ipv4.fill_checksum();
++        }
++        let (out, frag_woken, entry_woken) = check_notifications(&service, pass_packet).await;
++        assert!(out.is_some());
++        assert!(!frag_woken);
++        assert!(!entry_woken);
++
++        // First proxied UDP packet inserts a new NAT entry and wakes only entry_cleanup_notify.
++        let (out, frag_woken, entry_woken) =
++            check_notifications(&service, build_udp_packet(42002, 5353, false, 21)).await;
++        assert!(out.is_none());
++        assert!(!frag_woken);
++        assert!(entry_woken);
++
++        // Steady-state UDP packet on the same NAT entry must not notify either cleanup loop.
++        let (out, frag_woken, entry_woken) =
++            check_notifications(&service, build_udp_packet(42002, 5353, false, 22)).await;
++        assert!(out.is_none());
++        assert!(!frag_woken);
++        assert!(!entry_woken);
++
++        // First denied UDP packet inserts a denied NAT entry and wakes only entry_cleanup_notify.
++        runtime.deny.store(true, Ordering::Release);
++        let (out, frag_woken, entry_woken) =
++            check_notifications(&service, build_udp_packet(42003, 5353, false, 23)).await;
++        assert!(out.is_none());
++        assert!(!frag_woken);
++        assert!(entry_woken);
++
++        // Steady-state denied UDP packet on the same NAT entry must not notify either cleanup loop.
++        let (out, frag_woken, entry_woken) =
++            check_notifications(&service, build_udp_packet(42003, 5353, false, 24)).await;
++        assert!(out.is_none());
++        assert!(!frag_woken);
++        assert!(!entry_woken);
++
++        // First incomplete UDP fragment inserts a new pending key and wakes only fragment_cleanup_notify.
++        runtime.deny.store(false, Ordering::Release);
++        let (out, frag_woken, entry_woken) =
++            check_notifications(&service, build_udp_packet(42004, 5353, true, 25)).await;
++        assert!(out.is_none());
++        assert!(frag_woken);
++        assert!(!entry_woken);
++
++        // Subsequent incomplete UDP fragment for the same key must not notify either cleanup loop.
++        let mut second_frag = build_udp_packet(42004, 5353, true, 25);
++        {
++            let mut ipv4 = Ipv4Packet::new_unchecked(second_frag.mut_payload());
++            ipv4.set_frag_offset(16);
++            ipv4.fill_checksum();
++        }
++        let (out, frag_woken, entry_woken) = check_notifications(&service, second_frag).await;
++        assert!(out.is_none());
++        assert!(!frag_woken);
++        assert!(!entry_woken);
 +    }
 +}
