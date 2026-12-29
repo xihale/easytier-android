@@ -654,7 +654,8 @@
     <string name="clash_help_import_intro">Paste into Clash override (before MATCH) to route virtual subnets and Magic DNS to local SOCKS5:</string>
     <string name="clash_help_intro_note">IP rules come from routes of running instances — start a network first to obtain its route IPs before IP-CIDR rules can be generated; until then the snippet contains only the SOCKS5 proxy declaration.</string>
     <string name="clash_help_copied_snippet">Routing snippet copied</string>
-    <string name="clash_help_socks5_off_hint">SOCKS5 listener is off — enable it in Settings → SOCKS5 first so the snippet port matches the actual listener.</string>
+    <string name="clash_help_panel_proxies_rules">Proxies &amp; rules</string>
+    <string name="clash_help_socks5_off_hint">SOCKS5 listener is off. Turn it on so the snippet port matches the actual listener.</string>
     <string name="clash_help_no_cidr_hint">No virtual subnets detected — start a network or configure a virtual IP / proxied subnets for one, and this snippet updates live.</string>
     <string name="clash_help_section_loop">Loop prevention</string>
     <string name="clash_help_loop_plan_a_title">Per-app exclusion</string>
@@ -662,6 +663,7 @@
     <string name="clash_help_loop_plan_a">Exclude EasyTier in Clash per-app proxy so underlying hole-punching traffic stays direct.</string>
     <string name="clash_help_loop_plan_b_title">Endpoint direct rules</string>
     <string name="clash_help_loop_plan_b">Or place these node endpoints at the top of rules:</string>
+    <string name="clash_help_panel_direct_rules">Direct rules</string>
     <string name="clash_help_copied_rules">Direct rules copied</string>
     <string name="clash_help_section_background">Background keep-alive</string>
     <string name="clash_help_battery_title">Battery optimization whitelist</string>

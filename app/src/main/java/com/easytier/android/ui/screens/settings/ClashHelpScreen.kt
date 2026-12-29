@@ -1,6 +1,7 @@
 package com.easytier.android.ui.screens.settings
 
 import android.content.ClipData
+import android.content.Context
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
@@ -51,6 +52,7 @@ import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -82,7 +84,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+
+internal const val CLASH_HELP_SOCKS5_ENABLE_BUTTON_TAG = "clash_help_socks5_enable_button"
+internal const val CLASH_HELP_BATTERY_ACTION_BUTTON_TAG = "clash_help_battery_action_button"
 
 private data class ClashInputs(
     val socks5Enabled: Boolean,
@@ -94,6 +100,14 @@ private data class ClashInputs(
     val directRules: String = "",
 )
 
+private data class ClashHelpUiState(
+    val socks5Enabled: Boolean,
+    val socks5Port: Int,
+    val detectedRoutes: Boolean,
+    val snippet: String,
+    val directRules: String,
+)
+
 /**
  * Clash 对接页：
  * 1. 路由覆写（实时生成 YAML + 柔和等宽高亮代码面板）
@@ -102,23 +116,26 @@ private data class ClashInputs(
  * 4. 排障速查
  */
 @Composable
-fun ClashHelpScreen(onBack: () -> Unit) {
+fun ClashHelpScreen(
+    onBack: () -> Unit,
+    loadBatteryStatus: suspend (Context) -> BatteryExemptionStatus = BackgroundPermission::batteryExemptionStatusAsync,
+) {
     val context = LocalContext.current
     val resources = LocalResources.current
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboard.current
 
-    var batteryStatus by rememberSaveable { mutableStateOf(BatteryExemptionStatus.Whitelisted) }
+    var batteryStatus by rememberSaveable { mutableStateOf<BatteryExemptionStatus?>(null) }
     LaunchedEffect(Unit) {
-        batteryStatus = BackgroundPermission.batteryExemptionStatusAsync(context)
+        batteryStatus = loadBatteryStatus(context)
     }
     val batteryLauncher =
         rememberLauncherForActivityResult(
             ActivityResultContracts.StartActivityForResult(),
         ) {
             scope.launch {
-                batteryStatus = BackgroundPermission.batteryExemptionStatusAsync(context)
+                batteryStatus = loadBatteryStatus(context)
             }
         }
 
@@ -131,10 +148,8 @@ fun ClashHelpScreen(onBack: () -> Unit) {
         }
     }
 
-    var snippet by remember { mutableStateOf("") }
-    var directRules by remember { mutableStateOf("") }
-    var socks5Enabled by remember { mutableStateOf(true) }
-    var detectedRoutes by remember { mutableStateOf(false) }
+    var uiState by remember { mutableStateOf<ClashHelpUiState?>(null) }
+    var enablingSocks5 by remember { mutableStateOf(false) }
 
     // 片段随配置按需生成：进入 STARTED 后才监听，提取路由/DNS 特征并 distinctUntilChanged，
     // 避免 2 秒一次的流量字节计数器跳动触发高开销的 YAML 语法树与字符串重复生成。
@@ -165,12 +180,17 @@ fun ClashHelpScreen(onBack: () -> Unit) {
                     directRules = direct,
                 )
             }.distinctUntilChanged()
-                .flowOn(Dispatchers.Default)
-                .collect { inputs ->
-                    socks5Enabled = inputs.socks5Enabled
-                    detectedRoutes = inputs.cidrs.isNotEmpty() || inputs.zones.isNotEmpty()
-                    snippet = ClashRouteGenerator.generate(inputs.socks5Port, inputs.cidrs, inputs.zones)
-                    directRules = inputs.directRules
+                .map { inputs ->
+                    ClashHelpUiState(
+                        socks5Enabled = inputs.socks5Enabled,
+                        socks5Port = inputs.socks5Port,
+                        detectedRoutes = inputs.cidrs.isNotEmpty() || inputs.zones.isNotEmpty(),
+                        snippet = ClashRouteGenerator.generate(inputs.socks5Port, inputs.cidrs, inputs.zones),
+                        directRules = inputs.directRules,
+                    )
+                }.flowOn(Dispatchers.Default)
+                .collect { state ->
+                    uiState = state
                 }
         }
     }
@@ -181,6 +201,7 @@ fun ClashHelpScreen(onBack: () -> Unit) {
     ) {
         scope.launch {
             clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("clash", text)))
+            snackbar.currentSnackbarData?.dismiss()
             snackbar.showSnackbar(message)
         }
     }
@@ -235,14 +256,65 @@ fun ClashHelpScreen(onBack: () -> Unit) {
                 }
             }
 
-            if (!socks5Enabled) {
+            val resolvedState = uiState
+            if (resolvedState != null && !resolvedState.socks5Enabled) {
+                val statusColors = LocalStatusColors.current
                 Spacer(Modifier.height(10.dp))
-                Text(
-                    stringResource(R.string.clash_help_socks5_off_hint),
-                    style = MaterialTheme.typography.bodySmall.copy(letterSpacing = 0.sp),
-                    color = LocalStatusColors.current.warning,
-                    modifier = Modifier.padding(horizontal = 4.dp),
-                )
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    color = statusColors.warningContainer,
+                    tonalElevation = 0.dp,
+                    shadowElevation = 0.dp,
+                ) {
+                    Row(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            stringResource(R.string.clash_help_socks5_off_hint),
+                            style =
+                                MaterialTheme.typography.bodySmall.copy(
+                                    lineHeight = 18.sp,
+                                    letterSpacing = 0.sp,
+                                ),
+                            color = statusColors.onWarningContainer,
+                            modifier = Modifier.weight(1f),
+                        )
+                        FilledTonalButton(
+                            onClick = {
+                                if (enablingSocks5) return@FilledTonalButton
+                                enablingSocks5 = true
+                                val targetPort = resolvedState.socks5Port
+                                scope.launch {
+                                    try {
+                                        EasyTierApp.get().container.settingsRepository.setSocks5(
+                                            enabled = true,
+                                            port = targetPort,
+                                        )
+                                    } finally {
+                                        enablingSocks5 = false
+                                    }
+                                }
+                            },
+                            enabled = !enablingSocks5,
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                            modifier =
+                                Modifier
+                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                    .testTag(CLASH_HELP_SOCKS5_ENABLE_BUTTON_TAG),
+                        ) {
+                            Text(
+                                stringResource(R.string.common_turn_on),
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                        }
+                    }
+                }
             }
 
             // --- 1. 路由覆写 ---
@@ -256,16 +328,17 @@ fun ClashHelpScreen(onBack: () -> Unit) {
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
+                    val snippet = resolvedState?.snippet.orEmpty()
                     if (snippet.isNotEmpty()) {
                         YamlCodePanel(
-                            header = "proxies & rules",
+                            header = stringResource(R.string.clash_help_panel_proxies_rules),
                             code = snippet,
                             onCopy = {
                                 copy(snippet, resources.getString(R.string.clash_help_copied_snippet))
                             },
                         )
                     }
-                    if (snippet.isNotEmpty() && !detectedRoutes) {
+                    if (resolvedState != null && snippet.isNotEmpty() && !resolvedState.detectedRoutes) {
                         Text(
                             stringResource(R.string.clash_help_no_cidr_hint),
                             style = MaterialTheme.typography.bodySmall.copy(letterSpacing = 0.sp),
@@ -319,6 +392,7 @@ fun ClashHelpScreen(onBack: () -> Unit) {
                         )
                     }
 
+                    val directRules = resolvedState?.directRules.orEmpty()
                     if (directRules.isNotEmpty()) {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -344,7 +418,7 @@ fun ClashHelpScreen(onBack: () -> Unit) {
                                 )
                             }
                             YamlCodePanel(
-                                header = "direct rules",
+                                header = stringResource(R.string.clash_help_panel_direct_rules),
                                 code = directRules,
                                 onCopy = {
                                     copy(directRules, resources.getString(R.string.clash_help_copied_rules))
@@ -389,26 +463,32 @@ fun ClashHelpScreen(onBack: () -> Unit) {
                         showOpenSettingsFailed()
                     }
                 }
+                val resolvedBatteryStatus = batteryStatus
                 val batterySubtitleRes =
-                    when (batteryStatus) {
+                    when (resolvedBatteryStatus) {
                         BatteryExemptionStatus.Whitelisted -> R.string.clash_help_battery_ok
                         BatteryExemptionStatus.CustomRomManualVerify -> R.string.clash_help_battery_custom_rom_hint
                         BatteryExemptionStatus.NotWhitelisted -> R.string.clash_help_battery_missing
+                        null -> null
                     }
                 val batteryRowClick: (() -> Unit)? =
-                    when (batteryStatus) {
-                        BatteryExemptionStatus.Whitelisted -> null
+                    when (resolvedBatteryStatus) {
+                        BatteryExemptionStatus.Whitelisted, null -> null
                         BatteryExemptionStatus.CustomRomManualVerify -> openBatteryAppDetails
                         BatteryExemptionStatus.NotWhitelisted -> requestWhitelist
                     }
                 Column(modifier = Modifier.padding(vertical = 4.dp)) {
                     ClashActionRow(
                         title = stringResource(R.string.clash_help_battery_title),
-                        subtitle = stringResource(batterySubtitleRes),
+                        subtitle = batterySubtitleRes?.let { stringResource(it) }.orEmpty(),
                         icon = AppIcons.Shield,
                         onClick = batteryRowClick,
                         trailing = {
-                            when (batteryStatus) {
+                            when (resolvedBatteryStatus) {
+                                null -> {
+                                    Spacer(Modifier.height(48.dp))
+                                }
+
                                 BatteryExemptionStatus.Whitelisted -> {
                                     PillBadge(
                                         text = stringResource(R.string.clash_help_battery_badge),
@@ -421,7 +501,10 @@ fun ClashHelpScreen(onBack: () -> Unit) {
                                     FilledTonalButton(
                                         onClick = openBatteryAppDetails,
                                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                                        modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+                                        modifier =
+                                            Modifier
+                                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                                .testTag(CLASH_HELP_BATTERY_ACTION_BUTTON_TAG),
                                     ) {
                                         Text(
                                             stringResource(R.string.clash_help_battery_custom_rom_action),
@@ -434,7 +517,10 @@ fun ClashHelpScreen(onBack: () -> Unit) {
                                     FilledTonalButton(
                                         onClick = requestWhitelist,
                                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                                        modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+                                        modifier =
+                                            Modifier
+                                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                                .testTag(CLASH_HELP_BATTERY_ACTION_BUTTON_TAG),
                                     ) {
                                         Text(
                                             stringResource(R.string.common_turn_on),
