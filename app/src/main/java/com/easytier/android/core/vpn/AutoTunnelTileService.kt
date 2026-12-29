@@ -89,6 +89,27 @@ class AutoTunnelTileService : TileService() {
             val container = app.container
             val repo = container.settingsRepository
             val current = repo.settings.first()
+            if (container.appLockManager.shouldBlockQuickControl(current)) {
+                Log.d(TAG, "onClick: blocked by app lock quick-control guard")
+                val unlockIntent =
+                    Intent(this@AutoTunnelTileService, MainActivity::class.java).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                    }
+                startActivityAndCollapseCompat(
+                    intent = unlockIntent,
+                    requestCode = OPEN_APP_REQUEST_CODE,
+                    failureLogMessage = "拉起应用解锁失败",
+                )
+                mainHandler.post {
+                    Toast
+                        .makeText(
+                            applicationContext,
+                            R.string.security_quick_control_locked_toast,
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                }
+                return@launch
+            }
             val enabledNetworkCount =
                 container.networksRepository.networks
                     .first()

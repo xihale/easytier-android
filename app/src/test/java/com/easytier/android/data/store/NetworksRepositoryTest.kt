@@ -644,4 +644,61 @@ class NetworksRepositoryTest {
                 repoScope.cancel()
             }
         }
+
+    @Test
+    fun `legacy SavedNetwork JSON without isPinned or sortOrder decodes with defaults and saveAll persists custom order atomically`() =
+        runBlocking {
+            val updateCalls = AtomicInteger(0)
+            val delegate = InMemoryPreferencesDataStore()
+            val countingStore =
+                object : DataStore<Preferences> by delegate {
+                    override suspend fun updateData(transform: suspend (t: Preferences) -> Preferences): Preferences {
+                        updateCalls.incrementAndGet()
+                        return delegate.updateData(transform)
+                    }
+                }
+            val legacyJsonA =
+                """{"id":"legacy-a","config":{"network_name":"alpha"},"enabled":true,"createdAt":100,"updatedAt":100}"""
+            val legacyJsonB =
+                """{"id":"legacy-b","config":{"network_name":"beta"},"enabled":false,"createdAt":200,"updatedAt":200}"""
+            delegate.edit { prefs ->
+                prefs[stringPreferencesKey("legacy-a")] = legacyJsonA
+                prefs[stringPreferencesKey("legacy-b")] = legacyJsonB
+            }
+
+            val repoScope = CoroutineScope(SupervisorJob())
+            try {
+                val repo = NetworksRepository(dataStore = countingStore, scope = repoScope)
+                val decodedA = repo.get("legacy-a")
+                val decodedB = repo.get("legacy-b")
+                assertEquals(false, decodedA?.isPinned)
+                assertEquals(Int.MAX_VALUE, decodedA?.sortOrder)
+                assertEquals(false, decodedB?.isPinned)
+                assertEquals(Int.MAX_VALUE, decodedB?.sortOrder)
+
+                val reordered =
+                    listOf(
+                        requireNotNull(decodedB).copy(isPinned = true, sortOrder = 0),
+                        requireNotNull(decodedA).copy(isPinned = false, sortOrder = 1),
+                    )
+                repo.saveAll(reordered)
+                assertEquals("saveAll must persist reordered networks in one DataStore transaction", 1, updateCalls.get())
+
+                // Reload via a fresh repository instance to verify JSON round-trip from DataStore
+                val freshScope = CoroutineScope(SupervisorJob())
+                try {
+                    val freshRepo = NetworksRepository(dataStore = delegate, scope = freshScope)
+                    val reloadedA = freshRepo.get("legacy-a")
+                    val reloadedB = freshRepo.get("legacy-b")
+                    assertEquals(true, reloadedB?.isPinned)
+                    assertEquals(0, reloadedB?.sortOrder)
+                    assertEquals(false, reloadedA?.isPinned)
+                    assertEquals(1, reloadedA?.sortOrder)
+                } finally {
+                    freshScope.cancel()
+                }
+            } finally {
+                repoScope.cancel()
+            }
+        }
 }

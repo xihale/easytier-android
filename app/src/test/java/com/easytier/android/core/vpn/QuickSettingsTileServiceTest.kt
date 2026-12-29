@@ -1174,4 +1174,41 @@ class QuickSettingsTileServiceTest {
         field.isAccessible = true
         field.set(container, lazyOf(controller))
     }
+
+    @Test
+    fun `click is blocked and opens MainActivity when lockQuickControls is enabled and app is locked`() =
+        runBlocking {
+            val km = app.getSystemService(android.app.KeyguardManager::class.java)
+            shadowOf(km).setIsDeviceSecure(true)
+            val repo = app.container.settingsRepository
+            try {
+                repo.setAppLockEnabled(true)
+                repo.setLockQuickControls(true)
+                withTimeout(5_000) {
+                    repo.settings.first { it.appLockEnabled && it.lockQuickControls }
+                }
+                app.container.appLockManager.lockNow()
+
+                shadowTileService.setLocked(false)
+                service.onClick()
+
+                awaitCondition {
+                    ShadowLooper.idleMainLooper()
+                    shadowTileService.startActivityAndCollapseCalls == 1 &&
+                        ShadowToast.getTextOfLatestToast() != null
+                }
+                assertEquals(0, startEngineCount.get())
+                assertEquals(
+                    app.getString(R.string.security_quick_control_locked_toast),
+                    ShadowToast.getTextOfLatestToast(),
+                )
+            } finally {
+                app.container.appLockManager.onAppLockDisabled()
+                repo.setLockQuickControls(false)
+                repo.setAppLockEnabled(false)
+                withTimeout(5_000) {
+                    repo.settings.first { !it.appLockEnabled && !it.lockQuickControls }
+                }
+            }
+        }
 }

@@ -115,3 +115,34 @@ internal fun SecureWindowEffect(
         }
     }
 }
+
+/**
+ * 应用级全局防截屏（`FLAG_SECURE`）副作用，用于「防截屏保护」开关及应用锁锁定态。
+ *
+ * 与单页敏感界面的 [SecureWindowEffect] 不同：
+ * - 不在 `ON_STOP` 释放标志，以确保系统最近任务（Recents）缩略图保持遮蔽；
+ * - 使用独立引用计数 token，与局部敏感页互不干扰。
+ */
+@Composable
+internal fun GlobalSecureWindowEffect(
+    enabled: Boolean,
+    token: Any = remember { Any() },
+) {
+    val activity = LocalActivity.current
+    val window = activity?.window
+
+    DisposableEffect(window, enabled, token) {
+        if (window != null) {
+            if (enabled) {
+                SecureWindowController.acquire(window, token)
+            } else {
+                SecureWindowController.release(window, token)
+            }
+        }
+        onDispose {
+            if (window != null) {
+                SecureWindowController.release(window, token)
+            }
+        }
+    }
+}

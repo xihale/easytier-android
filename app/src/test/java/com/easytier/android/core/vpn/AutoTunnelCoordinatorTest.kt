@@ -731,4 +731,77 @@ class AutoTunnelCoordinatorTest {
             runCurrent()
             assertEquals(0, actions.startCalls)
         }
+
+    @Test
+    fun `wildcard trusted wifi stops vpn and exclusion override starts vpn and notifies on other active vpn`() =
+        runTest {
+            val actions = FakeAutoTunnelActions()
+            val coordinator = AutoTunnelCoordinator(this, actions)
+            coordinator.updateConfig(
+                defaultConfig.copy(
+                    trustedWifiSsids = setOf("Home-*", "!Home-Guest"),
+                    useWildcards = true,
+                    wifiStopDelaySec = 5,
+                ),
+            )
+            coordinator.updateVpnState(running = true, sleeping = false)
+
+            // Wildcard-matched trusted Wi-Fi stops VPN after delay.
+            coordinator.updateNetworkState(
+                AutoTunnelNetworkState(
+                    transport = NetworkTransport.WIFI,
+                    wifiSsid = "\"Home-5G\"",
+                    hasInternet = true,
+                    hasValidatedInternet = true,
+                    locationPermissionGranted = true,
+                ),
+            )
+            advanceTimeBy(5_100L)
+            runCurrent()
+            assertEquals(1, actions.stopCalls)
+            coordinator.updateVpnState(running = false, sleeping = false)
+            runCurrent()
+
+            // Other VPN active on wildcard-trusted Wi-Fi does NOT notify blocked.
+            coordinator.updateNetworkState(
+                AutoTunnelNetworkState(
+                    transport = NetworkTransport.WIFI,
+                    wifiSsid = "\"Home-6G\"",
+                    hasInternet = true,
+                    hasValidatedInternet = true,
+                    otherVpnActive = true,
+                    locationPermissionGranted = true,
+                ),
+            )
+            runCurrent()
+            assertTrue(actions.blockedReasons.isEmpty())
+
+            // Other VPN active on excluded Wi-Fi DOES notify blocked.
+            coordinator.updateNetworkState(
+                AutoTunnelNetworkState(
+                    transport = NetworkTransport.WIFI,
+                    wifiSsid = "\"Home-Guest\"",
+                    hasInternet = true,
+                    hasValidatedInternet = true,
+                    otherVpnActive = true,
+                    locationPermissionGranted = true,
+                ),
+            )
+            runCurrent()
+            assertEquals(listOf(AutoTunnelBlockReason.OTHER_VPN_ACTIVE), actions.blockedReasons)
+
+            // Clearing other VPN on excluded Wi-Fi starts VPN.
+            coordinator.updateNetworkState(
+                AutoTunnelNetworkState(
+                    transport = NetworkTransport.WIFI,
+                    wifiSsid = "\"Home-Guest\"",
+                    hasInternet = true,
+                    hasValidatedInternet = true,
+                    otherVpnActive = false,
+                    locationPermissionGranted = true,
+                ),
+            )
+            runCurrent()
+            assertEquals(1, actions.startCalls)
+        }
 }

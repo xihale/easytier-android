@@ -110,6 +110,28 @@ class QuickSettingsTileService : TileService() {
         val app = applicationContext as? EasyTierApp ?: return
         app.applicationScope.launch {
             val container = app.container
+            val settings = container.settingsRepository.settings.first()
+            if (container.appLockManager.shouldBlockQuickControl(settings)) {
+                Log.d(TAG, "onClick: blocked by app lock quick-control guard")
+                val unlockIntent =
+                    Intent(this@QuickSettingsTileService, MainActivity::class.java).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                    }
+                startActivityAndCollapseCompat(
+                    intent = unlockIntent,
+                    requestCode = OPEN_APP_REQUEST_CODE,
+                    failureLogMessage = "拉起应用解锁失败",
+                )
+                mainHandler.post {
+                    Toast
+                        .makeText(
+                            applicationContext,
+                            R.string.security_quick_control_locked_toast,
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                }
+                return@launch
+            }
             val existingController =
                 if (container.isVpnControllerInitialized) {
                     container.vpnController
@@ -155,10 +177,7 @@ class QuickSettingsTileService : TileService() {
             }
             // VPN 被其他应用抢占或授权被回收后 establish 会静默失败，而磁贴弹不了系统授权框：
             // 转交内部跳板 VpnGrantTrampolineActivity 申请授权、通过后自动启动服务（仅引擎模式无需授权）
-            val vpnEnabled =
-                container.settingsRepository.settings
-                    .first()
-                    .enableVpn
+            val vpnEnabled = settings.enableVpn
             if (vpnEnabled && controller.needsPermission() != null) {
                 requestPermissionInApp()
             } else {

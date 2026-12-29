@@ -393,6 +393,22 @@ class LocalizationVerificationTest {
                 .any { it.id == AppSettingId.Sleep },
         )
         assertTrue(
+            filterAppSettings("app lock", enableSocks5 = true, staticHaystacks = enHaystacks)
+                .any { it.id == AppSettingId.Security },
+        )
+        assertTrue(
+            filterAppSettings("screenshot", enableSocks5 = true, staticHaystacks = enHaystacks)
+                .any { it.id == AppSettingId.Security },
+        )
+        assertTrue(
+            filterAppSettings("应用锁", enableSocks5 = true, staticHaystacks = zhHaystacks)
+                .any { it.id == AppSettingId.Security },
+        )
+        assertTrue(
+            filterAppSettings("防截屏", enableSocks5 = true, staticHaystacks = zhHaystacks)
+                .any { it.id == AppSettingId.Security },
+        )
+        assertTrue(
             filterAppSettings("notification", enableSocks5 = true, staticHaystacks = enHaystacks)
                 .any { it.id == AppSettingId.Permissions },
         )
@@ -403,6 +419,26 @@ class LocalizationVerificationTest {
         assertTrue(
             filterAppSettings("电池", enableSocks5 = true, staticHaystacks = zhHaystacks)
                 .any { it.id == AppSettingId.Permissions },
+        )
+        assertTrue(
+            filterAppSettings("always on", enableSocks5 = true, staticHaystacks = enHaystacks)
+                .any { it.id == AppSettingId.AlwaysOnVpn },
+        )
+        assertTrue(
+            filterAppSettings("kill switch", enableSocks5 = true, staticHaystacks = enHaystacks)
+                .any { it.id == AppSettingId.AlwaysOnVpn },
+        )
+        assertTrue(
+            filterAppSettings("vpn", enableSocks5 = true, staticHaystacks = enHaystacks)
+                .any { it.id == AppSettingId.AlwaysOnVpn },
+        )
+        assertTrue(
+            filterAppSettings("始终开启", enableSocks5 = true, staticHaystacks = zhHaystacks)
+                .any { it.id == AppSettingId.AlwaysOnVpn },
+        )
+        assertTrue(
+            filterAppSettings("断网保护", enableSocks5 = true, staticHaystacks = zhHaystacks)
+                .any { it.id == AppSettingId.AlwaysOnVpn },
         )
         assertTrue(
             filterAppSettings(

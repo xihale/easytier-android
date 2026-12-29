@@ -1,0 +1,244 @@
+package com.easytier.android.ui.screens.settings
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
+import com.easytier.android.core.vpn.WifiLocationPermissionState
+import com.easytier.android.data.store.AppSettings
+import com.easytier.android.ui.theme.EasyTierTheme
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "en")
+class AutoTunnelSettingsComposeTest {
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    @Test
+    fun `use wildcards switch toggles and reveals syntax helper hint`() {
+        var currentSettings by mutableStateOf(
+            AppSettings(
+                autoTunnelEnabled = true,
+                autoTunnelUseWildcards = false,
+            ),
+        )
+
+        composeRule.setContent {
+            EasyTierTheme {
+                AutoTunnelSettingsContent(
+                    settings = currentSettings,
+                    permissionState = WifiLocationPermissionState.GRANTED,
+                    currentWifiSsid = "Home-5G",
+                    onToggleEnabled = {},
+                    onRequestLocationPermission = {},
+                    onOpenAppSettings = {},
+                    onAddCurrentWifi = {},
+                    onAddManualSsid = {},
+                    onRemoveSsid = {},
+                    onToggleUseWildcards = { enabled ->
+                        currentSettings = currentSettings.copy(autoTunnelUseWildcards = enabled)
+                    },
+                    onToggleUntrustedWifi = {},
+                    onToggleMobileData = {},
+                    onToggleEthernet = {},
+                    onSelectWifiStopDelay = {},
+                    onToggleStopOnNoInternet = {},
+                    onTogglePauseOnCaptivePortal = {},
+                    onAddQuickSettingsTile = {},
+                    onBack = {},
+                )
+            }
+        }
+
+        composeRule
+            .onNodeWithTag("auto_tunnel_wildcards_switch")
+            .performScrollTo()
+            .assertIsOff()
+        composeRule.onNodeWithTag("auto_tunnel_wildcards_hint").assertDoesNotExist()
+
+        composeRule.onNodeWithTag("auto_tunnel_wildcards_switch").performClick()
+
+        composeRule.onNodeWithTag("auto_tunnel_wildcards_switch").assertIsOn()
+        composeRule
+            .onNodeWithTag("auto_tunnel_wildcards_hint")
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeRule
+            .onNodeWithText("Example: Home-* matches all bands. !Home-Guest excludes guest Wi-Fi.")
+            .assertIsDisplayed()
+    }
+
+    @Test
+    fun `wildcard rows show active match badge, exclusion subtitle, and active-first ordering`() {
+        composeRule.setContent {
+            EasyTierTheme {
+                AutoTunnelSettingsContent(
+                    settings =
+                        AppSettings(
+                            autoTunnelEnabled = true,
+                            autoTunnelUseWildcards = true,
+                            trustedWifiSsids = setOf("Campus-?", "!Home-Guest", "Home-*"),
+                        ),
+                    permissionState = WifiLocationPermissionState.GRANTED,
+                    currentWifiSsid = "Home-5G",
+                    onToggleEnabled = {},
+                    onRequestLocationPermission = {},
+                    onOpenAppSettings = {},
+                    onAddCurrentWifi = {},
+                    onAddManualSsid = {},
+                    onRemoveSsid = {},
+                    onToggleUseWildcards = {},
+                    onToggleUntrustedWifi = {},
+                    onToggleMobileData = {},
+                    onToggleEthernet = {},
+                    onSelectWifiStopDelay = {},
+                    onToggleStopOnNoInternet = {},
+                    onTogglePauseOnCaptivePortal = {},
+                    onAddQuickSettingsTile = {},
+                    onBack = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Trusted").assertIsDisplayed()
+        composeRule
+            .onNodeWithText("Connected now · Matches Home-5G · VPN stays off")
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeRule
+            .onNodeWithText("Excluded · VPN connects here")
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeRule
+            .onNodeWithText("VPN stays off")
+            .performScrollTo()
+            .assertIsDisplayed()
+
+        // Active matched positive rule ("Home-*") must sort above "!Home-Guest" and "Campus-?".
+        val homeTop =
+            composeRule
+                .onNodeWithText("Home-*")
+                .fetchSemanticsNode()
+                .boundsInRoot.top
+        val excludedTop =
+            composeRule
+                .onNodeWithText("!Home-Guest")
+                .fetchSemanticsNode()
+                .boundsInRoot.top
+        val campusTop =
+            composeRule
+                .onNodeWithText("Campus-?")
+                .fetchSemanticsNode()
+                .boundsInRoot.top
+        assertTrue("Expected Home-* ($homeTop) above !Home-Guest ($excludedTop)", homeTop < excludedTop)
+        assertTrue("Expected Home-* ($homeTop) above Campus-? ($campusTop)", homeTop < campusTop)
+    }
+
+    @Test
+    fun `excluded current wifi shows untrusted badge and does not mark wildcard row connected`() {
+        composeRule.setContent {
+            EasyTierTheme {
+                AutoTunnelSettingsContent(
+                    settings =
+                        AppSettings(
+                            autoTunnelEnabled = true,
+                            autoTunnelUseWildcards = true,
+                            trustedWifiSsids = setOf("Home-*", "!Home-Guest"),
+                        ),
+                    permissionState = WifiLocationPermissionState.GRANTED,
+                    currentWifiSsid = "Home-Guest",
+                    onToggleEnabled = {},
+                    onRequestLocationPermission = {},
+                    onOpenAppSettings = {},
+                    onAddCurrentWifi = {},
+                    onAddManualSsid = {},
+                    onRemoveSsid = {},
+                    onToggleUseWildcards = {},
+                    onToggleUntrustedWifi = {},
+                    onToggleMobileData = {},
+                    onToggleEthernet = {},
+                    onSelectWifiStopDelay = {},
+                    onToggleStopOnNoInternet = {},
+                    onTogglePauseOnCaptivePortal = {},
+                    onAddQuickSettingsTile = {},
+                    onBack = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Untrusted").assertIsDisplayed()
+        composeRule
+            .onNodeWithText("Connected now · Matches Home-Guest · VPN stays off")
+            .assertDoesNotExist()
+        composeRule
+            .onNodeWithText("Excluded · VPN connects here")
+            .performScrollTo()
+            .assertIsDisplayed()
+    }
+
+    @Test
+    fun `add manual dialog shows wildcard hint, rejects bare exclamation mark, and accepts valid exclusion`() {
+        val addedRules = mutableListOf<String>()
+
+        composeRule.setContent {
+            EasyTierTheme {
+                AutoTunnelSettingsContent(
+                    settings =
+                        AppSettings(
+                            autoTunnelEnabled = true,
+                            autoTunnelUseWildcards = true,
+                        ),
+                    permissionState = WifiLocationPermissionState.GRANTED,
+                    currentWifiSsid = null,
+                    onToggleEnabled = {},
+                    onRequestLocationPermission = {},
+                    onOpenAppSettings = {},
+                    onAddCurrentWifi = {},
+                    onAddManualSsid = { addedRules.add(it) },
+                    onRemoveSsid = {},
+                    onToggleUseWildcards = {},
+                    onToggleUntrustedWifi = {},
+                    onToggleMobileData = {},
+                    onToggleEthernet = {},
+                    onSelectWifiStopDelay = {},
+                    onToggleStopOnNoInternet = {},
+                    onTogglePauseOnCaptivePortal = {},
+                    onAddQuickSettingsTile = {},
+                    onBack = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Add manually").performScrollTo().performClick()
+
+        composeRule
+            .onNodeWithText("Use * (any text), ? (one char), ! (exclude), or \\ to escape")
+            .assertIsDisplayed()
+
+        // Bare "!" must be rejected.
+        composeRule.onNodeWithText("Wi-Fi name (SSID)").performTextInput("!")
+        composeRule.onNodeWithText("OK").performClick()
+        composeRule.onNodeWithText("Enter a Wi-Fi name or pattern after !").assertIsDisplayed()
+        assertTrue(addedRules.isEmpty())
+
+        // Completing the exclusion rule allows confirmation.
+        composeRule.onNodeWithText("Wi-Fi name (SSID)").performTextInput("Home-Guest")
+        composeRule.onNodeWithText("OK").performClick()
+        assertEquals(listOf("!Home-Guest"), addedRules)
+    }
+}
