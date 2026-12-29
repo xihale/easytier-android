@@ -2835,4 +2835,66 @@ class StatusProjectionTest {
             projected.activeNetworks,
         )
     }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `PendingKeyTracker prevents duplicate launches and releases key on success, failure, and cancelled scope`() =
+        runTest {
+            val tracker = PendingKeyTracker()
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val invocations = AtomicInteger(0)
+
+            assertTrue(
+                tracker.launchIfIdle(backgroundScope, key = "net-a", dispatcher = dispatcher) {
+                    invocations.incrementAndGet()
+                    gate.await()
+                },
+            )
+            assertTrue("net-a" in tracker.pendingKeys.value)
+
+            // Duplicate launch for the same key is rejected while in-flight.
+            assertFalse(
+                tracker.launchIfIdle(backgroundScope, key = "net-a", dispatcher = dispatcher) {
+                    invocations.incrementAndGet()
+                },
+            )
+            runCurrent()
+            assertEquals(1, invocations.get())
+
+            // Completing normally releases the key and allows subsequent launches.
+            gate.complete(Unit)
+            runCurrent()
+            assertFalse("net-a" in tracker.pendingKeys.value)
+
+            // Failing with an exception also releases the key.
+            val failures = mutableListOf<Throwable>()
+            val failingScope =
+                kotlinx.coroutines.CoroutineScope(
+                    kotlinx.coroutines.SupervisorJob() +
+                        dispatcher +
+                        kotlinx.coroutines.CoroutineExceptionHandler { _, throwable ->
+                            failures.add(throwable)
+                        },
+                )
+            assertTrue(
+                tracker.launchIfIdle(failingScope, key = "net-a", dispatcher = dispatcher) {
+                    throw IllegalStateException("boom")
+                },
+            )
+            assertTrue("net-a" in tracker.pendingKeys.value)
+            runCurrent()
+            assertFalse("net-a" in tracker.pendingKeys.value)
+            assertEquals(1, failures.size)
+
+            // Launching on an already-cancelled scope does not leak the pending key.
+            val cancelledScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Job().apply { cancel() })
+            assertTrue(
+                tracker.launchIfIdle(cancelledScope, key = "net-cancelled", dispatcher = dispatcher) {
+                    invocations.incrementAndGet()
+                },
+            )
+            runCurrent()
+            assertFalse("net-cancelled" in tracker.pendingKeys.value)
+        }
 }

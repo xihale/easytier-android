@@ -3570,6 +3570,43 @@ class StatusScreenComposeTest {
         assertTrue(peerRowCompositions.isEmpty())
         composeRule.onNodeWithText(ctx.getString(R.string.nat_full_cone)).assertIsDisplayed()
     }
+
+    @Test
+    fun `ExitNodeMutationResult toErrorMessage maps every variant including blank and non-blank ReloadFailed`() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+
+        assertNull(ExitNodeMutationResult.Applied().toErrorMessage(ctx))
+        assertNull(ExitNodeMutationResult.Applied(previousExitNode = "10.144.0.5").toErrorMessage(ctx))
+        assertNull(ExitNodeMutationResult.NoOp.toErrorMessage(ctx))
+        assertEquals(
+            ctx.getString(R.string.status_exit_node_toast_manual_routes),
+            ExitNodeMutationResult.ManualRoutesActive.toErrorMessage(ctx),
+        )
+        assertEquals(
+            ctx.getString(R.string.status_exit_node_toast_invalid),
+            ExitNodeMutationResult.InvalidAddress.toErrorMessage(ctx),
+        )
+        assertEquals(
+            ctx.getString(R.string.status_exit_node_toast_remote_blocked_by_hosting),
+            ExitNodeMutationResult.BlockedByHostingExitNode.toErrorMessage(ctx),
+        )
+        assertEquals(
+            ctx.getString(R.string.status_exit_node_toast_hosting_blocked_by_remote),
+            ExitNodeMutationResult.BlockedByRemoteExitNode.toErrorMessage(ctx),
+        )
+        assertEquals(
+            "engine boom",
+            ExitNodeMutationResult.ReloadFailed("engine boom").toErrorMessage(ctx),
+        )
+        assertEquals(
+            ctx.getString(R.string.status_exit_node_toast_reload_failed),
+            ExitNodeMutationResult.ReloadFailed(null).toErrorMessage(ctx),
+        )
+        assertEquals(
+            ctx.getString(R.string.status_exit_node_toast_reload_failed),
+            ExitNodeMutationResult.ReloadFailed("   ").toErrorMessage(ctx),
+        )
+    }
 }
 
 /** Reproduces pre-fix eager GroupedSection + unstable PeerRoutePair rendering for benchmark comparison. */
