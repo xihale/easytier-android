@@ -82,6 +82,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
@@ -267,21 +268,24 @@ fun GroupedListItemSurface(
     isLast: Boolean,
     modifier: Modifier = Modifier,
     containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLowest,
+    shadowElevation: Dp = 0.dp,
+    shapeOverride: Shape? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val shape =
-        when {
-            isFirst && isLast -> GroupedListItemSingleShape
-            isFirst -> GroupedListItemFirstShape
-            isLast -> GroupedListItemLastShape
-            else -> RectangleShape
-        }
+        shapeOverride
+            ?: when {
+                isFirst && isLast -> GroupedListItemSingleShape
+                isFirst -> GroupedListItemFirstShape
+                isLast -> GroupedListItemLastShape
+                else -> RectangleShape
+            }
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = shape,
         color = containerColor,
         tonalElevation = 0.dp,
-        shadowElevation = 0.dp,
+        shadowElevation = shadowElevation,
     ) {
         Box(
             modifier = Modifier.fillMaxWidth(),

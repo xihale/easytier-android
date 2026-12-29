@@ -158,6 +158,13 @@ object AppIcons {
         )
     }
 
+    val DragIndicator: ImageVector by lazy {
+        icon(
+            "DragIndicator",
+            "M11 18c0 1.1-.9 2-2 2s-2-.9-2-2 .9-2 2-2 2 .9 2 2zm-2-8c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0-6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm6 4c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z",
+        )
+    }
+
     val Download: ImageVector by lazy {
         icon(
             "Download",
@@ -385,6 +392,13 @@ object AppIcons {
         icon(
             "Upload",
             "M5,20h14v-2H5V20z M5,10h4v6h6v-6h4l-7-7L5,10z",
+        )
+    }
+
+    val VerifiedUser: ImageVector by lazy {
+        icon(
+            "VerifiedUser",
+            "M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm-2 16l-4-4 1.41-1.41L10 14.17l6.59-6.59L18 9l-8 8z",
         )
     }
 
