@@ -13,6 +13,7 @@ import com.easytier.android.data.model.NetworkInstanceRunningInfoMap
 import com.easytier.android.data.model.Route
 import com.easytier.android.data.model.RuntimeJson
 import com.easytier.android.data.model.SavedNetwork
+import com.easytier.android.util.Format
 import com.easytier.android.util.runIgnoringExceptions
 import com.easytier.jni.EasyTierJNI
 import kotlinx.coroutines.CoroutineDispatcher
@@ -167,6 +168,20 @@ class EasyTierEngine internal constructor(
 
     @Volatile
     private var lastRawPollJson: String? = null
+
+    @Volatile
+    private var lastObservedRxBytes: Long = 0L
+
+    @Volatile
+    private var lastObservedTxBytes: Long = 0L
+
+    @Volatile
+    private var lastTrafficNotificationEmitAtMs: Long = 0L
+
+    private val _notificationTrafficSummary = MutableStateFlow<String?>(null)
+
+    /** 亮屏节流后的通知栏流量摘要（至少 5 秒更新一次，息屏或零流量时不刷新）。 */
+    val notificationTrafficSummary: StateFlow<String?> = _notificationTrafficSummary.asStateFlow()
 
     private val _lastActiveTrafficAtMs = MutableStateFlow(0L)
 
@@ -612,12 +627,39 @@ class EasyTierEngine internal constructor(
             }
     }
 
+    /** 重置通知栏流量摘要缓存与节流计时（重连或会话停止时调用）。 */
+    internal fun resetNotificationTrafficSummary() {
+        lastObservedRxBytes = 0L
+        lastObservedTxBytes = 0L
+        lastTrafficNotificationEmitAtMs = 0L
+        _notificationTrafficSummary.value = null
+    }
+
+    private fun maybeEmitTrafficNotificationSummary(
+        rxBytes: Long,
+        txBytes: Long,
+        nowElapsed: Long,
+    ) {
+        if (!isScreenInteractive) return
+        val summary = formatTrafficSummary(rxBytes, txBytes) ?: return
+        if (summary == _notificationTrafficSummary.value) return
+        val prevEmitAt = lastTrafficNotificationEmitAtMs
+        val throttleElapsed =
+            prevEmitAt <= 0L ||
+                nowElapsed < prevEmitAt ||
+                nowElapsed - prevEmitAt >= NOTIFICATION_TRAFFIC_THROTTLE_MS
+        if (!throttleElapsed) return
+        lastTrafficNotificationEmitAtMs = nowElapsed
+        _notificationTrafficSummary.value = summary
+    }
+
     private fun stopPolling() {
         pollJob?.cancel()
         pollJob = null
         idleBackoffSteps = 0
         fastBootstrapUntilMs = 0L
         lastRawPollJson = null
+        resetNotificationTrafficSummary()
     }
 
     internal fun currentPollIntervalMs(): Long {
@@ -662,6 +704,7 @@ class EasyTierEngine internal constructor(
             ) {
                 lastTrafficSampleAtMs = nowElapsed
             }
+            maybeEmitTrafficNotificationSummary(lastObservedRxBytes, lastObservedTxBytes, nowElapsed)
             if (!isLiveTelemetryEffective) {
                 idleBackoffSteps = (idleBackoffSteps + 1).coerceAtMost(MAX_IDLE_BACKOFF_STEPS)
             }
@@ -691,7 +734,8 @@ class EasyTierEngine internal constructor(
         var newStates: MutableMap<String, InstanceState>? = null
         var newTopologyStates: MutableMap<String, InstanceState>? = null
         var topologyChanged = false
-        var totalBytes = 0L
+        var rxBytes = 0L
+        var txBytes = 0L
         var peerCount = 0
 
         for ((name, info) in infos) {
@@ -703,7 +747,8 @@ class EasyTierEngine internal constructor(
                             peerCount++
                             for (conn in peer.conns) {
                                 val stats = conn.stats ?: continue
-                                totalBytes += stats.rxBytesLong + stats.txBytesLong
+                                rxBytes += stats.rxBytesLong
+                                txBytes += stats.txBytesLong
                             }
                         }
                     }
@@ -731,6 +776,10 @@ class EasyTierEngine internal constructor(
         if (runningInstances.isEmpty()) {
             stopPolling()
         } else {
+            val totalBytes = rxBytes + txBytes
+            lastObservedRxBytes = rxBytes
+            lastObservedTxBytes = txBytes
+            maybeEmitTrafficNotificationSummary(rxBytes, txBytes, nowElapsed)
             val prev = lastTotalTrafficBytes
             val prevAt = lastTrafficSampleAtMs
             when {
@@ -810,9 +859,18 @@ class EasyTierEngine internal constructor(
         private const val MAX_IDLE_BACKOFF_STEPS = MAX_BG_CONVERGING_STEPS + 3
         private const val MAX_INSTANCES = 16
         internal const val MIN_TRAFFIC_SAMPLE_WINDOW_MS = 1_000L
+        internal const val NOTIFICATION_TRAFFIC_THROTTLE_MS = 5_000L
         internal const val MIN_ACTIVE_BURST_BYTES = 2_048L
         internal const val IDLE_BASE_NOISE_BYTES_PER_SEC = 1_024L
         internal const val IDLE_NOISE_BYTES_PER_PEER_SEC = 256L
+
+        internal fun formatTrafficSummary(
+            rxBytes: Long,
+            txBytes: Long,
+        ): String? {
+            if (rxBytes <= 0L && txBytes <= 0L) return null
+            return "↓ ${Format.bytes(rxBytes.coerceAtLeast(0L))}  ↑ ${Format.bytes(txBytes.coerceAtLeast(0L))}"
+        }
 
         /**
          * 判断一个采样窗口内的总流量增量是否属于有效业务流量。

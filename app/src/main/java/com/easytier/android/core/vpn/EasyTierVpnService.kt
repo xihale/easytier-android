@@ -51,6 +51,8 @@ class EasyTierVpnService : VpnService() {
     private var appliedSpec: TunSpec? = null
     private var appliedActiveNetworkNames: List<String> = emptyList()
     private var appliedExitNodeLabel: String? = null
+    private var appliedSessionStartMs: Long? = null
+    private var appliedTrafficSummary: String? = null
     private var notificationMetadataVersion: Long = 0L
     private val fdLock = Any()
     private val networkCallbackLock = Any()
@@ -63,6 +65,7 @@ class EasyTierVpnService : VpnService() {
     @Volatile
     private var applyJob: Job? = null
     private var recoveryJob: Job? = null
+    private var reconnectJob: Job? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     internal var teardownExecutor: Executor = defaultTeardownExecutor
 
@@ -86,6 +89,8 @@ class EasyTierVpnService : VpnService() {
         when (intent?.action) {
             ACTION_STOP -> {
                 // 通知栏停止：停 TUN + 停全部网络实例（服务与网络一起关）
+                reconnectJob?.cancel()
+                reconnectJob = null
                 enterForeground(getString(R.string.vpn_state_stopping))
                 startGate.clearPendingStart()
                 stopVpn()
@@ -96,11 +101,35 @@ class EasyTierVpnService : VpnService() {
 
             ACTION_STOP_TUN -> {
                 // 仅关 TUN 与前台服务，不动核心实例（服务/网络解耦）
+                reconnectJob?.cancel()
+                reconnectJob = null
                 enterForeground(getString(R.string.vpn_state_stopping))
                 startGate.clearPendingStart()
                 stopVpn()
                 stopSelf()
                 return START_NOT_STICKY
+            }
+
+            ACTION_RECONNECT -> {
+                Log.i(TAG, "收到通知栏重连指令")
+                synchronized(fdLock) {
+                    appliedSessionStartMs = null
+                    appliedTrafficSummary = null
+                }
+                enterForeground(getString(R.string.vpn_state_reconnecting))
+                reconnectJob?.cancel()
+                reconnectJob =
+                    scope.launch {
+                        runCatching {
+                            EasyTierApp
+                                .get()
+                                .container.vpnController
+                                .reconnectRunningNetworks()
+                        }.onFailure { err ->
+                            Log.w(TAG, "通知栏重连失败: ${err.message}", err)
+                        }
+                    }
+                return START_STICKY
             }
         }
         if (startGate.consumePendingStop()) {
@@ -113,9 +142,14 @@ class EasyTierVpnService : VpnService() {
         if (intent?.action == ACTION_UPDATE_NOTIFICATION) {
             val activeNetworkNamesRaw = intent.getStringArrayListExtra(EXTRA_ACTIVE_NETWORK_NAMES).orEmpty()
             val exitNodeLabel = normalizeExitNodeLabel(intent.getStringExtra(EXTRA_EXIT_NODE_LABEL))
+            val sessionStartMs = extractSessionStartMs(intent)
+            val hasTrafficExtra = intent.hasExtra(EXTRA_TRAFFIC_SUMMARY)
+            val trafficSummary = normalizeTrafficSummary(intent.getStringExtra(EXTRA_TRAFFIC_SUMMARY))
             val rawDisplayName = intent.getStringExtra(EXTRA_DISPLAY_NAME)?.takeIf { it.isNotBlank() }
             var resolvedDisplayName = rawDisplayName.orEmpty()
             var targetActiveNetworkNames = emptyList<String>()
+            var resolvedSessionStartMs: Long? = null
+            var resolvedTrafficSummary: String? = null
             val hasActiveTunOrApply =
                 synchronized(fdLock) {
                     if (resolvedDisplayName.isEmpty()) {
@@ -130,6 +164,14 @@ class EasyTierVpnService : VpnService() {
                     if (active) {
                         appliedActiveNetworkNames = targetActiveNetworkNames
                         appliedExitNodeLabel = exitNodeLabel
+                        if (sessionStartMs != null) {
+                            appliedSessionStartMs = sessionStartMs
+                        }
+                        if (hasTrafficExtra) {
+                            appliedTrafficSummary = trafficSummary
+                        }
+                        resolvedSessionStartMs = appliedSessionStartMs
+                        resolvedTrafficSummary = appliedTrafficSummary
                         notificationMetadataVersion++
                     }
                     active
@@ -140,11 +182,15 @@ class EasyTierVpnService : VpnService() {
                 return START_NOT_STICKY
             }
             enterForeground(
-                formatRunningNotificationText(
-                    activeNetworkNames = targetActiveNetworkNames,
-                    fallbackInstanceName = resolvedDisplayName,
-                    exitNodeLabel = exitNodeLabel,
-                ),
+                text =
+                    formatRunningNotificationText(
+                        activeNetworkNames = targetActiveNetworkNames,
+                        fallbackInstanceName = resolvedDisplayName,
+                        exitNodeLabel = exitNodeLabel,
+                        trafficSummary = resolvedTrafficSummary,
+                    ),
+                sessionStartWallClockMs = resolvedSessionStartMs,
+                includeReconnectAction = true,
             )
             return START_STICKY
         }
@@ -155,6 +201,9 @@ class EasyTierVpnService : VpnService() {
                 ?: name
         val activeNetworkNamesRaw = intent?.getStringArrayListExtra(EXTRA_ACTIVE_NETWORK_NAMES).orEmpty()
         val exitNodeLabel = normalizeExitNodeLabel(intent?.getStringExtra(EXTRA_EXIT_NODE_LABEL))
+        val sessionStartMs = extractSessionStartMs(intent)
+        val hasTrafficExtra = intent?.hasExtra(EXTRA_TRAFFIC_SUMMARY) == true
+        val trafficSummary = normalizeTrafficSummary(intent?.getStringExtra(EXTRA_TRAFFIC_SUMMARY))
         val ipv4 = intent?.getStringExtra(EXTRA_IPV4)
         val routes =
             extractRoutesFromIntent(intent) { invalidCidr ->
@@ -186,27 +235,33 @@ class EasyTierVpnService : VpnService() {
                 stopSelf()
                 return START_NOT_STICKY
             }
-            val (activeSpec, activeNames, activeExitNodeLabel) =
-                synchronized(fdLock) {
-                    if (vpnInterface != null) {
-                        Triple(appliedSpec, appliedActiveNetworkNames, appliedExitNodeLabel)
-                    } else {
-                        Triple(null, emptyList(), null)
-                    }
+            var activeSpec: TunSpec? = null
+            var activeNames: List<String> = emptyList()
+            var activeExitNodeLabel: String? = null
+            var activeSessionStartMs: Long? = null
+            var activeTrafficSummary: String? = null
+            synchronized(fdLock) {
+                if (vpnInterface != null) {
+                    activeSpec = appliedSpec
+                    activeNames = appliedActiveNetworkNames
+                    activeExitNodeLabel = appliedExitNodeLabel
+                    activeSessionStartMs = appliedSessionStartMs
+                    activeTrafficSummary = appliedTrafficSummary
                 }
-            val alreadyRunning =
-                runCatching {
-                    EasyTierApp
-                        .get()
-                        .container.vpnController.serviceRunning.value
-                }.getOrDefault(false)
+            }
+            val controller = runCatching { EasyTierApp.get().container.vpnController }.getOrNull()
+            val alreadyRunning = controller?.serviceRunning?.value ?: false
             if (alreadyRunning && activeSpec != null) {
                 enterForeground(
-                    formatRunningNotificationText(
-                        activeNetworkNames = activeNames,
-                        fallbackInstanceName = activeSpec.displayName,
-                        exitNodeLabel = activeExitNodeLabel,
-                    ),
+                    text =
+                        formatRunningNotificationText(
+                            activeNetworkNames = activeNames,
+                            fallbackInstanceName = activeSpec!!.displayName,
+                            exitNodeLabel = activeExitNodeLabel,
+                            trafficSummary = activeTrafficSummary,
+                        ),
+                    sessionStartWallClockMs = activeSessionStartMs ?: controller?.currentSessionStartWallClockMs(),
+                    includeReconnectAction = true,
                 )
                 return START_STICKY
             }
@@ -250,8 +305,10 @@ class EasyTierVpnService : VpnService() {
                 activeNetworkNames = activeNetworkNamesRaw,
                 fallbackInstanceName = targetSpec.displayName,
             )
-        // 服务已建立相同规格 TUN 且处于前台运行时，仅在活跃网络名称列表或出口节点标签变更时刷新通知，避免重建 TUN
+        // 服务已建立相同规格 TUN 且处于前台运行时，仅在活跃网络名称、出口节点、计时起点或流量摘要变更时刷新通知，避免重建 TUN
         var notificationChanged = false
+        var resolvedSessionStartMs: Long? = null
+        var resolvedTrafficSummary: String? = null
         val alreadyApplied =
             synchronized(fdLock) {
                 if (!stopped && vpnInterface != null && appliedSpec == targetSpec) {
@@ -263,19 +320,41 @@ class EasyTierVpnService : VpnService() {
                         appliedExitNodeLabel = exitNodeLabel
                         notificationChanged = true
                     }
+                    if (sessionStartMs != null && appliedSessionStartMs != sessionStartMs) {
+                        appliedSessionStartMs = sessionStartMs
+                        notificationChanged = true
+                    }
+                    if (hasTrafficExtra && appliedTrafficSummary != trafficSummary) {
+                        appliedTrafficSummary = trafficSummary
+                        notificationChanged = true
+                    }
+                    resolvedSessionStartMs = appliedSessionStartMs
+                    resolvedTrafficSummary = appliedTrafficSummary
                     true
                 } else {
+                    if (sessionStartMs != null) {
+                        appliedSessionStartMs = sessionStartMs
+                    }
+                    if (hasTrafficExtra) {
+                        appliedTrafficSummary = trafficSummary
+                    }
+                    resolvedSessionStartMs = appliedSessionStartMs
+                    resolvedTrafficSummary = appliedTrafficSummary
                     false
                 }
             }
         if (alreadyApplied) {
             if (notificationChanged) {
                 enterForeground(
-                    formatRunningNotificationText(
-                        activeNetworkNames = targetActiveNetworkNames,
-                        fallbackInstanceName = targetSpec.displayName,
-                        exitNodeLabel = exitNodeLabel,
-                    ),
+                    text =
+                        formatRunningNotificationText(
+                            activeNetworkNames = targetActiveNetworkNames,
+                            fallbackInstanceName = targetSpec.displayName,
+                            exitNodeLabel = exitNodeLabel,
+                            trafficSummary = resolvedTrafficSummary,
+                        ),
+                    sessionStartWallClockMs = resolvedSessionStartMs,
+                    includeReconnectAction = true,
                 )
             }
             return START_STICKY
@@ -283,11 +362,15 @@ class EasyTierVpnService : VpnService() {
 
         stopped = false
         enterForeground(
-            formatRunningNotificationText(
-                activeNetworkNames = targetActiveNetworkNames,
-                fallbackInstanceName = targetSpec.displayName,
-                exitNodeLabel = exitNodeLabel,
-            ),
+            text =
+                formatRunningNotificationText(
+                    activeNetworkNames = targetActiveNetworkNames,
+                    fallbackInstanceName = targetSpec.displayName,
+                    exitNodeLabel = exitNodeLabel,
+                    trafficSummary = resolvedTrafficSummary,
+                ),
+            sessionStartWallClockMs = resolvedSessionStartMs,
+            includeReconnectAction = true,
         )
 
         val metadataVersionAtLaunch =
@@ -331,7 +414,11 @@ class EasyTierVpnService : VpnService() {
         return START_STICKY
     }
 
-    private fun enterForeground(text: String) {
+    private fun enterForeground(
+        text: String,
+        sessionStartWallClockMs: Long? = null,
+        includeReconnectAction: Boolean = false,
+    ) {
         safeStartForeground(
             gate = startGate,
             notificationId = NOTIFICATION_ID,
@@ -342,6 +429,14 @@ class EasyTierVpnService : VpnService() {
                     stopActionIntent =
                         Intent(this, EasyTierVpnService::class.java)
                             .setAction(ACTION_STOP),
+                    sessionStartWallClockMs = sessionStartWallClockMs,
+                    reconnectActionIntent =
+                        if (includeReconnectAction) {
+                            Intent(this, EasyTierVpnService::class.java)
+                                .setAction(ACTION_RECONNECT)
+                        } else {
+                            null
+                        },
                 ),
             logTag = TAG,
         )
@@ -351,14 +446,18 @@ class EasyTierVpnService : VpnService() {
         activeNetworkNames: Collection<String>,
         fallbackInstanceName: String,
         exitNodeLabel: String? = null,
+        trafficSummary: String? = null,
     ): String {
         val names = normalizeActiveNetworkNames(activeNetworkNames, fallbackInstanceName).joinToString(", ")
         val normalizedExitNode = normalizeExitNodeLabel(exitNodeLabel)
-        return if (normalizedExitNode != null) {
-            getString(R.string.vpn_state_running_exit_node, names, normalizedExitNode)
-        } else {
-            getString(R.string.vpn_state_running, names)
-        }
+        val base =
+            if (normalizedExitNode != null) {
+                getString(R.string.vpn_state_running_exit_node, names, normalizedExitNode)
+            } else {
+                getString(R.string.vpn_state_running, names)
+            }
+        val normalizedTraffic = normalizeTrafficSummary(trafficSummary)
+        return if (normalizedTraffic != null) "$base\n$normalizedTraffic" else base
     }
 
     private suspend fun establish(
@@ -507,11 +606,15 @@ class EasyTierVpnService : VpnService() {
                 appliedSpec = null
                 appliedActiveNetworkNames = emptyList()
                 appliedExitNodeLabel = null
+                appliedSessionStartMs = null
+                appliedTrafficSummary = null
                 vpnInterface.also { vpnInterface = null }
             }
         val callback = detachDefaultNetworkCallback()
         applyJob?.cancel()
         applyJob = null
+        reconnectJob?.cancel()
+        reconnectJob = null
         scheduleTeardownCleanup(callback = callback, tunInterface = old)
     }
 
@@ -853,12 +956,15 @@ class EasyTierVpnService : VpnService() {
         const val EXTRA_SPLIT_TUNNEL_MODE = "split_tunnel_mode"
         const val EXTRA_SPLIT_TUNNEL_APPS = "split_tunnel_apps"
         const val EXTRA_DISPLAY_NAME = "display_name"
+        const val EXTRA_SESSION_START_MS = "session_start_ms"
+        const val EXTRA_TRAFFIC_SUMMARY = "traffic_summary"
 
         /** 核心 Magic DNS 的固定 fake IP（MAGIC_DNS_FAKE_IP），查询由 TUN 数据面拦截应答 */
         private const val MAGIC_DNS_FAKE_IP = "100.100.100.101"
         const val ACTION_STOP = "com.easytier.android.STOP_VPN"
         const val ACTION_STOP_TUN = "com.easytier.android.STOP_VPN_TUN"
         const val ACTION_RECOVER = "com.easytier.android.RECOVER_VPN"
+        const val ACTION_RECONNECT = "com.easytier.android.RECONNECT_VPN"
         const val ACTION_UPDATE_NOTIFICATION = "com.easytier.android.UPDATE_VPN_NOTIFICATION"
         private const val RECOVER_ALARM_REQUEST_CODE = 1001
 
@@ -908,14 +1014,21 @@ class EasyTierVpnService : VpnService() {
 
         internal fun normalizeExitNodeLabel(exitNodeLabel: String?): String? = exitNodeLabel?.trim()?.takeIf { it.isNotEmpty() }
 
+        internal fun normalizeTrafficSummary(trafficSummary: String?): String? = trafficSummary?.trim()?.takeIf { it.isNotEmpty() }
+
+        internal fun extractSessionStartMs(intent: Intent?): Long? = intent?.getLongExtra(EXTRA_SESSION_START_MS, 0L)?.takeIf { it > 0L }
+
         /** 按 [TunSpec] 启动或平滑热更新系统 TUN（通过压缩原始数组透传 [ParsedCidr]）。 */
         internal fun start(
             context: Context,
             spec: TunSpec,
             activeNetworkNames: List<String> = listOf(spec.displayName),
             exitNodeLabel: String? = null,
+            sessionStartWallClockMs: Long? = null,
+            trafficSummary: String? = null,
         ) {
             val normalizedExitNodeLabel = normalizeExitNodeLabel(exitNodeLabel)
+            val normalizedTrafficSummary = normalizeTrafficSummary(trafficSummary)
             val intent =
                 Intent(context, EasyTierVpnService::class.java)
                     .putExtra(EXTRA_INSTANCE_NAME, spec.instanceName)
@@ -931,6 +1044,12 @@ class EasyTierVpnService : VpnService() {
                     .putExtra(EXTRA_SPLIT_TUNNEL_MODE, spec.splitTunnelMode.wireValue)
                     .putStringArrayListExtra(EXTRA_SPLIT_TUNNEL_APPS, ArrayList(spec.splitTunnelApps))
                     .putExtra(EXTRA_PACKED_ROUTES, packRoutes(spec.routes))
+            if (sessionStartWallClockMs != null && sessionStartWallClockMs > 0L) {
+                intent.putExtra(EXTRA_SESSION_START_MS, sessionStartWallClockMs)
+            }
+            if (normalizedTrafficSummary != null) {
+                intent.putExtra(EXTRA_TRAFFIC_SUMMARY, normalizedTrafficSummary)
+            }
             startGate.startForegroundService(context, intent) {
                 Log.e(TAG, "启动 EasyTierVpnService 失败: ${it.message}", it)
             }
@@ -942,6 +1061,8 @@ class EasyTierVpnService : VpnService() {
             displayName: String,
             activeNetworkNames: List<String>,
             exitNodeLabel: String? = null,
+            sessionStartWallClockMs: Long? = null,
+            trafficSummary: String? = null,
         ) {
             val normalizedActiveNames =
                 normalizeActiveNetworkNames(
@@ -949,12 +1070,19 @@ class EasyTierVpnService : VpnService() {
                     fallbackInstanceName = displayName,
                 )
             val normalizedExitNodeLabel = normalizeExitNodeLabel(exitNodeLabel)
+            val normalizedTrafficSummary = normalizeTrafficSummary(trafficSummary)
             val intent =
                 Intent(context, EasyTierVpnService::class.java)
                     .setAction(ACTION_UPDATE_NOTIFICATION)
                     .putExtra(EXTRA_DISPLAY_NAME, displayName)
                     .putStringArrayListExtra(EXTRA_ACTIVE_NETWORK_NAMES, ArrayList(normalizedActiveNames))
                     .putExtra(EXTRA_EXIT_NODE_LABEL, normalizedExitNodeLabel)
+            if (sessionStartWallClockMs != null && sessionStartWallClockMs > 0L) {
+                intent.putExtra(EXTRA_SESSION_START_MS, sessionStartWallClockMs)
+            }
+            if (normalizedTrafficSummary != null) {
+                intent.putExtra(EXTRA_TRAFFIC_SUMMARY, normalizedTrafficSummary)
+            }
             startGate.startForegroundService(context, intent) {
                 Log.e(TAG, "刷新 EasyTierVpnService 通知失败: ${it.message}", it)
             }

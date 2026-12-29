@@ -31,6 +31,7 @@ import kotlinx.coroutines.launch
 class EasyTierForegroundService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var recoveryJob: Job? = null
+    private var reconnectJob: Job? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -52,11 +53,32 @@ class EasyTierForegroundService : Service() {
             ACTION_STOP -> {
                 Log.i(TAG, "收到通知栏停止指令")
                 recoveryJob?.cancel()
+                reconnectJob?.cancel()
+                reconnectJob = null
                 enterForeground(getString(R.string.vpn_state_stopping))
                 startGate.clearPendingStart()
                 stopAllExternally(TAG)
                 stopSelf()
                 return START_NOT_STICKY
+            }
+
+            ACTION_RECONNECT -> {
+                Log.i(TAG, "收到通知栏重连指令")
+                recoveryJob?.cancel()
+                enterForeground(getString(R.string.vpn_state_reconnecting))
+                reconnectJob?.cancel()
+                reconnectJob =
+                    scope.launch {
+                        runCatching {
+                            EasyTierApp
+                                .get()
+                                .container.vpnController
+                                .reconnectRunningNetworks()
+                        }.onFailure { err ->
+                            Log.w(TAG, "通知栏重连失败: ${err.message}", err)
+                        }
+                    }
+                return START_STICKY
             }
         }
         if (startGate.consumePendingStop()) {
@@ -75,13 +97,15 @@ class EasyTierForegroundService : Service() {
                 return START_NOT_STICKY
             }
             if (controller != null && controller.serviceRunning.value) {
-                val text =
-                    if (controller.isSleeping.value) {
-                        getString(controller.currentSleepNotificationTextRes())
-                    } else {
-                        controller.currentNoTunNotificationText()
-                    }
-                enterForeground(text)
+                if (controller.isSleeping.value) {
+                    enterForeground(getString(controller.currentSleepNotificationTextRes()))
+                } else {
+                    enterForeground(
+                        text = controller.currentNoTunNotificationText(),
+                        sessionStartWallClockMs = controller.currentSessionStartWallClockMs(),
+                        includeReconnectAction = true,
+                    )
+                }
                 return START_STICKY
             }
             enterForeground(getString(R.string.vpn_state_starting))
@@ -101,7 +125,9 @@ class EasyTierForegroundService : Service() {
 
         recoveryJob?.cancel()
         recoveryJob = null
-        val text =
+        val sessionStartMs = intent.getLongExtra(EXTRA_SESSION_START_MS, 0L).takeIf { it > 0L }
+        val trafficSummary = intent.getStringExtra(EXTRA_TRAFFIC_SUMMARY)?.trim()?.takeIf { it.isNotEmpty() }
+        val baseText =
             intent.getStringExtra(EXTRA_TEXT)
                 ?: runCatching { EasyTierApp.get().container.vpnController }
                     .getOrNull()
@@ -114,11 +140,25 @@ class EasyTierForegroundService : Service() {
                         }
                     }
                 ?: getString(R.string.fg_state_running_default)
-        enterForeground(text)
+        val text =
+            if (trafficSummary != null && !baseText.contains(trafficSummary)) {
+                "$baseText\n$trafficSummary"
+            } else {
+                baseText
+            }
+        enterForeground(
+            text = text,
+            sessionStartWallClockMs = sessionStartMs,
+            includeReconnectAction = sessionStartMs != null,
+        )
         return START_STICKY
     }
 
-    private fun enterForeground(text: String) {
+    private fun enterForeground(
+        text: String,
+        sessionStartWallClockMs: Long? = null,
+        includeReconnectAction: Boolean = false,
+    ) {
         safeStartForeground(
             gate = startGate,
             notificationId = NOTIFICATION_ID,
@@ -130,6 +170,14 @@ class EasyTierForegroundService : Service() {
                         Intent(this, EasyTierForegroundService::class.java)
                             .setAction(ACTION_STOP),
                     priority = NotificationCompat.PRIORITY_LOW,
+                    sessionStartWallClockMs = sessionStartWallClockMs,
+                    reconnectActionIntent =
+                        if (includeReconnectAction) {
+                            Intent(this, EasyTierForegroundService::class.java)
+                                .setAction(ACTION_RECONNECT)
+                        } else {
+                            null
+                        },
                 ),
             logTag = TAG,
         )
@@ -148,6 +196,7 @@ class EasyTierForegroundService : Service() {
     override fun onDestroy() {
         startGate.clearPendingStart()
         recoveryJob?.cancel()
+        reconnectJob?.cancel()
         scope.cancel()
         runIgnoringExceptions {
             getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
@@ -161,18 +210,29 @@ class EasyTierForegroundService : Service() {
         private const val NOTIFICATION_ID = 2048
         const val ACTION_STOP = "com.easytier.android.STOP_FOREGROUND_SERVICE"
         const val ACTION_RECOVER = "com.easytier.android.RECOVER_FOREGROUND_SERVICE"
+        const val ACTION_RECONNECT = "com.easytier.android.RECONNECT_FOREGROUND_SERVICE"
         private const val RECOVER_ALARM_REQUEST_CODE = 1002
         private const val EXTRA_TEXT = "extra_text"
+        const val EXTRA_SESSION_START_MS = "extra_session_start_ms"
+        const val EXTRA_TRAFFIC_SUMMARY = "extra_traffic_summary"
 
         private val startGate = ForegroundStartGate()
 
         fun start(
             context: Context,
             text: String,
+            sessionStartWallClockMs: Long? = null,
+            trafficSummary: String? = null,
         ) {
             val intent =
                 Intent(context, EasyTierForegroundService::class.java).apply {
                     putExtra(EXTRA_TEXT, text)
+                    if (sessionStartWallClockMs != null && sessionStartWallClockMs > 0L) {
+                        putExtra(EXTRA_SESSION_START_MS, sessionStartWallClockMs)
+                    }
+                    trafficSummary?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                        putExtra(EXTRA_TRAFFIC_SUMMARY, it)
+                    }
                 }
             startGate.startForegroundService(context, intent) {
                 Log.w(TAG, "启动前台保活服务受限: ${it.message}")

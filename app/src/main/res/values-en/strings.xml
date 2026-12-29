@@ -986,10 +986,12 @@
     <string name="vpn_channel_name">EasyTier VPN</string>
     <string name="vpn_channel_desc">EasyTier network service status</string>
     <string name="vpn_state_starting">Starting</string>
+    <string name="vpn_state_reconnecting">Reconnecting</string>
     <string name="vpn_state_stopping">Stopping</string>
     <string name="vpn_state_running">Running · %1$s</string>
     <string name="vpn_state_running_exit_node">Running · %1$s · Exit node: %2$s</string>
     <string name="vpn_state_exit_node_hosting_label">Hosting (%1$s)</string>
+    <string name="vpn_action_reconnect">Reconnect</string>
     <string name="vpn_action_stop">Stop</string>
     <string name="vpn_alert_channel_name">Connection errors</string>
     <string name="vpn_alert_channel_desc">Errors that require attention, such as VPN setup failures</string>
