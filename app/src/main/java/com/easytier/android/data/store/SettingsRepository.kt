@@ -60,6 +60,7 @@ enum class NetworkSortMode(
     Name("name"),
     ActiveFirst("active_first"),
     RecentlyUsed("recently_used"),
+    Custom("custom"),
     ;
 
     companion object {
