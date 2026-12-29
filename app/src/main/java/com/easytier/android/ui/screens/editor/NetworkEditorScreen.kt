@@ -468,14 +468,6 @@ class EditorViewModel internal constructor(
     private val _saveError = MutableStateFlow<String?>(null)
     val saveError = _saveError.asStateFlow()
 
-    /** 保存被拦截时需跳转的目标 Tab 索引（一次性事件，消费后清 null）。 */
-    private val _focusTab = MutableStateFlow<Int?>(null)
-    val focusTab = _focusTab.asStateFlow()
-
-    /** 保存被拦截时需滚动定位的首个非法字段 key（一次性事件，消费后清 null）。 */
-    private val _focusField = MutableStateFlow<String?>(null)
-    val focusField = _focusField.asStateFlow()
-
     private var nextFocusRequestId = 0L
     private val focusRequestFlow = MutableStateFlow<EditorValidationFocusRequest?>(null)
     internal val focusRequest: StateFlow<EditorValidationFocusRequest?> = focusRequestFlow.asStateFlow()
@@ -513,17 +505,7 @@ class EditorViewModel internal constructor(
         _saveError.value = null
     }
 
-    fun consumeFocusTab() {
-        _focusTab.value = null
-    }
-
-    fun consumeFocusField() {
-        _focusField.value = null
-    }
-
     internal fun consumeFocusTarget() {
-        _focusTab.value = null
-        _focusField.value = null
         focusRequestFlow.value = null
     }
 
@@ -633,15 +615,6 @@ class EditorViewModel internal constructor(
         remapPortForwardErrors(remappedRaw, index)
         _rawFieldTexts.value = remappedRaw
         publishFieldErrors()
-    }
-
-    /** 更新单网络分应用代理覆写（null 表示继承全局默认），不修改全局 AppSettings。 */
-    fun updateSplitTunnelOverride(override: SplitTunnelOverride?) {
-        val prev = _network.value ?: return
-        if (override != null && override.mode != SplitTunnelMode.Off && override.apps.isNotEmpty()) {
-            cachedSplitTunnelApps = override.apps
-        }
-        _network.value = prev.copy(splitTunnelOverride = override)
     }
 
     /** 切换单网络分应用代理模式；切至关闭/全局默认时保留会话缓存，切回排除/仅代理时自动恢复。 */
@@ -796,7 +769,7 @@ class EditorViewModel internal constructor(
 
     /**
      * 保存前统一校验：执行 [ConfigValidator.validate]（含重名检查）并合并 `rawFieldTexts` / 实时字段错误，
-     * 不合法时更新 [_saveError] 与 [_focusTab] 并返回 false。
+     * 不合法时更新 [_saveError] 与 [focusRequest] 并返回 false。
      */
     fun validateForSave(existingNetworkNames: Set<String> = emptySet()): Boolean {
         val current = _network.value ?: return false
@@ -817,8 +790,6 @@ class EditorViewModel internal constructor(
             val (firstKey, firstMsg) = merged.entries.first()
             val targetTab = ConfigValidator.tabIndexForField(firstKey)
             _saveError.value = formatter.formatFieldSummary(firstKey, firstMsg)
-            _focusTab.value = targetTab
-            _focusField.value = firstKey
             focusRequestFlow.value =
                 EditorValidationFocusRequest(
                     tabIndex = targetTab,
@@ -945,7 +916,6 @@ class EditorViewModel internal constructor(
 
 internal const val EDITOR_TAB_BASIC = 0
 internal const val EDITOR_TAB_ADVANCED = 1
-internal const val EDITOR_TAB_PORT_FORWARD = 2
 internal const val EDITOR_FOCUS_MAGIC_DNS = "magic_dns"
 
 /** 网络编辑页（支持跨 Tab 即时搜索、滑动分页、列表条目点按修改、分组折叠）。 */

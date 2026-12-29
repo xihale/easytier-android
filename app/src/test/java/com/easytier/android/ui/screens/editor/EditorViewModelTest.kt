@@ -261,12 +261,10 @@ class EditorViewModelTest {
             advanceUntilIdle()
             assertEquals(null, vm.network.value?.splitTunnelOverride)
 
-            vm.updateSplitTunnelOverride(
-                SplitTunnelOverride(
-                    mode = SplitTunnelMode.Include,
-                    apps = setOf("  com.slack  ", "", "com.github.android"),
-                ),
-            )
+            vm.selectSplitTunnelMode(SplitTunnelMode.Include)
+            vm.toggleSplitTunnelApp("  com.slack  ")
+            vm.toggleSplitTunnelApp("")
+            vm.toggleSplitTunnelApp("com.github.android")
             assertNotEquals(vm.original.value, vm.network.value)
 
             var savedId: String? = null
