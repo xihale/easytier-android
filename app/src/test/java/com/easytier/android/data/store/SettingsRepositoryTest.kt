@@ -371,6 +371,7 @@ class SettingsRepositoryTest {
             assertEquals(NetworkSortMode.Created, NetworkSortMode.fromWireValue(null))
             assertEquals(NetworkSortMode.Created, NetworkSortMode.fromWireValue("unknown_mode"))
             assertEquals(NetworkSortMode.ActiveFirst, NetworkSortMode.fromWireValue("active_first"))
+            assertEquals(NetworkSortMode.Custom, NetworkSortMode.fromWireValue("custom"))
 
             repo.setNetworksSortMode(NetworkSortMode.Created)
             withTimeout(15_000) { repo.settings.first { it.networksSortMode == NetworkSortMode.Created } }
@@ -401,6 +402,13 @@ class SettingsRepositoryTest {
                         repo.settings.first { it.networksSortMode == NetworkSortMode.RecentlyUsed }
                     }
                 assertEquals(NetworkSortMode.RecentlyUsed, recentlyUsed.networksSortMode)
+
+                repo.setNetworksSortMode(NetworkSortMode.Custom)
+                val custom =
+                    withTimeout(15_000) {
+                        repo.settings.first { it.networksSortMode == NetworkSortMode.Custom }
+                    }
+                assertEquals(NetworkSortMode.Custom, custom.networksSortMode)
             } finally {
                 repo.setNetworksSortMode(NetworkSortMode.Created)
                 withTimeout(15_000) { repo.settings.first { it.networksSortMode == NetworkSortMode.Created } }

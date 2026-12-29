@@ -22,6 +22,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -76,7 +77,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -87,10 +90,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
@@ -118,6 +125,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.zIndex
 import androidx.core.net.toUri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -322,6 +330,46 @@ class NetworksViewModel(
             container.settingsRepository.setNetworksSortMode(mode)
         }
     }
+
+    /** 切换单个网络的置顶状态，仅持久化元数据，不触发 VPN 引擎或 TUN 生命周期变化。 */
+    fun setPinned(
+        network: SavedNetwork,
+        pinned: Boolean,
+    ) = viewModelScope.launch {
+        if (network.isPinned == pinned) return@launch
+        val latest = container.networksRepository.get(network.id) ?: network
+        if (latest.isPinned == pinned) return@launch
+        container.networksRepository.save(latest.copy(isPinned = pinned))
+    }
+
+    /** 批量置顶或取消置顶选中的网络，原子写入且不触碰 VPN 引擎状态。 */
+    fun setPinnedAll(
+        networks: List<SavedNetwork>,
+        pinned: Boolean,
+    ) = viewModelScope.launch {
+        if (networks.isEmpty()) return@launch
+        val latestById = container.networksRepository.getAll().associateBy { it.id }
+        val updated =
+            networks.mapNotNull { network ->
+                val latest = latestById[network.id] ?: network
+                if (latest.isPinned == pinned) null else latest.copy(isPinned = pinned)
+            }
+        if (updated.isNotEmpty()) {
+            container.networksRepository.saveAll(updated)
+        }
+    }
+
+    /** 拖拽或无障碍重排结束后原子持久化新的 `sortOrder`，不触碰 VPN 引擎状态。 */
+    fun saveCustomOrder(orderedNetworks: List<SavedNetwork>) =
+        viewModelScope.launch {
+            if (orderedNetworks.isEmpty()) return@launch
+            val latestById = container.networksRepository.getAll().associateBy { it.id }
+            val merged = orderedNetworks.map { item -> latestById[item.id] ?: item }
+            val changed = buildReorderedNetworks(merged)
+            if (changed.isNotEmpty()) {
+                container.networksRepository.saveAll(changed)
+            }
+        }
 
     /** 当前运行中网络已启用的出口节点横幅列表（稳态流量跳动时不发射）。 */
     val activeExitNodes: StateFlow<List<ActiveExitNodeBanner>> =
@@ -862,6 +910,8 @@ fun NetworksScreen(
         onImportFile = launchImportFile,
         onOpenGuide = openGuide,
         onToggleEnabled = { network, enabled -> vm.setEnabled(network, enabled) },
+        onTogglePinned = { network, pinned -> vm.setPinned(network, pinned) },
+        onSaveCustomOrder = { ordered -> vm.saveCustomOrder(ordered) },
         onEditNetwork = onEditNetwork,
         onDuplicateNetwork = duplicateNetwork,
         onExportNetwork = { target -> onExportNetworks?.invoke(listOf(target.id)) },
@@ -937,6 +987,13 @@ fun NetworksScreen(
             if (target != null) {
                 exitSelectionMode()
                 duplicateNetwork(target)
+            }
+        },
+        onTogglePinSelected = { pin ->
+            val targets = selectedDisplayedNetworks(displayedNetworks, selectedIds)
+            if (targets.isNotEmpty()) {
+                exitSelectionMode()
+                vm.setPinnedAll(targets, pin)
             }
         },
         onExportSelected = {
@@ -1050,6 +1107,7 @@ private fun NetworkSortMode.labelRes(): Int =
         NetworkSortMode.Name -> R.string.networks_sort_name
         NetworkSortMode.ActiveFirst -> R.string.networks_sort_active_first
         NetworkSortMode.RecentlyUsed -> R.string.networks_sort_recently_used
+        NetworkSortMode.Custom -> R.string.networks_sort_custom
     }
 
 @Composable
@@ -1198,6 +1256,8 @@ internal fun NetworksScreenContent(
     onToggleEnabled: (SavedNetwork, Boolean) -> Unit,
     onEditNetwork: (String) -> Unit,
     onRequestDelete: (SavedNetwork) -> Unit,
+    onTogglePinned: (SavedNetwork, Boolean) -> Unit = { _, _ -> },
+    onSaveCustomOrder: (List<SavedNetwork>) -> Unit = {},
     onCreateNetwork: () -> Unit = {},
     hasSavedNetworks: Boolean = (networksState as? NetworksListState.Loaded)?.networks?.isNotEmpty() == true,
     searchActive: Boolean = false,
@@ -1224,17 +1284,49 @@ internal fun NetworksScreenContent(
     onToggleSelection: (String) -> Unit = {},
     onExitSelectionMode: () -> Unit = {},
     onToggleSelectAll: () -> Unit = {},
+    onTogglePinSelected: (Boolean) -> Unit = {},
     onDuplicateSelected: () -> Unit = {},
     onExportSelected: () -> Unit = {},
     onRequestBulkDelete: () -> Unit = {},
 ) {
     val displayedNetworks = (networksState as? NetworksListState.Loaded)?.networks.orEmpty()
-    val visibleSelectedCount = displayedNetworks.count { it.id in selectedIds }
+    val visibleSelectedNetworks = selectedDisplayedNetworks(displayedNetworks, selectedIds)
+    val visibleSelectedCount = visibleSelectedNetworks.size
     val allSelected = isAllDisplayedSelected(displayedNetworks, selectedIds)
+    val allSelectedPinned = visibleSelectedNetworks.isNotEmpty() && visibleSelectedNetworks.all { it.isPinned }
     var sortMenuExpanded by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val keyboard = LocalSoftwareKeyboardController.current
+    val haptics = rememberHaptics()
+    val density = LocalDensity.current
+    val defaultRowHeightPx = remember(density) { with(density) { 68.dp.roundToPx() } }
     val showInlineSearchBar = hasSavedNetworks && !isSelectionMode && (searchActive || searchQuery.isNotEmpty())
+    val isReorderMode =
+        sortMode == NetworkSortMode.Custom &&
+            !searchActive &&
+            searchQuery.isEmpty() &&
+            !isSelectionMode
+    var localNetworks by remember { mutableStateOf(displayedNetworks) }
+    var draggingNetworkId by remember { mutableStateOf<String?>(null) }
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    val rowHeights = remember { mutableStateMapOf<String, Int>() }
+
+    LaunchedEffect(displayedNetworks, draggingNetworkId) {
+        if (draggingNetworkId == null) {
+            localNetworks = displayedNetworks
+        }
+    }
+    LaunchedEffect(isReorderMode) {
+        if (!isReorderMode && draggingNetworkId != null) {
+            draggingNetworkId = null
+            dragOffsetY = 0f
+            localNetworks = displayedNetworks
+        }
+    }
+    val currentNetworksState = rememberUpdatedState(localNetworks)
+    val persistedNetworksState = rememberUpdatedState(displayedNetworks)
+    val currentOnSaveCustomOrder by rememberUpdatedState(onSaveCustomOrder)
+
     var autoFocusSearch by remember { mutableStateOf(false) }
     var wasSearchActive by remember { mutableStateOf(searchActive) }
     val headerItemIndex = 1 + if (activeExitNodes.isNotEmpty()) 1 else 0
@@ -1273,8 +1365,10 @@ internal fun NetworksScreenContent(
                     NetworksSelectionTopBar(
                         selectedCount = visibleSelectedCount,
                         allSelected = allSelected,
+                        allSelectedPinned = allSelectedPinned,
                         onClose = onExitSelectionMode,
                         onToggleSelectAll = onToggleSelectAll,
+                        onTogglePin = { onTogglePinSelected(!allSelectedPinned) },
                         onDuplicate = onDuplicateSelected,
                         onExport = onExportSelected,
                         onDelete = onRequestBulkDelete,
@@ -1313,6 +1407,7 @@ internal fun NetworksScreenContent(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
+                userScrollEnabled = draggingNetworkId == null,
             ) {
                 when (networksState) {
                     NetworksListState.Loading -> {
@@ -1397,25 +1492,54 @@ internal fun NetworksScreenContent(
                                                         }
                                                     }
                                                     Box {
-                                                        IconButton(
-                                                            onClick = { sortMenuExpanded = true },
-                                                            modifier = Modifier.testTag("networks_sort_button"),
-                                                        ) {
-                                                            Icon(
-                                                                imageVector = AppIcons.Sort,
-                                                                contentDescription =
-                                                                    stringResource(
-                                                                        R.string.networks_sort_cd,
-                                                                        activeSortLabel,
-                                                                    ),
-                                                                tint =
-                                                                    if (isCustomSort) {
-                                                                        MaterialTheme.colorScheme.primary
-                                                                    } else {
-                                                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                                                    },
-                                                                modifier = Modifier.size(20.dp),
+                                                        val sortCd =
+                                                            stringResource(
+                                                                R.string.networks_sort_cd,
+                                                                activeSortLabel,
                                                             )
+                                                        if (sortMode == NetworkSortMode.Custom) {
+                                                            Row(
+                                                                modifier =
+                                                                    Modifier
+                                                                        .heightIn(min = 48.dp)
+                                                                        .clip(CircleShape)
+                                                                        .clickable(
+                                                                            onClickLabel = sortCd,
+                                                                            onClick = { sortMenuExpanded = true },
+                                                                        ).padding(horizontal = 10.dp)
+                                                                        .testTag("networks_sort_button"),
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                            ) {
+                                                                Icon(
+                                                                    imageVector = AppIcons.Sort,
+                                                                    contentDescription = null,
+                                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                    modifier = Modifier.size(20.dp),
+                                                                )
+                                                                Text(
+                                                                    text = activeSortLabel,
+                                                                    style = MaterialTheme.typography.labelMedium,
+                                                                    color = MaterialTheme.colorScheme.primary,
+                                                                )
+                                                            }
+                                                        } else {
+                                                            IconButton(
+                                                                onClick = { sortMenuExpanded = true },
+                                                                modifier = Modifier.testTag("networks_sort_button"),
+                                                            ) {
+                                                                Icon(
+                                                                    imageVector = AppIcons.Sort,
+                                                                    contentDescription = sortCd,
+                                                                    tint =
+                                                                        if (isCustomSort) {
+                                                                            MaterialTheme.colorScheme.primary
+                                                                        } else {
+                                                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                                                        },
+                                                                    modifier = Modifier.size(20.dp),
+                                                                )
+                                                            }
                                                         }
                                                         DropdownMenu(
                                                             expanded = sortMenuExpanded,
@@ -1526,14 +1650,17 @@ internal fun NetworksScreenContent(
                                 )
                             }
                         } else {
+                            val renderNetworks = if (isReorderMode) localNetworks else networks
+                            val isAnyDragging = draggingNetworkId != null
                             itemsIndexed(
-                                items = networks,
+                                items = renderNetworks,
                                 key = { _, network -> network.id },
                                 contentType = { _, _ -> "network_row" },
                             ) { index, network ->
                                 val isFirst = index == 0
-                                val isLast = index == networks.lastIndex
+                                val isLast = index == renderNetworks.lastIndex
                                 val isSelected = isSelectionMode && network.id in selectedIds
+                                val isDragging = draggingNetworkId == network.id
                                 val rowSurfaceColor =
                                     if (isSelected) {
                                         MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
@@ -1542,6 +1669,7 @@ internal fun NetworksScreenContent(
                                     }
                                 val currentNetwork by rememberUpdatedState(network)
                                 val currentOnToggleEnabled by rememberUpdatedState(onToggleEnabled)
+                                val currentOnTogglePinned by rememberUpdatedState(onTogglePinned)
                                 val currentOnDuplicateNetwork by rememberUpdatedState(onDuplicateNetwork)
                                 val currentOnExportNetwork by rememberUpdatedState(onExportNetwork)
                                 val currentOnRequestDelete by rememberUpdatedState(onRequestDelete)
@@ -1550,6 +1678,10 @@ internal fun NetworksScreenContent(
                                 val onToggle: (Boolean) -> Unit =
                                     remember(network.id) {
                                         { on -> currentOnToggleEnabled(currentNetwork, on) }
+                                    }
+                                val onPinToggle: (Boolean) -> Unit =
+                                    remember(network.id) {
+                                        { pinned -> currentOnTogglePinned(currentNetwork, pinned) }
                                     }
                                 val onEdit =
                                     remember(network.id, onEditNetwork) {
@@ -1575,15 +1707,134 @@ internal fun NetworksScreenContent(
                                     remember(network.id) {
                                         { currentOnToggleSelection(network.id) }
                                     }
+                                val dragHandleModifier =
+                                    if (isReorderMode) {
+                                        Modifier.pointerInput(network.id) {
+                                            detectDragGestures(
+                                                onDragStart = {
+                                                    draggingNetworkId = network.id
+                                                    dragOffsetY = 0f
+                                                    haptics.heavy()
+                                                },
+                                                onDrag = { change, dragAmount ->
+                                                    change.consume()
+                                                    dragOffsetY += dragAmount.y
+                                                    val list = currentNetworksState.value
+                                                    val fromIndex = list.indexOfFirst { it.id == network.id }
+                                                    if (fromIndex == -1) return@detectDragGestures
+
+                                                    if (
+                                                        fromIndex < list.lastIndex &&
+                                                        canSwapNetworkOrder(list, fromIndex, fromIndex + 1)
+                                                    ) {
+                                                        val nextItem = list[fromIndex + 1]
+                                                        val nextHeight = rowHeights[nextItem.id] ?: defaultRowHeightPx
+                                                        if (dragOffsetY > nextHeight * 0.5f) {
+                                                            val updated = list.toMutableList()
+                                                            updated[fromIndex] = nextItem
+                                                            updated[fromIndex + 1] = list[fromIndex]
+                                                            localNetworks = updated
+                                                            dragOffsetY -= nextHeight
+                                                            haptics.toggle(true)
+                                                            return@detectDragGestures
+                                                        }
+                                                    }
+
+                                                    if (
+                                                        fromIndex > 0 &&
+                                                        canSwapNetworkOrder(list, fromIndex, fromIndex - 1)
+                                                    ) {
+                                                        val prevItem = list[fromIndex - 1]
+                                                        val prevHeight = rowHeights[prevItem.id] ?: defaultRowHeightPx
+                                                        if (dragOffsetY < -prevHeight * 0.5f) {
+                                                            val updated = list.toMutableList()
+                                                            updated[fromIndex] = prevItem
+                                                            updated[fromIndex - 1] = list[fromIndex]
+                                                            localNetworks = updated
+                                                            dragOffsetY += prevHeight
+                                                            haptics.toggle(true)
+                                                        }
+                                                    }
+                                                },
+                                                onDragEnd = {
+                                                    val finalOrder = currentNetworksState.value
+                                                    draggingNetworkId = null
+                                                    dragOffsetY = 0f
+                                                    if (finalOrder.map { it.id } != persistedNetworksState.value.map { it.id }) {
+                                                        currentOnSaveCustomOrder(finalOrder)
+                                                    }
+                                                },
+                                                onDragCancel = {
+                                                    val finalOrder = currentNetworksState.value
+                                                    draggingNetworkId = null
+                                                    dragOffsetY = 0f
+                                                    if (finalOrder.map { it.id } != persistedNetworksState.value.map { it.id }) {
+                                                        currentOnSaveCustomOrder(finalOrder)
+                                                    }
+                                                },
+                                            )
+                                        }
+                                    } else {
+                                        Modifier
+                                    }
+                                val onMoveUp: (() -> Unit)? =
+                                    if (isReorderMode && canSwapNetworkOrder(renderNetworks, index, index - 1)) {
+                                        {
+                                            val updated =
+                                                moveNetworkInGroup(
+                                                    networks = currentNetworksState.value,
+                                                    networkId = network.id,
+                                                    direction = -1,
+                                                )
+                                            if (updated != null) {
+                                                localNetworks = updated
+                                                currentOnSaveCustomOrder(updated)
+                                                haptics.toggle(true)
+                                            }
+                                        }
+                                    } else {
+                                        null
+                                    }
+                                val onMoveDown: (() -> Unit)? =
+                                    if (isReorderMode && canSwapNetworkOrder(renderNetworks, index, index + 1)) {
+                                        {
+                                            val updated =
+                                                moveNetworkInGroup(
+                                                    networks = currentNetworksState.value,
+                                                    networkId = network.id,
+                                                    direction = 1,
+                                                )
+                                            if (updated != null) {
+                                                localNetworks = updated
+                                                currentOnSaveCustomOrder(updated)
+                                                haptics.toggle(true)
+                                            }
+                                        }
+                                    } else {
+                                        null
+                                    }
+                                val rowDragOffsetY = if (isDragging) dragOffsetY else 0f
                                 GroupedListItemSurface(
                                     isFirst = isFirst,
                                     isLast = isLast,
+                                    modifier =
+                                        Modifier
+                                            .zIndex(if (isDragging) 1f else 0f)
+                                            .onSizeChanged { rowHeights[network.id] = it.height }
+                                            .graphicsLayer {
+                                                translationY = rowDragOffsetY
+                                                scaleX = if (isDragging) 1.015f else 1f
+                                                scaleY = if (isDragging) 1.015f else 1f
+                                            },
                                     containerColor = rowSurfaceColor,
+                                    shadowElevation = if (isDragging) 6.dp else 0.dp,
+                                    shapeOverride = if (isDragging) RoundedCornerShape(12.dp) else null,
                                 ) {
                                     NetworkRow(
                                         network = network,
                                         status = rowStatuses[network.id] ?: NetworkRowStatus.Stopped,
                                         onToggleEnabled = onToggle,
+                                        onTogglePinned = onPinToggle,
                                         onEdit = onEdit,
                                         onDuplicate = onDuplicate,
                                         onExport = onExport,
@@ -1593,6 +1844,12 @@ internal fun NetworksScreenContent(
                                         rowBackgroundColor = rowSurfaceColor,
                                         onLongPress = onLongPress,
                                         onToggleSelection = onSelectToggle,
+                                        showDragHandle = isReorderMode,
+                                        isDragging = isDragging,
+                                        isAnyDragging = isAnyDragging,
+                                        dragHandleModifier = dragHandleModifier,
+                                        onMoveUp = onMoveUp,
+                                        onMoveDown = onMoveDown,
                                     )
                                 }
                             }
@@ -1642,8 +1899,10 @@ internal fun NetworksScreenContent(
 private fun NetworksSelectionTopBar(
     selectedCount: Int,
     allSelected: Boolean,
+    allSelectedPinned: Boolean,
     onClose: () -> Unit,
     onToggleSelectAll: () -> Unit,
+    onTogglePin: () -> Unit,
     onDuplicate: () -> Unit,
     onExport: () -> Unit,
     onDelete: () -> Unit,
@@ -1699,6 +1958,30 @@ private fun NetworksSelectionTopBar(
                             },
                         ),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+            IconButton(
+                onClick = onTogglePin,
+                enabled = hasSelection,
+                modifier = Modifier.testTag("networks_selection_pin_button"),
+            ) {
+                Icon(
+                    imageVector = if (allSelectedPinned) AppIcons.PushPinOutlined else AppIcons.PushPin,
+                    contentDescription =
+                        stringResource(
+                            if (allSelectedPinned) {
+                                R.string.networks_selection_unpin
+                            } else {
+                                R.string.networks_selection_pin
+                            },
+                        ),
+                    tint =
+                        if (hasSelection) {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+                        },
                     modifier = Modifier.size(22.dp),
                 )
             }
@@ -2222,6 +2505,7 @@ internal fun NetworkRow(
     onToggleEnabled: (Boolean) -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
+    onTogglePinned: (Boolean) -> Unit = {},
     onDuplicate: () -> Unit = {},
     onExport: () -> Unit = {},
     isSelectionMode: Boolean = false,
@@ -2229,10 +2513,26 @@ internal fun NetworkRow(
     rowBackgroundColor: Color = MaterialTheme.colorScheme.surfaceContainerLowest,
     onLongPress: () -> Unit = {},
     onToggleSelection: () -> Unit = {},
+    showDragHandle: Boolean = false,
+    isDragging: Boolean = false,
+    isAnyDragging: Boolean = false,
+    dragHandleModifier: Modifier = Modifier,
+    onMoveUp: (() -> Unit)? = null,
+    onMoveDown: (() -> Unit)? = null,
 ) {
     val statusColors = LocalStatusColors.current
     val haptics = rememberHaptics()
     val editAction = stringResource(R.string.networks_a11y_edit)
+    val pinAction =
+        stringResource(
+            if (network.isPinned) {
+                R.string.networks_a11y_unpin
+            } else {
+                R.string.networks_a11y_pin
+            },
+        )
+    val moveUpAction = stringResource(R.string.networks_a11y_move_up)
+    val moveDownAction = stringResource(R.string.networks_a11y_move_down)
     val duplicateAction = stringResource(R.string.networks_a11y_duplicate)
     val exportAction = stringResource(R.string.networks_a11y_export)
     val selectAction = stringResource(R.string.networks_a11y_select)
@@ -2304,40 +2604,73 @@ internal fun NetworkRow(
             Modifier
                 .fillMaxWidth()
                 .semantics {
-                    if (!isSelectionMode) {
+                    if (!isSelectionMode && !isDragging) {
                         customActions =
-                            listOf(
-                                CustomAccessibilityAction(editAction) {
-                                    onEdit()
-                                    true
-                                },
-                                CustomAccessibilityAction(duplicateAction) {
-                                    onDuplicate()
-                                    true
-                                },
-                                CustomAccessibilityAction(exportAction) {
-                                    onExport()
-                                    true
-                                },
-                                CustomAccessibilityAction(selectAction) {
-                                    onLongPress()
-                                    true
-                                },
-                                CustomAccessibilityAction(deleteAction) {
-                                    onDelete()
-                                    true
-                                },
-                            )
+                            buildList {
+                                add(
+                                    CustomAccessibilityAction(pinAction) {
+                                        onTogglePinned(!network.isPinned)
+                                        true
+                                    },
+                                )
+                                if (onMoveUp != null) {
+                                    add(
+                                        CustomAccessibilityAction(moveUpAction) {
+                                            onMoveUp()
+                                            true
+                                        },
+                                    )
+                                }
+                                if (onMoveDown != null) {
+                                    add(
+                                        CustomAccessibilityAction(moveDownAction) {
+                                            onMoveDown()
+                                            true
+                                        },
+                                    )
+                                }
+                                add(
+                                    CustomAccessibilityAction(editAction) {
+                                        onEdit()
+                                        true
+                                    },
+                                )
+                                add(
+                                    CustomAccessibilityAction(duplicateAction) {
+                                        onDuplicate()
+                                        true
+                                    },
+                                )
+                                add(
+                                    CustomAccessibilityAction(exportAction) {
+                                        onExport()
+                                        true
+                                    },
+                                )
+                                add(
+                                    CustomAccessibilityAction(selectAction) {
+                                        onLongPress()
+                                        true
+                                    },
+                                )
+                                add(
+                                    CustomAccessibilityAction(deleteAction) {
+                                        onDelete()
+                                        true
+                                    },
+                                )
+                            }
                     }
                 },
     ) {
+        val swipeEnabled = !isSelectionMode && !isAnyDragging
         SwipeToDismissBox(
             state = dismissState,
             enableDismissFromStartToEnd = false,
-            enableDismissFromEndToStart = !isSelectionMode,
-            gesturesEnabled = !isSelectionMode,
+            enableDismissFromEndToStart = swipeEnabled,
+            gesturesEnabled = swipeEnabled,
             onDismiss = { direction ->
-                if (isSelectionMode || direction != SwipeToDismissBoxValue.EndToStart) return@SwipeToDismissBox
+                if (!swipeEnabled || direction != SwipeToDismissBoxValue.EndToStart) return@SwipeToDismissBox
                 currentOnDelete()
                 scope.launch { dismissState.reset() }
             },
@@ -2396,6 +2729,7 @@ internal fun NetworkRow(
                                 selected = isSelected
                             }
                         }.combinedClickable(
+                            enabled = !isDragging,
                             onClick = if (isSelectionMode) onToggleSelection else onEdit,
                             onLongClick = {
                                 haptics.heavy()
@@ -2407,19 +2741,40 @@ internal fun NetworkRow(
                             },
                         ).heightIn(min = 68.dp)
                         .padding(
-                            start = 6.dp,
+                            start = if (showDragHandle && !isSelectionMode) 2.dp else 6.dp,
                             end = if (isSelectionMode) 16.dp else 4.dp,
                             top = 12.dp,
                             bottom = 12.dp,
                         ),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (showDragHandle && !isSelectionMode) {
+                    Box(
+                        modifier =
+                            dragHandleModifier
+                                .size(48.dp)
+                                .testTag("network_row_drag_handle_${network.id}"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = AppIcons.DragIndicator,
+                            contentDescription = stringResource(R.string.networks_drag_reorder_cd),
+                            tint =
+                                if (isDragging) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    appSecondaryIconTint()
+                                },
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
                 if (isSelectionMode) {
                     SelectionCheckbox(checked = isSelected)
                 } else {
                     RoundCheckbox(
                         checked = network.enabled,
-                        onCheckedChange = onToggleEnabled,
+                        onCheckedChange = if (isDragging) null else onToggleEnabled,
                     )
                 }
                 Column(
@@ -2428,13 +2783,30 @@ internal fun NetworkRow(
                             .weight(1f)
                             .padding(start = 6.dp, end = 4.dp),
                 ) {
-                    Text(
-                        text = network.config.networkName,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = network.config.networkName,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (network.isPinned) {
+                            Icon(
+                                imageVector = AppIcons.PushPin,
+                                contentDescription = stringResource(R.string.networks_pinned_cd),
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier =
+                                    Modifier
+                                        .size(14.dp)
+                                        .testTag("network_row_pin_indicator_${network.id}"),
+                            )
+                        }
+                    }
                     Text(
                         text = subtitleAnnotated,
                         style = MaterialTheme.typography.bodySmall,
@@ -2448,6 +2820,7 @@ internal fun NetworkRow(
                     Box {
                         IconButton(
                             onClick = { menuExpanded = true },
+                            enabled = !isDragging,
                             modifier = Modifier.size(48.dp),
                         ) {
                             Icon(
@@ -2461,6 +2834,35 @@ internal fun NetworkRow(
                             onDismissRequest = { menuExpanded = false },
                             containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
                         ) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        stringResource(
+                                            if (network.isPinned) {
+                                                R.string.networks_action_unpin
+                                            } else {
+                                                R.string.networks_action_pin
+                                            },
+                                        ),
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector =
+                                            if (network.isPinned) {
+                                                AppIcons.PushPinOutlined
+                                            } else {
+                                                AppIcons.PushPin
+                                            },
+                                        contentDescription = null,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onTogglePinned(!network.isPinned)
+                                },
+                            )
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.common_edit)) },
                                 leadingIcon = {

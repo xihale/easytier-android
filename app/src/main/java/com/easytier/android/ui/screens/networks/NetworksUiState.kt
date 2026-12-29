@@ -318,42 +318,98 @@ private fun activeFirstSortTier(
     }
 
 /**
- * 构建确定性排序比较器：主排序键相同时，始终回退到 `createdAt` 升序、再回退到 `id` 升序。
+ * 构建确定性排序比较器：置顶网络在所有模式下始终排在未置顶网络之前；
+ * 组内按 [sortMode] 排序，主排序键相同时回退到 `createdAt` 升序、再回退到 `id` 升序。
  */
 fun networkSortComparator(
     sortMode: NetworkSortMode,
     rowStatuses: Map<String, NetworkRowStatus>,
-): Comparator<SavedNetwork> =
-    when (sortMode) {
-        NetworkSortMode.Created -> {
-            compareBy<SavedNetwork>({ it.createdAt }, { it.id })
-        }
+): Comparator<SavedNetwork> {
+    val pinComparator = compareByDescending<SavedNetwork> { it.isPinned }
+    val modeComparator =
+        when (sortMode) {
+            NetworkSortMode.Created -> {
+                compareBy<SavedNetwork>({ it.createdAt }, { it.id })
+            }
 
-        NetworkSortMode.Name -> {
-            compareBy<SavedNetwork>(
-                {
-                    it.config.networkName
-                        .trim()
-                        .lowercase(Locale.ROOT)
-                },
-                { it.createdAt },
-                { it.id },
-            )
-        }
+            NetworkSortMode.Name -> {
+                compareBy<SavedNetwork>(
+                    {
+                        it.config.networkName
+                            .trim()
+                            .lowercase(Locale.ROOT)
+                    },
+                    { it.createdAt },
+                    { it.id },
+                )
+            }
 
-        NetworkSortMode.ActiveFirst -> {
-            compareBy<SavedNetwork>(
-                { activeFirstSortTier(it, rowStatuses[it.id]) },
-                { it.createdAt },
-                { it.id },
-            )
-        }
+            NetworkSortMode.ActiveFirst -> {
+                compareBy<SavedNetwork>(
+                    { activeFirstSortTier(it, rowStatuses[it.id]) },
+                    { it.createdAt },
+                    { it.id },
+                )
+            }
 
-        NetworkSortMode.RecentlyUsed -> {
-            compareByDescending<SavedNetwork> { it.lastUsedAt }
-                .thenBy { it.createdAt }
-                .thenBy { it.id }
+            NetworkSortMode.RecentlyUsed -> {
+                compareByDescending<SavedNetwork> { it.lastUsedAt }
+                    .thenBy { it.createdAt }
+                    .thenBy { it.id }
+            }
+
+            NetworkSortMode.Custom -> {
+                compareBy<SavedNetwork>(
+                    { it.sortOrder },
+                    { it.createdAt },
+                    { it.id },
+                )
+            }
         }
+    return pinComparator.then(modeComparator)
+}
+
+/**
+ * 判断 [fromIndex] 与 [toIndex] 处的网络是否允许在自定义排序中交换位置：
+ * 仅允许在同一置顶分组内（同为置顶或同为未置顶）移动，避免拖动静默改变置顶状态。
+ */
+fun canSwapNetworkOrder(
+    networks: List<SavedNetwork>,
+    fromIndex: Int,
+    toIndex: Int,
+): Boolean =
+    fromIndex in networks.indices &&
+        toIndex in networks.indices &&
+        fromIndex != toIndex &&
+        networks[fromIndex].isPinned == networks[toIndex].isPinned
+
+/**
+ * 在同一置顶分组内将指定 [networkId] 上移（`direction = -1`）或下移（`direction = 1`）一位；
+ * 若已处于分组边界则返回 `null`。
+ */
+fun moveNetworkInGroup(
+    networks: List<SavedNetwork>,
+    networkId: String,
+    direction: Int,
+): List<SavedNetwork>? {
+    if (direction != -1 && direction != 1) return null
+    val fromIndex = networks.indexOfFirst { it.id == networkId }
+    if (fromIndex == -1) return null
+    val toIndex = fromIndex + direction
+    if (!canSwapNetworkOrder(networks, fromIndex, toIndex)) return null
+    val updated = networks.toMutableList()
+    val item = updated[fromIndex]
+    updated[fromIndex] = updated[toIndex]
+    updated[toIndex] = item
+    return updated
+}
+
+/**
+ * 为重排后的列表分配连续的 `sortOrder`（0, 1, 2, ...），仅返回 `sortOrder` 实际发生变化的条目以便原子批量保存。
+ */
+fun buildReorderedNetworks(orderedNetworks: List<SavedNetwork>): List<SavedNetwork> =
+    orderedNetworks.mapIndexedNotNull { index, network ->
+        if (network.sortOrder == index) null else network.copy(sortOrder = index)
     }
 
 /**

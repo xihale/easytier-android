@@ -877,4 +877,132 @@ class NetworksUiStateTest {
         assertFalse(isAllDisplayedSelected(emptyList(), setOf("id-static")))
         assertEquals(emptySet<String>(), pruneSelectedIds(selectedBoth, emptyList()))
     }
+
+    @Test
+    fun `networkSortComparator keeps pinned networks above unpinned across all five sort modes`() {
+        val pinnedOld =
+            SavedNetwork(
+                id = "id-p1",
+                config = NetworkConfig(networkName = "Zulu"),
+                enabled = false,
+                createdAt = 500L,
+                lastUsedAt = 100L,
+                isPinned = true,
+                sortOrder = 2,
+            )
+        val pinnedNew =
+            SavedNetwork(
+                id = "id-p2",
+                config = NetworkConfig(networkName = "Alpha"),
+                enabled = true,
+                createdAt = 600L,
+                lastUsedAt = 200L,
+                isPinned = true,
+                sortOrder = 0,
+            )
+        val unpinnedRunning =
+            SavedNetwork(
+                id = "id-u1",
+                config = NetworkConfig(networkName = "AAA-Running"),
+                enabled = true,
+                createdAt = 100L,
+                lastUsedAt = 9_999L,
+                isPinned = false,
+                sortOrder = 3,
+            )
+        val unpinnedDefaultB =
+            SavedNetwork(
+                id = "id-u3",
+                config = NetworkConfig(networkName = "Beta"),
+                enabled = false,
+                createdAt = 200L,
+                lastUsedAt = 500L,
+                isPinned = false,
+                sortOrder = Int.MAX_VALUE,
+            )
+        val unpinnedDefaultA =
+            SavedNetwork(
+                id = "id-u2",
+                config = NetworkConfig(networkName = "Gamma"),
+                enabled = false,
+                createdAt = 200L,
+                lastUsedAt = 500L,
+                isPinned = false,
+                sortOrder = Int.MAX_VALUE,
+            )
+        val all = listOf(unpinnedRunning, unpinnedDefaultB, pinnedOld, unpinnedDefaultA, pinnedNew)
+        val statuses =
+            mapOf(
+                "id-p1" to NetworkRowStatus.Stopped,
+                "id-p2" to NetworkRowStatus.Stopped,
+                "id-u1" to NetworkRowStatus.Running("10.144.0.1"),
+                "id-u2" to NetworkRowStatus.Stopped,
+                "id-u3" to NetworkRowStatus.Stopped,
+            )
+
+        // Created: pinned first (p1@500, p2@600), then unpinned (u1@100, u2@200, u3@200)
+        assertEquals(
+            listOf("id-p1", "id-p2", "id-u1", "id-u2", "id-u3"),
+            filterAndSortNetworks(all, "", NetworkSortMode.Created, statuses).map { it.id },
+        )
+
+        // Name: pinned first (Alpha, Zulu), then unpinned (AAA-Running, Beta, Gamma)
+        assertEquals(
+            listOf("id-p2", "id-p1", "id-u1", "id-u3", "id-u2"),
+            filterAndSortNetworks(all, "", NetworkSortMode.Name, statuses).map { it.id },
+        )
+
+        // ActiveFirst: pinned first (enabled p2 before disabled p1), then unpinned (Running u1 before disabled u2, u3)
+        assertEquals(
+            listOf("id-p2", "id-p1", "id-u1", "id-u2", "id-u3"),
+            filterAndSortNetworks(all, "", NetworkSortMode.ActiveFirst, statuses).map { it.id },
+        )
+
+        // RecentlyUsed: pinned first (p2@200, p1@100), then unpinned (u1@9999, u2@500, u3@500)
+        assertEquals(
+            listOf("id-p2", "id-p1", "id-u1", "id-u2", "id-u3"),
+            filterAndSortNetworks(all, "", NetworkSortMode.RecentlyUsed, statuses).map { it.id },
+        )
+
+        // Custom: pinned first by sortOrder (p2@0, p1@2), then unpinned by sortOrder (u1@3, then MAX_VALUE tied by createdAt/id -> u2, u3)
+        assertEquals(
+            listOf("id-p2", "id-p1", "id-u1", "id-u2", "id-u3"),
+            filterAndSortNetworks(all, "", NetworkSortMode.Custom, statuses).map { it.id },
+        )
+    }
+
+    @Test
+    fun `reorder helpers restrict moves to pin group and compute minimal sortOrder updates`() {
+        val p1 = network("p1", "Pin 1").copy(isPinned = true, sortOrder = 0)
+        val p2 = network("p2", "Pin 2").copy(isPinned = true, sortOrder = 1)
+        val u1 = network("u1", "Unpin 1").copy(isPinned = false, sortOrder = 2)
+        val u2 = network("u2", "Unpin 2").copy(isPinned = false, sortOrder = Int.MAX_VALUE)
+        val list = listOf(p1, p2, u1, u2)
+
+        // Within pinned group
+        assertTrue(canSwapNetworkOrder(list, 0, 1))
+        assertTrue(canSwapNetworkOrder(list, 1, 0))
+        // Cross-group swap forbidden
+        assertFalse(canSwapNetworkOrder(list, 1, 2))
+        assertFalse(canSwapNetworkOrder(list, 2, 1))
+        // Within unpinned group
+        assertTrue(canSwapNetworkOrder(list, 2, 3))
+        // Out of bounds / same index
+        assertFalse(canSwapNetworkOrder(list, -1, 0))
+        assertFalse(canSwapNetworkOrder(list, 0, 0))
+        assertFalse(canSwapNetworkOrder(list, 3, 4))
+
+        // moveNetworkInGroup respects pin boundaries
+        assertNull(moveNetworkInGroup(list, "p1", -1))
+        assertNull(moveNetworkInGroup(list, "p2", 1))
+        assertNull(moveNetworkInGroup(list, "u1", -1))
+        assertNull(moveNetworkInGroup(list, "u2", 1))
+
+        val swappedPinned = requireNotNull(moveNetworkInGroup(list, "p2", -1))
+        assertEquals(listOf("p2", "p1", "u1", "u2"), swappedPinned.map { it.id })
+
+        val changed = buildReorderedNetworks(swappedPinned)
+        // p2 (1->0), p1 (0->1), u2 (MAX_VALUE->3) changed; u1 stayed at 2
+        assertEquals(listOf("p2" to 0, "p1" to 1, "u2" to 3), changed.map { it.id to it.sortOrder })
+    }
 }
