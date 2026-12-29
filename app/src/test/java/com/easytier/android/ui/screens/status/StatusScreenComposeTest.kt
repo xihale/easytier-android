@@ -580,22 +580,26 @@ class StatusScreenComposeTest {
     }
 
     @Test
-    fun `error state renders retry button and invokes onRetry callback`() {
+    fun `error state renders classified summary, expandable raw detail, and recovery callbacks`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val rxHistory = MutableStateFlow(emptyList<Long>())
         val txHistory = MutableStateFlow(emptyList<Long>())
         var retryClicks = 0
+        var logsClicks = 0
+        var editedNetworkId: String? = null
 
         composeRule.setContent {
             EasyTierTheme {
                 androidx.compose.foundation.layout.Box(Modifier.size(width = 400.dp, height = 800.dp)) {
                     StatusScreenContent(
-                        uiState = StatusUiState(errorMessage = "bind failed"),
+                        uiState = StatusUiState(errorMessage = "bind failed", failedNetworkId = "net-1"),
                         serviceRunning = false,
                         isNetworkAvailable = true,
                         rxRateHistory = rxHistory,
                         txRateHistory = txHistory,
                         onRetry = { retryClicks++ },
+                        onOpenLogs = { logsClicks++ },
+                        onEditNetwork = { editedNetworkId = it },
                     )
                 }
             }
@@ -603,16 +607,180 @@ class StatusScreenComposeTest {
         composeRule.waitForIdle()
 
         composeRule.onNode(hasProgressBarRangeInfo(ProgressBarRangeInfo.Indeterminate)).assertDoesNotExist()
-        composeRule.onNodeWithText(context.getString(R.string.status_empty_error)).assertIsDisplayed()
-        composeRule.onNodeWithText("bind failed").assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.engine_error_port_in_use_summary)).assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.engine_error_port_in_use_hint)).assertIsDisplayed()
+        composeRule.onNodeWithText("bind failed").assertDoesNotExist()
         composeRule.onNodeWithText(context.getString(R.string.status_action_open_networks)).assertDoesNotExist()
+
+        composeRule
+            .onNodeWithText(context.getString(R.string.status_error_details_show))
+            .assertIsDisplayed()
+            .performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("bind failed").assertIsDisplayed()
+
         composeRule
             .onNodeWithText(context.getString(R.string.status_action_retry))
+            .assertIsDisplayed()
+            .performClick()
+        composeRule
+            .onNodeWithText(context.getString(R.string.status_action_edit_network))
+            .assertIsDisplayed()
+            .performClick()
+        composeRule
+            .onNodeWithText(context.getString(R.string.status_view_logs))
             .assertIsDisplayed()
             .performClick()
         composeRule.waitForIdle()
 
         assertEquals(1, retryClicks)
+        assertEquals("net-1", editedNetworkId)
+        assertEquals(1, logsClicks)
+    }
+
+    @Test
+    fun `stopped state with enabled networks renders inline start button and secondary networks action`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val rxHistory = MutableStateFlow(emptyList<Long>())
+        val txHistory = MutableStateFlow(emptyList<Long>())
+        var startClicks = 0
+        var openNetworksClicks = 0
+
+        composeRule.setContent {
+            EasyTierTheme {
+                androidx.compose.foundation.layout.Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    StatusScreenContent(
+                        uiState = StatusUiState(enabledNetworkCount = 2),
+                        serviceRunning = false,
+                        isNetworkAvailable = true,
+                        rxRateHistory = rxHistory,
+                        txRateHistory = txHistory,
+                        onRetry = { startClicks++ },
+                        onOpenNetworks = { openNetworksClicks++ },
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText(context.getString(R.string.status_empty_none)).assertIsDisplayed()
+        composeRule
+            .onNodeWithText(context.resources.getQuantityString(R.plurals.status_empty_ready_hint, 2, 2))
+            .assertIsDisplayed()
+        composeRule
+            .onNodeWithText(context.getString(R.string.status_action_start))
+            .assertIsDisplayed()
+            .performClick()
+        composeRule
+            .onNodeWithText(context.getString(R.string.status_action_open_networks))
+            .assertIsDisplayed()
+            .performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(1, startClicks)
+        assertEquals(1, openNetworksClicks)
+    }
+
+    @Test
+    fun `zero peer recovery card distinguishes standalone mode and wires edit and logs callbacks`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val rxHistory = MutableStateFlow(emptyList<Long>())
+        val txHistory = MutableStateFlow(emptyList<Long>())
+        var editedNetworkId: String? = null
+        var logsClicks = 0
+
+        composeRule.setContent {
+            EasyTierTheme {
+                androidx.compose.foundation.layout.Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    StatusScreenContent(
+                        uiState =
+                            StatusUiState(
+                                runningNetworks = listOf("solo"),
+                                activeNetworks =
+                                    listOf(
+                                        ActiveNetworkMeta(
+                                            displayName = "solo",
+                                            savedNetworkId = "net-solo",
+                                            networkingMethod = com.easytier.android.data.model.NetworkingMethod.Standalone,
+                                        ),
+                                    ),
+                            ),
+                        serviceRunning = true,
+                        isNetworkAvailable = true,
+                        rxRateHistory = rxHistory,
+                        txRateHistory = txHistory,
+                        onEditNetwork = { editedNetworkId = it },
+                        onOpenLogs = { logsClicks++ },
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText(context.getString(R.string.status_peers_empty_standalone_title)).assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.status_peers_empty_standalone_hint)).assertIsDisplayed()
+        composeRule
+            .onNodeWithText(context.getString(R.string.status_action_edit_network))
+            .assertIsDisplayed()
+            .performClick()
+        composeRule
+            .onNodeWithText(context.getString(R.string.status_view_logs))
+            .assertIsDisplayed()
+            .performClick()
+        composeRule.waitForIdle()
+
+        assertEquals("net-solo", editedNetworkId)
+        assertEquals(1, logsClicks)
+    }
+
+    @Test
+    fun `zero peer recovery card falls back to networks tab when multiple networks are active`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val rxHistory = MutableStateFlow(emptyList<Long>())
+        val txHistory = MutableStateFlow(emptyList<Long>())
+        var openNetworksClicks = 0
+
+        composeRule.setContent {
+            EasyTierTheme {
+                androidx.compose.foundation.layout.Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                    StatusScreenContent(
+                        uiState =
+                            StatusUiState(
+                                runningNetworks = listOf("alpha", "beta"),
+                                activeNetworks =
+                                    listOf(
+                                        ActiveNetworkMeta(
+                                            displayName = "alpha",
+                                            savedNetworkId = "net-a",
+                                            networkingMethod = com.easytier.android.data.model.NetworkingMethod.PublicServer,
+                                        ),
+                                        ActiveNetworkMeta(
+                                            displayName = "beta",
+                                            savedNetworkId = "net-b",
+                                            networkingMethod = com.easytier.android.data.model.NetworkingMethod.Manual,
+                                        ),
+                                    ),
+                            ),
+                        serviceRunning = true,
+                        isNetworkAvailable = true,
+                        rxRateHistory = rxHistory,
+                        txRateHistory = txHistory,
+                        onOpenNetworks = { openNetworksClicks++ },
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText(context.getString(R.string.status_peers_empty_public_hint)).assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.status_action_edit_network)).assertDoesNotExist()
+        composeRule
+            .onNodeWithText(context.getString(R.string.status_action_open_networks))
+            .assertIsDisplayed()
+            .performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(1, openNetworksClicks)
     }
 
     @Test

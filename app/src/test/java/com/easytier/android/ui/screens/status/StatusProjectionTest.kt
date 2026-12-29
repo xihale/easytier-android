@@ -13,6 +13,7 @@ import com.easytier.android.data.model.MyNodeInfo
 import com.easytier.android.data.model.NatType
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.NetworkInstanceRunningInfo
+import com.easytier.android.data.model.NetworkingMethod
 import com.easytier.android.data.model.PeerConnInfo
 import com.easytier.android.data.model.PeerConnStats
 import com.easytier.android.data.model.PeerFeatureFlag
@@ -2745,6 +2746,93 @@ class StatusProjectionTest {
         assertTrue(
             "Expected split telemetry path ($afterPerTickUs us/tick) to be faster than full projectStatusUiState ($beforePerTickUs us/tick)",
             afterTotalNs < beforeTotalNs,
+        )
+    }
+
+    @Test
+    fun `projectStatusUiState exposes enabledNetworkCount and failedNetworkId when stopped or failed`() {
+        val saved =
+            listOf(
+                SavedNetwork(
+                    id = "net-1",
+                    config = NetworkConfig(networkName = "alpha", networkingMethod = NetworkingMethod.PublicServer),
+                    enabled = true,
+                ),
+                SavedNetwork(
+                    id = "net-2",
+                    config = NetworkConfig(networkName = "beta", networkingMethod = NetworkingMethod.Manual),
+                    enabled = false,
+                ),
+                SavedNetwork(
+                    id = "net-3",
+                    config = NetworkConfig(networkName = "gamma", networkingMethod = NetworkingMethod.Standalone),
+                    enabled = true,
+                ),
+            )
+
+        val stopped = projectStatusUiState(states = emptyMap(), savedNetworks = saved)
+        assertEquals(2, stopped.enabledNetworkCount)
+        assertNull(stopped.failedNetworkId)
+        assertTrue(stopped.activeNetworks.isEmpty())
+
+        val failedById =
+            projectStatusUiState(
+                states = mapOf("net-1" to InstanceState.Error("bind failed")),
+                savedNetworks = saved,
+            )
+        assertEquals(2, failedById.enabledNetworkCount)
+        assertEquals("net-1", failedById.failedNetworkId)
+        assertEquals("bind failed", failedById.errorMessage)
+
+        val failedByName =
+            projectStatusUiState(
+                states = mapOf("gamma" to InstanceState.Error("toml parse error")),
+                savedNetworks = saved,
+            )
+        assertEquals("net-3", failedByName.failedNetworkId)
+    }
+
+    @Test
+    fun `projectStatusUiState exposes activeNetworks metadata for zero-peer recovery`() {
+        val saved =
+            listOf(
+                SavedNetwork(
+                    id = "net-standalone",
+                    config = NetworkConfig(networkName = "solo", networkingMethod = NetworkingMethod.Standalone),
+                    enabled = true,
+                ),
+                SavedNetwork(
+                    id = "net-manual",
+                    config = NetworkConfig(networkName = "direct", networkingMethod = NetworkingMethod.Manual),
+                    enabled = true,
+                ),
+            )
+
+        val projected =
+            projectStatusUiState(
+                states =
+                    mapOf(
+                        "net-standalone" to InstanceState.Running(NetworkInstanceRunningInfo(running = true)),
+                        "net-manual" to InstanceState.Running(NetworkInstanceRunningInfo(running = true)),
+                    ),
+                savedNetworks = saved,
+            )
+
+        assertEquals(2, projected.enabledNetworkCount)
+        assertEquals(
+            listOf(
+                ActiveNetworkMeta(
+                    displayName = "direct",
+                    savedNetworkId = "net-manual",
+                    networkingMethod = NetworkingMethod.Manual,
+                ),
+                ActiveNetworkMeta(
+                    displayName = "solo",
+                    savedNetworkId = "net-standalone",
+                    networkingMethod = NetworkingMethod.Standalone,
+                ),
+            ),
+            projected.activeNetworks,
         )
     }
 }

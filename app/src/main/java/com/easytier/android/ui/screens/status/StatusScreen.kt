@@ -44,7 +44,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -79,6 +81,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
@@ -98,6 +101,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.easytier.android.AppContainer
 import com.easytier.android.R
 import com.easytier.android.core.clash.ParsedCidr
+import com.easytier.android.core.engine.EngineErrorClassifier
 import com.easytier.android.core.engine.InstanceState
 import com.easytier.android.core.toml.TomlGenerator
 import com.easytier.android.core.vpn.ServiceLifecycleState
@@ -105,6 +109,7 @@ import com.easytier.android.core.vpn.TunRoutePlanner
 import com.easytier.android.data.model.LatencyTier
 import com.easytier.android.data.model.NatType
 import com.easytier.android.data.model.NetworkInstanceRunningInfo
+import com.easytier.android.data.model.NetworkingMethod
 import com.easytier.android.data.model.PeerLatencyBadge
 import com.easytier.android.data.model.PeerRoutePair
 import com.easytier.android.data.model.SavedNetwork
@@ -313,10 +318,19 @@ data class PeerLiveMetrics(
     val protoLabel: String? = null,
 )
 
+/** 运行中网络的精简元数据，供零节点排查提示与快捷编辑跳转使用。 */
+@Immutable
+data class ActiveNetworkMeta(
+    val displayName: String,
+    val savedNetworkId: String?,
+    val networkingMethod: NetworkingMethod?,
+)
+
 /** 状态页不可变拓扑快照：在后台线程完成排序、投影与筛选，不含高频字节计数与原始运行态快照。 */
 @Immutable
 data class StatusUiState(
     val runningNetworks: List<String> = emptyList(),
+    val activeNetworks: List<ActiveNetworkMeta> = emptyList(),
     val localNodes: LocalNodeListUiModel = LocalNodeListUiModel(),
     val magicDnsZones: Map<String, String> = emptyMap(),
     val networkPinScopes: Map<String, String> = emptyMap(),
@@ -332,6 +346,8 @@ data class StatusUiState(
     val hasMultiplePeerTypes: Boolean = false,
     val isStarting: Boolean = false,
     val errorMessage: String? = null,
+    val enabledNetworkCount: Int = 0,
+    val failedNetworkId: String? = null,
 ) {
     val hasRunningNetworks: Boolean
         get() = runningNetworks.isNotEmpty() || localNodes.items.isNotEmpty()
@@ -516,6 +532,7 @@ internal fun projectStatusUiState(
 ): StatusUiState {
     val savedById = savedNetworks.associateBy { it.id }
     val savedByName = savedNetworks.associateBy { it.config.networkName }
+    val enabledNetworkCount = savedNetworks.count { it.enabled }
     val runningEntries =
         states.entries
             .mapNotNull { (instanceKey, state) ->
@@ -533,17 +550,25 @@ internal fun projectStatusUiState(
     val runningNetworks = runningEntries.map { entry -> entry.displayName }
     if (runningNetworks.isEmpty()) {
         val isStarting = states.values.any { it is InstanceState.Starting }
-        val errorMessage =
-            states.values
-                .filterIsInstance<InstanceState.Error>()
-                .firstOrNull()
-                ?.message
+        val errorEntry = states.entries.firstOrNull { it.value is InstanceState.Error }
+        val errorMessage = (errorEntry?.value as? InstanceState.Error)?.message
+        val failedSaved = errorEntry?.key?.let { key -> savedById[key] ?: savedByName[key] }
         return StatusUiState(
             pinnedPeers = pinnedPeers,
             isStarting = isStarting,
             errorMessage = errorMessage,
+            enabledNetworkCount = enabledNetworkCount,
+            failedNetworkId = failedSaved?.id,
         )
     }
+    val activeNetworks =
+        runningEntries.map { entry ->
+            ActiveNetworkMeta(
+                displayName = entry.displayName,
+                savedNetworkId = entry.saved?.id,
+                networkingMethod = entry.saved?.config?.networkingMethod,
+            )
+        }
     val multi = runningNetworks.size > 1
     var hasDirectPeer = false
     val magicDnsZones = LinkedHashMap<String, String>()
@@ -720,6 +745,7 @@ internal fun projectStatusUiState(
     val (pinnedPeerRows, unpinnedPeerRows) = peers.partition { it.isPinned }
     return StatusUiState(
         runningNetworks = runningNetworks,
+        activeNetworks = activeNetworks,
         localNodes = LocalNodeListUiModel(localNodes),
         magicDnsZones = magicDnsZones,
         networkPinScopes = networkPinScopes,
@@ -733,6 +759,7 @@ internal fun projectStatusUiState(
         pinnedPeers = pinnedPeers,
         hasDirectPeer = hasDirectPeer,
         hasMultiplePeerTypes = hasMultiplePeerTypes(peers),
+        enabledNetworkCount = enabledNetworkCount,
     )
 }
 
@@ -1959,6 +1986,7 @@ fun StatusScreen(
     container: AppContainer,
     onOpenLogs: () -> Unit = {},
     onOpenNetworks: () -> Unit = {},
+    onEditNetwork: (String) -> Unit = {},
     onOpenClashHelp: (() -> Unit)? = null,
 ) {
     val vm: StatusViewModel = viewModel { StatusViewModel(container) }
@@ -2110,6 +2138,7 @@ fun StatusScreen(
         onOpenLogs = onOpenLogs,
         onRetry = retryWithPermission,
         onOpenNetworks = onOpenNetworks,
+        onEditNetwork = onEditNetwork,
     )
 }
 
@@ -2156,6 +2185,7 @@ internal fun StatusScreenContent(
     onOpenLogs: () -> Unit = {},
     onRetry: () -> Unit = {},
     onOpenNetworks: () -> Unit = {},
+    onEditNetwork: (String) -> Unit = {},
 ) {
     LocalStatusScreenContentCompositionObserver.current?.invoke()
     val scope = rememberCoroutineScope()
@@ -2255,44 +2285,131 @@ internal fun StatusScreenContent(
         if (!uiState.hasRunningNetworks) {
             val starting = uiState.isStarting || lifecycleState == ServiceLifecycleState.Starting
             val errorMessage = uiState.errorMessage
-            val offlineEmpty = errorMessage == null && !starting && isOffline
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            val classifiedError = remember(errorMessage) { errorMessage?.let { EngineErrorClassifier.classify(it) } }
+            val offlineEmpty = classifiedError == null && !starting && isOffline
+            val hasEnabledNetworks = uiState.enabledNetworkCount > 0
+            var showErrorDetails by remember(classifiedError?.rawMessage) { mutableStateOf(false) }
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState()),
+                contentAlignment = Alignment.Center,
+            ) {
                 EmptyState(
                     icon = AppIcons.CloudOff,
                     title =
                         when {
-                            errorMessage != null -> stringResource(R.string.status_empty_error)
+                            classifiedError != null -> stringResource(classifiedError.summaryRes)
                             offlineEmpty -> stringResource(R.string.status_empty_offline)
                             starting -> stringResource(R.string.state_starting)
                             else -> stringResource(R.string.status_empty_none)
                         },
                     hint =
                         when {
-                            errorMessage != null -> errorMessage
-                            offlineEmpty -> stringResource(R.string.status_empty_offline_hint)
-                            starting -> stringResource(R.string.status_starting_hint)
-                            else -> stringResource(R.string.status_empty_hint)
+                            classifiedError != null -> {
+                                stringResource(classifiedError.hintRes)
+                            }
+
+                            offlineEmpty -> {
+                                stringResource(R.string.status_empty_offline_hint)
+                            }
+
+                            starting -> {
+                                stringResource(R.string.status_starting_hint)
+                            }
+
+                            hasEnabledNetworks -> {
+                                pluralStringResource(
+                                    R.plurals.status_empty_ready_hint,
+                                    uiState.enabledNetworkCount,
+                                    uiState.enabledNetworkCount,
+                                )
+                            }
+
+                            else -> {
+                                stringResource(R.string.status_empty_hint)
+                            }
                         },
-                    isLoading = starting && errorMessage == null,
+                    isLoading = starting && classifiedError == null,
                     action =
                         when {
-                            errorMessage != null -> {
+                            classifiedError != null -> {
                                 {
                                     Column(
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                         verticalArrangement = Arrangement.spacedBy(10.dp),
                                     ) {
-                                        FilledTonalButton(onClick = onRetry) {
+                                        Button(onClick = onRetry) {
                                             Text(stringResource(R.string.status_action_retry))
                                         }
-                                        FilledTonalButton(onClick = onOpenLogs) {
-                                            Icon(
-                                                AppIcons.Terminal,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(18.dp),
-                                            )
-                                            Spacer(Modifier.width(8.dp))
-                                            Text(stringResource(R.string.status_view_logs))
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            val failedNetworkId = uiState.failedNetworkId
+                                            if (failedNetworkId != null) {
+                                                FilledTonalButton(onClick = { onEditNetwork(failedNetworkId) }) {
+                                                    Icon(
+                                                        Icons.Filled.Edit,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(18.dp),
+                                                    )
+                                                    Spacer(Modifier.width(6.dp))
+                                                    Text(stringResource(R.string.status_action_edit_network))
+                                                }
+                                            }
+                                            FilledTonalButton(onClick = onOpenLogs) {
+                                                Icon(
+                                                    AppIcons.Terminal,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                                Spacer(Modifier.width(6.dp))
+                                                Text(stringResource(R.string.status_view_logs))
+                                            }
+                                        }
+                                        if (classifiedError.rawMessage.isNotBlank()) {
+                                            TextButton(onClick = { showErrorDetails = !showErrorDetails }) {
+                                                Text(
+                                                    stringResource(
+                                                        if (showErrorDetails) {
+                                                            R.string.status_error_details_hide
+                                                        } else {
+                                                            R.string.status_error_details_show
+                                                        },
+                                                    ),
+                                                )
+                                                Spacer(Modifier.width(4.dp))
+                                                Icon(
+                                                    AppIcons.ExpandMore,
+                                                    contentDescription = null,
+                                                    modifier =
+                                                        Modifier
+                                                            .size(18.dp)
+                                                            .rotate(if (showErrorDetails) 180f else 0f),
+                                                )
+                                            }
+                                            AnimatedVisibility(
+                                                visible = showErrorDetails,
+                                                enter = expandVertically() + fadeIn(),
+                                                exit = shrinkVertically() + fadeOut(),
+                                            ) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                ) {
+                                                    Text(
+                                                        text = classifiedError.rawMessage,
+                                                        style =
+                                                            MaterialTheme.typography.bodySmall.copy(
+                                                                fontFamily = FontFamily.Monospace,
+                                                            ),
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        modifier = Modifier.padding(12.dp),
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -2302,6 +2419,28 @@ internal fun StatusScreenContent(
                                 {
                                     FilledTonalButton(onClick = onRetry) {
                                         Text(stringResource(R.string.status_action_retry))
+                                    }
+                                }
+                            }
+
+                            !starting && hasEnabledNetworks -> {
+                                {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Button(onClick = onRetry) {
+                                            Icon(
+                                                AppIcons.PowerSettingsNew,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(stringResource(R.string.status_action_start))
+                                        }
+                                        FilledTonalButton(onClick = onOpenNetworks) {
+                                            Text(stringResource(R.string.status_action_open_networks))
+                                        }
                                     }
                                 }
                             }
@@ -2486,14 +2625,12 @@ internal fun StatusScreenContent(
 
                     if (uiState.peers.isEmpty()) {
                         item(key = "peers_empty", contentType = "peers_empty") {
-                            GroupedListItemSurface(isFirst = true, isLast = true) {
-                                Text(
-                                    stringResource(R.string.status_peers_empty),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 20.dp),
-                                )
-                            }
+                            ZeroPeerRecoveryCard(
+                                activeNetworks = uiState.activeNetworks,
+                                onEditNetwork = onEditNetwork,
+                                onOpenNetworks = onOpenNetworks,
+                                onOpenLogs = onOpenLogs,
+                            )
                         }
                     } else if (displayedPeers.isEmpty()) {
                         item(key = "peers_filter_empty", contentType = "peers_filter_empty") {
@@ -5141,6 +5278,81 @@ internal fun SubnetRoutesSheet(
             )
 
             Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ZeroPeerRecoveryCard(
+    activeNetworks: List<ActiveNetworkMeta>,
+    onEditNetwork: (String) -> Unit,
+    onOpenNetworks: () -> Unit,
+    onOpenLogs: () -> Unit,
+) {
+    val methods = activeNetworks.mapNotNull { it.networkingMethod }
+    val isStandaloneOnly = methods.isNotEmpty() && methods.all { it == NetworkingMethod.Standalone }
+    val isManualOnly = methods.isNotEmpty() && methods.all { it == NetworkingMethod.Manual }
+    val titleRes =
+        if (isStandaloneOnly) {
+            R.string.status_peers_empty_standalone_title
+        } else {
+            R.string.status_peers_empty
+        }
+    val hintRes =
+        when {
+            isStandaloneOnly -> R.string.status_peers_empty_standalone_hint
+            isManualOnly -> R.string.status_peers_empty_manual_hint
+            else -> R.string.status_peers_empty_public_hint
+        }
+    val singleEditableNetworkId = activeNetworks.singleOrNull()?.savedNetworkId
+
+    GroupedListItemSurface(isFirst = true, isLast = true) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = stringResource(titleRes),
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = stringResource(hintRes),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(top = 4.dp),
+            ) {
+                if (singleEditableNetworkId != null) {
+                    FilledTonalButton(onClick = { onEditNetwork(singleEditableNetworkId) }) {
+                        Icon(
+                            Icons.Filled.Edit,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.status_action_edit_network))
+                    }
+                } else {
+                    FilledTonalButton(onClick = onOpenNetworks) {
+                        Text(stringResource(R.string.status_action_open_networks))
+                    }
+                }
+                TextButton(onClick = onOpenLogs) {
+                    Icon(
+                        AppIcons.Terminal,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(stringResource(R.string.status_view_logs))
+                }
+            }
         }
     }
 }
