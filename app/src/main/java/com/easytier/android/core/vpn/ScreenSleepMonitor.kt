@@ -12,6 +12,7 @@ import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import android.util.Log
+import androidx.core.content.ContextCompat
 import java.util.Calendar
 import java.util.TimeZone
 
@@ -304,7 +305,12 @@ internal class ScreenSleepMonitor(
                 addAction(Intent.ACTION_TIMEZONE_CHANGED)
             }
         runCatching {
-            appContext.registerReceiver(receiver, filter)
+            ContextCompat.registerReceiver(
+                appContext,
+                receiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
             registered = true
         }.onFailure {
             Log.w(TAG, "注册亮屏/充电/时间广播监听失败: ${it.message}")
