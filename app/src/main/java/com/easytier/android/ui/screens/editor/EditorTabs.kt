@@ -52,9 +52,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -108,6 +111,48 @@ private val CardInnerModifier =
         .fillMaxWidth()
         .padding(horizontal = 16.dp)
 
+/** 保存校验失败时用于按字段 key 滚动至目标控件的 BringIntoViewRequester 注册表。 */
+@Stable
+internal class EditorFieldBringIntoViewRegistry {
+    private val requesters = mutableStateMapOf<String, BringIntoViewRequester>()
+
+    fun register(
+        fieldKey: String,
+        requester: BringIntoViewRequester,
+    ) {
+        requesters[fieldKey] = requester
+    }
+
+    fun unregister(
+        fieldKey: String,
+        requester: BringIntoViewRequester,
+    ) {
+        if (requesters[fieldKey] === requester) {
+            requesters.remove(fieldKey)
+        }
+    }
+
+    operator fun get(fieldKey: String): BringIntoViewRequester? = requesters[fieldKey]
+
+    internal fun registeredKeys(): Set<String> = requesters.keys.toSet()
+}
+
+@Composable
+internal fun Modifier.editorValidationScrollTarget(
+    fieldKey: String,
+    registry: EditorFieldBringIntoViewRegistry?,
+): Modifier {
+    if (registry == null) return this
+    val requester = remember { BringIntoViewRequester() }
+    DisposableEffect(registry, fieldKey, requester) {
+        registry.register(fieldKey, requester)
+        onDispose {
+            registry.unregister(fieldKey, requester)
+        }
+    }
+    return this.bringIntoViewRequester(requester)
+}
+
 /** 集中式表单校验状态与回调，透传至各 Tab 与搜索结果视图。 */
 internal data class EditorValidationCallbacks(
     val fieldErrors: Map<String, String> = emptyMap(),
@@ -116,6 +161,7 @@ internal data class EditorValidationCallbacks(
     val onFieldErrorChange: (fieldKey: String, error: String?) -> Unit = { _, _ -> },
     val onRawFieldTextChange: (fieldKey: String, rawText: String?) -> Unit = { _, _ -> },
     val onDeletePortForward: ((Int) -> Unit)? = null,
+    val bringIntoViewRegistry: EditorFieldBringIntoViewRegistry? = null,
 )
 
 /** 按网络分应用代理覆写状态与交互回调，透传至高级 Tab 与搜索结果视图。 */
@@ -187,6 +233,11 @@ internal fun BasicTab(
                             publicServerUrl = config.publicServerUrl,
                             update = update,
                             error = validation.fieldErrors[ConfigValidator.PUBLIC_SERVER_URL],
+                            modifier =
+                                Modifier.editorValidationScrollTarget(
+                                    ConfigValidator.PUBLIC_SERVER_URL,
+                                    validation.bringIntoViewRegistry,
+                                ),
                         )
                     }
 
@@ -217,6 +268,7 @@ internal fun BasicTab(
                 enableExitNode = config.enableExitNode,
                 hasRemoteExitNodes = config.exitNodes.orEmpty().any { it.isNotBlank() },
                 update = update,
+                validation = validation,
             )
         }
     }
@@ -896,7 +948,11 @@ private fun NetworkNameField(
         isError = error != null,
         supportingText = error?.let { msg -> { Text(msg) } },
         singleLine = true,
-        modifier = CardInnerModifier,
+        modifier =
+            CardInnerModifier.editorValidationScrollTarget(
+                ConfigValidator.NETWORK_NAME,
+                validation.bringIntoViewRegistry,
+            ),
     )
 }
 
@@ -985,31 +1041,38 @@ private fun DhcpControl(
     showDividerWhenExpanded: Boolean,
     validation: EditorValidationCallbacks,
 ) {
-    SwitchRow(
-        title = stringResource(R.string.editor_dhcp),
-        subtitle = stringResource(R.string.editor_dhcp_subtitle),
-        checked = dhcp,
-        onCheckedChange = { v -> update { it.copy(dhcp = v) } },
-    )
-    AnimatedVisibility(
-        visible = dhcp && isStandalone,
-        enter = expandVertically(tween(200, easing = FastOutSlowInEasing)) + fadeIn(tween(160)),
-        exit = shrinkVertically(tween(160, easing = FastOutSlowInEasing)) + fadeOut(tween(120)),
+    Column(
+        Modifier.editorValidationScrollTarget(
+            ConfigValidator.DHCP,
+            validation.bringIntoViewRegistry,
+        ),
     ) {
-        Surface(
-            color = MaterialTheme.colorScheme.errorContainer,
-            shape = RoundedCornerShape(12.dp),
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
+        SwitchRow(
+            title = stringResource(R.string.editor_dhcp),
+            subtitle = stringResource(R.string.editor_dhcp_subtitle),
+            checked = dhcp,
+            onCheckedChange = { v -> update { it.copy(dhcp = v) } },
+        )
+        AnimatedVisibility(
+            visible = dhcp && isStandalone,
+            enter = expandVertically(tween(200, easing = FastOutSlowInEasing)) + fadeIn(tween(160)),
+            exit = shrinkVertically(tween(160, easing = FastOutSlowInEasing)) + fadeOut(tween(120)),
         ) {
-            Text(
-                stringResource(R.string.editor_standalone_dhcp_warn),
-                modifier = Modifier.padding(12.dp),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onErrorContainer,
-            )
+            Surface(
+                color = MaterialTheme.colorScheme.errorContainer,
+                shape = RoundedCornerShape(12.dp),
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+            ) {
+                Text(
+                    stringResource(R.string.editor_standalone_dhcp_warn),
+                    modifier = Modifier.padding(12.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                )
+            }
         }
     }
     AnimatedVisibility(
@@ -1054,7 +1117,13 @@ private fun VirtualIpv4Fields(
                     fontFeatureSettings = "tnum",
                 ),
             singleLine = true,
-            modifier = Modifier.weight(2f),
+            modifier =
+                Modifier
+                    .weight(2f)
+                    .editorValidationScrollTarget(
+                        ConfigValidator.VIRTUAL_IPV4,
+                        validation.bringIntoViewRegistry,
+                    ),
         )
         IntField(
             value = networkLength,
@@ -1067,7 +1136,13 @@ private fun VirtualIpv4Fields(
             rawText = validation.rawFieldTexts[ConfigValidator.NETWORK_LENGTH],
             onRawTextChange = { raw -> validation.onRawFieldTextChange(ConfigValidator.NETWORK_LENGTH, raw) },
             onErrorChange = { err -> validation.onFieldErrorChange(ConfigValidator.NETWORK_LENGTH, err) },
-            modifier = Modifier.weight(1f),
+            modifier =
+                Modifier
+                    .weight(1f)
+                    .editorValidationScrollTarget(
+                        ConfigValidator.NETWORK_LENGTH,
+                        validation.bringIntoViewRegistry,
+                    ),
         )
     }
 }
@@ -1095,8 +1170,9 @@ internal fun PublicServerField(
     publicServerUrl: String?,
     update: ((NetworkConfig) -> NetworkConfig) -> Unit,
     error: String? = null,
+    modifier: Modifier = Modifier,
 ) {
-    Column(CardInnerModifier) {
+    Column(CardInnerModifier.then(modifier)) {
         OutlinedTextField(
             value = publicServerUrl ?: "",
             onValueChange = { v -> update { it.copy(publicServerUrl = v) } },
@@ -1141,7 +1217,11 @@ private fun PeerUrlsField(
         validator = { raw -> if (ConfigValidator.isValidUri(raw)) null else invalidPeerMsg },
         embedded = true,
         error = validation.fieldErrors[ConfigValidator.PEER_URLS],
-        modifier = CardInnerModifier,
+        modifier =
+            CardInnerModifier.editorValidationScrollTarget(
+                ConfigValidator.PEER_URLS,
+                validation.bringIntoViewRegistry,
+            ),
     )
 }
 
@@ -1194,8 +1274,14 @@ private fun ExitNodeSwitch(
     enableExitNode: Boolean?,
     hasRemoteExitNodes: Boolean,
     update: ((NetworkConfig) -> NetworkConfig) -> Unit,
+    validation: EditorValidationCallbacks = EditorValidationCallbacks(),
 ) {
-    Column {
+    Column(
+        Modifier.editorValidationScrollTarget(
+            ConfigValidator.ENABLE_EXIT_NODE,
+            validation.bringIntoViewRegistry,
+        ),
+    ) {
         SwitchRow(
             title = stringResource(R.string.editor_exit_node),
             subtitle = stringResource(R.string.editor_exit_node_subtitle),
@@ -1257,7 +1343,11 @@ private fun MtuField(
         rawText = validation.rawFieldTexts[ConfigValidator.MTU],
         onRawTextChange = { raw -> validation.onRawFieldTextChange(ConfigValidator.MTU, raw) },
         onErrorChange = { err -> validation.onFieldErrorChange(ConfigValidator.MTU, err) },
-        modifier = CardInnerModifier,
+        modifier =
+            CardInnerModifier.editorValidationScrollTarget(
+                ConfigValidator.MTU,
+                validation.bringIntoViewRegistry,
+            ),
     )
 }
 
@@ -1279,7 +1369,11 @@ private fun ListenerUrlsField(
         validator = { raw -> if (ConfigValidator.isValidUri(raw)) null else invalidListenerMsg },
         embedded = true,
         error = validation.fieldErrors[ConfigValidator.LISTENER_URLS],
-        modifier = CardInnerModifier,
+        modifier =
+            CardInnerModifier.editorValidationScrollTarget(
+                ConfigValidator.LISTENER_URLS,
+                validation.bringIntoViewRegistry,
+            ),
     )
 }
 
@@ -1358,8 +1452,9 @@ private fun ToggleableStringListControl(
     addButtonText: String,
     validator: (String) -> String?,
     error: String?,
+    modifier: Modifier = Modifier,
 ) {
-    Column {
+    Column(modifier) {
         SwitchRow(
             title = title,
             subtitle = subtitle,
@@ -1404,7 +1499,11 @@ private fun ProxyCidrsField(
         validator = { raw -> if (ConfigValidator.isValidProxyCidr(raw)) null else invalidProxyCidrMsg },
         embedded = true,
         error = validation.fieldErrors[ConfigValidator.PROXY_CIDRS],
-        modifier = CardInnerModifier,
+        modifier =
+            CardInnerModifier.editorValidationScrollTarget(
+                ConfigValidator.PROXY_CIDRS,
+                validation.bringIntoViewRegistry,
+            ),
     )
 }
 
@@ -1429,6 +1528,11 @@ private fun ManualRoutesControl(
         addButtonText = stringResource(R.string.editor_routes_add),
         validator = { raw -> if (ConfigValidator.isValidCidr(raw)) null else invalidCidrMsg },
         error = validation.fieldErrors[ConfigValidator.ROUTES],
+        modifier =
+            Modifier.editorValidationScrollTarget(
+                ConfigValidator.ROUTES,
+                validation.bringIntoViewRegistry,
+            ),
     )
 }
 
@@ -1485,6 +1589,11 @@ private fun PeerSubnetsControl(
             addButtonText = stringResource(R.string.editor_excluded_peer_subnets_add),
             validator = { raw -> if (ConfigValidator.isValidExcludedPeerSubnet(raw)) null else invalidExcludedSubnetMsg },
             error = validation.fieldErrors[ConfigValidator.EXCLUDED_PEER_SUBNETS],
+            modifier =
+                Modifier.editorValidationScrollTarget(
+                    ConfigValidator.EXCLUDED_PEER_SUBNETS,
+                    validation.bringIntoViewRegistry,
+                ),
         )
     }
 }
@@ -1552,6 +1661,11 @@ internal fun RelayWhitelistControl(
         addButtonText = stringResource(R.string.editor_whitelist_add),
         validator = { raw -> if (ConfigValidator.isValidRelayWhitelistEntry(raw)) null else invalidWhitelistMsg },
         error = validation.fieldErrors[ConfigValidator.RELAY_WHITELIST],
+        modifier =
+            Modifier.editorValidationScrollTarget(
+                ConfigValidator.RELAY_WHITELIST,
+                validation.bringIntoViewRegistry,
+            ),
     )
 }
 
@@ -1565,7 +1679,12 @@ private fun ExitNodesField(
 ) {
     val invalidIpMsg = stringResource(R.string.editor_err_ip_invalid)
     val hasRemoteExitNodes = exitNodes.orEmpty().any { it.isNotBlank() }
-    Column {
+    Column(
+        Modifier.editorValidationScrollTarget(
+            ConfigValidator.EXIT_NODES,
+            validation.bringIntoViewRegistry,
+        ),
+    ) {
         ManualRoutesOverrideNotice(
             visible = manualRoutesActive,
             messageRes = R.string.editor_exit_nodes_manual_routes_notice,
@@ -1613,7 +1732,11 @@ private fun RecvBpsLimitField(
         rawText = validation.rawFieldTexts[ConfigValidator.RECV_BPS_LIMIT],
         onRawTextChange = { raw -> validation.onRawFieldTextChange(ConfigValidator.RECV_BPS_LIMIT, raw) },
         onErrorChange = { err -> validation.onFieldErrorChange(ConfigValidator.RECV_BPS_LIMIT, err) },
-        modifier = CardInnerModifier,
+        modifier =
+            CardInnerModifier.editorValidationScrollTarget(
+                ConfigValidator.RECV_BPS_LIMIT,
+                validation.bringIntoViewRegistry,
+            ),
     )
 }
 
@@ -1747,7 +1870,13 @@ private fun PortForwardEditor(
                             fontFeatureSettings = "tnum",
                         ),
                     singleLine = true,
-                    modifier = Modifier.weight(2f),
+                    modifier =
+                        Modifier
+                            .weight(2f)
+                            .editorValidationScrollTarget(
+                                bindIpKey,
+                                validation.bringIntoViewRegistry,
+                            ),
                 )
                 IntField(
                     value = pf.bindPort,
@@ -1761,7 +1890,13 @@ private fun PortForwardEditor(
                     rawText = validation.rawFieldTexts[bindPortKey],
                     onRawTextChange = { raw -> validation.onRawFieldTextChange(bindPortKey, raw) },
                     onErrorChange = { err -> validation.onFieldErrorChange(bindPortKey, err) },
-                    modifier = Modifier.weight(1f),
+                    modifier =
+                        Modifier
+                            .weight(1f)
+                            .editorValidationScrollTarget(
+                                bindPortKey,
+                                validation.bringIntoViewRegistry,
+                            ),
                 )
             }
             Spacer(Modifier.height(12.dp))
@@ -1792,7 +1927,13 @@ private fun PortForwardEditor(
                             fontFeatureSettings = "tnum",
                         ),
                     singleLine = true,
-                    modifier = Modifier.weight(2f),
+                    modifier =
+                        Modifier
+                            .weight(2f)
+                            .editorValidationScrollTarget(
+                                dstIpKey,
+                                validation.bringIntoViewRegistry,
+                            ),
                 )
                 IntField(
                     value = pf.dstPort,
@@ -1806,7 +1947,13 @@ private fun PortForwardEditor(
                     rawText = validation.rawFieldTexts[dstPortKey],
                     onRawTextChange = { raw -> validation.onRawFieldTextChange(dstPortKey, raw) },
                     onErrorChange = { err -> validation.onFieldErrorChange(dstPortKey, err) },
-                    modifier = Modifier.weight(1f),
+                    modifier =
+                        Modifier
+                            .weight(1f)
+                            .editorValidationScrollTarget(
+                                dstPortKey,
+                                validation.bringIntoViewRegistry,
+                            ),
                 )
             }
             Spacer(Modifier.height(12.dp))

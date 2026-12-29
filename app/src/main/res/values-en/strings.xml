@@ -290,6 +290,8 @@
     <string name="editor_tab_basic">Basic</string>
     <string name="editor_tab_advanced">Advanced</string>
     <string name="editor_tab_port_forward">Port forwarding</string>
+    <string name="editor_tab_error_badge_cd_one">%1$s, %2$d validation error</string>
+    <string name="editor_tab_error_badge_cd">%1$s, %2$d validation errors</string>
     <string name="editor_not_found_title">Network not found</string>
     <string name="editor_not_found_hint">This network may have been deleted.</string>
     <string name="editor_save">Save</string>
