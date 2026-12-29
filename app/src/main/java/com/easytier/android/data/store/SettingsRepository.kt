@@ -412,12 +412,6 @@ class SettingsRepository(
         context.settingsDataStore.edit { it[Keys.AUTO_TUNNEL_ENABLED] = enabled }
     }
 
-    suspend fun setTrustedWifiSsids(ssids: Set<String>) {
-        context.settingsDataStore.edit {
-            it[Keys.TRUSTED_WIFI_SSIDS] = ssids.mapNotNull(::normalizeWifiSsid).toSet()
-        }
-    }
-
     suspend fun addTrustedWifiSsid(ssid: String) {
         val normalized = normalizeWifiSsid(ssid) ?: return
         context.settingsDataStore.edit { prefs ->

@@ -3620,12 +3620,6 @@ class VpnController internal constructor(
                 hasVpnPermission &&
                 (isAlwaysOnVpn || serviceDesiredRunning || autoStartOnBoot)
 
-        internal fun shouldRecoverOnPackageReplaced(
-            serviceDesiredRunning: Boolean,
-            hasEnabledNetworks: Boolean,
-            hasVpnPermission: Boolean,
-        ): Boolean = hasEnabledNetworks && hasVpnPermission && serviceDesiredRunning
-
         internal fun shouldAbortOnWatchdog(autoRecoverMode: Boolean): Boolean = !autoRecoverMode
 
         internal fun nextRecoveryBackoffMs(

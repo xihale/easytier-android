@@ -444,7 +444,7 @@ class SettingsRepositoryTest {
                 assertTrue(afterRemove.trustedWifiSsids.isEmpty())
             } finally {
                 repo.setAutoTunnelEnabled(false)
-                repo.setTrustedWifiSsids(emptySet())
+                repo.removeTrustedWifiSsid("Home_Fiber_5G")
                 repo.setAutoTunnelOnUntrustedWifi(true)
                 repo.setAutoTunnelOnMobileData(true)
                 repo.setAutoTunnelOnEthernet(false)
