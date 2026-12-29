@@ -35,6 +35,7 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.core.app.ApplicationProvider
+import com.easytier.android.R
 import com.easytier.android.core.diagnostics.DiagnosticLogEntry
 import com.easytier.android.core.diagnostics.DiagnosticLogLevel
 import com.easytier.android.core.diagnostics.DiagnosticLogStore
@@ -137,6 +138,11 @@ class DiagnosticLogsComposeTest {
             }
         }
 
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        composeRule
+            .onNodeWithText(context.getString(R.string.status_error_details_show))
+            .assertIsDisplayed()
+            .performClick()
         composeRule.onNodeWithText("Failed to bind TUN interface").assertIsDisplayed()
         composeRule.onNodeWithText("View diagnostic logs").assertIsDisplayed().performClick()
         assertTrue(openedLogs)
