@@ -222,13 +222,25 @@ class StatusScreenComposeTest {
     fun `clicking a peer opens PeerDetailDialog with resolved next-hop hostname`() {
         val rxHistory = MutableStateFlow(listOf(0L))
         val txHistory = MutableStateFlow(listOf(0L))
-        val uiState =
-            projectStatusUiState(
-                buildSyntheticMeshState(peerCount = 5, changedPeerIndex = 0, changedLatencyMs = 25L, tick = 0),
-            )
+        val states = buildSyntheticMeshState(peerCount = 5, changedPeerIndex = 0, changedLatencyMs = 25L, tick = 0)
+        val uiState = projectStatusUiState(states)
 
         composeRule.setContent {
             EasyTierTheme {
+                var selectedPeerKey by remember { mutableStateOf<Pair<String, Long>?>(null) }
+                val selectedPeerDetail =
+                    remember(selectedPeerKey) {
+                        selectedPeerKey?.let { (net, id) ->
+                            resolvePeerDetailFromStates(
+                                states = states,
+                                network = net,
+                                peerId = id,
+                                magicDnsZones = uiState.magicDnsZones,
+                                pinnedPeers = uiState.pinnedPeers,
+                                networkPinScopes = uiState.networkPinScopes,
+                            )
+                        }
+                    }
                 androidx.compose.foundation.layout.Box(Modifier.size(width = 400.dp, height = 800.dp)) {
                     StatusScreenContent(
                         uiState = uiState,
@@ -236,6 +248,9 @@ class StatusScreenComposeTest {
                         isNetworkAvailable = true,
                         rxRateHistory = rxHistory,
                         txRateHistory = txHistory,
+                        selectedPeerDetail = selectedPeerDetail,
+                        onSelectPeer = { net, id -> selectedPeerKey = net to id },
+                        onDismissPeerDetail = { selectedPeerKey = null },
                     )
                 }
             }
@@ -466,7 +481,13 @@ class StatusScreenComposeTest {
                 var filter by remember { mutableStateOf(PeerFilterType.ALL) }
                 val uiState =
                     remember(baseState, query, filter) {
-                        baseState.copy(filteredPeers = filterPeers(baseState.peers, query, filter))
+                        val filtered = filterPeers(baseState.peers, query, filter)
+                        val (pinned, unpinned) = filtered.partition { it.isPinned }
+                        baseState.copy(
+                            filteredPeers = filtered,
+                            pinnedPeerRows = pinned,
+                            unpinnedPeerRows = unpinned,
+                        )
                     }
                 androidx.compose.foundation.layout.Box(Modifier.size(width = 400.dp, height = 800.dp)) {
                     StatusScreenContent(
@@ -947,9 +968,10 @@ class StatusScreenComposeTest {
                         enableMagicDns = true,
                     ),
             )
+        val states = mapOf("homelab" to InstanceState.Running(info))
         val uiState =
             projectStatusUiState(
-                states = mapOf("homelab" to InstanceState.Running(info)),
+                states = states,
                 savedNetworks = listOf(saved),
             )
         var writtenEntry: ClipEntry? = null
@@ -970,6 +992,21 @@ class StatusScreenComposeTest {
 
         composeRule.setContent {
             EasyTierTheme {
+                var selectedPeerKey by remember { mutableStateOf<Pair<String, Long>?>(null) }
+                val selectedPeerDetail =
+                    remember(selectedPeerKey) {
+                        selectedPeerKey?.let { (net, id) ->
+                            resolvePeerDetailFromStates(
+                                states = states,
+                                network = net,
+                                peerId = id,
+                                savedNetworks = listOf(saved),
+                                magicDnsZones = uiState.magicDnsZones,
+                                pinnedPeers = uiState.pinnedPeers,
+                                networkPinScopes = uiState.networkPinScopes,
+                            )
+                        }
+                    }
                 CompositionLocalProvider(LocalClipboard provides fakeClipboard) {
                     androidx.compose.foundation.layout.Box(Modifier.size(width = 400.dp, height = 800.dp)) {
                         StatusScreenContent(
@@ -979,6 +1016,9 @@ class StatusScreenComposeTest {
                             rxRateHistory = rxHistory,
                             txRateHistory = txHistory,
                             snackbarHostState = parentSnackbarHostState,
+                            selectedPeerDetail = selectedPeerDetail,
+                            onSelectPeer = { net, id -> selectedPeerKey = net to id },
+                            onDismissPeerDetail = { selectedPeerKey = null },
                         )
                     }
                 }
@@ -1069,14 +1109,30 @@ class StatusScreenComposeTest {
                         enableMagicDns = false,
                     ),
             )
+        val states = mapOf("homelab" to InstanceState.Running(info))
         val uiState =
             projectStatusUiState(
-                states = mapOf("homelab" to InstanceState.Running(info)),
+                states = states,
                 savedNetworks = listOf(saved),
             )
 
         composeRule.setContent {
             EasyTierTheme {
+                var selectedPeerKey by remember { mutableStateOf<Pair<String, Long>?>(null) }
+                val selectedPeerDetail =
+                    remember(selectedPeerKey) {
+                        selectedPeerKey?.let { (net, id) ->
+                            resolvePeerDetailFromStates(
+                                states = states,
+                                network = net,
+                                peerId = id,
+                                savedNetworks = listOf(saved),
+                                magicDnsZones = uiState.magicDnsZones,
+                                pinnedPeers = uiState.pinnedPeers,
+                                networkPinScopes = uiState.networkPinScopes,
+                            )
+                        }
+                    }
                 androidx.compose.foundation.layout.Box(Modifier.size(width = 400.dp, height = 800.dp)) {
                     StatusScreenContent(
                         uiState = uiState,
@@ -1084,6 +1140,9 @@ class StatusScreenComposeTest {
                         isNetworkAvailable = true,
                         rxRateHistory = rxHistory,
                         txRateHistory = txHistory,
+                        selectedPeerDetail = selectedPeerDetail,
+                        onSelectPeer = { net, id -> selectedPeerKey = net to id },
+                        onDismissPeerDetail = { selectedPeerKey = null },
                     )
                 }
             }
@@ -1382,7 +1441,13 @@ class StatusScreenComposeTest {
                 if (showStatusTab) {
                     val uiState =
                         remember(baseState, searchQuery, selectedFilter) {
-                            baseState.copy(filteredPeers = filterPeers(baseState.peers, searchQuery, selectedFilter))
+                            val filtered = filterPeers(baseState.peers, searchQuery, selectedFilter)
+                            val (pinned, unpinned) = filtered.partition { it.isPinned }
+                            baseState.copy(
+                                filteredPeers = filtered,
+                                pinnedPeerRows = pinned,
+                                unpinnedPeerRows = unpinned,
+                            )
                         }
                     androidx.compose.foundation.layout.Box(Modifier.size(width = 400.dp, height = 800.dp)) {
                         StatusScreenContent(
@@ -1532,10 +1597,25 @@ class StatusScreenComposeTest {
                     ),
                 running = true,
             )
-        val uiState = projectStatusUiState(mapOf("mesh" to InstanceState.Running(info)))
+        val states = mapOf("mesh" to InstanceState.Running(info))
+        val uiState = projectStatusUiState(states)
 
         composeRule.setContent {
             EasyTierTheme {
+                var selectedPeerKey by remember { mutableStateOf<Pair<String, Long>?>(null) }
+                val selectedPeerDetail =
+                    remember(selectedPeerKey) {
+                        selectedPeerKey?.let { (net, id) ->
+                            resolvePeerDetailFromStates(
+                                states = states,
+                                network = net,
+                                peerId = id,
+                                magicDnsZones = uiState.magicDnsZones,
+                                pinnedPeers = uiState.pinnedPeers,
+                                networkPinScopes = uiState.networkPinScopes,
+                            )
+                        }
+                    }
                 androidx.compose.foundation.layout.Box(Modifier.size(width = 400.dp, height = 800.dp)) {
                     StatusScreenContent(
                         uiState = uiState,
@@ -1543,6 +1623,9 @@ class StatusScreenComposeTest {
                         isNetworkAvailable = true,
                         rxRateHistory = rxHistory,
                         txRateHistory = txHistory,
+                        selectedPeerDetail = selectedPeerDetail,
+                        onSelectPeer = { net, id -> selectedPeerKey = net to id },
+                        onDismissPeerDetail = { selectedPeerKey = null },
                     )
                 }
             }
@@ -1575,15 +1658,12 @@ class StatusScreenComposeTest {
         val txHistory = MutableStateFlow(listOf(0L))
         val networkLabel = context.getString(R.string.status_network)
 
-        val stateWithTwoPeers =
-            projectStatusUiState(
-                buildSyntheticMeshState(peerCount = 2, changedPeerIndex = 0, changedLatencyMs = 25L, tick = 0),
-            )
-        val stateWithOnePeer =
-            projectStatusUiState(
-                buildSyntheticMeshState(peerCount = 1, changedPeerIndex = 0, changedLatencyMs = 25L, tick = 1),
-            )
+        val rawTwoPeers = buildSyntheticMeshState(peerCount = 2, changedPeerIndex = 0, changedLatencyMs = 25L, tick = 0)
+        val rawOnePeer = buildSyntheticMeshState(peerCount = 1, changedPeerIndex = 0, changedLatencyMs = 25L, tick = 1)
+        val stateWithTwoPeers = projectStatusUiState(rawTwoPeers)
+        val stateWithOnePeer = projectStatusUiState(rawOnePeer)
 
+        val statesFlow = MutableStateFlow(rawTwoPeers)
         val uiStateFlow = MutableStateFlow(stateWithTwoPeers)
         val selectedPeerKeyFlow = MutableStateFlow<Pair<String, Long>?>(null)
 
@@ -1591,8 +1671,9 @@ class StatusScreenComposeTest {
             EasyTierTheme {
                 val scope = rememberCoroutineScope()
                 val detailFlow =
-                    remember(uiStateFlow, selectedPeerKeyFlow, scope) {
+                    remember(statesFlow, uiStateFlow, selectedPeerKeyFlow, scope) {
                         deriveSelectedPeerDetailFlow(
+                            states = statesFlow,
                             uiState = uiStateFlow,
                             selectedPeerKey = selectedPeerKeyFlow,
                             scope = scope,
@@ -1624,12 +1705,14 @@ class StatusScreenComposeTest {
         composeRule.onNode(hasText(networkLabel) and hasAnyAncestor(isDialog())).assertIsDisplayed()
 
         // 2. Peer 2 drops offline -> dialog closes and selectedPeerKey clears
+        statesFlow.value = rawOnePeer
         uiStateFlow.value = stateWithOnePeer
         composeRule.waitForIdle()
         assertNull(selectedPeerKeyFlow.value)
         composeRule.onNode(hasText(networkLabel) and hasAnyAncestor(isDialog())).assertDoesNotExist()
 
         // 3. Peer 2 reconnects -> dialog stays closed and selection remains null
+        statesFlow.value = rawTwoPeers
         uiStateFlow.value = stateWithTwoPeers
         composeRule.waitForIdle()
         assertNull(selectedPeerKeyFlow.value)
@@ -1734,7 +1817,7 @@ class StatusScreenComposeTest {
             uiState = projectStatusUiState(engine.states.value, listOf(savedSwitched))
             composeRule.waitForIdle()
 
-            assertTrue(uiState.running.isNotEmpty())
+            assertTrue(uiState.hasRunningNetworks)
             composeRule.onNodeWithText(emptyNoneTitle).assertDoesNotExist()
             composeRule.onNodeWithText(startingTitle).assertDoesNotExist()
             composeRule
@@ -2503,7 +2586,28 @@ class StatusScreenComposeTest {
         composeRule.setContent {
             EasyTierTheme {
                 val base = projectStatusUiState(states, pinnedPeers = pinnedKeys)
-                val uiState = base.copy(filteredPeers = filterPeers(base.peers, "", selectedFilter))
+                val filtered = filterPeers(base.peers, "", selectedFilter)
+                val (pinnedRows, unpinnedRows) = filtered.partition { it.isPinned }
+                val uiState =
+                    base.copy(
+                        filteredPeers = filtered,
+                        pinnedPeerRows = pinnedRows,
+                        unpinnedPeerRows = unpinnedRows,
+                    )
+                var selectedPeerKey by remember { mutableStateOf<Pair<String, Long>?>(null) }
+                val selectedPeerDetail =
+                    remember(selectedPeerKey, uiState) {
+                        selectedPeerKey?.let { (net, id) ->
+                            resolvePeerDetailFromStates(
+                                states = states,
+                                network = net,
+                                peerId = id,
+                                magicDnsZones = uiState.magicDnsZones,
+                                pinnedPeers = uiState.pinnedPeers,
+                                networkPinScopes = uiState.networkPinScopes,
+                            )
+                        }
+                    }
                 androidx.compose.foundation.layout.Box(Modifier.size(width = 400.dp, height = 1200.dp)) {
                     StatusScreenContent(
                         uiState = uiState,
@@ -2513,6 +2617,9 @@ class StatusScreenComposeTest {
                         txRateHistory = txHistory,
                         selectedFilter = selectedFilter,
                         onFilterChange = { selectedFilter = it },
+                        selectedPeerDetail = selectedPeerDetail,
+                        onSelectPeer = { net, id -> selectedPeerKey = net to id },
+                        onDismissPeerDetail = { selectedPeerKey = null },
                         onTogglePinPeer = { key, legacyKey ->
                             val removedPrimary = key in pinnedKeys
                             val removedLegacy = legacyKey != null && legacyKey in pinnedKeys
@@ -3101,6 +3208,199 @@ class StatusScreenComposeTest {
         composeRule.waitForIdle()
 
         assertEquals(listOf(Triple("saved-id-42", "mesh", "10.144.0.5")), selections)
+    }
+
+    @Test
+    fun `steady-state byte-counter ticks update TrafficCard with zero StatusScreenContent or PeerRow recompositions`() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val states0 = buildSyntheticMeshState(peerCount = 20, changedPeerIndex = 0, changedLatencyMs = 20L, tick = 0)
+        val uiState = projectStatusUiState(states0)
+        val trafficFlow = MutableStateFlow(projectStatusTrafficSummary(states0))
+        val peerMetricsFlow = MutableStateFlow(projectPeerLiveMetrics(states0))
+        val localNodesFlow = MutableStateFlow(uiState.localNodes)
+        val rxHistory = MutableStateFlow(listOf(0L))
+        val txHistory = MutableStateFlow(listOf(0L))
+        val contentCompositions = AtomicInteger(0)
+        val nodeInfoCompositions = AtomicInteger(0)
+        val peerRowCompositions = ConcurrentHashMap<String, AtomicInteger>()
+
+        composeRule.setContent {
+            EasyTierTheme {
+                CompositionLocalProvider(
+                    LocalStatusScreenContentCompositionObserver provides { contentCompositions.incrementAndGet() },
+                    LocalNodeInfoCardCompositionObserver provides { nodeInfoCompositions.incrementAndGet() },
+                    LocalPeerRowCompositionObserver provides { key ->
+                        peerRowCompositions.computeIfAbsent(key) { AtomicInteger(0) }.incrementAndGet()
+                    },
+                ) {
+                    androidx.compose.foundation.layout.Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                        StatusScreenContent(
+                            uiState = uiState,
+                            serviceRunning = true,
+                            isNetworkAvailable = true,
+                            rxRateHistory = rxHistory,
+                            txRateHistory = txHistory,
+                            trafficSummary = trafficFlow,
+                            peerLiveMetrics = peerMetricsFlow,
+                            localNodes = localNodesFlow,
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("peer-node-000").assertIsDisplayed()
+
+        // Reset counters and emit steady-state byte-counter ticks via trafficFlow only.
+        contentCompositions.set(0)
+        nodeInfoCompositions.set(0)
+        peerRowCompositions.clear()
+        trafficFlow.value =
+            StatusTrafficSummary(
+                rxTotal = 2L * 1024L * 1024L,
+                txTotal = 1L * 1024L * 1024L,
+                networkTrafficTotals =
+                    mapOf("mesh" to NetworkTrafficBytes(rxBytes = 2L * 1024L * 1024L, txBytes = 1L * 1024L * 1024L)),
+            )
+        composeRule.waitForIdle()
+
+        assertEquals(0, contentCompositions.get())
+        assertEquals(0, nodeInfoCompositions.get())
+        assertTrue(
+            "Expected zero PeerRow recompositions on byte-counter tick, got $peerRowCompositions",
+            peerRowCompositions.isEmpty(),
+        )
+        val expectedRxTotal =
+            ctx.getString(
+                R.string.status_total,
+                com.easytier.android.util.Format
+                    .bytes(2L * 1024L * 1024L),
+            )
+        composeRule.onNodeWithText(expectedRxTotal).assertIsDisplayed()
+    }
+
+    @Test
+    fun `peerLiveMetrics latency update recomposes only affected PeerRow with zero StatusScreenContent recompositions`() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val states0 = buildSyntheticMeshState(peerCount = 20, changedPeerIndex = 0, changedLatencyMs = 20L, tick = 0)
+        val states1 = buildSyntheticMeshState(peerCount = 20, changedPeerIndex = 0, changedLatencyMs = 45L, tick = 1)
+        val uiState = projectStatusUiState(states0)
+        val trafficFlow = MutableStateFlow(projectStatusTrafficSummary(states0))
+        val peerMetricsFlow = MutableStateFlow(projectPeerLiveMetrics(states0))
+        val localNodesFlow = MutableStateFlow(uiState.localNodes)
+        val rxHistory = MutableStateFlow(listOf(0L))
+        val txHistory = MutableStateFlow(listOf(0L))
+        val contentCompositions = AtomicInteger(0)
+        val nodeInfoCompositions = AtomicInteger(0)
+        val peerRowCompositions = ConcurrentHashMap<String, AtomicInteger>()
+
+        composeRule.setContent {
+            EasyTierTheme {
+                CompositionLocalProvider(
+                    LocalStatusScreenContentCompositionObserver provides { contentCompositions.incrementAndGet() },
+                    LocalNodeInfoCardCompositionObserver provides { nodeInfoCompositions.incrementAndGet() },
+                    LocalPeerRowCompositionObserver provides { key ->
+                        peerRowCompositions.computeIfAbsent(key) { AtomicInteger(0) }.incrementAndGet()
+                    },
+                ) {
+                    androidx.compose.foundation.layout.Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                        StatusScreenContent(
+                            uiState = uiState,
+                            serviceRunning = true,
+                            isNetworkAvailable = true,
+                            rxRateHistory = rxHistory,
+                            txRateHistory = txHistory,
+                            trafficSummary = trafficFlow,
+                            peerLiveMetrics = peerMetricsFlow,
+                            localNodes = localNodesFlow,
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        contentCompositions.set(0)
+        nodeInfoCompositions.set(0)
+        peerRowCompositions.clear()
+        peerMetricsFlow.value = projectPeerLiveMetrics(states1)
+        composeRule.waitForIdle()
+
+        assertEquals(0, contentCompositions.get())
+        assertEquals(0, nodeInfoCompositions.get())
+        assertEquals(1, peerRowCompositions["mesh-1"]?.get() ?: 0)
+        val otherRecomposed = peerRowCompositions.filterKeys { it != "mesh-1" }
+        assertTrue(
+            "Expected unchanged visible PeerRows to skip recomposition, got $otherRecomposed",
+            otherRecomposed.isEmpty(),
+        )
+        composeRule.onNodeWithText(ctx.getString(R.string.status_peer_latency, 45L)).assertIsDisplayed()
+    }
+
+    @Test
+    fun `localNodes STUN update refreshes NodeInfoCard with zero StatusScreenContent recompositions`() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val baseInfo =
+            NetworkInstanceRunningInfo(
+                myNodeInfo =
+                    MyNodeInfo(
+                        virtualIpv4 = Ipv4Inet(address = Ipv4Addr(0x0A909001L), networkLength = 24),
+                        hostname = "local-android",
+                        peerId = 9999L,
+                        stunInfo = StunInfo(udpNatType = NatType.Unknown),
+                    ),
+                running = true,
+            )
+        val settledInfo =
+            baseInfo.copy(
+                myNodeInfo =
+                    baseInfo.myNodeInfo?.copy(
+                        stunInfo = StunInfo(udpNatType = NatType.FullCone),
+                    ),
+            )
+        val states0 = mapOf("mesh" to InstanceState.Running(baseInfo))
+        val states1 = mapOf("mesh" to InstanceState.Running(settledInfo))
+        val uiState = projectStatusUiState(states0)
+        val localNodesFlow = MutableStateFlow(projectLocalNodes(states0))
+        val rxHistory = MutableStateFlow(listOf(0L))
+        val txHistory = MutableStateFlow(listOf(0L))
+        val contentCompositions = AtomicInteger(0)
+        val peerRowCompositions = ConcurrentHashMap<String, AtomicInteger>()
+
+        composeRule.setContent {
+            EasyTierTheme {
+                CompositionLocalProvider(
+                    LocalStatusScreenContentCompositionObserver provides { contentCompositions.incrementAndGet() },
+                    LocalPeerRowCompositionObserver provides { key ->
+                        peerRowCompositions.computeIfAbsent(key) { AtomicInteger(0) }.incrementAndGet()
+                    },
+                ) {
+                    androidx.compose.foundation.layout.Box(Modifier.size(width = 400.dp, height = 800.dp)) {
+                        StatusScreenContent(
+                            uiState = uiState,
+                            serviceRunning = true,
+                            isNetworkAvailable = true,
+                            rxRateHistory = rxHistory,
+                            txRateHistory = txHistory,
+                            localNodes = localNodesFlow,
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(ctx.getString(R.string.common_details)).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(ctx.getString(R.string.nat_unknown)).assertIsDisplayed()
+
+        contentCompositions.set(0)
+        peerRowCompositions.clear()
+        localNodesFlow.value = projectLocalNodes(states1)
+        composeRule.waitForIdle()
+
+        assertEquals(0, contentCompositions.get())
+        assertTrue(peerRowCompositions.isEmpty())
+        composeRule.onNodeWithText(ctx.getString(R.string.nat_full_cone)).assertIsDisplayed()
     }
 }
 

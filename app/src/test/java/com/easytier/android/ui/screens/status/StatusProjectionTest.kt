@@ -3,7 +3,9 @@ package com.easytier.android.ui.screens.status
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
+import com.easytier.android.core.engine.EasyTierEngine
 import com.easytier.android.core.engine.InstanceState
+import com.easytier.android.core.engine.NativeEngineBridge
 import com.easytier.android.data.model.Ipv4Addr
 import com.easytier.android.data.model.Ipv4Inet
 import com.easytier.android.data.model.LatencyTier
@@ -45,6 +47,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 class StatusProjectionTest {
@@ -149,7 +152,9 @@ class StatusProjectionTest {
                 assertEquals("Unchanged peer ${before.peerId} must be structurally equal", before, after)
             }
         }
-        assertTrue(ui2.rxTotal > ui1.rxTotal)
+        val traffic1 = projectStatusTrafficSummary(stateTick1)
+        val traffic2 = projectStatusTrafficSummary(stateTick2)
+        assertTrue(traffic2.rxTotal > traffic1.rxTotal)
     }
 
     @Test
@@ -185,7 +190,7 @@ class StatusProjectionTest {
             )
 
         // Networks sorted alphabetically: net-a first, then net-b.
-        assertEquals(listOf("net-a", "net-b"), projected.running.map { it.first })
+        assertEquals(listOf("net-a", "net-b"), projected.runningNetworks)
         assertTrue(projected.peers.all { it.showNetworkName })
 
         // net-a peer falls back to "peer-1" when hostname is blank.
@@ -215,16 +220,18 @@ class StatusProjectionTest {
                 peers = listOf(makePeer(peerId = 1L, rxBytes = 500L, txBytes = 700L)),
                 running = true,
             )
-        val uiState = projectStatusUiState(mapOf("office" to InstanceState.Running(info)))
+        val states = mapOf("office" to InstanceState.Running(info))
+        val uiState = projectStatusUiState(states)
+        val traffic = projectStatusTrafficSummary(states)
 
         // Dialog closed: StatusUiState carries no hostname map.
         assertEquals(2, uiState.peers.size)
-        assertEquals(500L, uiState.rxTotal)
-        assertEquals(700L, uiState.txTotal)
+        assertEquals(500L, traffic.rxTotal)
+        assertEquals(700L, traffic.txTotal)
         assertTrue(uiState.hasDirectPeer)
 
-        // Dialog opened: resolvePeerDetail builds hostnames and Pair on demand.
-        val detail = resolvePeerDetail(uiState.running, "office", 2L)
+        // Dialog opened: resolvePeerDetailFromStates builds hostnames and Pair on demand.
+        val detail = resolvePeerDetailFromStates(states, "office", 2L)
         assertNotNull(detail)
         assertEquals("office", detail!!.network)
         assertEquals(2L, detail.pair.route.peerId)
@@ -232,19 +239,19 @@ class StatusProjectionTest {
         assertEquals("peer-2", detail.hostnames[2L])
 
         // Missing peer or network returns null safely.
-        assertNull(resolvePeerDetail(uiState.running, "office", 999L))
-        assertNull(resolvePeerDetail(uiState.running, "unknown", 1L))
+        assertNull(resolvePeerDetailFromStates(states, "office", 999L))
+        assertNull(resolvePeerDetailFromStates(states, "unknown", 1L))
     }
 
     @Test
     fun `empty states capture starting and error metadata`() {
         val startingState = projectStatusUiState(mapOf("m" to InstanceState.Starting))
-        assertTrue(startingState.running.isEmpty())
+        assertFalse(startingState.hasRunningNetworks)
         assertTrue(startingState.isStarting)
         assertNull(startingState.errorMessage)
 
         val errorState = projectStatusUiState(mapOf("m" to InstanceState.Error("boom")))
-        assertTrue(errorState.running.isEmpty())
+        assertFalse(errorState.hasRunningNetworks)
         assertFalse(errorState.isStarting)
         assertEquals("boom", errorState.errorMessage)
     }
@@ -865,29 +872,25 @@ class StatusProjectionTest {
 
     @Test
     fun `TrafficRateTracker samples projected totals without traversing peers`() {
-        val forbiddenPeers =
-            object : AbstractList<PeerInfo>() {
-                override val size: Int
-                    get() = throw AssertionError("Rate sampling must not traverse NetworkInstanceRunningInfo.peers")
-
-                override fun get(index: Int): PeerInfo =
-                    throw AssertionError("Rate sampling must not traverse NetworkInstanceRunningInfo.peers")
-            }
-        val runningStub =
-            listOf(
-                "mesh" to NetworkInstanceRunningInfo(peers = forbiddenPeers, running = true),
-            )
+        fun singleSummary(
+            rx: Long,
+            tx: Long,
+        ) = StatusTrafficSummary(
+            rxTotal = rx,
+            txTotal = tx,
+            networkTrafficTotals = mapOf("mesh" to NetworkTrafficBytes(rxBytes = rx, txBytes = tx)),
+        )
         var nowMs = 10_000L
         val tracker = TrafficRateTracker(clockMs = { nowMs })
 
         // First sample establishes baseline -> 0 B/s
-        tracker.sample(StatusUiState(running = runningStub, rxTotal = 1_000L, txTotal = 2_000L))
+        tracker.sample(singleSummary(rx = 1_000L, tx = 2_000L))
         assertEquals(listOf(0L), tracker.rxRateHistory.value)
         assertEquals(listOf(0L), tracker.txRateHistory.value)
 
         // Second sample computes 2-second delta rate from projected totals only
         nowMs += 2_000L
-        tracker.sample(StatusUiState(running = runningStub, rxTotal = 3_000L, txTotal = 5_000L))
+        tracker.sample(singleSummary(rx = 3_000L, tx = 5_000L))
         assertEquals(listOf(0L, 1_000L), tracker.rxRateHistory.value)
         assertEquals(listOf(0L, 1_500L), tracker.txRateHistory.value)
 
@@ -898,7 +901,7 @@ class StatusProjectionTest {
             nowMs += 2_000L
             rx += 200L
             tx += 400L
-            tracker.sample(StatusUiState(running = runningStub, rxTotal = rx, txTotal = tx))
+            tracker.sample(singleSummary(rx = rx, tx = tx))
         }
         assertEquals(TrafficRateTracker.HISTORY_LEN, tracker.rxRateHistory.value.size)
         assertEquals(TrafficRateTracker.HISTORY_LEN, tracker.txRateHistory.value.size)
@@ -908,13 +911,20 @@ class StatusProjectionTest {
 
     @Test
     fun `TrafficRateTracker clears history and resets baseline on service stop and empty running state`() {
-        val runningStub = listOf("mesh" to NetworkInstanceRunningInfo(running = true))
+        fun singleSummary(
+            rx: Long,
+            tx: Long,
+        ) = StatusTrafficSummary(
+            rxTotal = rx,
+            txTotal = tx,
+            networkTrafficTotals = mapOf("mesh" to NetworkTrafficBytes(rxBytes = rx, txBytes = tx)),
+        )
         var nowMs = 1_000L
         val tracker = TrafficRateTracker(clockMs = { nowMs })
 
-        tracker.sample(StatusUiState(running = runningStub, rxTotal = 1_000L, txTotal = 500L))
+        tracker.sample(singleSummary(rx = 1_000L, tx = 500L))
         nowMs += 2_000L
-        tracker.sample(StatusUiState(running = runningStub, rxTotal = 3_000L, txTotal = 1_500L))
+        tracker.sample(singleSummary(rx = 3_000L, tx = 1_500L))
         assertEquals(listOf(0L, 1_000L), tracker.rxRateHistory.value)
         assertEquals(listOf(0L, 500L), tracker.txRateHistory.value)
 
@@ -924,50 +934,57 @@ class StatusProjectionTest {
         assertEquals(emptyList<Long>(), tracker.txRateHistory.value)
 
         nowMs += 2_000L
-        tracker.sample(StatusUiState(running = runningStub, rxTotal = 9_000L, txTotal = 7_500L))
+        tracker.sample(singleSummary(rx = 9_000L, tx = 7_500L))
         assertEquals(listOf(0L), tracker.rxRateHistory.value)
         assertEquals(listOf(0L), tracker.txRateHistory.value)
 
         // Empty running state while all networks stop also clears history and snapshots
         nowMs += 2_000L
-        tracker.sample(StatusUiState(running = emptyList(), rxTotal = 0L, txTotal = 0L))
+        tracker.sample(StatusTrafficSummary())
         assertEquals(emptyList<Long>(), tracker.rxRateHistory.value)
         assertEquals(emptyList<Long>(), tracker.txRateHistory.value)
 
         // Next running sample establishes a fresh baseline -> 0 B/s (no stale history or spike from 9_000L)
         nowMs += 2_000L
-        tracker.sample(StatusUiState(running = runningStub, rxTotal = 20_000L, txTotal = 15_000L))
+        tracker.sample(singleSummary(rx = 20_000L, tx = 15_000L))
         assertEquals(listOf(0L), tracker.rxRateHistory.value)
         assertEquals(listOf(0L), tracker.txRateHistory.value)
 
         // Following sample computes rate relative to the fresh baseline
         nowMs += 2_000L
-        tracker.sample(StatusUiState(running = runningStub, rxTotal = 24_000L, txTotal = 17_000L))
+        tracker.sample(singleSummary(rx = 24_000L, tx = 17_000L))
         assertEquals(listOf(0L, 2_000L), tracker.rxRateHistory.value)
         assertEquals(listOf(0L, 1_000L), tracker.txRateHistory.value)
     }
 
     @Test
     fun `TrafficRateTracker clamps non-monotonic counter restarts to zero and resumes from new baseline`() {
-        val runningStub = listOf("mesh" to NetworkInstanceRunningInfo(running = true))
+        fun singleSummary(
+            rx: Long,
+            tx: Long,
+        ) = StatusTrafficSummary(
+            rxTotal = rx,
+            txTotal = tx,
+            networkTrafficTotals = mapOf("mesh" to NetworkTrafficBytes(rxBytes = rx, txBytes = tx)),
+        )
         var nowMs = 5_000L
         val tracker = TrafficRateTracker(clockMs = { nowMs })
 
-        tracker.sample(StatusUiState(running = runningStub, rxTotal = 10_000L, txTotal = 8_000L))
+        tracker.sample(singleSummary(rx = 10_000L, tx = 8_000L))
         nowMs += 2_000L
-        tracker.sample(StatusUiState(running = runningStub, rxTotal = 14_000L, txTotal = 10_000L))
+        tracker.sample(singleSummary(rx = 14_000L, tx = 10_000L))
         assertEquals(listOf(0L, 2_000L), tracker.rxRateHistory.value)
         assertEquals(listOf(0L, 1_000L), tracker.txRateHistory.value)
 
         // Counter drops after a running network restarts with the same name -> rate clamped to 0L
         nowMs += 2_000L
-        tracker.sample(StatusUiState(running = runningStub, rxTotal = 1_200L, txTotal = 600L))
+        tracker.sample(singleSummary(rx = 1_200L, tx = 600L))
         assertEquals(listOf(0L, 2_000L, 0L), tracker.rxRateHistory.value)
         assertEquals(listOf(0L, 1_000L, 0L), tracker.txRateHistory.value)
 
         // Next sample measures delta from the restarted counter
         nowMs += 2_000L
-        tracker.sample(StatusUiState(running = runningStub, rxTotal = 2_200L, txTotal = 1_000L))
+        tracker.sample(singleSummary(rx = 2_200L, tx = 1_000L))
         assertEquals(listOf(0L, 2_000L, 0L, 500L), tracker.rxRateHistory.value)
         assertEquals(listOf(0L, 1_000L, 0L, 200L), tracker.txRateHistory.value)
     }
@@ -977,7 +994,7 @@ class StatusProjectionTest {
         var nowMs = 1_000L
         val tracker = TrafficRateTracker(clockMs = { nowMs })
 
-        fun stateOf(vararg networks: Pair<String, Pair<Long, Long>>): StatusUiState {
+        fun summaryOf(vararg networks: Pair<String, Pair<Long, Long>>): StatusTrafficSummary {
             val map =
                 networks.associate { (name, bytes) ->
                     name to
@@ -988,68 +1005,75 @@ class StatusProjectionTest {
                             ),
                         )
                 }
-            return projectStatusUiState(map)
+            return projectStatusTrafficSummary(map)
         }
 
         // Tick 0: net-a baseline
-        tracker.sample(stateOf("net-a" to (1_000L to 500L)))
+        tracker.sample(summaryOf("net-a" to (1_000L to 500L)))
         assertEquals(listOf(0L), tracker.rxRateHistory.value)
         assertEquals(listOf(0L), tracker.txRateHistory.value)
 
         // Tick 1 (+2s): net-b starts with large counters; only net-a delta is counted (no spike from net-b)
         nowMs += 2_000L
-        tracker.sample(stateOf("net-a" to (3_000L to 1_500L), "net-b" to (500_000L to 250_000L)))
+        tracker.sample(summaryOf("net-a" to (3_000L to 1_500L), "net-b" to (500_000L to 250_000L)))
         assertEquals(listOf(0L, 1_000L), tracker.rxRateHistory.value)
         assertEquals(listOf(0L, 500L), tracker.txRateHistory.value)
 
         // Tick 2 (+4s): both net-a (+4000/+2000) and net-b (+8000/+4000) divide by actual 4s elapsed
         nowMs += 4_000L
-        tracker.sample(stateOf("net-a" to (7_000L to 3_500L), "net-b" to (508_000L to 254_000L)))
+        tracker.sample(summaryOf("net-a" to (7_000L to 3_500L), "net-b" to (508_000L to 254_000L)))
         assertEquals(listOf(0L, 1_000L, 3_000L), tracker.rxRateHistory.value)
         assertEquals(listOf(0L, 500L, 1_500L), tracker.txRateHistory.value)
 
         // Tick 3 (+2s): net-b stops; net-a continues cleanly without negative drop or spike
         nowMs += 2_000L
-        tracker.sample(stateOf("net-a" to (9_000L to 4_500L)))
+        tracker.sample(summaryOf("net-a" to (9_000L to 4_500L)))
         assertEquals(listOf(0L, 1_000L, 3_000L, 1_000L), tracker.rxRateHistory.value)
         assertEquals(listOf(0L, 500L, 1_500L, 500L), tracker.txRateHistory.value)
     }
 
     @Test
     fun `TrafficRateTracker handles long resume gaps and rapid sub-second resumes safely`() {
-        val runningStub = listOf("mesh" to NetworkInstanceRunningInfo(running = true))
+        fun singleSummary(
+            rx: Long,
+            tx: Long,
+        ) = StatusTrafficSummary(
+            rxTotal = rx,
+            txTotal = tx,
+            networkTrafficTotals = mapOf("mesh" to NetworkTrafficBytes(rxBytes = rx, txBytes = tx)),
+        )
         var nowMs = 1_000L
         val tracker = TrafficRateTracker(clockMs = { nowMs })
 
         // Baseline + normal 2s tick
-        tracker.sample(StatusUiState(running = runningStub, rxTotal = 1_000L, txTotal = 500L))
+        tracker.sample(singleSummary(rx = 1_000L, tx = 500L))
         nowMs += 2_000L
-        tracker.sample(StatusUiState(running = runningStub, rxTotal = 5_000L, txTotal = 2_500L))
+        tracker.sample(singleSummary(rx = 5_000L, tx = 2_500L))
         assertEquals(listOf(0L, 2_000L), tracker.rxRateHistory.value)
         assertEquals(listOf(0L, 1_000L), tracker.txRateHistory.value)
 
         // Rapid lifecycle resume (0ms and 200ms < MIN_ELAPSED_MS) skips division without emitting spikes or 0 dips
-        tracker.sample(StatusUiState(running = runningStub, rxTotal = 5_500L, txTotal = 2_700L))
+        tracker.sample(singleSummary(rx = 5_500L, tx = 2_700L))
         nowMs += 200L
-        tracker.sample(StatusUiState(running = runningStub, rxTotal = 6_000L, txTotal = 3_000L))
+        tracker.sample(singleSummary(rx = 6_000L, tx = 3_000L))
         assertEquals(listOf(0L, 2_000L), tracker.rxRateHistory.value)
         assertEquals(listOf(0L, 1_000L), tracker.txRateHistory.value)
 
         // Next normal tick (+2s from last recorded tick) computes accurate delta from preserved baseline
         nowMs += 1_800L
-        tracker.sample(StatusUiState(running = runningStub, rxTotal = 9_000L, txTotal = 4_500L))
+        tracker.sample(singleSummary(rx = 9_000L, tx = 4_500L))
         assertEquals(listOf(0L, 2_000L, 2_000L), tracker.rxRateHistory.value)
         assertEquals(listOf(0L, 1_000L, 1_000L), tracker.txRateHistory.value)
 
         // Long background resume gap (30s > MAX_ELAPSED_MS) refreshes baseline and emits 0L (no accumulation spike)
         nowMs += 30_000L
-        tracker.sample(StatusUiState(running = runningStub, rxTotal = 10_009_000L, txTotal = 5_004_500L))
+        tracker.sample(singleSummary(rx = 10_009_000L, tx = 5_004_500L))
         assertEquals(listOf(0L, 2_000L, 2_000L, 0L), tracker.rxRateHistory.value)
         assertEquals(listOf(0L, 1_000L, 1_000L, 0L), tracker.txRateHistory.value)
 
         // Next 2s tick measures rate relative to the refreshed post-resume baseline
         nowMs += 2_000L
-        tracker.sample(StatusUiState(running = runningStub, rxTotal = 10_013_000L, txTotal = 5_006_500L))
+        tracker.sample(singleSummary(rx = 10_013_000L, tx = 5_006_500L))
         assertEquals(listOf(0L, 2_000L, 2_000L, 0L, 2_000L), tracker.rxRateHistory.value)
         assertEquals(listOf(0L, 1_000L, 1_000L, 0L, 1_000L), tracker.txRateHistory.value)
     }
@@ -1212,24 +1236,24 @@ class StatusProjectionTest {
 
         assertEquals(
             "home-nas.homelab.et.net",
-            resolvePeerDetail(enabledState.running, "homelab", 1L, enabledState.magicDnsZones)?.magicDnsFqdn,
+            resolvePeerDetailFromStates(states, "homelab", 1L, listOf(defaultSaved), enabledState.magicDnsZones)?.magicDnsFqdn,
         )
         assertEquals(
             "trailing-dot.homelab.et.net",
-            resolvePeerDetail(enabledState.running, "homelab", 2L, enabledState.magicDnsZones)?.magicDnsFqdn,
+            resolvePeerDetailFromStates(states, "homelab", 2L, listOf(defaultSaved), enabledState.magicDnsZones)?.magicDnsFqdn,
         )
         assertEquals(
             "already.homelab.et.net",
-            resolvePeerDetail(enabledState.running, "homelab", 3L, enabledState.magicDnsZones)?.magicDnsFqdn,
+            resolvePeerDetailFromStates(states, "homelab", 3L, listOf(defaultSaved), enabledState.magicDnsZones)?.magicDnsFqdn,
         )
         assertEquals(
             "UPPER.HOMELAB.ET.NET",
-            resolvePeerDetail(enabledState.running, "homelab", 4L, enabledState.magicDnsZones)?.magicDnsFqdn,
+            resolvePeerDetailFromStates(states, "homelab", 4L, listOf(defaultSaved), enabledState.magicDnsZones)?.magicDnsFqdn,
         )
-        assertNull(resolvePeerDetail(enabledState.running, "homelab", 5L, enabledState.magicDnsZones)?.magicDnsFqdn)
-        assertNull(resolvePeerDetail(enabledState.running, "homelab", 6L, enabledState.magicDnsZones)?.magicDnsFqdn)
-        assertNull(resolvePeerDetail(enabledState.running, "homelab", 7L, enabledState.magicDnsZones)?.magicDnsFqdn)
-        assertNull(resolvePeerDetail(enabledState.running, "homelab", 8L, enabledState.magicDnsZones)?.magicDnsFqdn)
+        assertNull(resolvePeerDetailFromStates(states, "homelab", 5L, listOf(defaultSaved), enabledState.magicDnsZones)?.magicDnsFqdn)
+        assertNull(resolvePeerDetailFromStates(states, "homelab", 6L, listOf(defaultSaved), enabledState.magicDnsZones)?.magicDnsFqdn)
+        assertNull(resolvePeerDetailFromStates(states, "homelab", 7L, listOf(defaultSaved), enabledState.magicDnsZones)?.magicDnsFqdn)
+        assertNull(resolvePeerDetailFromStates(states, "homelab", 8L, listOf(defaultSaved), enabledState.magicDnsZones)?.magicDnsFqdn)
 
         // Custom tldDnsZone
         val customSaved =
@@ -1245,7 +1269,7 @@ class StatusProjectionTest {
         val customState = projectStatusUiState(states, listOf(customSaved))
         assertEquals(
             "home-nas.lan.example",
-            resolvePeerDetail(customState.running, "homelab", 1L, customState.magicDnsZones)?.magicDnsFqdn,
+            resolvePeerDetailFromStates(states, "homelab", 1L, listOf(customSaved), customState.magicDnsZones)?.magicDnsFqdn,
         )
 
         // Disabled MagicDNS returns null
@@ -1255,7 +1279,7 @@ class StatusProjectionTest {
                 config = NetworkConfig(networkName = "homelab", enableMagicDns = false),
             )
         val disabledState = projectStatusUiState(states, listOf(disabledSaved))
-        assertNull(resolvePeerDetail(disabledState.running, "homelab", 1L, disabledState.magicDnsZones)?.magicDnsFqdn)
+        assertNull(resolvePeerDetailFromStates(states, "homelab", 1L, listOf(disabledSaved), disabledState.magicDnsZones)?.magicDnsFqdn)
     }
 
     @Test
@@ -1286,13 +1310,14 @@ class StatusProjectionTest {
                     ),
             )
 
+        val states = mapOf(netId to InstanceState.Running(info))
         val projected =
             projectStatusUiState(
-                states = mapOf(netId to InstanceState.Running(info)),
+                states = states,
                 savedNetworks = listOf(saved),
             )
 
-        assertEquals(listOf("Studio Mesh"), projected.running.map { it.first })
+        assertEquals(listOf("Studio Mesh"), projected.runningNetworks)
         assertEquals(1, projected.peers.size)
         assertEquals("Studio Mesh", projected.peers.single().network)
         assertEquals("Studio Mesh", projected.exitNodes.single().network)
@@ -1302,7 +1327,7 @@ class StatusProjectionTest {
         assertEquals(setOf("Studio Mesh"), projected.magicDnsZones.keys)
         assertEquals(
             "studio-gw.Studio-Mesh.et.net",
-            resolvePeerDetail(projected.running, "Studio Mesh", 1L, projected.magicDnsZones)?.magicDnsFqdn,
+            resolvePeerDetailFromStates(states, "Studio Mesh", 1L, listOf(saved), projected.magicDnsZones)?.magicDnsFqdn,
         )
     }
 
@@ -1318,16 +1343,16 @@ class StatusProjectionTest {
                     override fun get(index: Int): Route =
                         throw AssertionError("Must not allocate hostname map or read routes when selectedPeerKey is null")
                 }
-            val uiState =
-                MutableStateFlow(
-                    StatusUiState(
-                        running = listOf("mesh" to NetworkInstanceRunningInfo(routes = forbiddenRoutes, running = true)),
-                    ),
+            val statesFlow =
+                MutableStateFlow<Map<String, InstanceState>>(
+                    mapOf("mesh" to InstanceState.Running(NetworkInstanceRunningInfo(routes = forbiddenRoutes, running = true))),
                 )
+            val uiState = MutableStateFlow(StatusUiState(runningNetworks = listOf("mesh")))
             val selectedPeerKey = MutableStateFlow<Pair<String, Long>?>(null)
             val testDispatcher = StandardTestDispatcher(testScheduler)
             val detailFlow =
                 deriveSelectedPeerDetailFlow(
+                    states = statesFlow,
                     uiState = uiState,
                     selectedPeerKey = selectedPeerKey,
                     scope = backgroundScope,
@@ -1337,16 +1362,15 @@ class StatusProjectionTest {
             val job = backgroundScope.launch(testDispatcher) { detailFlow.collect {} }
             runCurrent()
             assertNull(detailFlow.value)
+            assertEquals(0, statesFlow.subscriptionCount.value)
 
             // Emit another poll tick while selectedPeerKey stays null
-            uiState.value =
-                StatusUiState(
-                    running = listOf("mesh" to NetworkInstanceRunningInfo(routes = forbiddenRoutes, running = true)),
-                    rxTotal = 1234L,
-                )
+            statesFlow.value =
+                mapOf("mesh" to InstanceState.Running(NetworkInstanceRunningInfo(routes = forbiddenRoutes, running = true)))
             runCurrent()
             assertNull(detailFlow.value)
             assertNull(selectedPeerKey.value)
+            assertEquals(0, statesFlow.subscriptionCount.value)
             job.cancel()
         }
 
@@ -1371,14 +1395,18 @@ class StatusProjectionTest {
                     running = true,
                 )
 
-            val stateWithBoth = projectStatusUiState(mapOf("mesh" to InstanceState.Running(infoWithBoth)))
-            val stateWithoutPeer2 = projectStatusUiState(mapOf("mesh" to InstanceState.Running(infoWithoutPeer2)))
+            val statesWithBoth = mapOf<String, InstanceState>("mesh" to InstanceState.Running(infoWithBoth))
+            val statesWithoutPeer2 = mapOf<String, InstanceState>("mesh" to InstanceState.Running(infoWithoutPeer2))
+            val stateWithBoth = projectStatusUiState(statesWithBoth)
+            val stateWithoutPeer2 = projectStatusUiState(statesWithoutPeer2)
 
+            val statesFlow = MutableStateFlow(statesWithBoth)
             val uiState = MutableStateFlow(stateWithBoth)
             val selectedPeerKey = MutableStateFlow<Pair<String, Long>?>(null)
             val testDispatcher = StandardTestDispatcher(testScheduler)
             val detailFlow =
                 deriveSelectedPeerDetailFlow(
+                    states = statesFlow,
                     uiState = uiState,
                     selectedPeerKey = selectedPeerKey,
                     scope = backgroundScope,
@@ -1419,6 +1447,7 @@ class StatusProjectionTest {
             )
 
             // Peer 2 drops offline -> detail becomes null, selectedPeerKey clears, pulse resumes
+            statesFlow.value = statesWithoutPeer2
             uiState.value = stateWithoutPeer2
             runCurrent()
             assertNull(detailFlow.value)
@@ -1433,6 +1462,7 @@ class StatusProjectionTest {
             )
 
             // Peer 2 reconnects -> detail stays null and does not reopen
+            statesFlow.value = statesWithBoth
             uiState.value = stateWithBoth
             runCurrent()
             assertNull(detailFlow.value)
@@ -1506,9 +1536,8 @@ class StatusProjectionTest {
         val tick1 = projectStatusUiState(buildTickState(latencyUs = 25_000L, rxBytes = 1_000L, txBytes = 500L), listOf(saved))
         val tick2 = projectStatusUiState(buildTickState(latencyUs = 145_000L, rxBytes = 999_000L, txBytes = 888_000L), listOf(saved))
 
-        // Full running snapshots and exitNodes (with candidate latency badges) changed,
+        // exitNodes (with candidate latency badges) changed,
         // while projected localNodes and exitNodeSummaries remain structurally equal.
-        assertNotEquals(tick1.running, tick2.running)
         assertNotEquals(tick1.exitNodes, tick2.exitNodes)
         assertEquals(tick1.localNodes, tick2.localNodes)
         assertEquals(tick1.exitNodeSummaries, tick2.exitNodeSummaries)
@@ -2126,11 +2155,18 @@ class StatusProjectionTest {
                     peers = listOf(makePeer(peerId = 999L), makePeer(peerId = 888L)),
                     running = true,
                 )
-            statesFlow.value = mapOf("mesh" to InstanceState.Running(infoAfterRestart))
+            val afterRestartStates = mapOf<String, InstanceState>("mesh" to InstanceState.Running(infoAfterRestart))
+            statesFlow.value = afterRestartStates
             runCurrent()
 
             assertTrue(filteredFlow.value.peers.all { it.isPinned })
-            val detail = resolvePeerDetail(filteredFlow.value.running, "mesh", 999L, pinnedPeers = filteredFlow.value.pinnedPeers)
+            val detail =
+                resolvePeerDetailFromStates(
+                    afterRestartStates,
+                    "mesh",
+                    999L,
+                    pinnedPeers = filteredFlow.value.pinnedPeers,
+                )
             assertNotNull(detail)
             assertEquals(nasKey, detail!!.pinKey)
             assertTrue(detail.isPinned)
@@ -2179,10 +2215,11 @@ class StatusProjectionTest {
         assertTrue(legacyIpRow.isPinned)
 
         val legacyDetail =
-            resolvePeerDetail(
-                running = withLegacyPins.running,
+            resolvePeerDetailFromStates(
+                states = states,
                 network = "Home",
                 peerId = 101L,
+                savedNetworks = listOf(savedHome),
                 pinnedPeers = withLegacyPins.pinnedPeers,
                 networkPinScopes = withLegacyPins.networkPinScopes,
             )
@@ -2205,10 +2242,11 @@ class StatusProjectionTest {
         assertTrue(renamedRow.isPinned)
 
         val renamedDetail =
-            resolvePeerDetail(
-                running = afterRename.running,
+            resolvePeerDetailFromStates(
+                states = states,
                 network = "Studio",
                 peerId = 101L,
+                savedNetworks = listOf(renamedNetwork),
                 pinnedPeers = afterRename.pinnedPeers,
                 networkPinScopes = afterRename.networkPinScopes,
             )
@@ -2299,5 +2337,414 @@ class StatusProjectionTest {
         assertNull(findSubnetRouteGroup(groups, savedNetworkId = "missing-id", networkName = "shared-mesh"))
         assertEquals(groupA, findSubnetRouteGroup(groups, savedNetworkId = null, networkName = "shared-mesh"))
         assertNull(findSubnetRouteGroup(groups, savedNetworkId = null, networkName = "other-mesh"))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `steady-state byte-counter and latency ticks invoke projectStatusUiState zero times via topologyStates`() =
+        runTest {
+            val bridge =
+                object : NativeEngineBridge {
+                    override fun runNetworkInstance(config: String): Int = 0
+
+                    override fun retainNetworkInstance(instanceNames: Array<String>?): Int = 0
+
+                    override fun collectNetworkInfos(maxLength: Int): String? = null
+
+                    override fun getLastError(): String? = null
+                }
+            val engine = EasyTierEngine(appContext = null, nativeBridge = bridge, ioDispatcher = Dispatchers.Default)
+            try {
+                engine.setForeground(true)
+                engine.setLiveTelemetryActive(true)
+                val saved = SavedNetwork(id = "mesh-id", config = NetworkConfig(networkName = "mesh"))
+                runBlocking {
+                    assertTrue(engine.start(saved, "instance_name = \"mesh-id\"").isSuccess)
+                }
+
+                fun makeInfo(
+                    rxBytes: Long,
+                    txBytes: Long,
+                    latencyUs: Long,
+                    natType: NatType = NatType.Unknown,
+                    publicIps: List<String> = emptyList(),
+                ): NetworkInstanceRunningInfo =
+                    NetworkInstanceRunningInfo(
+                        myNodeInfo =
+                            MyNodeInfo(
+                                virtualIpv4 = Ipv4Inet(address = Ipv4Addr(0x0A909001L), networkLength = 24),
+                                hostname = "self",
+                                peerId = 100L,
+                                stunInfo = StunInfo(udpNatType = natType, publicIp = publicIps),
+                            ),
+                        routes = listOf(makeRoute(peerId = 1L, hostname = "peer-1", proxyCidrs = listOf("0.0.0.0/0", "10.50.0.0/16"))),
+                        peers = listOf(makePeer(peerId = 1L, latencyUs = latencyUs, rxBytes = rxBytes, txBytes = txBytes)),
+                        running = true,
+                    )
+
+                // Initial topology load
+                engine.applyPolledInfos(mapOf("mesh-id" to makeInfo(rxBytes = 1_000L, txBytes = 500L, latencyUs = 20_000L)), 1_000L)
+
+                val projectionCount = AtomicInteger(0)
+                val testDispatcher = StandardTestDispatcher(testScheduler)
+                val savedFlow = MutableStateFlow(listOf(saved))
+                val uiStateFlow =
+                    projectStatusUiStateFlow(
+                        states = engine.topologyStates,
+                        savedNetworks = savedFlow,
+                        scope = backgroundScope,
+                        dispatcher = testDispatcher,
+                        projector = { stateMap, networks, pinned ->
+                            projectionCount.incrementAndGet()
+                            projectStatusUiState(stateMap, networks, pinned)
+                        },
+                    )
+                val trafficFlow =
+                    projectStatusTrafficSummaryFlow(
+                        states = engine.states,
+                        scope = backgroundScope,
+                        dispatcher = testDispatcher,
+                    )
+                val peerMetricsFlow =
+                    projectPeerLiveMetricsFlow(
+                        states = engine.states,
+                        savedNetworks = savedFlow,
+                        scope = backgroundScope,
+                        dispatcher = testDispatcher,
+                    )
+                val localNodesFlow =
+                    projectLocalNodesFlow(
+                        states = engine.states,
+                        savedNetworks = savedFlow,
+                        scope = backgroundScope,
+                        dispatcher = testDispatcher,
+                    )
+
+                val jobs =
+                    listOf(
+                        backgroundScope.launch(testDispatcher) { uiStateFlow.collect {} },
+                        backgroundScope.launch(testDispatcher) { trafficFlow.collect {} },
+                        backgroundScope.launch(testDispatcher) { peerMetricsFlow.collect {} },
+                        backgroundScope.launch(testDispatcher) { localNodesFlow.collect {} },
+                    )
+                runCurrent()
+
+                assertTrue(projectionCount.get() >= 1)
+                assertEquals(1, uiStateFlow.value.peers.size)
+                assertEquals(1_000L, trafficFlow.value.rxTotal)
+                assertEquals(20L, peerMetricsFlow.value["mesh-1"]?.latencyBadge?.latencyMs)
+                assertEquals(
+                    NatType.Unknown,
+                    localNodesFlow.value.items
+                        .single()
+                        .natType,
+                )
+
+                // Steady-state 2-second byte-counter, latency, and STUN settlement ticks with identical topology.
+                projectionCount.set(0)
+                for (tick in 1..5) {
+                    engine.applyPolledInfos(
+                        mapOf(
+                            "mesh-id" to
+                                makeInfo(
+                                    rxBytes = 1_000L + tick * 50_000L,
+                                    txBytes = 500L + tick * 25_000L,
+                                    latencyUs = (20L + tick * 15L) * 1_000L,
+                                    natType = if (tick >= 3) NatType.FullCone else NatType.Unknown,
+                                    publicIps = if (tick >= 3) listOf("203.0.113.42") else emptyList(),
+                                ),
+                        ),
+                        nowElapsed = 1_000L + tick * 2_000L,
+                    )
+                    runCurrent()
+                }
+
+                // Zero topology re-projections occurred during all 5 steady-state telemetry ticks.
+                assertEquals(
+                    "projectStatusUiState must run zero times during steady-state byte-counter/latency/STUN ticks",
+                    0,
+                    projectionCount.get(),
+                )
+                // Lightweight telemetry flows stayed live and up to date.
+                assertEquals(251_000L, trafficFlow.value.rxTotal)
+                assertEquals(125_500L, trafficFlow.value.txTotal)
+                assertEquals(95L, peerMetricsFlow.value["mesh-1"]?.latencyBadge?.latencyMs)
+                assertEquals(
+                    NatType.FullCone,
+                    localNodesFlow.value.items
+                        .single()
+                        .natType,
+                )
+                assertEquals(
+                    listOf("203.0.113.42"),
+                    localNodesFlow.value.items
+                        .single()
+                        .publicIps,
+                )
+
+                jobs.forEach { it.cancel() }
+            } finally {
+                engine.shutdown()
+            }
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `deriveSelectedPeerDetailFlow streams live telemetry while open and unsubscribes on dismiss`() =
+        runTest {
+            fun makeState(
+                rxBytes: Long,
+                txBytes: Long,
+                latencyUs: Long,
+            ): Map<String, InstanceState> =
+                mapOf(
+                    "mesh" to
+                        InstanceState.Running(
+                            NetworkInstanceRunningInfo(
+                                routes = listOf(makeRoute(peerId = 1L, hostname = "gateway")),
+                                peers = listOf(makePeer(peerId = 1L, latencyUs = latencyUs, rxBytes = rxBytes, txBytes = txBytes)),
+                                running = true,
+                            ),
+                        ),
+                )
+
+            val statesFlow = MutableStateFlow(makeState(rxBytes = 1_000L, txBytes = 500L, latencyUs = 20_000L))
+            val uiStateFlow = MutableStateFlow(projectStatusUiState(statesFlow.value))
+            val selectedPeerKey = MutableStateFlow<Pair<String, Long>?>(null)
+            val testDispatcher = StandardTestDispatcher(testScheduler)
+            val detailFlow =
+                deriveSelectedPeerDetailFlow(
+                    states = statesFlow,
+                    uiState = uiStateFlow,
+                    selectedPeerKey = selectedPeerKey,
+                    scope = backgroundScope,
+                    dispatcher = testDispatcher,
+                )
+
+            val job = backgroundScope.launch(testDispatcher) { detailFlow.collect {} }
+            runCurrent()
+
+            // Closed: raw states flow is not subscribed.
+            assertNull(detailFlow.value)
+            assertEquals(0, statesFlow.subscriptionCount.value)
+
+            // Open dialog: subscribes to raw states and streams live byte counters & latency.
+            selectedPeerKey.value = "mesh" to 1L
+            runCurrent()
+            assertEquals(1, statesFlow.subscriptionCount.value)
+            assertEquals(
+                1_000L,
+                detailFlow.value
+                    ?.pair
+                    ?.defaultConn
+                    ?.stats
+                    ?.rxBytesLong,
+            )
+            assertEquals(
+                20L,
+                detailFlow.value
+                    ?.pair
+                    ?.defaultConn
+                    ?.stats
+                    ?.latencyMs,
+            )
+
+            // Live tick while open (uiState unchanged): PeerDetailData updates immediately.
+            statesFlow.value = makeState(rxBytes = 98_765L, txBytes = 43_210L, latencyUs = 85_000L)
+            runCurrent()
+            assertEquals(
+                98_765L,
+                detailFlow.value
+                    ?.pair
+                    ?.defaultConn
+                    ?.stats
+                    ?.rxBytesLong,
+            )
+            assertEquals(
+                43_210L,
+                detailFlow.value
+                    ?.pair
+                    ?.defaultConn
+                    ?.stats
+                    ?.txBytesLong,
+            )
+            assertEquals(
+                85L,
+                detailFlow.value
+                    ?.pair
+                    ?.defaultConn
+                    ?.stats
+                    ?.latencyMs,
+            )
+
+            // Dismiss dialog: immediately unsubscribes from raw states.
+            selectedPeerKey.value = null
+            runCurrent()
+            assertNull(detailFlow.value)
+            assertEquals(0, statesFlow.subscriptionCount.value)
+            job.cancel()
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `filterStatusUiStateFlow precomputes pinnedPeerRows and unpinnedPeerRows`() =
+        runTest {
+            val info =
+                NetworkInstanceRunningInfo(
+                    routes =
+                        listOf(
+                            makeRoute(peerId = 1L, hostname = "alpha-nas", cost = 1L),
+                            makeRoute(peerId = 2L, hostname = "beta-relay", cost = 2L, nextHopPeerId = 1L),
+                            makeRoute(peerId = 3L, hostname = "alpha-laptop", cost = 1L),
+                        ),
+                    peers = listOf(makePeer(peerId = 1L), makePeer(peerId = 3L)),
+                    running = true,
+                )
+            val nasKey = peerPinKey("mesh", "alpha-nas", "10.144.144.1")!!
+            val baseState =
+                MutableStateFlow(
+                    projectStatusUiState(
+                        states = mapOf("mesh" to InstanceState.Running(info)),
+                        pinnedPeers = setOf(nasKey),
+                    ),
+                )
+            val searchQuery = MutableStateFlow("")
+            val filterType = MutableStateFlow(PeerFilterType.ALL)
+            val testDispatcher = StandardTestDispatcher(testScheduler)
+            val filtered =
+                filterStatusUiStateFlow(
+                    baseState = baseState,
+                    searchQuery = searchQuery,
+                    filterType = filterType,
+                    scope = backgroundScope,
+                    dispatcher = testDispatcher,
+                )
+
+            val job = backgroundScope.launch(testDispatcher) { filtered.collect {} }
+            runCurrent()
+            assertEquals(listOf("alpha-nas"), filtered.value.pinnedPeerRows.map { it.hostname })
+            assertEquals(
+                listOf("alpha-laptop", "beta-relay"),
+                filtered.value.unpinnedPeerRows
+                    .map { it.hostname }
+                    .sorted(),
+            )
+
+            searchQuery.value = "alpha"
+            runCurrent()
+            assertEquals(listOf("alpha-nas"), filtered.value.pinnedPeerRows.map { it.hostname })
+            assertEquals(listOf("alpha-laptop"), filtered.value.unpinnedPeerRows.map { it.hostname })
+
+            filterType.value = PeerFilterType.RELAY
+            searchQuery.value = ""
+            runCurrent()
+            assertTrue(filtered.value.pinnedPeerRows.isEmpty())
+            assertEquals(listOf("beta-relay"), filtered.value.unpinnedPeerRows.map { it.hostname })
+            job.cancel()
+        }
+
+    @Test
+    fun `benchmark 200-peer steady-state ticks eliminates CIDR and topology projection cost per tick`() {
+        val peerCount = 200
+        val saved =
+            listOf(
+                SavedNetwork(
+                    id = "bench-mesh",
+                    config =
+                        NetworkConfig(
+                            networkName = "bench-mesh",
+                            exitNodes = listOf("10.144.0.1"),
+                            excludedPeerSubnets = listOf("192.168.100.0/24", "172.16.0.0/16"),
+                        ),
+                ),
+            )
+
+        fun build200PeerTick(tick: Int): Map<String, InstanceState> {
+            val routes =
+                List(peerCount) { idx ->
+                    val peerId = (idx + 1).toLong()
+                    makeRoute(
+                        peerId = peerId,
+                        ipAddr = 0x0A900000L + peerId,
+                        hostname = "peer-${idx.toString().padStart(3, '0')}",
+                        proxyCidrs =
+                            when {
+                                idx % 10 == 0 -> listOf("0.0.0.0/0", "10.${idx % 200}.0.0/24", "192.168.${idx % 200}.0/24")
+                                idx % 3 == 0 -> listOf("10.${idx % 200}.1.0/24", "172.20.${idx % 200}.0/24")
+                                else -> emptyList()
+                            },
+                    )
+                }
+            val peers =
+                List(peerCount) { idx ->
+                    val peerId = (idx + 1).toLong()
+                    makePeer(
+                        peerId = peerId,
+                        latencyUs = (20L + ((idx + tick) % 30)) * 1_000L,
+                        rxBytes = 10_000L * (tick + 1) + idx,
+                        txBytes = 5_000L * (tick + 1) + idx,
+                    )
+                }
+            return mapOf(
+                "bench-mesh" to
+                    InstanceState.Running(
+                        NetworkInstanceRunningInfo(
+                            myNodeInfo =
+                                MyNodeInfo(
+                                    virtualIpv4 = Ipv4Inet(address = Ipv4Addr(0x0A9000FFL), networkLength = 24),
+                                    hostname = "local-node",
+                                    peerId = 9999L,
+                                ),
+                            routes = routes,
+                            peers = peers,
+                            running = true,
+                        ),
+                    ),
+            )
+        }
+
+        val ticks = List(20) { build200PeerTick(it) }
+
+        // Warmup
+        repeat(5) { i ->
+            projectStatusUiState(ticks[i % ticks.size], saved)
+            projectStatusTrafficSummary(ticks[i % ticks.size])
+            projectPeerLiveMetrics(ticks[i % ticks.size], saved)
+            projectLocalNodes(ticks[i % ticks.size], saved)
+        }
+
+        val iterations = 100
+        val beforeStartNs = System.nanoTime()
+        var beforeChecksum = 0L
+        repeat(iterations) { i ->
+            val state = projectStatusUiState(ticks[i % ticks.size], saved)
+            beforeChecksum += state.peers.size + state.subnetRoutes.size
+        }
+        val beforeTotalNs = System.nanoTime() - beforeStartNs
+
+        val afterStartNs = System.nanoTime()
+        var afterChecksum = 0L
+        repeat(iterations) { i ->
+            val tick = ticks[i % ticks.size]
+            val traffic = projectStatusTrafficSummary(tick)
+            val metrics = projectPeerLiveMetrics(tick, saved)
+            val local = projectLocalNodes(tick, saved)
+            afterChecksum += traffic.rxTotal + metrics.size + local.items.size
+        }
+        val afterTotalNs = System.nanoTime() - afterStartNs
+
+        assertTrue(beforeChecksum > 0L)
+        assertTrue(afterChecksum > 0L)
+        val beforePerTickUs = beforeTotalNs / iterations / 1_000.0
+        val afterPerTickUs = afterTotalNs / iterations / 1_000.0
+        println(
+            "Status 200-peer steady-state tick benchmark ($iterations iterations): " +
+                "before(projectStatusUiState)=%.1f us/tick, after(split telemetry)=%.1f us/tick (%.2fx faster)"
+                    .format(beforePerTickUs, afterPerTickUs, beforePerTickUs / afterPerTickUs.coerceAtLeast(0.1)),
+        )
+        assertTrue(
+            "Expected split telemetry path ($afterPerTickUs us/tick) to be faster than full projectStatusUiState ($beforePerTickUs us/tick)",
+            afterTotalNs < beforeTotalNs,
+        )
     }
 }
