@@ -951,6 +951,7 @@ private fun TopLevelTabShell(
                     container = container,
                     onOpenLogs = { rootNavController.navigate("settings/logs") },
                     onOpenNetworks = { tabsNavController.navigateTopLevel("networks") },
+                    onEditNetwork = { id -> rootNavController.navigate("editor/$id") },
                     onOpenClashHelp = { rootNavController.navigate("settings/clash") },
                 )
             }
