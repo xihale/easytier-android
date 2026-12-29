@@ -79,6 +79,8 @@ internal fun Context.buildOngoingNotification(
     text: String,
     stopActionIntent: Intent,
     priority: Int? = null,
+    sessionStartWallClockMs: Long? = null,
+    reconnectActionIntent: Intent? = null,
 ): Notification {
     val contentIntent =
         PendingIntent.getActivity(
@@ -102,9 +104,25 @@ internal fun Context.buildOngoingNotification(
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setContentIntent(contentIntent)
-            .addAction(0, getString(R.string.vpn_action_stop), stopIntent)
             .setOngoing(true)
             .setSilent(true)
+    if (sessionStartWallClockMs != null && sessionStartWallClockMs > 0L) {
+        builder
+            .setWhen(sessionStartWallClockMs)
+            .setShowWhen(true)
+            .setUsesChronometer(true)
+    }
+    if (reconnectActionIntent != null) {
+        val reconnectIntent =
+            PendingIntent.getService(
+                this,
+                2,
+                reconnectActionIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        builder.addAction(0, getString(R.string.vpn_action_reconnect), reconnectIntent)
+    }
+    builder.addAction(0, getString(R.string.vpn_action_stop), stopIntent)
     if (priority != null) {
         builder.setPriority(priority)
     }

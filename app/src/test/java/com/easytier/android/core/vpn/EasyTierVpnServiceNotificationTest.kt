@@ -18,6 +18,10 @@ import com.easytier.android.core.clash.ClashRouteGenerator
 import com.easytier.android.core.diagnostics.DiagnosticLogLevel
 import com.easytier.android.core.engine.EasyTierEngine
 import com.easytier.android.data.model.NetworkConfig
+import com.easytier.android.data.model.NetworkInstanceRunningInfo
+import com.easytier.android.data.model.PeerConnInfo
+import com.easytier.android.data.model.PeerConnStats
+import com.easytier.android.data.model.PeerInfo
 import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.data.store.AppSettings
 import com.easytier.android.data.store.SplitTunnelMode
@@ -43,6 +47,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(RobolectricTestRunner::class)
@@ -1080,6 +1085,324 @@ class EasyTierVpnServiceNotificationTest {
         } finally {
             fgService.onDestroy()
         }
+    }
+
+    @Test
+    fun buildOngoingNotificationSetsChronometerAndReconnectActionOnlyWhenRequested() {
+        val startMs = 1_700_000_123_000L
+        val withExtras =
+            app.buildOngoingNotification(
+                channelId = "easytier_vpn",
+                text = "Running · home\n↓ 1.0 MB  ↑ 512.0 KB",
+                stopActionIntent = Intent(app, EasyTierVpnService::class.java).setAction(EasyTierVpnService.ACTION_STOP),
+                sessionStartWallClockMs = startMs,
+                reconnectActionIntent = Intent(app, EasyTierVpnService::class.java).setAction(EasyTierVpnService.ACTION_RECONNECT),
+            )
+        assertTrue(withExtras.extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER, false))
+        assertEquals(startMs, withExtras.`when`)
+        assertEquals(2, withExtras.actions.size)
+        assertEquals(app.getString(R.string.vpn_action_reconnect), withExtras.actions[0].title?.toString())
+        assertEquals(EasyTierVpnService.ACTION_RECONNECT, shadowOf(withExtras.actions[0].actionIntent).savedIntent.action)
+        assertEquals(app.getString(R.string.vpn_action_stop), withExtras.actions[1].title?.toString())
+        assertEquals(EasyTierVpnService.ACTION_STOP, shadowOf(withExtras.actions[1].actionIntent).savedIntent.action)
+
+        val defaultNotification =
+            app.buildOngoingNotification(
+                channelId = "easytier_vpn",
+                text = app.getString(R.string.vpn_state_starting),
+                stopActionIntent = Intent(app, EasyTierVpnService::class.java).setAction(EasyTierVpnService.ACTION_STOP),
+            )
+        assertFalse(defaultNotification.extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER, false))
+        assertEquals(1, defaultNotification.actions.size)
+        assertEquals(app.getString(R.string.vpn_action_stop), defaultNotification.actions[0].title?.toString())
+    }
+
+    @Test
+    fun ongoingVpnNotificationPreservesChronometerTimestampAcrossUpdatesAndHandlesReconnect() {
+        val service = Robolectric.buildService(EasyTierVpnService::class.java).create().get()
+        val pipe = ParcelFileDescriptor.createPipe()
+        val tunFd = pipe[0]
+        val route = ClashRouteGenerator.parseNormalizedCidr("10.144.144.0/24")!!
+        val spec =
+            TunSpec(
+                instanceName = "home",
+                ipv4Cidr = "10.144.144.1/24",
+                routes = listOf(route),
+                magicDns = false,
+                dnsZone = null,
+                mtu = TunRoutePlanner.DEFAULT_MTU,
+                displayName = "home",
+            )
+        val startMs = 1_700_000_500_000L
+        try {
+            val vpnInterfaceField = EasyTierVpnService::class.java.getDeclaredField("vpnInterface").apply { isAccessible = true }
+            val appliedSpecField = EasyTierVpnService::class.java.getDeclaredField("appliedSpec").apply { isAccessible = true }
+            vpnInterfaceField.set(service, tunFd)
+            appliedSpecField.set(service, spec)
+
+            val initialIntent =
+                Intent(app, EasyTierVpnService::class.java)
+                    .putExtra(EasyTierVpnService.EXTRA_INSTANCE_NAME, spec.instanceName)
+                    .putExtra(EasyTierVpnService.EXTRA_DISPLAY_NAME, spec.displayName)
+                    .putStringArrayListExtra(EasyTierVpnService.EXTRA_ACTIVE_NETWORK_NAMES, arrayListOf("home"))
+                    .putExtra(EasyTierVpnService.EXTRA_IPV4, spec.ipv4Cidr)
+                    .putExtra(EasyTierVpnService.EXTRA_PACKED_ROUTES, EasyTierVpnService.packRoutes(spec.routes))
+                    .putExtra(EasyTierVpnService.EXTRA_MTU, spec.mtu)
+                    .putExtra(EasyTierVpnService.EXTRA_SESSION_START_MS, startMs)
+                    .putExtra(EasyTierVpnService.EXTRA_TRAFFIC_SUMMARY, "↓ 1.5 MB  ↑ 512.0 KB")
+
+            service.onStartCommand(initialIntent, 0, 1)
+            val initialNotification = shadowOf(service).lastForegroundNotification
+            assertNotNull(initialNotification)
+            assertTrue(initialNotification!!.extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER, false))
+            assertEquals(startMs, initialNotification.`when`)
+            assertEquals(2, initialNotification.actions.size)
+            assertEquals(
+                "${app.getString(R.string.vpn_state_running, "home")}\n↓ 1.5 MB  ↑ 512.0 KB",
+                initialNotification.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
+            )
+
+            // Updating notification without EXTRA_SESSION_START_MS preserves original chronometer timestamp
+            val updateIntent =
+                Intent(app, EasyTierVpnService::class.java)
+                    .setAction(EasyTierVpnService.ACTION_UPDATE_NOTIFICATION)
+                    .putExtra(EasyTierVpnService.EXTRA_DISPLAY_NAME, "home")
+                    .putStringArrayListExtra(EasyTierVpnService.EXTRA_ACTIVE_NETWORK_NAMES, arrayListOf("home"))
+                    .putExtra(EasyTierVpnService.EXTRA_EXIT_NODE_LABEL, "tokyo-gw")
+                    .putExtra(EasyTierVpnService.EXTRA_TRAFFIC_SUMMARY, "↓ 2.0 MB  ↑ 1.0 MB")
+
+            service.onStartCommand(updateIntent, 0, 2)
+            val updatedNotification = shadowOf(service).lastForegroundNotification
+            assertNotNull(updatedNotification)
+            assertTrue(updatedNotification!!.extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER, false))
+            assertEquals(startMs, updatedNotification.`when`)
+            assertEquals(
+                "${app.getString(R.string.vpn_state_running_exit_node, "home", "tokyo-gw")}\n↓ 2.0 MB  ↑ 1.0 MB",
+                updatedNotification.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
+            )
+
+            // ACTION_RECONNECT transitions to reconnecting status without chronometer or reconnect action
+            val reconnectIntent =
+                Intent(app, EasyTierVpnService::class.java)
+                    .setAction(EasyTierVpnService.ACTION_RECONNECT)
+            assertEquals(Service.START_STICKY, service.onStartCommand(reconnectIntent, 0, 3))
+            val reconnectingNotification = shadowOf(service).lastForegroundNotification
+            assertNotNull(reconnectingNotification)
+            assertEquals(
+                app.getString(R.string.vpn_state_reconnecting),
+                reconnectingNotification!!.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
+            )
+            assertFalse(reconnectingNotification.extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER, false))
+            assertEquals(1, reconnectingNotification.actions.size)
+        } finally {
+            service.onDestroy()
+            runCatching { pipe[0].close() }
+            runCatching { pipe[1].close() }
+        }
+    }
+
+    @Test
+    fun foregroundServiceNotificationSupportsChronometerTrafficAndReconnectAction() {
+        val fgService = Robolectric.buildService(EasyTierForegroundService::class.java).create().get()
+        val startMs = 1_700_000_900_000L
+        try {
+            val runningIntent =
+                Intent(app, EasyTierForegroundService::class.java)
+                    .putExtra("extra_text", app.getString(R.string.fg_state_no_tun_networks, "home"))
+                    .putExtra(EasyTierForegroundService.EXTRA_SESSION_START_MS, startMs)
+                    .putExtra(EasyTierForegroundService.EXTRA_TRAFFIC_SUMMARY, "↓ 3.0 MB  ↑ 256.0 KB")
+            fgService.onStartCommand(runningIntent, 0, 1)
+
+            val runningNotification = shadowOf(fgService).lastForegroundNotification
+            assertNotNull(runningNotification)
+            assertTrue(runningNotification!!.extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER, false))
+            assertEquals(startMs, runningNotification.`when`)
+            assertEquals(2, runningNotification.actions.size)
+            assertEquals(
+                EasyTierForegroundService.ACTION_RECONNECT,
+                shadowOf(runningNotification.actions[0].actionIntent).savedIntent.action,
+            )
+            assertEquals(
+                "${app.getString(R.string.fg_state_no_tun_networks, "home")}\n↓ 3.0 MB  ↑ 256.0 KB",
+                runningNotification.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
+            )
+
+            // Sleeping notification omits chronometer and reconnect action
+            val sleepIntent =
+                Intent(app, EasyTierForegroundService::class.java)
+                    .putExtra("extra_text", app.getString(R.string.fg_state_sleeping))
+            fgService.onStartCommand(sleepIntent, 0, 2)
+            val sleepNotification = shadowOf(fgService).lastForegroundNotification
+            assertNotNull(sleepNotification)
+            assertFalse(sleepNotification!!.extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER, false))
+            assertEquals(1, sleepNotification.actions.size)
+
+            // ACTION_RECONNECT shows reconnecting text without chronometer
+            val reconnectIntent =
+                Intent(app, EasyTierForegroundService::class.java)
+                    .setAction(EasyTierForegroundService.ACTION_RECONNECT)
+            assertEquals(Service.START_STICKY, fgService.onStartCommand(reconnectIntent, 0, 3))
+            val reconnectingNotification = shadowOf(fgService).lastForegroundNotification
+            assertNotNull(reconnectingNotification)
+            assertEquals(
+                app.getString(R.string.vpn_state_reconnecting),
+                reconnectingNotification!!.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
+            )
+            assertFalse(reconnectingNotification.extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER, false))
+            assertEquals(1, reconnectingNotification.actions.size)
+        } finally {
+            fgService.onDestroy()
+        }
+    }
+
+    @Test
+    fun engineTrafficSummaryThrottlesToFiveSecondsSkipsZeroAndSuppressesWhenScreenOff() =
+        runBlocking {
+            val clock = AtomicLong(10_000L)
+            val engine =
+                EasyTierEngine(
+                    appContext = app,
+                    nativeBridge = FakeNativeEngineBridge(),
+                    ioDispatcher = Dispatchers.IO,
+                    clockMs = { clock.get() },
+                )
+            try {
+                val net = SavedNetwork(id = "n1", enabled = true, config = NetworkConfig(networkName = "home"))
+                engine.start(net, "instance_name = \"n1\"")
+
+                fun infoWithBytes(
+                    rx: Long,
+                    tx: Long,
+                ): Map<String, NetworkInstanceRunningInfo> =
+                    mapOf(
+                        "n1" to
+                            NetworkInstanceRunningInfo(
+                                running = true,
+                                peers =
+                                    listOf(
+                                        PeerInfo(
+                                            peerId = 1L,
+                                            conns =
+                                                listOf(
+                                                    PeerConnInfo(
+                                                        stats = PeerConnStats(rxBytes = rx.toString(), txBytes = tx.toString()),
+                                                    ),
+                                                ),
+                                        ),
+                                    ),
+                            ),
+                    )
+
+                // Zero traffic is skipped
+                engine.applyPolledInfos(infoWithBytes(0L, 0L), nowElapsed = 10_000L)
+                assertNull(engine.notificationTrafficSummary.value)
+
+                // First non-zero screen-on sample emits immediately
+                engine.applyPolledInfos(infoWithBytes(2048L, 1024L), nowElapsed = 10_000L)
+                assertEquals("↓ 2.0 KB  ↑ 1.0 KB", engine.notificationTrafficSummary.value)
+
+                // Within 5s throttle window -> suppressed
+                engine.applyPolledInfos(infoWithBytes(4096L, 2048L), nowElapsed = 13_000L)
+                assertEquals("↓ 2.0 KB  ↑ 1.0 KB", engine.notificationTrafficSummary.value)
+
+                // After 5s -> updates
+                engine.applyPolledInfos(infoWithBytes(4096L, 2048L), nowElapsed = 15_000L)
+                assertEquals("↓ 4.0 KB  ↑ 2.0 KB", engine.notificationTrafficSummary.value)
+
+                // Screen off -> suppressed even after 10s
+                engine.setScreenInteractive(false)
+                engine.applyPolledInfos(infoWithBytes(8192L, 4096L), nowElapsed = 25_000L)
+                assertEquals("↓ 4.0 KB  ↑ 2.0 KB", engine.notificationTrafficSummary.value)
+
+                // Screen back on -> updates
+                engine.setScreenInteractive(true)
+                engine.applyPolledInfos(infoWithBytes(8192L, 4096L), nowElapsed = 26_000L)
+                assertEquals("↓ 8.0 KB  ↑ 4.0 KB", engine.notificationTrafficSummary.value)
+            } finally {
+                engine.shutdown()
+            }
+        }
+
+    @Test
+    fun vpnControllerReconnectRunningNetworksRestartsWithoutClearingDesiredRunningAndResetsChronometer() =
+        runBlocking {
+            val net = SavedNetwork(id = "n1", enabled = true, config = NetworkConfig(networkName = "home"))
+            val settingsSource = FakeSettingsSource(AppSettings(enableVpn = false))
+            val networksSource = FakeNetworksSource(listOf(net))
+            val wallClock = AtomicLong(1_700_000_000_000L)
+            val platform = FakePlatformBridge(wallClockMs = wallClock)
+            val fakeBridge =
+                FakeNativeEngineBridge(
+                    onCollectNetworkInfos = {
+                        """
+                        {
+                          "map": {
+                            "n1": {
+                              "running": true,
+                              "my_node_info": {
+                                "virtual_ipv4": {
+                                  "address": { "addr": 177246210 },
+                                  "network_length": 24
+                                }
+                              },
+                              "routes": [],
+                              "peers": []
+                            }
+                          }
+                        }
+                        """.trimIndent()
+                    },
+                )
+            val engine = EasyTierEngine(appContext = app, nativeBridge = fakeBridge, ioDispatcher = Dispatchers.IO)
+            val connectivityMonitor = FakeConnectivityMonitor(initialOnline = true)
+            val sleepMonitor = FakeScreenSleepMonitor(initialInteractive = true)
+            val controller =
+                VpnController(
+                    engine = engine,
+                    settingsSource = settingsSource,
+                    networksSource = networksSource,
+                    platform = platform,
+                    connectivityMonitorFactory = { _, _ -> connectivityMonitor },
+                    screenSleepMonitorFactory = { _ -> sleepMonitor },
+                    dispatcher = Dispatchers.IO,
+                    selfPackageName = app.packageName,
+                )
+
+            try {
+                controller.startService(listOf(net))
+                withTimeout(5_000L) {
+                    while (controller.lifecycleState.value != ServiceLifecycleState.Running) {
+                        delay(10L)
+                    }
+                }
+                assertEquals(1_700_000_000_000L, controller.currentSessionStartWallClockMs())
+                assertTrue(settingsSource.state.value.serviceDesiredRunning)
+                val runsBeforeReconnect = fakeBridge.runCalls.get()
+
+                wallClock.set(1_700_000_060_000L)
+                val reconnected = controller.reconnectRunningNetworks()
+                assertTrue(reconnected)
+                assertTrue(
+                    "Expected reconnect to restart engine instance",
+                    fakeBridge.runCalls.get() > runsBeforeReconnect,
+                )
+                assertTrue(settingsSource.state.value.serviceDesiredRunning)
+                assertEquals(1_700_000_060_000L, controller.currentSessionStartWallClockMs())
+            } finally {
+                controller.shutdown()
+                engine.shutdown()
+            }
+        }
+
+    @Test
+    fun reconnectNotificationStringsLocalizedInEnglishAndChinese() {
+        val enContext = localizedContext(Locale.ENGLISH)
+        assertEquals("Reconnect", enContext.getString(R.string.vpn_action_reconnect))
+        assertEquals("Reconnecting", enContext.getString(R.string.vpn_state_reconnecting))
+
+        val zhContext = localizedContext(Locale.SIMPLIFIED_CHINESE)
+        assertEquals("重新连接", zhContext.getString(R.string.vpn_action_reconnect))
+        assertEquals("正在重连", zhContext.getString(R.string.vpn_state_reconnecting))
     }
 
     private fun parcelByteSize(intent: Intent): Int {

@@ -51,6 +51,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
@@ -98,6 +99,15 @@ internal interface VpnServiceActions {
         activeExitNodeLabel: String? = null,
     ) = startVpn(context, spec)
 
+    fun startVpn(
+        context: Context,
+        spec: TunSpec,
+        activeNetworkNames: List<String>,
+        activeExitNodeLabel: String?,
+        sessionStartWallClockMs: Long?,
+        trafficSummary: String?,
+    ) = startVpn(context, spec, activeNetworkNames, activeExitNodeLabel)
+
     fun updateVpnNotification(
         context: Context,
         displayName: String,
@@ -105,12 +115,27 @@ internal interface VpnServiceActions {
         activeExitNodeLabel: String? = null,
     ) = Unit
 
+    fun updateVpnNotification(
+        context: Context,
+        displayName: String,
+        activeNetworkNames: List<String>,
+        activeExitNodeLabel: String?,
+        sessionStartWallClockMs: Long?,
+        trafficSummary: String?,
+    ) = updateVpnNotification(context, displayName, activeNetworkNames, activeExitNodeLabel)
+
     fun stopTun(context: Context)
 
     fun startForeground(
         context: Context,
         text: String,
     )
+
+    fun startForeground(
+        context: Context,
+        text: String,
+        sessionStartWallClockMs: Long?,
+    ) = startForeground(context, text)
 
     fun stopForeground(context: Context)
 }
@@ -128,6 +153,22 @@ private object DefaultVpnServiceActions : VpnServiceActions {
         activeExitNodeLabel: String?,
     ) = EasyTierVpnService.start(context, spec, activeNetworkNames, activeExitNodeLabel)
 
+    override fun startVpn(
+        context: Context,
+        spec: TunSpec,
+        activeNetworkNames: List<String>,
+        activeExitNodeLabel: String?,
+        sessionStartWallClockMs: Long?,
+        trafficSummary: String?,
+    ) = EasyTierVpnService.start(
+        context = context,
+        spec = spec,
+        activeNetworkNames = activeNetworkNames,
+        exitNodeLabel = activeExitNodeLabel,
+        sessionStartWallClockMs = sessionStartWallClockMs,
+        trafficSummary = trafficSummary,
+    )
+
     override fun updateVpnNotification(
         context: Context,
         displayName: String,
@@ -135,12 +176,34 @@ private object DefaultVpnServiceActions : VpnServiceActions {
         activeExitNodeLabel: String?,
     ) = EasyTierVpnService.updateNotification(context, displayName, activeNetworkNames, activeExitNodeLabel)
 
+    override fun updateVpnNotification(
+        context: Context,
+        displayName: String,
+        activeNetworkNames: List<String>,
+        activeExitNodeLabel: String?,
+        sessionStartWallClockMs: Long?,
+        trafficSummary: String?,
+    ) = EasyTierVpnService.updateNotification(
+        context = context,
+        displayName = displayName,
+        activeNetworkNames = activeNetworkNames,
+        exitNodeLabel = activeExitNodeLabel,
+        sessionStartWallClockMs = sessionStartWallClockMs,
+        trafficSummary = trafficSummary,
+    )
+
     override fun stopTun(context: Context) = EasyTierVpnService.stopTun(context)
 
     override fun startForeground(
         context: Context,
         text: String,
     ) = EasyTierForegroundService.start(context, text)
+
+    override fun startForeground(
+        context: Context,
+        text: String,
+        sessionStartWallClockMs: Long?,
+    ) = EasyTierForegroundService.start(context, text, sessionStartWallClockMs = sessionStartWallClockMs)
 
     override fun stopForeground(context: Context) = EasyTierForegroundService.stop(context)
 }
@@ -195,15 +258,36 @@ internal interface VpnPlatformBridge : SleepAlarmScheduler {
         activeExitNodeLabel: String? = null,
     ) = startVpnTun(spec)
 
+    fun startVpnTun(
+        spec: TunSpec,
+        activeNetworkNames: List<String>,
+        activeExitNodeLabel: String?,
+        sessionStartWallClockMs: Long?,
+        trafficSummary: String?,
+    ) = startVpnTun(spec, activeNetworkNames, activeExitNodeLabel)
+
     fun updateVpnNotification(
         displayName: String,
         activeNetworkNames: List<String>,
         activeExitNodeLabel: String? = null,
     ) = Unit
 
+    fun updateVpnNotification(
+        displayName: String,
+        activeNetworkNames: List<String>,
+        activeExitNodeLabel: String?,
+        sessionStartWallClockMs: Long?,
+        trafficSummary: String?,
+    ) = updateVpnNotification(displayName, activeNetworkNames, activeExitNodeLabel)
+
     fun stopVpnTun()
 
     fun startForegroundService(text: String)
+
+    fun startForegroundService(
+        text: String,
+        sessionStartWallClockMs: Long?,
+    ) = startForegroundService(text)
 
     fun stopForegroundService()
 
@@ -272,6 +356,23 @@ internal class AndroidVpnPlatformBridge(
         EasyTierVpnService.start(context, spec, activeNetworkNames, activeExitNodeLabel)
     }
 
+    override fun startVpnTun(
+        spec: TunSpec,
+        activeNetworkNames: List<String>,
+        activeExitNodeLabel: String?,
+        sessionStartWallClockMs: Long?,
+        trafficSummary: String?,
+    ) {
+        EasyTierVpnService.start(
+            context = context,
+            spec = spec,
+            activeNetworkNames = activeNetworkNames,
+            exitNodeLabel = activeExitNodeLabel,
+            sessionStartWallClockMs = sessionStartWallClockMs,
+            trafficSummary = trafficSummary,
+        )
+    }
+
     override fun updateVpnNotification(
         displayName: String,
         activeNetworkNames: List<String>,
@@ -280,12 +381,36 @@ internal class AndroidVpnPlatformBridge(
         EasyTierVpnService.updateNotification(context, displayName, activeNetworkNames, activeExitNodeLabel)
     }
 
+    override fun updateVpnNotification(
+        displayName: String,
+        activeNetworkNames: List<String>,
+        activeExitNodeLabel: String?,
+        sessionStartWallClockMs: Long?,
+        trafficSummary: String?,
+    ) {
+        EasyTierVpnService.updateNotification(
+            context = context,
+            displayName = displayName,
+            activeNetworkNames = activeNetworkNames,
+            exitNodeLabel = activeExitNodeLabel,
+            sessionStartWallClockMs = sessionStartWallClockMs,
+            trafficSummary = trafficSummary,
+        )
+    }
+
     override fun stopVpnTun() {
         EasyTierVpnService.stopTun(context)
     }
 
     override fun startForegroundService(text: String) {
         EasyTierForegroundService.start(context, text)
+    }
+
+    override fun startForegroundService(
+        text: String,
+        sessionStartWallClockMs: Long?,
+    ) {
+        EasyTierForegroundService.start(context, text, sessionStartWallClockMs = sessionStartWallClockMs)
     }
 
     override fun stopForegroundService() {
@@ -480,15 +605,50 @@ class VpnController internal constructor(
                     activeExitNodeLabel: String?,
                 ) = serviceActions.startVpn(context, spec, activeNetworkNames, activeExitNodeLabel)
 
+                override fun startVpnTun(
+                    spec: TunSpec,
+                    activeNetworkNames: List<String>,
+                    activeExitNodeLabel: String?,
+                    sessionStartWallClockMs: Long?,
+                    trafficSummary: String?,
+                ) = serviceActions.startVpn(
+                    context,
+                    spec,
+                    activeNetworkNames,
+                    activeExitNodeLabel,
+                    sessionStartWallClockMs,
+                    trafficSummary,
+                )
+
                 override fun updateVpnNotification(
                     displayName: String,
                     activeNetworkNames: List<String>,
                     activeExitNodeLabel: String?,
                 ) = serviceActions.updateVpnNotification(context, displayName, activeNetworkNames, activeExitNodeLabel)
 
+                override fun updateVpnNotification(
+                    displayName: String,
+                    activeNetworkNames: List<String>,
+                    activeExitNodeLabel: String?,
+                    sessionStartWallClockMs: Long?,
+                    trafficSummary: String?,
+                ) = serviceActions.updateVpnNotification(
+                    context,
+                    displayName,
+                    activeNetworkNames,
+                    activeExitNodeLabel,
+                    sessionStartWallClockMs,
+                    trafficSummary,
+                )
+
                 override fun stopVpnTun() = serviceActions.stopTun(context)
 
                 override fun startForegroundService(text: String) = serviceActions.startForeground(context, text)
+
+                override fun startForegroundService(
+                    text: String,
+                    sessionStartWallClockMs: Long?,
+                ) = serviceActions.startForeground(context, text, sessionStartWallClockMs)
 
                 override fun stopForegroundService() = serviceActions.stopForeground(context)
 
@@ -684,6 +844,9 @@ class VpnController internal constructor(
         hasResolvedExitNodeLabel: Boolean = false,
         resolvedExitNodeLabel: String? = null,
     ) {
+        if (state == ServiceLifecycleState.Running) {
+            ensureSessionStartWallClockMsLocked()
+        }
         _lifecycleState.value = state
         _serviceRunning.value = state != ServiceLifecycleState.Stopped
         publishTileRuntimeContext(
@@ -837,6 +1000,22 @@ class VpnController internal constructor(
 
     @Volatile
     private var lastNotifiedNoTunText: String? = null
+
+    /** 当前活跃会话（VPN 或仅引擎模式）的开始墙钟时间戳，用于通知栏计时器。 */
+    @Volatile
+    private var sessionStartWallClockMs: Long? = null
+
+    /** 最近一次同步到通知栏的节流流量摘要。 */
+    @Volatile
+    private var lastNotifiedTrafficSummary: String? = null
+
+    /** 避免通知栏快速连点「重新连接」导致并发重连。 */
+    private val reconnectInFlight = AtomicBoolean(false)
+
+    internal fun currentSessionStartWallClockMs(): Long? = sessionStartWallClockMs
+
+    private fun ensureSessionStartWallClockMsLocked(): Long =
+        sessionStartWallClockMs ?: platform.currentTimeMillis().also { sessionStartWallClockMs = it }
 
     /** 进行中的批量网络同步计数：避免 [syncNetworksBatch] 期间拓扑回调抢先触发多余的无 TUN 前台通知刷新。 */
     private val activeBatchSyncCount = AtomicInteger(0)
@@ -1001,7 +1180,8 @@ class VpnController internal constructor(
                             if (_serviceRunning.value) {
                                 val text = currentNoTunNotificationText()
                                 lastNotifiedNoTunText = text
-                                platform.startForegroundService(text)
+                                val startMs = if (runningConfigs.isNotEmpty()) ensureSessionStartWallClockMsLocked() else null
+                                platform.startForegroundService(text, startMs)
                             }
                             publishTileRuntimeContext()
                         } else if (_serviceRunning.value) {
@@ -1146,7 +1326,7 @@ class VpnController internal constructor(
                                         expectedEpoch = reloadEpoch,
                                     )
                                 completedSocks5Seq.updateAndGet { maxOf(it, targetSocks5Seq) }
-                                val text =
+                                val fgUpdate =
                                     startMutex.withLock {
                                         batchGuardReleased = true
                                         activeBatchSyncCount.decrementAndGet()
@@ -1155,14 +1335,15 @@ class VpnController internal constructor(
                                             lifecycleEpoch.get() == reloadEpoch &&
                                             startedCount > 0
                                         ) {
-                                            currentNoTunNotificationText().also { lastNotifiedNoTunText = it }
+                                            val text = currentNoTunNotificationText().also { lastNotifiedNoTunText = it }
+                                            text to ensureSessionStartWallClockMsLocked()
                                         } else {
                                             null
                                         }
                                     }
-                                text?.let { fgText ->
+                                fgUpdate?.let { (fgText, startMs) ->
                                     if (isServiceActive() && lifecycleEpoch.get() == reloadEpoch) {
-                                        platform.startForegroundService(fgText)
+                                        platform.startForegroundService(fgText, startMs)
                                     }
                                 }
                             } finally {
@@ -1203,6 +1384,42 @@ class VpnController internal constructor(
                     !screenSleepMonitor.isUserEngaged
                 ) {
                     evaluateScreenSleepState()
+                }
+            }
+        }
+        scope.launch {
+            // 亮屏期间按 5s 节流刷新通知栏 RX/TX 流量摘要；息屏或休眠时不触发通知 IPC
+            engine.notificationTrafficSummary.collect { summary ->
+                if (!isServiceActive() || _isSleeping.value || !screenSleepMonitor.screenInteractive) return@collect
+                if (summary == null || summary == lastNotifiedTrafficSummary) return@collect
+                val fgUpdate =
+                    startMutex.withLock {
+                        if (!isServiceActive() || _isSleeping.value || !screenSleepMonitor.screenInteractive) {
+                            return@withLock null
+                        }
+                        if (activeBatchSyncCount.get() > 0) return@withLock null
+                        lastNotifiedTrafficSummary = summary
+                        if (vpnEnabled) {
+                            if (activeTunOwner != null) {
+                                refreshVpnNotificationLocked()
+                            }
+                            null
+                        } else if (runningConfigs.isNotEmpty() && lastNotifiedNoTunText != null) {
+                            val text = currentNoTunNotificationText(trafficSummary = summary)
+                            if (text != lastNotifiedNoTunText) {
+                                lastNotifiedNoTunText = text
+                                text to ensureSessionStartWallClockMsLocked()
+                            } else {
+                                null
+                            }
+                        } else {
+                            null
+                        }
+                    }
+                fgUpdate?.let { (text, startMs) ->
+                    if (isServiceActive() && !_isSleeping.value) {
+                        platform.startForegroundService(text, startMs)
+                    }
                 }
             }
         }
@@ -1376,7 +1593,7 @@ class VpnController internal constructor(
                             val nextNoTunText = currentNoTunNotificationText(states)
                             if (nextNoTunText != lastNotifiedNoTunText) {
                                 lastNotifiedNoTunText = nextNoTunText
-                                platform.startForegroundService(nextNoTunText)
+                                platform.startForegroundService(nextNoTunText, ensureSessionStartWallClockMsLocked())
                             }
                         }
                         reconcileLifecycleStateLocked(
@@ -1695,7 +1912,14 @@ class VpnController internal constructor(
                 resolveActiveExitNodeLabel(states)
             }
         runCatching {
-            platform.updateVpnNotification(ownerSpec.displayName, activeNames, exitNodeLabel)
+            val startMs = ensureSessionStartWallClockMsLocked()
+            platform.updateVpnNotification(
+                displayName = ownerSpec.displayName,
+                activeNetworkNames = activeNames,
+                activeExitNodeLabel = exitNodeLabel,
+                sessionStartWallClockMs = startMs,
+                trafficSummary = lastNotifiedTrafficSummary,
+            )
             lastNotifiedExitNodeLabel = exitNodeLabel
         }.onFailure { err ->
             platform.logW(TAG, "刷新 VPN 通知失败: ${err.message}")
@@ -1720,7 +1944,14 @@ class VpnController internal constructor(
                 resolveActiveExitNodeLabel(states)
             }
         runCatching {
-            platform.startVpnTun(planned, activeNames, exitNodeLabel)
+            val startMs = ensureSessionStartWallClockMsLocked()
+            platform.startVpnTun(
+                spec = planned,
+                activeNetworkNames = activeNames,
+                activeExitNodeLabel = exitNodeLabel,
+                sessionStartWallClockMs = startMs,
+                trafficSummary = lastNotifiedTrafficSummary,
+            )
             activeTunOwner = name
             lastNotifiedExitNodeLabel = exitNodeLabel
             platform.stopForegroundService()
@@ -2063,7 +2294,7 @@ class VpnController internal constructor(
         }
         action.startForegroundText?.let { text ->
             if (isServiceActive() && lifecycleEpoch.get() == plan.epoch) {
-                platform.startForegroundService(text)
+                platform.startForegroundService(text, sessionStartWallClockMs)
             }
         }
         return finalResult
@@ -2164,6 +2395,7 @@ class VpnController internal constructor(
         stopDeselected: Boolean,
         settings: AppSettings,
         expectedEpoch: Long,
+        forceRestart: Boolean = false,
     ): Int {
         val plan =
             startMutex.withLock {
@@ -2201,7 +2433,7 @@ class VpnController internal constructor(
                     val engineRunning = engine.states.value[id] is InstanceState.Running
                     val alreadyRunning = prevConfig != null && engineRunning
                     val configChanged = prevConfig != null && prevConfig != finalConfig
-                    val tunOnlyChanged = alreadyRunning && configChanged && isTunOnlyConfigChange(prevConfig, finalConfig)
+                    val tunOnlyChanged = !forceRestart && alreadyRunning && configChanged && isTunOnlyConfigChange(prevConfig, finalConfig)
                     if (tunOnlyChanged) {
                         nextNetworkOpGenerationLocked(id)
                         runningNetworks[id] = network
@@ -2211,10 +2443,10 @@ class VpnController internal constructor(
                             reconcileTunLocked(id, info)
                         }
                     } else {
-                        if (engineRunning && (!alreadyRunning || configChanged)) {
+                        if (engineRunning && (forceRestart || !alreadyRunning || configChanged)) {
                             changedIds.add(id)
                         }
-                        if (!alreadyRunning || configChanged) {
+                        if (forceRestart || !alreadyRunning || configChanged) {
                             pendingStarts.add(
                                 PlannedNetworkStart(
                                     network = network,
@@ -2430,7 +2662,7 @@ class VpnController internal constructor(
             plan.teardownPlan?.let { executeServiceTeardownUnlocked(it) }
             plan.startForegroundText?.let { text ->
                 if (isServiceActive() && lifecycleEpoch.get() == plan.epoch) {
-                    platform.startForegroundService(text)
+                    platform.startForegroundService(text, sessionStartWallClockMs)
                 }
             }
         }
@@ -2673,10 +2905,17 @@ class VpnController internal constructor(
                             runningDisplayNames()
                                 .sorted()
                                 .ifEmpty { enabledNetworks.map { it.config.networkName }.sorted() }
+                        if (runningConfigs.isNotEmpty()) {
+                            ensureSessionStartWallClockMsLocked()
+                        }
                         startForegroundText =
-                            noTunText(
-                                names = activeNames,
-                                hostingNames = resolveHostingExitNodeDisplayNames(),
+                            appendTrafficSummary(
+                                baseText =
+                                    noTunText(
+                                        names = activeNames,
+                                        hostingNames = resolveHostingExitNodeDisplayNames(),
+                                    ),
+                                trafficSummary = lastNotifiedTrafficSummary,
                             ).also { lastNotifiedNoTunText = it }
                     } else {
                         // 已在跑且拿到 IP 的直接补 TUN；尚在等待 DHCP 分配虚拟 IP 期间先挂轻量前台保活，
@@ -2702,8 +2941,87 @@ class VpnController internal constructor(
         }
         startForegroundText?.let { text ->
             if (isServiceActive() && lifecycleEpoch.get() == epoch) {
-                platform.startForegroundService(text)
+                val startMs = if (!vpnEnabled && runningConfigs.isNotEmpty()) sessionStartWallClockMs else null
+                platform.startForegroundService(text, startMs)
             }
+        }
+    }
+
+    /**
+     * 从通知栏触发一键重连：在不清空 `serviceDesiredRunning` 的前提下重启所有运行中的网络实例，
+     * 并在重连成功后重置会话开始时间戳（通知栏计时器归零重新计时）与流量摘要。
+     */
+    suspend fun reconnectRunningNetworks(): Boolean {
+        if (!reconnectInFlight.compareAndSet(false, true)) return false
+        try {
+            val plan =
+                startMutex.withLock {
+                    if (!isServiceActive() || _isSleeping.value) return@withLock null
+                    val targets = runningNetworks.values.toList()
+                    if (targets.isEmpty()) return@withLock null
+                    lifecycleEpoch.get() to targets
+                } ?: return false
+            val (epoch, targets) = plan
+            val latestSettings = settingsSource.settings.first()
+            if (!isServiceActive() || _isSleeping.value || lifecycleEpoch.get() != epoch) return false
+            activeBatchSyncCount.incrementAndGet()
+            var batchGuardReleased = false
+            var fgUpdate: Pair<String, Long?>? = null
+            var reconnected = false
+            try {
+                val startedCount =
+                    syncNetworksBatch(
+                        targetNetworks = targets,
+                        stopDeselected = false,
+                        settings = latestSettings,
+                        expectedEpoch = epoch,
+                        forceRestart = true,
+                    )
+                startMutex.withLock {
+                    batchGuardReleased = true
+                    activeBatchSyncCount.decrementAndGet()
+                    if (!isServiceActive() || _isSleeping.value || lifecycleEpoch.get() != epoch) {
+                        return@withLock
+                    }
+                    if (startedCount > 0) {
+                        reconnected = true
+                        sessionStartWallClockMs = platform.currentTimeMillis()
+                        lastNotifiedTrafficSummary = null
+                        engine.resetNotificationTrafficSummary()
+                        if (vpnEnabled) {
+                            engine.states.value.forEach { (name, state) ->
+                                (state as? InstanceState.Running)?.info?.let { reconcileTunLocked(name, it) }
+                            }
+                            if (activeTunOwner != null) {
+                                refreshVpnNotificationLocked()
+                            }
+                        } else {
+                            val text = currentNoTunNotificationText(trafficSummary = null).also { lastNotifiedNoTunText = it }
+                            fgUpdate = text to sessionStartWallClockMs
+                        }
+                    } else if (runningConfigs.isNotEmpty()) {
+                        if (vpnEnabled) {
+                            refreshVpnNotificationLocked()
+                        } else {
+                            val text = currentNoTunNotificationText().also { lastNotifiedNoTunText = it }
+                            fgUpdate = text to sessionStartWallClockMs
+                        }
+                    }
+                    reconcileLifecycleStateLocked()
+                }
+            } finally {
+                if (!batchGuardReleased) {
+                    activeBatchSyncCount.decrementAndGet()
+                }
+            }
+            fgUpdate?.let { (text, startMs) ->
+                if (isServiceActive() && !_isSleeping.value && lifecycleEpoch.get() == epoch) {
+                    platform.startForegroundService(text, startMs)
+                }
+            }
+            return reconnected
+        } finally {
+            reconnectInFlight.set(false)
         }
     }
 
@@ -3033,6 +3351,8 @@ class VpnController internal constructor(
         setLifecycleState(ServiceLifecycleState.Stopped)
         _isSleeping.value = false
         autoRecoverMode = false
+        sessionStartWallClockMs = null
+        lastNotifiedTrafficSummary = null
         val pendingAlarmCancels = clearAllSleepAlarmState()
         keepAwakeHoldActive = false
         keepAwakeReleasedAtMs = 0L
@@ -3414,6 +3734,8 @@ class VpnController internal constructor(
                 sleepingNetworks.clear()
                 sleepingNetworks.putAll(runningNetworks)
                 _isSleeping.value = true
+                sessionStartWallClockMs = null
+                lastNotifiedTrafficSummary = null
                 val cancelIdleAlarm = synchronized(sleepAlarmLock) { clearIdleSleepAlarmStateLocked() }
                 offlineAlertJob?.cancel()
                 offlineAlertJob = null
@@ -3522,6 +3844,8 @@ class VpnController internal constructor(
         activeTunOwner = null
         lastNotifiedExitNodeLabel = null
         lastNotifiedNoTunText = null
+        sessionStartWallClockMs = null
+        lastNotifiedTrafficSummary = null
         lastTunPlanInputs.clear()
         publishTileRuntimeContext()
     }
@@ -3549,12 +3873,27 @@ class VpnController internal constructor(
             .invokeOnCompletion { scope.cancel() }
     }
 
-    /** 当前无 TUN 模式的前台通知文案（含运行中网络与本机出口节点托管状态）。 */
-    internal fun currentNoTunNotificationText(states: Map<String, InstanceState> = engine.states.value): String =
-        noTunText(
-            names = runningDisplayNames().sorted(),
-            hostingNames = resolveHostingExitNodeDisplayNames(states),
+    /** 当前无 TUN 模式的前台通知文案（含运行中网络、本机出口节点托管状态与可选流量摘要）。 */
+    internal fun currentNoTunNotificationText(
+        states: Map<String, InstanceState> = engine.states.value,
+        trafficSummary: String? = lastNotifiedTrafficSummary,
+    ): String =
+        appendTrafficSummary(
+            baseText =
+                noTunText(
+                    names = runningDisplayNames().sorted(),
+                    hostingNames = resolveHostingExitNodeDisplayNames(states),
+                ),
+            trafficSummary = trafficSummary,
         )
+
+    private fun appendTrafficSummary(
+        baseText: String,
+        trafficSummary: String?,
+    ): String {
+        val normalized = trafficSummary?.trim()?.takeIf { it.isNotEmpty() }
+        return if (normalized != null) "$baseText\n$normalized" else baseText
+    }
 
     /** 无 TUN 模式的前台通知文案（随应用语言本地化）。 */
     internal fun noTunText(
