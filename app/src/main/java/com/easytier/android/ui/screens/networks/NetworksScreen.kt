@@ -18,7 +18,6 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -2270,7 +2269,6 @@ internal fun ActiveExitNodeBannerCard(
  * 分组网络行：Things 3 圆形勾选框 + 名称与等宽状态/IP 副标题 + 48dp 更多操作菜单按钮。
  * 点按行编辑，菜单支持编辑与删除，左滑快捷删除；长按进入多选模式，隐藏圆形开关并禁用左滑。
  */
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun NetworkRow(
     network: SavedNetwork,
