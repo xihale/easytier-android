@@ -421,6 +421,26 @@ class LocalizationVerificationTest {
                 .any { it.id == AppSettingId.Permissions },
         )
         assertTrue(
+            filterAppSettings("always on", enableSocks5 = true, staticHaystacks = enHaystacks)
+                .any { it.id == AppSettingId.AlwaysOnVpn },
+        )
+        assertTrue(
+            filterAppSettings("kill switch", enableSocks5 = true, staticHaystacks = enHaystacks)
+                .any { it.id == AppSettingId.AlwaysOnVpn },
+        )
+        assertTrue(
+            filterAppSettings("vpn", enableSocks5 = true, staticHaystacks = enHaystacks)
+                .any { it.id == AppSettingId.AlwaysOnVpn },
+        )
+        assertTrue(
+            filterAppSettings("始终开启", enableSocks5 = true, staticHaystacks = zhHaystacks)
+                .any { it.id == AppSettingId.AlwaysOnVpn },
+        )
+        assertTrue(
+            filterAppSettings("断网保护", enableSocks5 = true, staticHaystacks = zhHaystacks)
+                .any { it.id == AppSettingId.AlwaysOnVpn },
+        )
+        assertTrue(
             filterAppSettings(
                 "tile",
                 enableSocks5 = true,

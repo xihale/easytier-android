@@ -5,6 +5,7 @@ import android.app.Application
 import android.content.res.Configuration
 import android.os.Bundle
 import android.util.Log
+import com.easytier.android.core.backup.BackupRestoreManager
 import com.easytier.android.core.diagnostics.DiagnosticLogStore
 import com.easytier.android.core.engine.EasyTierEngine
 import com.easytier.android.core.security.AppLockManager
@@ -112,6 +113,17 @@ class AppContainer(
             )
         }
     val appLockManager: AppLockManager by appLockManagerLazy
+    private val backupRestoreManagerLazy =
+        lazy {
+            BackupRestoreManager(
+                context = appContext,
+                networksRepository = networksRepository,
+                settingsRepository = settingsRepository,
+                vpnControllerProvider = { vpnController },
+                isVpnControllerInitialized = { vpnControllerLazy.isInitialized() },
+            )
+        }
+    val backupRestoreManager: BackupRestoreManager by backupRestoreManagerLazy
 
     internal val isDiagnosticLogStoreInitialized: Boolean
         get() = diagnosticLogStoreLazy.isInitialized()

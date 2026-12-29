@@ -52,9 +52,11 @@ import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -103,10 +105,16 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.easytier.android.BuildConfig
 import com.easytier.android.EasyTierApp
 import com.easytier.android.R
+import com.easytier.android.core.backup.BackupInspection
+import com.easytier.android.core.backup.BackupRestoreManager
+import com.easytier.android.core.backup.BackupSummary
+import com.easytier.android.core.backup.PreparedBackupRestore
+import com.easytier.android.core.vpn.AlwaysOnVpnStatus
 import com.easytier.android.core.vpn.AutoTunnelReadiness
 import com.easytier.android.core.vpn.AutoTunnelService
 import com.easytier.android.core.vpn.AutomationComponents
 import com.easytier.android.core.vpn.BootCompletedReceiver
+import com.easytier.android.core.vpn.EasyTierVpnService
 import com.easytier.android.core.vpn.QuickSettingsTileService
 import com.easytier.android.core.vpn.WifiLocationPermissionState
 import com.easytier.android.core.vpn.WifiSsidHelper
@@ -135,6 +143,7 @@ import com.easytier.android.ui.components.SectionHeader
 import com.easytier.android.ui.components.SettingRow
 import com.easytier.android.ui.components.SwitchRow
 import com.easytier.android.ui.components.TextInputDialog
+import com.easytier.android.ui.components.openVpnSettings
 import com.easytier.android.ui.components.rememberHaptics
 import com.easytier.android.ui.components.rememberWithVpnPermission
 import com.easytier.android.ui.icons.AppIcons
@@ -184,6 +193,11 @@ class SettingsViewModel internal constructor(
         EasyTierApp
             .get()
             .container.networksRepository.networks
+    },
+    private val backupRestoreManagerProvider: () -> BackupRestoreManager = {
+        EasyTierApp
+            .get()
+            .container.backupRestoreManager
     },
 ) : ViewModel() {
     constructor() : this(
@@ -274,6 +288,8 @@ class SettingsViewModel internal constructor(
 
     fun removeTrustedWifiSsid(ssid: String) = launchIO { repo.removeTrustedWifiSsid(ssid) }
 
+    fun setAutoTunnelUseWildcards(enabled: Boolean) = launchIO { repo.setAutoTunnelUseWildcards(enabled) }
+
     fun setAutoTunnelOnUntrustedWifi(enabled: Boolean) = launchIO { repo.setAutoTunnelOnUntrustedWifi(enabled) }
 
     fun setAutoTunnelOnMobileData(enabled: Boolean) = launchIO { repo.setAutoTunnelOnMobileData(enabled) }
@@ -361,6 +377,30 @@ class SettingsViewModel internal constructor(
     fun setUpdateInterval(mode: String) = launchIO { repo.setUpdateInterval(mode) }
 
     private val apkUpdater: ApkUpdater by lazy(apkUpdaterProvider)
+
+    private val backupRestoreManager: BackupRestoreManager by lazy(backupRestoreManagerProvider)
+
+    suspend fun createBackupArchive(passphrase: CharArray?): Result<ByteArray> = backupRestoreManager.createBackup(passphrase)
+
+    suspend fun inspectBackupUri(
+        context: Context,
+        uri: Uri,
+    ): Result<BackupInspection> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val inputStream =
+                    context.contentResolver.openInputStream(uri)
+                        ?: error("Unable to open backup file")
+                inputStream.use { backupRestoreManager.inspectBackup(it).getOrThrow() }
+            }
+        }
+
+    suspend fun prepareBackupRestore(
+        archiveBytes: ByteArray,
+        passphrase: CharArray?,
+    ): Result<PreparedBackupRestore> = backupRestoreManager.prepareRestore(archiveBytes, passphrase)
+
+    suspend fun commitBackupRestore(prepared: PreparedBackupRestore): Result<BackupSummary> = backupRestoreManager.commitRestore(prepared)
 
     val apkDownloadState: StateFlow<ApkDownloadState> by lazy { apkUpdater.state }
 
@@ -466,6 +506,7 @@ internal enum class AppSettingSection(
 
 internal enum class AppSettingId {
     VpnMode,
+    AlwaysOnVpn,
     AutoTunnel,
     SplitTunnel,
     Socks5Toggle,
@@ -473,6 +514,7 @@ internal enum class AppSettingId {
     DnsUpstream,
     ClashHelp,
     TomlIo,
+    BackupRestore,
     AutoStart,
     ExternalAutomation,
     Sleep,
@@ -529,6 +571,12 @@ internal val APP_SETTINGS_META =
             R.string.settings_keywords_vpn_mode,
         ),
         AppSettingMeta(
+            AppSettingId.AlwaysOnVpn,
+            AppSettingSection.Connection,
+            R.string.settings_always_on_vpn,
+            R.string.settings_keywords_always_on_vpn,
+        ),
+        AppSettingMeta(
             AppSettingId.AutoTunnel,
             AppSettingSection.Connection,
             R.string.settings_auto_tunnel,
@@ -569,6 +617,12 @@ internal val APP_SETTINGS_META =
             AppSettingSection.Connection,
             R.string.toml_io_title,
             R.string.settings_keywords_toml_io,
+        ),
+        AppSettingMeta(
+            AppSettingId.BackupRestore,
+            AppSettingSection.Connection,
+            R.string.settings_backup_restore,
+            R.string.settings_keywords_backup_restore,
         ),
         AppSettingMeta(
             AppSettingId.AutoStart,
@@ -839,6 +893,7 @@ fun SettingsScreen(
         onOpenLogs = onOpenLogs,
         vm = vm,
         readWifiReadinessState = WifiSsidHelper::permissionState,
+        readAlwaysOnStatus = EasyTierVpnService::queryAlwaysOnStatus,
     )
 }
 
@@ -855,8 +910,11 @@ internal fun SettingsScreen(
     onOpenLogs: () -> Unit = {},
     vm: SettingsViewModel = viewModel(),
     readWifiReadinessState: (Context) -> WifiLocationPermissionState,
+    readAlwaysOnStatus: () -> AlwaysOnVpnStatus = EasyTierVpnService::queryAlwaysOnStatus,
 ) {
     val settings by vm.settings.collectAsStateWithLifecycle()
+    val networks by vm.networks.collectAsStateWithLifecycle()
+    val serviceRunning by vm.serviceRunning.collectAsStateWithLifecycle()
     val enabledNetworkCount by vm.enabledNetworkCount.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val resources = LocalResources.current
@@ -869,12 +927,19 @@ internal fun SettingsScreen(
     var showSocks5Dialog by remember { mutableStateOf(false) }
     var showLicenseDialog by remember { mutableStateOf(false) }
     var showUpdateIntervalDialog by remember { mutableStateOf(false) }
+    var showBackupRestoreSheet by rememberSaveable { mutableStateOf(false) }
     var showPermissionsSheet by rememberSaveable { mutableStateOf(false) }
+    var showAlwaysOnSheet by rememberSaveable { mutableStateOf(false) }
     var permissionsSheetError by rememberSaveable { mutableStateOf<String?>(null) }
     var permissionsStatus by remember { mutableStateOf<PermissionsStatus?>(null) }
+    var alwaysOnStatus by remember { mutableStateOf(readAlwaysOnStatus()) }
     var wifiReadinessState by remember { mutableStateOf(readWifiReadinessState(context)) }
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
+
+    LaunchedEffect(serviceRunning, readAlwaysOnStatus) {
+        alwaysOnStatus = readAlwaysOnStatus()
+    }
 
     fun openExternalUrl(uri: Uri) {
         runCatching {
@@ -890,13 +955,14 @@ internal fun SettingsScreen(
         }
     }
 
-    DisposableEffect(lifecycleOwner, context, readWifiReadinessState) {
+    DisposableEffect(lifecycleOwner, context, readWifiReadinessState, readAlwaysOnStatus) {
         var refreshJob: Job? = null
         val appContext = context.applicationContext
         val observer =
             LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_RESUME) {
                     wifiReadinessState = readWifiReadinessState(context)
+                    alwaysOnStatus = readAlwaysOnStatus()
                     refreshJob?.cancel()
                     refreshJob =
                         scope.launch {
@@ -1086,6 +1152,7 @@ internal fun SettingsScreen(
             ?: stringResource(R.string.update_freq_off)
 
     val vpnSubtitle = vpnModeSubtitle(s)
+    val alwaysOnSubtitle = stringResource(alwaysOnVpnRowSubtitleRes(alwaysOnStatus))
     val splitTunnelSubtitle = splitTunnelSummarySubtitle(s)
     val socksSubtitle =
         if (s.enableSocks5) {
@@ -1095,6 +1162,7 @@ internal fun SettingsScreen(
         }
     val clashSubtitle = stringResource(R.string.settings_clash_help_subtitle)
     val tomlIoSubtitle = stringResource(R.string.settings_toml_io_subtitle)
+    val backupRestoreSubtitle = stringResource(R.string.settings_backup_restore_subtitle)
     val bootSubtitle = stringResource(R.string.settings_start_on_boot_subtitle)
     val quickTileSubtitle = stringResource(R.string.settings_quick_tile_subtitle)
     val logsSubtitle = stringResource(R.string.settings_diagnostic_logs_subtitle)
@@ -1207,12 +1275,14 @@ internal fun SettingsScreen(
             s.customHosts,
             customHostsSearchText,
             vpnSubtitle,
+            alwaysOnSubtitle,
             autoTunnelSubtitle,
             splitTunnelSubtitle,
             socksSubtitle,
             dnsSummary,
             clashSubtitle,
             tomlIoSubtitle,
+            backupRestoreSubtitle,
             bootSubtitle,
             automationSubtitle,
             sleepEntrySubtitle,
@@ -1234,6 +1304,7 @@ internal fun SettingsScreen(
                     dynamicExtras =
                         mapOf(
                             AppSettingId.VpnMode to vpnSubtitle,
+                            AppSettingId.AlwaysOnVpn to alwaysOnSubtitle,
                             AppSettingId.AutoTunnel to autoTunnelSubtitle,
                             AppSettingId.SplitTunnel to splitTunnelSubtitle,
                             AppSettingId.Socks5Toggle to socksSubtitle,
@@ -1241,6 +1312,7 @@ internal fun SettingsScreen(
                             AppSettingId.DnsUpstream to "$dnsSummary ${s.dnsServers.joinToString(" ")} $customHostsSearchText",
                             AppSettingId.ClashHelp to clashSubtitle,
                             AppSettingId.TomlIo to tomlIoSubtitle,
+                            AppSettingId.BackupRestore to backupRestoreSubtitle,
                             AppSettingId.AutoStart to bootSubtitle,
                             AppSettingId.ExternalAutomation to automationSubtitle,
                             AppSettingId.Sleep to sleepEntrySubtitle,
@@ -1335,6 +1407,16 @@ internal fun SettingsScreen(
                     )
                 }
 
+                AppSettingId.AlwaysOnVpn -> {
+                    SettingRow(
+                        title = stringResource(R.string.settings_always_on_vpn),
+                        subtitle = alwaysOnSubtitle,
+                        icon = AppIcons.VerifiedUser,
+                        onClick = { showAlwaysOnSheet = true },
+                        trailing = { Chevron() },
+                    )
+                }
+
                 AppSettingId.AutoTunnel -> {
                     SettingRow(
                         title = stringResource(R.string.settings_auto_tunnel),
@@ -1411,6 +1493,16 @@ internal fun SettingsScreen(
                         subtitle = tomlIoSubtitle,
                         icon = AppIcons.Upload,
                         onClick = onOpenTomlIo,
+                        trailing = { Chevron() },
+                    )
+                }
+
+                AppSettingId.BackupRestore -> {
+                    SettingRow(
+                        title = stringResource(R.string.settings_backup_restore),
+                        subtitle = backupRestoreSubtitle,
+                        icon = AppIcons.SettingsBackupRestore,
+                        onClick = { showBackupRestoreSheet = true },
                         trailing = { Chevron() },
                     )
                 }
@@ -1628,6 +1720,7 @@ internal fun SettingsScreen(
                     )
                     GroupedSection {
                         RenderSettingRow(AppSettingId.VpnMode)
+                        RenderSettingRow(AppSettingId.AlwaysOnVpn)
                         RenderSettingRow(AppSettingId.AutoTunnel)
                         RenderSettingRow(AppSettingId.SplitTunnel)
                         RenderSettingRow(AppSettingId.Socks5Toggle)
@@ -1641,6 +1734,7 @@ internal fun SettingsScreen(
                         RenderSettingRow(AppSettingId.DnsUpstream)
                         RenderSettingRow(AppSettingId.ClashHelp)
                         RenderSettingRow(AppSettingId.TomlIo)
+                        RenderSettingRow(AppSettingId.BackupRestore)
                     }
 
                     SectionHeader(
@@ -1745,9 +1839,35 @@ internal fun SettingsScreen(
     if (showLicenseDialog) {
         OssLicensesDialog(onDismiss = { showLicenseDialog = false })
     }
+    if (showBackupRestoreSheet) {
+        val currentBackupSummary =
+            remember(networks, s) {
+                BackupSummary.from(networks, s)
+            }
+        BackupRestoreSheet(
+            currentSummary = currentBackupSummary,
+            serviceActive = serviceRunning || s.autoTunnelEnabled,
+            hostLifecycleOwner = lifecycleOwner,
+            onCreateBackupBytes = { chars -> vm.createBackupArchive(chars) },
+            onInspectBackupUri = { uri -> vm.inspectBackupUri(context, uri) },
+            onPrepareRestore = { bytes, chars -> vm.prepareBackupRestore(bytes, chars) },
+            onCommitRestore = { prepared -> vm.commitBackupRestore(prepared) },
+            onBackupSaved = {
+                scope.launch {
+                    snackbar.currentSnackbarData?.dismiss()
+                    snackbar.showSnackbar(
+                        message = resources.getString(R.string.backup_saved_snackbar),
+                        duration = SnackbarDuration.Short,
+                    )
+                }
+            },
+            onDismiss = { showBackupRestoreSheet = false },
+        )
+    }
     if (showPermissionsSheet) {
         PermissionsBottomSheet(
             status = permissionsStatus,
+            alwaysOnStatus = alwaysOnStatus,
             errorMessage = permissionsSheetError,
             onOpenNotificationSettings = {
                 if (permissionsStatus == null) return@PermissionsBottomSheet
@@ -1771,10 +1891,22 @@ internal fun SettingsScreen(
                         resources.getString(R.string.settings_permissions_open_failed_snackbar)
                 }
             },
+            onOpenAlwaysOnGuide = {
+                permissionsSheetError = null
+                showPermissionsSheet = false
+                showAlwaysOnSheet = true
+            },
             onDismiss = {
                 permissionsSheetError = null
                 showPermissionsSheet = false
             },
+        )
+    }
+    if (showAlwaysOnSheet) {
+        AlwaysOnVpnBottomSheet(
+            status = alwaysOnStatus,
+            onOpenVpnSettings = { openVpnSettings(context) },
+            onDismiss = { showAlwaysOnSheet = false },
         )
     }
     if (showBatteryDialog) {
@@ -2352,12 +2484,337 @@ internal fun permissionsSummarySubtitleRes(
         }
     }
 
+internal enum class AlwaysOnBadgeTone {
+    Active,
+    Neutral,
+}
+
+internal data class AlwaysOnBadgeUi(
+    @StringRes val labelRes: Int,
+    val tone: AlwaysOnBadgeTone,
+)
+
+@StringRes
+internal fun alwaysOnVpnRowSubtitleRes(status: AlwaysOnVpnStatus): Int =
+    when (status) {
+        AlwaysOnVpnStatus.UnsupportedApi -> {
+            R.string.settings_always_on_vpn_subtitle_unsupported
+        }
+
+        AlwaysOnVpnStatus.ServiceInactive -> {
+            R.string.settings_always_on_vpn_subtitle_inactive
+        }
+
+        is AlwaysOnVpnStatus.Live -> {
+            when {
+                status.isAlwaysOn && status.isLockdownEnabled -> {
+                    R.string.settings_always_on_vpn_subtitle_active_lockdown
+                }
+
+                status.isAlwaysOn -> {
+                    R.string.settings_always_on_vpn_subtitle_active
+                }
+
+                else -> {
+                    R.string.settings_always_on_vpn_subtitle_off
+                }
+            }
+        }
+    }
+
+internal fun resolveAlwaysOnVpnBadge(status: AlwaysOnVpnStatus): AlwaysOnBadgeUi =
+    when (status) {
+        AlwaysOnVpnStatus.UnsupportedApi -> {
+            AlwaysOnBadgeUi(
+                labelRes = R.string.settings_permissions_status_manual_check,
+                tone = AlwaysOnBadgeTone.Neutral,
+            )
+        }
+
+        AlwaysOnVpnStatus.ServiceInactive -> {
+            AlwaysOnBadgeUi(
+                labelRes = R.string.settings_always_on_vpn_status_vpn_stopped,
+                tone = AlwaysOnBadgeTone.Neutral,
+            )
+        }
+
+        is AlwaysOnVpnStatus.Live -> {
+            when {
+                status.isAlwaysOn && status.isLockdownEnabled -> {
+                    AlwaysOnBadgeUi(
+                        labelRes = R.string.settings_always_on_vpn_status_lockdown,
+                        tone = AlwaysOnBadgeTone.Active,
+                    )
+                }
+
+                status.isAlwaysOn -> {
+                    AlwaysOnBadgeUi(
+                        labelRes = R.string.settings_always_on_vpn_status_active,
+                        tone = AlwaysOnBadgeTone.Active,
+                    )
+                }
+
+                else -> {
+                    AlwaysOnBadgeUi(
+                        labelRes = R.string.settings_always_on_vpn_status_off,
+                        tone = AlwaysOnBadgeTone.Neutral,
+                    )
+                }
+            }
+        }
+    }
+
+@Composable
+internal fun AlwaysOnVpnBottomSheet(
+    status: AlwaysOnVpnStatus,
+    onOpenVpnSettings: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AppModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .navigationBarsPadding()
+                    .padding(start = 24.dp, end = 24.dp, top = 4.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = stringResource(R.string.settings_always_on_vpn),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = stringResource(R.string.settings_always_on_vpn_sheet_desc),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.large,
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                tonalElevation = 0.dp,
+            ) {
+                when (status) {
+                    is AlwaysOnVpnStatus.Live -> {
+                        Column(
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                        ) {
+                            AlwaysOnStatusRow(
+                                label = stringResource(R.string.settings_always_on_vpn),
+                                active = status.isAlwaysOn,
+                            )
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                            )
+                            AlwaysOnStatusRow(
+                                label = stringResource(R.string.settings_always_on_vpn_lockdown_label),
+                                active = status.isLockdownEnabled,
+                            )
+                        }
+                    }
+
+                    AlwaysOnVpnStatus.ServiceInactive,
+                    AlwaysOnVpnStatus.UnsupportedApi,
+                    -> {
+                        val fallbackBadge = resolveAlwaysOnVpnBadge(status)
+                        val fallbackTextRes =
+                            if (status == AlwaysOnVpnStatus.ServiceInactive) {
+                                R.string.settings_always_on_vpn_fallback_inactive
+                            } else {
+                                R.string.settings_always_on_vpn_fallback_unsupported
+                            }
+                        Column(
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.settings_always_on_vpn),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                PillBadge(
+                                    text = stringResource(fallbackBadge.labelRes),
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Text(
+                                text = stringResource(fallbackTextRes),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = stringResource(R.string.settings_always_on_vpn_steps_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                AlwaysOnGuideStep(
+                    number = 1,
+                    text = stringResource(R.string.settings_always_on_vpn_step_1),
+                )
+                AlwaysOnGuideStep(
+                    number = 2,
+                    text = stringResource(R.string.settings_always_on_vpn_step_2),
+                )
+                AlwaysOnGuideStep(
+                    number = 3,
+                    text = stringResource(R.string.settings_always_on_vpn_step_3),
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = onOpenVpnSettings,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = CircleShape,
+                    contentPadding = PaddingValues(vertical = 14.dp, horizontal = 24.dp),
+                    colors =
+                        ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                        ),
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.settings_always_on_vpn_open_settings),
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                        Icon(
+                            imageVector = AppIcons.OpenInNew,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = stringResource(R.string.common_close),
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AlwaysOnStatusRow(
+    label: String,
+    active: Boolean,
+) {
+    val statusColors = LocalStatusColors.current
+    Row(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .padding(vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f),
+        )
+        PillBadge(
+            text =
+                stringResource(
+                    if (active) {
+                        R.string.settings_always_on_vpn_status_active
+                    } else {
+                        R.string.settings_always_on_vpn_status_off
+                    },
+                ),
+            containerColor =
+                if (active) {
+                    statusColors.successContainer
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerHigh
+                },
+            labelColor =
+                if (active) {
+                    statusColors.onSuccessContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+        )
+    }
+}
+
+@Composable
+private fun AlwaysOnGuideStep(
+    number: Int,
+    text: String,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Surface(
+            modifier = Modifier.size(24.dp),
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            tonalElevation = 0.dp,
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Text(
+                    text = number.toString(),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
 @Composable
 internal fun PermissionsBottomSheet(
     status: PermissionsStatus?,
+    alwaysOnStatus: AlwaysOnVpnStatus = AlwaysOnVpnStatus.ServiceInactive,
     errorMessage: String? = null,
     onOpenNotificationSettings: () -> Unit,
     onOpenBatterySettings: () -> Unit,
+    onOpenAlwaysOnGuide: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val statusColors = LocalStatusColors.current
@@ -2544,6 +3001,53 @@ internal fun PermissionsBottomSheet(
                         batteryStatus == BatteryExemptionStatus.NotWhitelisted ||
                             batteryStatus == BatteryExemptionStatus.CustomRomManualVerify,
                     onActionClick = onOpenBatterySettings,
+                )
+
+                val alwaysOnBadge = resolveAlwaysOnVpnBadge(alwaysOnStatus)
+                val alwaysOnActive = alwaysOnBadge.tone == AlwaysOnBadgeTone.Active
+                val alwaysOnDescription =
+                    stringResource(
+                        when (alwaysOnStatus) {
+                            is AlwaysOnVpnStatus.Live if alwaysOnStatus.isAlwaysOn && alwaysOnStatus.isLockdownEnabled -> {
+                                R.string.settings_permissions_always_on_desc_lockdown
+                            }
+
+                            is AlwaysOnVpnStatus.Live if alwaysOnStatus.isAlwaysOn -> {
+                                R.string.settings_permissions_always_on_desc_active
+                            }
+
+                            else -> {
+                                R.string.settings_permissions_always_on_desc
+                            }
+                        },
+                    )
+                PermissionStatusCard(
+                    icon = AppIcons.VerifiedUser,
+                    iconTint =
+                        if (alwaysOnActive) {
+                            statusColors.success
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        },
+                    title = stringResource(R.string.settings_always_on_vpn),
+                    description = alwaysOnDescription,
+                    badgeText = stringResource(alwaysOnBadge.labelRes),
+                    badgeContainerColor =
+                        if (alwaysOnActive) {
+                            statusColors.successContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHigh
+                        },
+                    badgeLabelColor =
+                        if (alwaysOnActive) {
+                            statusColors.onSuccessContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    actionLabel = stringResource(R.string.settings_permissions_always_on_action),
+                    actionEnabled = true,
+                    isPrimaryAction = !alwaysOnActive,
+                    onActionClick = onOpenAlwaysOnGuide,
                 )
             }
         }

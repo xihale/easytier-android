@@ -88,6 +88,13 @@ object AppIcons {
         )
     }
 
+    val CheckCircleOutline: ImageVector by lazy {
+        icon(
+            "CheckCircleOutline",
+            "M16.59 7.58L10 14.17l-3.59-3.58L5 12l5 5 8-8zM12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8z",
+        )
+    }
+
     val Close: ImageVector by lazy {
         icon(
             "Close",
@@ -148,6 +155,13 @@ object AppIcons {
         icon(
             "Dns",
             "M20 13H4c-.55 0-1 .45-1 1v6c0 .55.45 1 1 1h16c.55 0 1-.45 1-1v-6c0-.55-.45-1-1-1zM7 19c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zM20 3H4c-.55 0-1 .45-1 1v6c0 .55.45 1 1 1h16c.55 0 1-.45 1-1V4c0-.55-.45-1-1-1zM7 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2z",
+        )
+    }
+
+    val DragIndicator: ImageVector by lazy {
+        icon(
+            "DragIndicator",
+            "M11 18c0 1.1-.9 2-2 2s-2-.9-2-2 .9-2 2-2 2 .9 2 2zm-2-8c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0-6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm6 4c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z",
         )
     }
 
@@ -311,6 +325,13 @@ object AppIcons {
         )
     }
 
+    val SettingsBackupRestore: ImageVector by lazy {
+        icon(
+            "SettingsBackupRestore",
+            "M14 12c0-1.1-.9-2-2-2s-2 .9-2 2 .9 2 2 2 2-.9 2-2zm-2-9c-4.97 0-9 4.03-9 9H0l4 4 4-4H5c0-3.87 3.13-7 7-7s7 3.13 7 7-3.13 7-7 7c-1.51 0-2.91-.49-4.06-1.3l-1.42 1.44C8.04 20.3 9.94 21 12 21c4.97 0 9-4.03 9-9s-4.03-9-9-9z",
+        )
+    }
+
     val SettingsEthernet: ImageVector by lazy {
         icon(
             "SettingsEthernet",
@@ -378,6 +399,13 @@ object AppIcons {
         icon(
             "Upload",
             "M5,20h14v-2H5V20z M5,10h4v6h6v-6h4l-7-7L5,10z",
+        )
+    }
+
+    val VerifiedUser: ImageVector by lazy {
+        icon(
+            "VerifiedUser",
+            "M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm-2 16l-4-4 1.41-1.41L10 14.17l6.59-6.59L18 9l-8 8z",
         )
     }
 

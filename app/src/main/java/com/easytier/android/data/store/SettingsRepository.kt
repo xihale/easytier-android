@@ -1,6 +1,7 @@
 package com.easytier.android.data.store
 
 import android.content.Context
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
@@ -9,6 +10,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.easytier.android.core.backup.PortableAppSettings
 import com.easytier.android.core.vpn.AutoTunnelConfig
 import com.easytier.android.core.vpn.normalizeWifiSsid
 import com.easytier.android.data.update.ReleaseInfo
@@ -21,6 +23,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
@@ -60,6 +63,7 @@ enum class NetworkSortMode(
     Name("name"),
     ActiveFirst("active_first"),
     RecentlyUsed("recently_used"),
+    Custom("custom"),
     ;
 
     companion object {
@@ -101,6 +105,7 @@ data class AppSettings(
     // 自动隧道（按受信任 Wi-Fi SSID / 蜂窝 / 以太网自动启停）
     val autoTunnelEnabled: Boolean = false,
     val trustedWifiSsids: Set<String> = emptySet(),
+    val autoTunnelUseWildcards: Boolean = false,
     val autoTunnelOnUntrustedWifi: Boolean = true,
     val autoTunnelOnMobileData: Boolean = true,
     val autoTunnelOnEthernet: Boolean = false,
@@ -198,6 +203,7 @@ class SettingsRepository(
         val QUICK_TILE_ADDED = booleanPreferencesKey("quick_tile_added")
         val AUTO_TUNNEL_ENABLED = booleanPreferencesKey("auto_tunnel_enabled")
         val TRUSTED_WIFI_SSIDS = stringSetPreferencesKey("trusted_wifi_ssids")
+        val AUTO_TUNNEL_USE_WILDCARDS = booleanPreferencesKey("auto_tunnel_use_wildcards")
         val AUTO_TUNNEL_UNTRUSTED_WIFI = booleanPreferencesKey("auto_tunnel_untrusted_wifi")
         val AUTO_TUNNEL_MOBILE_DATA = booleanPreferencesKey("auto_tunnel_mobile_data")
         val AUTO_TUNNEL_ETHERNET = booleanPreferencesKey("auto_tunnel_ethernet")
@@ -286,6 +292,7 @@ class SettingsRepository(
                                 .orEmpty()
                                 .mapNotNull(::normalizeWifiSsid)
                                 .toSet(),
+                        autoTunnelUseWildcards = p[Keys.AUTO_TUNNEL_USE_WILDCARDS] ?: false,
                         autoTunnelOnUntrustedWifi = p[Keys.AUTO_TUNNEL_UNTRUSTED_WIFI] ?: true,
                         autoTunnelOnMobileData = p[Keys.AUTO_TUNNEL_MOBILE_DATA] ?: true,
                         autoTunnelOnEthernet = p[Keys.AUTO_TUNNEL_ETHERNET] ?: false,
@@ -354,6 +361,146 @@ class SettingsRepository(
                 }.flowOn(ioDispatcher)
                 .shareIn(scope, SharingStarted.Eagerly, replay = 1)
         }
+
+    /** Reads the latest settings directly from DataStore without relying on SharedFlow replay. */
+    suspend fun getCurrentSettings(): AppSettings =
+        withContext(ioDispatcher) {
+            val prefs =
+                try {
+                    context.settingsDataStore.data.first()
+                } catch (_: IOException) {
+                    emptyPreferences()
+                }
+            mapPreferencesToAppSettings(prefs)
+        }
+
+    /**
+     * Atomically applies portable settings from a backup archive without overwriting
+     * transient or device-local fields.
+     */
+    suspend fun restorePortableSettings(portable: PortableAppSettings) {
+        val normalized = portable.normalized()
+        synchronized(bootCacheLock) {
+            if (!disableBootCacheSyncForTest) {
+                cachedBootThemeMode = normalized.themeMode
+            }
+        }
+        withContext(ioDispatcher) {
+            synchronized(bootCacheLock) {
+                if (!disableBootCacheSyncForTest) {
+                    bootPrefs.edit().putString(BOOT_THEME_KEY, normalized.themeMode).apply()
+                }
+            }
+        }
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.THEME] = normalized.themeMode
+            prefs[Keys.NETWORKS_SORT_MODE] = normalized.networksSortMode
+            prefs[Keys.ENABLE_VPN] = normalized.enableVpn
+            prefs[Keys.SPLIT_TUNNEL_MODE] = normalized.splitTunnelMode.wireValue
+            prefs[Keys.SPLIT_TUNNEL_APPS] = normalized.splitTunnelApps
+            prefs[Keys.PINNED_PEERS] = normalized.pinnedPeers
+            prefs[Keys.ALLOW_LAN_ACCESS] = normalized.allowLanAccess
+            prefs[Keys.AUTO_START] = normalized.autoStartOnBoot
+            prefs[Keys.ALLOW_AUTOMATION_INTENTS] = normalized.allowAutomationIntents
+            prefs[Keys.AUTO_TUNNEL_ENABLED] = normalized.autoTunnelEnabled
+            prefs[Keys.TRUSTED_WIFI_SSIDS] = normalized.trustedWifiSsids
+            prefs[Keys.AUTO_TUNNEL_USE_WILDCARDS] = normalized.autoTunnelUseWildcards
+            prefs[Keys.AUTO_TUNNEL_UNTRUSTED_WIFI] = normalized.autoTunnelOnUntrustedWifi
+            prefs[Keys.AUTO_TUNNEL_MOBILE_DATA] = normalized.autoTunnelOnMobileData
+            prefs[Keys.AUTO_TUNNEL_ETHERNET] = normalized.autoTunnelOnEthernet
+            prefs[Keys.AUTO_TUNNEL_STOP_NO_INTERNET] = normalized.autoTunnelStopOnNoInternet
+            prefs[Keys.AUTO_TUNNEL_PAUSE_CAPTIVE_PORTAL] = normalized.autoTunnelPauseOnCaptivePortal
+            prefs[Keys.AUTO_TUNNEL_WIFI_STOP_DELAY_SEC] = normalized.autoTunnelWifiStopDelaySec
+            prefs[Keys.IDLE_SLEEP_MIN] = normalized.idleSleepMinutes
+            prefs[Keys.SLEEP_SCHEDULE_ENABLED] = normalized.sleepScheduleEnabled
+            prefs[Keys.SLEEP_SCHEDULE_START_MIN] = normalized.sleepScheduleStartMinutes
+            prefs[Keys.SLEEP_SCHEDULE_END_MIN] = normalized.sleepScheduleEndMinutes
+            prefs[Keys.KEEP_AWAKE_CHARGING] = normalized.keepAwakeWhileCharging
+            prefs[Keys.KEEP_AWAKE_WIRELESS_DEBUGGING] = normalized.keepAwakeOnWirelessDebugging
+            prefs[Keys.SOCKS5_ENABLED] = normalized.enableSocks5
+            prefs[Keys.SOCKS5_PORT] = normalized.socks5Port
+            prefs[Keys.DNS_SERVERS] = normalized.dnsServers.joinToString("\n")
+            prefs[Keys.CUSTOM_HOSTS] = normalized.customHosts.joinToString("\n")
+            prefs[Keys.UPDATE_INTERVAL] = normalized.updateCheckInterval
+        }
+    }
+
+    private fun mapPreferencesToAppSettings(
+        p: Preferences,
+        parsedCustomHosts: List<String>? = null,
+    ): AppSettings =
+        AppSettings(
+            themeMode = p[Keys.THEME] ?: "system",
+            networksSortMode = NetworkSortMode.fromWireValue(p[Keys.NETWORKS_SORT_MODE]),
+            enableVpn = p[Keys.ENABLE_VPN] ?: true,
+            splitTunnelMode = SplitTunnelMode.fromWireValue(p[Keys.SPLIT_TUNNEL_MODE]),
+            splitTunnelApps =
+                p[Keys.SPLIT_TUNNEL_APPS]
+                    .orEmpty()
+                    .mapNotNull { it.trim().takeIf(String::isNotEmpty) }
+                    .toSet(),
+            pinnedPeers =
+                p[Keys.PINNED_PEERS]
+                    .orEmpty()
+                    .mapNotNull { it.trim().takeIf(String::isNotEmpty) }
+                    .toSet(),
+            allowLanAccess = p[Keys.ALLOW_LAN_ACCESS] ?: false,
+            autoStartOnBoot = p[Keys.AUTO_START] ?: false,
+            allowAutomationIntents = p[Keys.ALLOW_AUTOMATION_INTENTS] ?: false,
+            serviceDesiredRunning = p[Keys.SERVICE_DESIRED_RUNNING] ?: false,
+            notificationPermissionPrompted = p[Keys.NOTIFICATION_PERMISSION_PROMPTED] ?: false,
+            batteryOptimizationPrompted = p[Keys.BATTERY_OPTIMIZATION_PROMPTED] ?: false,
+            quickTileAdded = p[Keys.QUICK_TILE_ADDED] ?: false,
+            autoTunnelEnabled = p[Keys.AUTO_TUNNEL_ENABLED] ?: false,
+            trustedWifiSsids =
+                p[Keys.TRUSTED_WIFI_SSIDS]
+                    .orEmpty()
+                    .mapNotNull(::normalizeWifiSsid)
+                    .toSet(),
+            autoTunnelOnUntrustedWifi = p[Keys.AUTO_TUNNEL_UNTRUSTED_WIFI] ?: true,
+            autoTunnelOnMobileData = p[Keys.AUTO_TUNNEL_MOBILE_DATA] ?: true,
+            autoTunnelOnEthernet = p[Keys.AUTO_TUNNEL_ETHERNET] ?: false,
+            autoTunnelStopOnNoInternet = p[Keys.AUTO_TUNNEL_STOP_NO_INTERNET] ?: true,
+            autoTunnelPauseOnCaptivePortal = p[Keys.AUTO_TUNNEL_PAUSE_CAPTIVE_PORTAL] ?: true,
+            autoTunnelWifiStopDelaySec =
+                (p[Keys.AUTO_TUNNEL_WIFI_STOP_DELAY_SEC] ?: AutoTunnelConfig.DEFAULT_WIFI_STOP_DELAY_SEC)
+                    .coerceIn(AutoTunnelConfig.MIN_WIFI_STOP_DELAY_SEC..AutoTunnelConfig.MAX_WIFI_STOP_DELAY_SEC),
+            autoTunnelTileAdded = p[Keys.AUTO_TUNNEL_TILE_ADDED] ?: false,
+            idleSleepMinutes = (p[Keys.IDLE_SLEEP_MIN] ?: 10).coerceIn(0..240),
+            sleepScheduleEnabled = p[Keys.SLEEP_SCHEDULE_ENABLED] ?: false,
+            sleepScheduleStartMinutes = (p[Keys.SLEEP_SCHEDULE_START_MIN] ?: (23 * 60)).coerceIn(0 until 1440),
+            sleepScheduleEndMinutes = (p[Keys.SLEEP_SCHEDULE_END_MIN] ?: (7 * 60)).coerceIn(0 until 1440),
+            keepAwakeWhileCharging = p[Keys.KEEP_AWAKE_CHARGING] ?: true,
+            keepAwakeOnWirelessDebugging = p[Keys.KEEP_AWAKE_WIRELESS_DEBUGGING] ?: false,
+            enableSocks5 = p[Keys.SOCKS5_ENABLED] ?: false,
+            socks5Port = p[Keys.SOCKS5_PORT] ?: 1080,
+            // 键缺失 = 用默认双 DoT 上游；键存在但为空串 = 用户显式清空，用核心内置回退
+            dnsServers =
+                p[Keys.DNS_SERVERS].let { raw ->
+                    when (raw) {
+                        null -> DnsServers.DEFAULT_SERVERS
+                        else -> raw.split('\n').filter { it.isNotBlank() }
+                    }
+                },
+            customHosts =
+                parsedCustomHosts
+                    ?: p[Keys.CUSTOM_HOSTS]
+                        ?.split('\n')
+                        ?.map { it.trim() }
+                        ?.filter { it.isNotEmpty() }
+                    ?: emptyList(),
+            updateCheckInterval = p[Keys.UPDATE_INTERVAL] ?: "off",
+            lastUpdateCheckAt = p[Keys.LAST_UPDATE_CHECK] ?: 0L,
+            pendingUpdateVersion = p[Keys.PENDING_VERSION] ?: "",
+            pendingUpdateUrl = p[Keys.PENDING_URL] ?: "",
+            pendingUpdateNotes = p[Keys.PENDING_NOTES] ?: "",
+            pendingUpdateApkUrl = p[Keys.PENDING_APK_URL] ?: "",
+            pendingUpdateApkSize = p[Keys.PENDING_APK_SIZE] ?: 0L,
+            pendingUpdateApkSha256 = p[Keys.PENDING_APK_SHA256] ?: "",
+            pendingUpdateApkChecksumUrl = p[Keys.PENDING_APK_CHECKSUM_URL] ?: "",
+            updateCheckEtag = p[Keys.UPDATE_CHECK_ETAG] ?: "",
+            updateCheckCachedVersion = p[Keys.UPDATE_CHECK_CACHED_VERSION] ?: "",
+        )
 
     /**
      * 非阻塞获取首帧初始设置：优先内存最新快照，其次后台 IO 预热的主题模式缓存，
@@ -517,6 +664,10 @@ class SettingsRepository(
             current.remove(normalized)
             prefs[Keys.TRUSTED_WIFI_SSIDS] = current
         }
+    }
+
+    suspend fun setAutoTunnelUseWildcards(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.AUTO_TUNNEL_USE_WILDCARDS] = enabled }
     }
 
     suspend fun setAutoTunnelOnUntrustedWifi(enabled: Boolean) {
