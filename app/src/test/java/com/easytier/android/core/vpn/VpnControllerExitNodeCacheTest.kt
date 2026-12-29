@@ -1,21 +1,13 @@
 package com.easytier.android.core.vpn
 
-import android.content.Intent
 import com.easytier.android.R
 import com.easytier.android.core.engine.EasyTierEngine
-import com.easytier.android.core.engine.NativeEngineBridge
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.NetworkingMethod
 import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.data.store.AppSettings
-import com.easytier.android.data.store.NetworksSource
-import com.easytier.android.data.store.SettingsSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
@@ -23,161 +15,43 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 class VpnControllerExitNodeCacheTest {
-    private class FakeSettingsSource(
-        initial: AppSettings,
-    ) : SettingsSource {
-        val state = MutableStateFlow(initial)
-        override val settings: Flow<AppSettings> = state
-
-        override suspend fun setServiceDesiredRunning(running: Boolean) {
-            state.value = state.value.copy(serviceDesiredRunning = running)
-        }
-    }
-
-    private class FakeNetworksSource(
-        initial: List<SavedNetwork> = emptyList(),
-    ) : NetworksSource {
-        val state = MutableStateFlow(initial)
-        override val networks: Flow<List<SavedNetwork>> = state
-    }
-
-    private class FakeConnectivityMonitor : ConnectivityMonitorPort {
-        private val _hasPhysicalNetwork = MutableStateFlow(true)
-        override val hasPhysicalNetwork: StateFlow<Boolean> = _hasPhysicalNetwork.asStateFlow()
-
-        override fun querySnapshot() = NetworkConnectivityMonitor.ConnectivitySnapshot(true, true)
-
-        override fun start() = Unit
-
-        override fun stop() = Unit
-
-        override fun triggerDiscoveryBurst() = Unit
-
-        override fun cancelDiscoveryBurst() = Unit
-    }
-
-    private class FakeScreenSleepMonitor : ScreenSleepController {
-        override var isStarted: Boolean = false
-        override val screenInteractive: Boolean = true
-
-        override fun currentSnapshot() =
-            ScreenSleepSnapshot(
-                screenInteractive = true,
-                isCharging = false,
-                isWirelessDebugging = false,
-            )
-
-        override fun refresh() = currentSnapshot()
-
-        override fun start() {
-            isStarted = true
-        }
-
-        override fun stop() {
-            isStarted = false
-        }
-    }
-
     private data class NotificationEvent(
         val fromStartTun: Boolean,
         val activeNetworkNames: List<String>,
         val exitNodeLabel: String?,
     )
 
-    private class RecordingPlatformBridge : VpnPlatformBridge {
-        val events = CopyOnWriteArrayList<NotificationEvent>()
-        val elapsedMs = AtomicLong(1_000L)
-
-        override fun prepareVpn(): Intent? = null
-
-        override fun startVpnTun(spec: TunSpec) {
-            events.add(NotificationEvent(true, listOf(spec.displayName), null))
-        }
-
-        override fun startVpnTun(
-            spec: TunSpec,
-            activeNetworkNames: List<String>,
-            activeExitNodeLabel: String?,
-        ) {
-            events.add(NotificationEvent(true, activeNetworkNames, activeExitNodeLabel))
-        }
-
-        override fun updateVpnNotification(
-            displayName: String,
-            activeNetworkNames: List<String>,
-            activeExitNodeLabel: String?,
-        ) {
-            events.add(NotificationEvent(false, activeNetworkNames, activeExitNodeLabel))
-        }
-
-        override fun stopVpnTun() = Unit
-
-        override fun startForegroundService(text: String) = Unit
-
-        override fun stopForegroundService() = Unit
-
-        override fun showToast(message: String) = Unit
-
-        override fun getString(
-            resId: Int,
-            vararg formatArgs: Any,
-        ): String =
-            if (resId == R.string.vpn_state_exit_node_hosting_label && formatArgs.isNotEmpty()) {
-                "Hosting(${formatArgs[0]})"
-            } else {
-                "res:$resId"
-            }
-
-        override fun currentElapsedRealtimeMs(): Long = elapsedMs.get()
-
-        override fun currentTimeMillis(): Long = 1_700_000_000_000L
-
-        override fun scheduleIdleSleepAlarm(triggerAtElapsedMs: Long) = Unit
-
-        override fun cancelIdleSleepAlarm() = Unit
-
-        override fun scheduleBoundaryAlarm(triggerAtWallClockMs: Long) = Unit
-
-        override fun cancelBoundaryAlarm() = Unit
-
-        override fun logD(
-            tag: String,
-            msg: String,
-        ) = Unit
-
-        override fun logI(
-            tag: String,
-            msg: String,
-        ) = Unit
-
-        override fun logW(
-            tag: String,
-            msg: String,
-        ) = Unit
-
-        override fun logE(
-            tag: String,
-            msg: String,
-            throwable: Throwable?,
-        ) = Unit
-    }
+    private fun createNotificationRecordingPlatform(events: CopyOnWriteArrayList<NotificationEvent>): FakePlatformBridge =
+        FakePlatformBridge(
+            onStartVpnTun = { spec ->
+                events.add(NotificationEvent(true, listOf(spec.displayName), null))
+            },
+            onStartVpnTunWithMeta = { _, activeNetworkNames, activeExitNodeLabel ->
+                events.add(NotificationEvent(true, activeNetworkNames, activeExitNodeLabel))
+            },
+            onUpdateVpnNotification = { _, activeNetworkNames, activeExitNodeLabel ->
+                events.add(NotificationEvent(false, activeNetworkNames, activeExitNodeLabel))
+            },
+            stringFormatter = { resId, formatArgs ->
+                if (resId == R.string.vpn_state_exit_node_hosting_label && formatArgs.isNotEmpty()) {
+                    "Hosting(${formatArgs[0]})"
+                } else {
+                    "res:$resId"
+                }
+            },
+        )
 
     private class MutableInfosNativeBridge(
         initialJson: String,
-    ) : NativeEngineBridge {
+    ) : FakeNativeEngineBridge(
+            onCollectNetworkInfos = { null },
+        ) {
         val infosJson = AtomicReference(initialJson)
 
-        override fun runNetworkInstance(config: String): Int = 0
-
-        override fun retainNetworkInstance(instanceNames: Array<String>?): Int = 0
-
         override fun collectNetworkInfos(maxLength: Int): String = infosJson.get()
-
-        override fun getLastError(): String? = null
     }
 
     private fun ipv4Int(
@@ -264,7 +138,8 @@ class VpnControllerExitNodeCacheTest {
             val engine = EasyTierEngine(nativeBridge = bridge, ioDispatcher = Dispatchers.IO)
             val settings = FakeSettingsSource(AppSettings(enableVpn = true))
             val networks = FakeNetworksSource(listOf(net))
-            val platform = RecordingPlatformBridge()
+            val events = CopyOnWriteArrayList<NotificationEvent>()
+            val platform = createNotificationRecordingPlatform(events)
             val controller =
                 VpnController(
                     engine = engine,
@@ -293,7 +168,7 @@ class VpnControllerExitNodeCacheTest {
                 //    but TunPlanInputSnapshot.matches skips TUN planning and exit-node scanning.
                 val scansBeforeCostUpdate = controller.remoteExitNodeScanCount.get()
                 val tilePublishesBeforeCostUpdate = controller.tileRuntimeContextPublishCount.get()
-                val eventsBeforeCostUpdate = platform.events.size
+                val eventsBeforeCostUpdate = events.size
 
                 for (step in 2..4) {
                     bridge.infosJson.set(
@@ -339,7 +214,7 @@ class VpnControllerExitNodeCacheTest {
                 assertEquals(
                     "Cost/nextHopPeerId-only updates must not trigger TUN/notification updates",
                     eventsBeforeCostUpdate,
-                    platform.events.size,
+                    events.size,
                 )
 
                 // 2) Hostname-only exit label transition ("tokyo-gw" -> "osaka-gw"):
@@ -371,7 +246,7 @@ class VpnControllerExitNodeCacheTest {
                 }
                 delay(50L)
 
-                assertEquals("osaka-gw", platform.events.last().exitNodeLabel)
+                assertEquals("osaka-gw", events.last().exitNodeLabel)
                 assertEquals("osaka-gw", controller.tileRuntimeContext.value.activeExitNodeLabel)
                 assertEquals(
                     "Exit label hostname transition must run per-network remote exit-node scan exactly once",
@@ -412,7 +287,7 @@ class VpnControllerExitNodeCacheTest {
                 }
                 delay(50L)
 
-                assertNull(platform.events.last().exitNodeLabel)
+                assertNull(events.last().exitNodeLabel)
                 assertNull(controller.tileRuntimeContext.value.activeExitNodeLabel)
                 assertEquals(
                     "Exit node withdrawal transition must run per-network remote exit-node scan exactly once",
@@ -495,7 +370,7 @@ class VpnControllerExitNodeCacheTest {
             val engine = EasyTierEngine(nativeBridge = bridge, ioDispatcher = Dispatchers.IO)
             val settings = FakeSettingsSource(AppSettings(enableVpn = true))
             val networks = FakeNetworksSource(listOf(remoteNet, hostingNet))
-            val platform = RecordingPlatformBridge()
+            val platform = createNotificationRecordingPlatform(CopyOnWriteArrayList())
             val controller =
                 VpnController(
                     engine = engine,

@@ -1,6 +1,5 @@
 package com.easytier.android.core.vpn
 
-import android.content.Intent
 import com.easytier.android.core.engine.EasyTierEngine
 import com.easytier.android.core.engine.NativeEngineBridge
 import com.easytier.android.data.model.NetworkConfig
@@ -8,138 +7,18 @@ import com.easytier.android.data.model.NetworkingMethod
 import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.data.model.SplitTunnelOverride
 import com.easytier.android.data.store.AppSettings
-import com.easytier.android.data.store.NetworksSource
-import com.easytier.android.data.store.SettingsSource
 import com.easytier.android.data.store.SplitTunnelMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicLong
 
 class VpnControllerSplitTunnelTest {
-    private class FakeSettingsSource(
-        initial: AppSettings,
-    ) : SettingsSource {
-        val state = MutableStateFlow(initial)
-        override val settings: Flow<AppSettings> = state
-
-        override suspend fun setServiceDesiredRunning(running: Boolean) {
-            state.value = state.value.copy(serviceDesiredRunning = running)
-        }
-    }
-
-    private class FakeNetworksSource(
-        initial: List<SavedNetwork> = emptyList(),
-    ) : NetworksSource {
-        val state = MutableStateFlow(initial)
-        override val networks: Flow<List<SavedNetwork>> = state
-    }
-
-    private class FakeConnectivityMonitor : ConnectivityMonitorPort {
-        private val _hasPhysicalNetwork = MutableStateFlow(true)
-        override val hasPhysicalNetwork: StateFlow<Boolean> = _hasPhysicalNetwork.asStateFlow()
-
-        override fun querySnapshot() = NetworkConnectivityMonitor.ConnectivitySnapshot(true, true)
-
-        override fun start() = Unit
-
-        override fun stop() = Unit
-
-        override fun triggerDiscoveryBurst() = Unit
-
-        override fun cancelDiscoveryBurst() = Unit
-    }
-
-    private class FakeScreenSleepMonitor : ScreenSleepMonitorPort {
-        override var isStarted: Boolean = false
-        override val screenInteractive: Boolean = true
-
-        override fun currentSnapshot() =
-            ScreenSleepSnapshot(
-                screenInteractive = true,
-                isCharging = false,
-                isWirelessDebugging = false,
-            )
-
-        override fun refresh() = currentSnapshot()
-
-        override fun start() {
-            isStarted = true
-        }
-
-        override fun stop() {
-            isStarted = false
-        }
-    }
-
-    private class RecordingPlatformBridge : VpnPlatformBridge {
-        val tunSpecs = CopyOnWriteArrayList<TunSpec>()
-        val elapsedMs = AtomicLong(1_000L)
-
-        override fun prepareVpn(): Intent? = null
-
-        override fun startVpnTun(spec: TunSpec) {
-            tunSpecs.add(spec)
-        }
-
-        override fun stopVpnTun() = Unit
-
-        override fun startForegroundService(text: String) = Unit
-
-        override fun stopForegroundService() = Unit
-
-        override fun showToast(message: String) = Unit
-
-        override fun getString(
-            resId: Int,
-            vararg formatArgs: Any,
-        ): String = "res:$resId"
-
-        override fun currentElapsedRealtimeMs(): Long = elapsedMs.get()
-
-        override fun currentTimeMillis(): Long = 1_700_000_000_000L
-
-        override fun scheduleIdleSleepAlarm(triggerAtElapsedMs: Long) = Unit
-
-        override fun cancelIdleSleepAlarm() = Unit
-
-        override fun scheduleBoundaryAlarm(triggerAtWallClockMs: Long) = Unit
-
-        override fun cancelBoundaryAlarm() = Unit
-
-        override fun logD(
-            tag: String,
-            msg: String,
-        ) = Unit
-
-        override fun logI(
-            tag: String,
-            msg: String,
-        ) = Unit
-
-        override fun logW(
-            tag: String,
-            msg: String,
-        ) = Unit
-
-        override fun logE(
-            tag: String,
-            msg: String,
-            throwable: Throwable?,
-        ) = Unit
-    }
-
     private class RunningInfoNativeBridge(
         private vararg val instanceNames: String,
         private val routesJson: String = "[]",
@@ -230,7 +109,7 @@ class VpnControllerSplitTunnelTest {
                         idleSleepMinutes = 0,
                     ),
                 )
-            val platform = RecordingPlatformBridge()
+            val platform = FakePlatformBridge()
             val controller =
                 VpnController(
                     engine = engine,
@@ -356,7 +235,7 @@ class VpnControllerSplitTunnelTest {
                         idleSleepMinutes = 0,
                     ),
                 )
-            val platform = RecordingPlatformBridge()
+            val platform = FakePlatformBridge()
             val controller =
                 VpnController(
                     engine = engine,
@@ -456,7 +335,7 @@ class VpnControllerSplitTunnelTest {
                     ),
                 )
             val networksSource = FakeNetworksSource(listOf(workNet))
-            val platform = RecordingPlatformBridge()
+            val platform = FakePlatformBridge()
             val controller =
                 VpnController(
                     engine = engine,
@@ -593,7 +472,7 @@ class VpnControllerSplitTunnelTest {
                     ),
                 )
             val networksSource = FakeNetworksSource(listOf(workNet, homeNet))
-            val platform = RecordingPlatformBridge()
+            val platform = FakePlatformBridge()
             val controller =
                 VpnController(
                     engine = engine,

@@ -1,6 +1,5 @@
 package com.easytier.android.core.vpn
 
-import android.content.Intent
 import com.easytier.android.R
 import com.easytier.android.core.engine.EasyTierEngine
 import com.easytier.android.core.engine.InstanceState
@@ -9,18 +8,12 @@ import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.NetworkingMethod
 import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.data.store.AppSettings
-import com.easytier.android.data.store.NetworksSource
-import com.easytier.android.data.store.SettingsSource
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
@@ -45,244 +38,6 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 class VpnControllerBatchAndSleepTest {
-    private class FakeSettingsSource(
-        initial: AppSettings,
-    ) : SettingsSource {
-        val state = MutableStateFlow(initial)
-        override val settings: Flow<AppSettings> = state
-
-        override suspend fun setServiceDesiredRunning(running: Boolean) {
-            state.value = state.value.copy(serviceDesiredRunning = running)
-        }
-    }
-
-    private class FakeNetworksSource(
-        initial: List<SavedNetwork> = emptyList(),
-    ) : NetworksSource {
-        val state = MutableStateFlow(initial)
-        override val networks: Flow<List<SavedNetwork>> = state
-    }
-
-    private class FakeConnectivityMonitor : ConnectivityMonitorPort {
-        private val _hasPhysicalNetwork = MutableStateFlow(true)
-        override val hasPhysicalNetwork: StateFlow<Boolean> = _hasPhysicalNetwork.asStateFlow()
-        val discoveryBurstCalls = AtomicInteger(0)
-        val cancelDiscoveryBurstCalls = AtomicInteger(0)
-        val startCalls = AtomicInteger(0)
-        val stopCalls = AtomicInteger(0)
-        var onStart: (() -> Unit)? = null
-        var onQuerySnapshot: (() -> Unit)? = null
-
-        override fun querySnapshot(): NetworkConnectivityMonitor.ConnectivitySnapshot {
-            onQuerySnapshot?.invoke()
-            return NetworkConnectivityMonitor.ConnectivitySnapshot(
-                hasPhysicalNetwork = _hasPhysicalNetwork.value,
-                hasValidatedInternet = _hasPhysicalNetwork.value,
-            )
-        }
-
-        override fun start() {
-            startCalls.incrementAndGet()
-            onStart?.invoke()
-        }
-
-        override fun stop() {
-            stopCalls.incrementAndGet()
-        }
-
-        override fun triggerDiscoveryBurst() {
-            discoveryBurstCalls.incrementAndGet()
-        }
-
-        override fun cancelDiscoveryBurst() {
-            cancelDiscoveryBurstCalls.incrementAndGet()
-        }
-    }
-
-    private class FakeScreenSleepMonitor(
-        initialInteractive: Boolean = true,
-        initialUnlocked: Boolean = initialInteractive,
-        private val onStateChanged: ((ScreenSleepSnapshot) -> Unit)? = null,
-    ) : ScreenSleepMonitorPort {
-        @Volatile
-        override var isStarted: Boolean = false
-
-        @Volatile
-        override var screenInteractive: Boolean = initialInteractive
-
-        @Volatile
-        override var userUnlocked: Boolean = initialUnlocked
-
-        @Volatile
-        var isCharging: Boolean = false
-
-        @Volatile
-        var isWirelessDebugging: Boolean = false
-
-        override fun currentSnapshot() =
-            ScreenSleepSnapshot(
-                screenInteractive = screenInteractive,
-                userUnlocked = userUnlocked,
-                isCharging = isCharging,
-                isWirelessDebugging = isWirelessDebugging,
-            )
-
-        override fun refresh(): ScreenSleepSnapshot = currentSnapshot()
-
-        override fun start() {
-            isStarted = true
-        }
-
-        override fun stop() {
-            isStarted = false
-        }
-
-        fun emitScreenOn(keyguardLocked: Boolean) {
-            screenInteractive = true
-            userUnlocked = !keyguardLocked
-            onStateChanged?.invoke(currentSnapshot())
-        }
-
-        fun emitUserPresent() {
-            screenInteractive = true
-            userUnlocked = true
-            onStateChanged?.invoke(currentSnapshot())
-        }
-
-        fun emitScreenOff() {
-            screenInteractive = false
-            userUnlocked = false
-            onStateChanged?.invoke(currentSnapshot())
-        }
-
-        fun emitChargingChanged(charging: Boolean) {
-            isCharging = charging
-            onStateChanged?.invoke(currentSnapshot())
-        }
-
-        fun emitWirelessDebuggingChanged(enabled: Boolean) {
-            isWirelessDebugging = enabled
-            onStateChanged?.invoke(currentSnapshot())
-        }
-    }
-
-    private class FakePlatformBridge(
-        val elapsedMs: AtomicLong = AtomicLong(1_000L),
-        val wallClockMs: AtomicLong = AtomicLong(1_700_000_000_000L),
-        var onForegroundStart: ((String) -> Unit)? = null,
-    ) : VpnPlatformBridge {
-        val fgStartCalls = AtomicInteger(0)
-        val fgStopCalls = AtomicInteger(0)
-        val fgStartTexts = CopyOnWriteArrayList<String>()
-        val vpnStartTunCalls = AtomicInteger(0)
-        val startedTunSpecs = CopyOnWriteArrayList<TunSpec>()
-        val vpnStopTunCalls = AtomicInteger(0)
-        var simulatedFgStartDelayMs: Long = 0L
-
-        @Volatile
-        var scheduledIdleAlarmElapsedMs: Long? = null
-        val idleAlarmScheduleCalls = AtomicInteger(0)
-        val idleAlarmCancelCalls = AtomicInteger(0)
-
-        @Volatile
-        var scheduledBoundaryAlarmWallMs: Long? = null
-        val boundaryAlarmScheduleCalls = AtomicInteger(0)
-        val boundaryAlarmCancelCalls = AtomicInteger(0)
-
-        var onScheduleIdleAlarm: ((Long) -> Unit)? = null
-        var onCancelIdleAlarm: (() -> Unit)? = null
-        var onScheduleBoundaryAlarm: ((Long) -> Unit)? = null
-        var onCancelBoundaryAlarm: (() -> Unit)? = null
-
-        override fun prepareVpn(): Intent? = null
-
-        override fun startVpnTun(spec: TunSpec) {
-            vpnStartTunCalls.incrementAndGet()
-            startedTunSpecs.add(spec)
-        }
-
-        override fun stopVpnTun() {
-            vpnStopTunCalls.incrementAndGet()
-        }
-
-        override fun startForegroundService(text: String) {
-            if (simulatedFgStartDelayMs > 0L) Thread.sleep(simulatedFgStartDelayMs)
-            fgStartCalls.incrementAndGet()
-            fgStartTexts.add(text)
-            onForegroundStart?.invoke(text)
-        }
-
-        override fun stopForegroundService() {
-            fgStopCalls.incrementAndGet()
-        }
-
-        override fun showToast(message: String) = Unit
-
-        override fun getString(
-            resId: Int,
-            vararg formatArgs: Any,
-        ): String = if (formatArgs.isEmpty()) "res:$resId" else "res:$resId:${formatArgs.joinToString(",")}"
-
-        override fun currentElapsedRealtimeMs(): Long = elapsedMs.get()
-
-        override fun currentTimeMillis(): Long = wallClockMs.get()
-
-        override fun scheduleIdleSleepAlarm(triggerAtElapsedMs: Long) {
-            onScheduleIdleAlarm?.invoke(triggerAtElapsedMs)
-            scheduledIdleAlarmElapsedMs = triggerAtElapsedMs
-            idleAlarmScheduleCalls.incrementAndGet()
-        }
-
-        override fun cancelIdleSleepAlarm() {
-            onCancelIdleAlarm?.invoke()
-            scheduledIdleAlarmElapsedMs = null
-            idleAlarmCancelCalls.incrementAndGet()
-        }
-
-        override fun scheduleBoundaryAlarm(triggerAtWallClockMs: Long) {
-            onScheduleBoundaryAlarm?.invoke(triggerAtWallClockMs)
-            scheduledBoundaryAlarmWallMs = triggerAtWallClockMs
-            boundaryAlarmScheduleCalls.incrementAndGet()
-        }
-
-        override fun cancelBoundaryAlarm() {
-            onCancelBoundaryAlarm?.invoke()
-            scheduledBoundaryAlarmWallMs = null
-            boundaryAlarmCancelCalls.incrementAndGet()
-        }
-
-        suspend fun fireIdleAlarm(controller: VpnController) {
-            scheduledIdleAlarmElapsedMs = null
-            controller.onSleepAlarmTriggered(SleepAlarmKind.Idle)
-        }
-
-        suspend fun fireBoundaryAlarm(controller: VpnController) {
-            scheduledBoundaryAlarmWallMs = null
-            controller.onSleepAlarmTriggered(SleepAlarmKind.ScheduleBoundary)
-        }
-
-        override fun logD(
-            tag: String,
-            msg: String,
-        ) = Unit
-
-        override fun logI(
-            tag: String,
-            msg: String,
-        ) = Unit
-
-        override fun logW(
-            tag: String,
-            msg: String,
-        ) = Unit
-
-        override fun logE(
-            tag: String,
-            msg: String,
-            throwable: Throwable?,
-        ) = Unit
-    }
-
     private class CountingNativeBridge(
         private val failingName: String? = null,
         private val simulatedRunDelayMs: Long = 0L,
@@ -2528,22 +2283,7 @@ class VpnControllerBatchAndSleepTest {
                         multicastHeld.set(false)
                     }
                 }
-            val connectivityBridge =
-                object : NetworkConnectivityMonitor.SystemBridge {
-                    override fun querySystemConnectivity() =
-                        NetworkConnectivityMonitor.ConnectivitySnapshot(
-                            hasPhysicalNetwork = true,
-                            hasValidatedInternet = true,
-                        )
-
-                    override fun registerNetworkCallback(callback: android.net.ConnectivityManager.NetworkCallback) = Unit
-
-                    override fun unregisterNetworkCallback(callback: android.net.ConnectivityManager.NetworkCallback) = Unit
-
-                    override fun isScreenInteractive(): Boolean = true
-
-                    override fun createMulticastLock(): NetworkConnectivityMonitor.MulticastLockHandle = multicastLock
-                }
+            val connectivityBridge = FakeConnectivitySystemBridge(multicastLock = multicastLock)
 
             lateinit var sleepMonitor: FakeScreenSleepMonitor
             controller =

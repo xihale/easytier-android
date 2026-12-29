@@ -1,6 +1,5 @@
 package com.easytier.android.core.vpn
 
-import android.content.Intent
 import com.easytier.android.core.diagnostics.DiagnosticLogStore
 import com.easytier.android.core.engine.EasyTierEngine
 import com.easytier.android.core.engine.InstanceState
@@ -9,15 +8,9 @@ import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.NetworkingMethod
 import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.data.store.AppSettings
-import com.easytier.android.data.store.NetworksSource
-import com.easytier.android.data.store.SettingsSource
 import com.easytier.android.data.store.SplitTunnelMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -27,148 +20,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.tomlj.Toml
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicLong
 
 class VpnControllerNetworkIdKeyingTest {
-    private class FakeSettingsSource(
-        initial: AppSettings,
-    ) : SettingsSource {
-        val state = MutableStateFlow(initial)
-        override val settings: Flow<AppSettings> = state
-
-        override suspend fun setServiceDesiredRunning(running: Boolean) {
-            state.value = state.value.copy(serviceDesiredRunning = running)
-        }
-    }
-
-    private class FakeNetworksSource(
-        initial: List<SavedNetwork> = emptyList(),
-    ) : NetworksSource {
-        val state = MutableStateFlow(initial)
-        override val networks: Flow<List<SavedNetwork>> = state
-    }
-
-    private class FakeConnectivityMonitor : ConnectivityMonitorPort {
-        private val _hasPhysicalNetwork = MutableStateFlow(true)
-        override val hasPhysicalNetwork: StateFlow<Boolean> = _hasPhysicalNetwork.asStateFlow()
-
-        override fun querySnapshot() = NetworkConnectivityMonitor.ConnectivitySnapshot(true, true)
-
-        override fun start() = Unit
-
-        override fun stop() = Unit
-
-        override fun triggerDiscoveryBurst() = Unit
-
-        override fun cancelDiscoveryBurst() = Unit
-    }
-
-    private class FakeScreenSleepMonitor : ScreenSleepMonitorPort {
-        override var isStarted: Boolean = false
-        override val screenInteractive: Boolean = true
-
-        override fun currentSnapshot() =
-            ScreenSleepSnapshot(
-                screenInteractive = true,
-                isCharging = false,
-                isWirelessDebugging = false,
-            )
-
-        override fun refresh() = currentSnapshot()
-
-        override fun start() {
-            isStarted = true
-        }
-
-        override fun stop() {
-            isStarted = false
-        }
-    }
-
-    private class RecordingPlatformBridge : VpnPlatformBridge {
-        val tunSpecs = CopyOnWriteArrayList<TunSpec>()
-        val foregroundTexts = CopyOnWriteArrayList<String>()
-        val toasts = CopyOnWriteArrayList<String>()
-        val logs = CopyOnWriteArrayList<String>()
-        val stopVpnTunCalls = AtomicInteger(0)
-        val stopForegroundCalls = AtomicInteger(0)
-        val elapsedMs = AtomicLong(1_000L)
-
-        override fun prepareVpn(): Intent? = null
-
-        override fun startVpnTun(spec: TunSpec) {
-            tunSpecs.add(spec)
-        }
-
-        override fun stopVpnTun() {
-            stopVpnTunCalls.incrementAndGet()
-        }
-
-        override fun startForegroundService(text: String) {
-            foregroundTexts.add(text)
-        }
-
-        override fun stopForegroundService() {
-            stopForegroundCalls.incrementAndGet()
-        }
-
-        override fun showToast(message: String) {
-            toasts.add(message)
-        }
-
-        override fun getString(
-            resId: Int,
-            vararg formatArgs: Any,
-        ): String =
-            if (formatArgs.isEmpty()) {
-                "res:$resId"
-            } else {
-                "res:$resId(${formatArgs.joinToString(",")})"
-            }
-
-        override fun currentElapsedRealtimeMs(): Long = elapsedMs.get()
-
-        override fun currentTimeMillis(): Long = 1_700_000_000_000L
-
-        override fun scheduleIdleSleepAlarm(triggerAtElapsedMs: Long) = Unit
-
-        override fun cancelIdleSleepAlarm() = Unit
-
-        override fun scheduleBoundaryAlarm(triggerAtWallClockMs: Long) = Unit
-
-        override fun cancelBoundaryAlarm() = Unit
-
-        override fun logD(
-            tag: String,
-            msg: String,
-        ) {
-            logs.add(msg)
-        }
-
-        override fun logI(
-            tag: String,
-            msg: String,
-        ) {
-            logs.add(msg)
-        }
-
-        override fun logW(
-            tag: String,
-            msg: String,
-        ) {
-            logs.add(msg)
-        }
-
-        override fun logE(
-            tag: String,
-            msg: String,
-            throwable: Throwable?,
-        ) {
-            logs.add(msg)
-        }
-    }
-
     private class RecordingNativeBridge(
         private val failInstanceName: String? = null,
     ) : NativeEngineBridge {
@@ -265,7 +118,7 @@ class VpnControllerNetworkIdKeyingTest {
                     diagnosticLogStore = logStore,
                 )
             val networksSource = FakeNetworksSource(listOf(initial))
-            val platform = RecordingPlatformBridge()
+            val platform = FakePlatformBridge()
             val controller =
                 VpnController(
                     engine = engine,
@@ -350,7 +203,7 @@ class VpnControllerNetworkIdKeyingTest {
                     ioDispatcher = Dispatchers.IO,
                 )
             val networksSource = FakeNetworksSource(listOf(initial))
-            val platform = RecordingPlatformBridge()
+            val platform = FakePlatformBridge()
             val controller =
                 VpnController(
                     engine = engine,
@@ -435,7 +288,7 @@ class VpnControllerNetworkIdKeyingTest {
                     nativeBridge = nativeBridge,
                     ioDispatcher = Dispatchers.IO,
                 )
-            val platform = RecordingPlatformBridge()
+            val platform = FakePlatformBridge()
             val controller =
                 VpnController(
                     engine = engine,

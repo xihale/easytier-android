@@ -17,7 +17,6 @@ import com.easytier.android.R
 import com.easytier.android.core.clash.ClashRouteGenerator
 import com.easytier.android.core.diagnostics.DiagnosticLogLevel
 import com.easytier.android.core.engine.EasyTierEngine
-import com.easytier.android.core.engine.NativeEngineBridge
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.data.store.AppSettings
@@ -246,12 +245,8 @@ class EasyTierVpnServiceNotificationTest {
             val settingsFlow = MutableStateFlow(AppSettings(enableVpn = true))
             val networksFlow = MutableStateFlow(listOf(netHome, netOffice))
             val fakeBridge =
-                object : NativeEngineBridge {
-                    override fun runNetworkInstance(config: String): Int = 0
-
-                    override fun retainNetworkInstance(instanceNames: Array<String>?): Int = 0
-
-                    override fun collectNetworkInfos(maxLength: Int): String =
+                FakeNativeEngineBridge(
+                    onCollectNetworkInfos = {
                         """
                         {
                           "map": {
@@ -280,95 +275,25 @@ class EasyTierVpnServiceNotificationTest {
                           }
                         }
                         """.trimIndent()
-
-                    override fun getLastError(): String? = null
-                }
+                    },
+                )
             val engine = EasyTierEngine(appContext = app, nativeBridge = fakeBridge, ioDispatcher = Dispatchers.IO)
             val serviceActions =
-                object : VpnServiceActions {
-                    override fun startVpn(
-                        context: Context,
-                        spec: TunSpec,
-                    ) {
+                FakeVpnServiceActions(
+                    onStartVpn = { _, spec ->
                         startedTunCalls.add(spec to listOf(spec.instanceName))
-                    }
-
-                    override fun startVpn(
-                        context: Context,
-                        spec: TunSpec,
-                        activeNetworkNames: List<String>,
-                        activeExitNodeLabel: String?,
-                    ) {
+                    },
+                    onStartVpnWithMeta = { _, spec, activeNetworkNames, _ ->
                         startedTunCalls.add(spec to activeNetworkNames)
-                    }
-
-                    override fun updateVpnNotification(
-                        context: Context,
-                        displayName: String,
-                        activeNetworkNames: List<String>,
-                        activeExitNodeLabel: String?,
-                    ) {
+                    },
+                    onUpdateVpnNotification = { _, displayName, activeNetworkNames, activeExitNodeLabel ->
                         notificationUpdates.add(
                             NotificationUpdateCall(displayName, activeNetworkNames, activeExitNodeLabel),
                         )
-                    }
-
-                    override fun stopTun(context: Context) = Unit
-
-                    override fun startForeground(
-                        context: Context,
-                        text: String,
-                    ) = Unit
-
-                    override fun stopForeground(context: Context) = Unit
-                }
-            val connectivityBridge =
-                object : NetworkConnectivityMonitor.SystemBridge {
-                    private val lock =
-                        object : NetworkConnectivityMonitor.MulticastLockHandle {
-                            override val isHeld: Boolean = false
-
-                            override fun acquire() = Unit
-
-                            override fun release() = Unit
-                        }
-
-                    override fun querySystemConnectivity() =
-                        NetworkConnectivityMonitor.ConnectivitySnapshot(
-                            hasPhysicalNetwork = true,
-                            hasValidatedInternet = true,
-                        )
-
-                    override fun registerNetworkCallback(callback: android.net.ConnectivityManager.NetworkCallback) = Unit
-
-                    override fun unregisterNetworkCallback(callback: android.net.ConnectivityManager.NetworkCallback) = Unit
-
-                    override fun isScreenInteractive(): Boolean = true
-
-                    override fun createMulticastLock(): NetworkConnectivityMonitor.MulticastLockHandle = lock
-                }
-            val sleepMonitor =
-                object : ScreenSleepController {
-                    override var isStarted: Boolean = false
-                    override val screenInteractive: Boolean = true
-
-                    override fun start() {
-                        isStarted = true
-                    }
-
-                    override fun stop() {
-                        isStarted = false
-                    }
-
-                    override fun currentSnapshot() =
-                        ScreenSleepSnapshot(
-                            screenInteractive = true,
-                            isCharging = false,
-                            isWirelessDebugging = false,
-                        )
-
-                    override fun refresh() = currentSnapshot()
-                }
+                    },
+                )
+            val connectivityBridge = FakeConnectivitySystemBridge()
+            val sleepMonitor = FakeScreenSleepMonitor()
             val controller =
                 VpnController(
                     context = app,
@@ -620,102 +545,24 @@ class EasyTierVpnServiceNotificationTest {
 
             val settingsFlow = MutableStateFlow(AppSettings(enableVpn = true))
             val networksFlow = MutableStateFlow(listOf(netHome, netOffice, netManual))
-            val fakeBridge =
-                object : NativeEngineBridge {
-                    override fun runNetworkInstance(config: String): Int = 0
-
-                    override fun retainNetworkInstance(instanceNames: Array<String>?): Int = 0
-
-                    override fun collectNetworkInfos(maxLength: Int): String = infosJson.get()
-
-                    override fun getLastError(): String? = null
-                }
+            val fakeBridge = FakeNativeEngineBridge(onCollectNetworkInfos = { infosJson.get() })
             val engine = EasyTierEngine(appContext = app, nativeBridge = fakeBridge, ioDispatcher = Dispatchers.IO)
             val serviceActions =
-                object : VpnServiceActions {
-                    override fun startVpn(
-                        context: Context,
-                        spec: TunSpec,
-                    ) {
+                FakeVpnServiceActions(
+                    onStartVpn = { _, spec ->
                         calls.add(TunStartCall(spec, listOf(spec.displayName), null))
                         notificationEvents.add(NotificationEvent(true, listOf(spec.displayName), null))
-                    }
-
-                    override fun startVpn(
-                        context: Context,
-                        spec: TunSpec,
-                        activeNetworkNames: List<String>,
-                        activeExitNodeLabel: String?,
-                    ) {
+                    },
+                    onStartVpnWithMeta = { _, spec, activeNetworkNames, activeExitNodeLabel ->
                         calls.add(TunStartCall(spec, activeNetworkNames, activeExitNodeLabel))
                         notificationEvents.add(NotificationEvent(true, activeNetworkNames, activeExitNodeLabel))
-                    }
-
-                    override fun updateVpnNotification(
-                        context: Context,
-                        displayName: String,
-                        activeNetworkNames: List<String>,
-                        activeExitNodeLabel: String?,
-                    ) {
+                    },
+                    onUpdateVpnNotification = { _, _, activeNetworkNames, activeExitNodeLabel ->
                         notificationEvents.add(NotificationEvent(false, activeNetworkNames, activeExitNodeLabel))
-                    }
-
-                    override fun stopTun(context: Context) = Unit
-
-                    override fun startForeground(
-                        context: Context,
-                        text: String,
-                    ) = Unit
-
-                    override fun stopForeground(context: Context) = Unit
-                }
-            val connectivityBridge =
-                object : NetworkConnectivityMonitor.SystemBridge {
-                    private val lock =
-                        object : NetworkConnectivityMonitor.MulticastLockHandle {
-                            override val isHeld: Boolean = false
-
-                            override fun acquire() = Unit
-
-                            override fun release() = Unit
-                        }
-
-                    override fun querySystemConnectivity() =
-                        NetworkConnectivityMonitor.ConnectivitySnapshot(
-                            hasPhysicalNetwork = true,
-                            hasValidatedInternet = true,
-                        )
-
-                    override fun registerNetworkCallback(callback: android.net.ConnectivityManager.NetworkCallback) = Unit
-
-                    override fun unregisterNetworkCallback(callback: android.net.ConnectivityManager.NetworkCallback) = Unit
-
-                    override fun isScreenInteractive(): Boolean = true
-
-                    override fun createMulticastLock(): NetworkConnectivityMonitor.MulticastLockHandle = lock
-                }
-            val sleepMonitor =
-                object : ScreenSleepController {
-                    override var isStarted: Boolean = false
-                    override val screenInteractive: Boolean = true
-
-                    override fun start() {
-                        isStarted = true
-                    }
-
-                    override fun stop() {
-                        isStarted = false
-                    }
-
-                    override fun currentSnapshot() =
-                        ScreenSleepSnapshot(
-                            screenInteractive = true,
-                            isCharging = false,
-                            isWirelessDebugging = false,
-                        )
-
-                    override fun refresh() = currentSnapshot()
-                }
+                    },
+                )
+            val connectivityBridge = FakeConnectivitySystemBridge()
+            val sleepMonitor = FakeScreenSleepMonitor()
             val controller =
                 VpnController(
                     context = app,
@@ -1021,12 +868,8 @@ class EasyTierVpnServiceNotificationTest {
             val networksFlow = MutableStateFlow(listOf(hostingNet, remoteNet))
             val fgTexts = CopyOnWriteArrayList<String>()
             val fakeBridge =
-                object : NativeEngineBridge {
-                    override fun runNetworkInstance(config: String): Int = 0
-
-                    override fun retainNetworkInstance(instanceNames: Array<String>?): Int = 0
-
-                    override fun collectNetworkInfos(maxLength: Int): String =
+                FakeNativeEngineBridge(
+                    onCollectNetworkInfos = {
                         """
                         {
                           "map": {
@@ -1065,75 +908,17 @@ class EasyTierVpnServiceNotificationTest {
                           }
                         }
                         """.trimIndent()
-
-                    override fun getLastError(): String? = null
-                }
+                    },
+                )
             val engine = EasyTierEngine(appContext = app, nativeBridge = fakeBridge, ioDispatcher = Dispatchers.IO)
             val serviceActions =
-                object : VpnServiceActions {
-                    override fun startVpn(
-                        context: Context,
-                        spec: TunSpec,
-                    ) = Unit
-
-                    override fun stopTun(context: Context) = Unit
-
-                    override fun startForeground(
-                        context: Context,
-                        text: String,
-                    ) {
+                FakeVpnServiceActions(
+                    onStartForeground = { _, text ->
                         fgTexts.add(text)
-                    }
-
-                    override fun stopForeground(context: Context) = Unit
-                }
-            val connectivityBridge =
-                object : NetworkConnectivityMonitor.SystemBridge {
-                    private val lock =
-                        object : NetworkConnectivityMonitor.MulticastLockHandle {
-                            override val isHeld: Boolean = false
-
-                            override fun acquire() = Unit
-
-                            override fun release() = Unit
-                        }
-
-                    override fun querySystemConnectivity() =
-                        NetworkConnectivityMonitor.ConnectivitySnapshot(
-                            hasPhysicalNetwork = true,
-                            hasValidatedInternet = true,
-                        )
-
-                    override fun registerNetworkCallback(callback: android.net.ConnectivityManager.NetworkCallback) = Unit
-
-                    override fun unregisterNetworkCallback(callback: android.net.ConnectivityManager.NetworkCallback) = Unit
-
-                    override fun isScreenInteractive(): Boolean = true
-
-                    override fun createMulticastLock(): NetworkConnectivityMonitor.MulticastLockHandle = lock
-                }
-            val sleepMonitor =
-                object : ScreenSleepController {
-                    override var isStarted: Boolean = false
-                    override val screenInteractive: Boolean = true
-
-                    override fun start() {
-                        isStarted = true
-                    }
-
-                    override fun stop() {
-                        isStarted = false
-                    }
-
-                    override fun currentSnapshot() =
-                        ScreenSleepSnapshot(
-                            screenInteractive = true,
-                            isCharging = false,
-                            isWirelessDebugging = false,
-                        )
-
-                    override fun refresh() = currentSnapshot()
-                }
+                    },
+                )
+            val connectivityBridge = FakeConnectivitySystemBridge()
+            val sleepMonitor = FakeScreenSleepMonitor()
             val controller =
                 VpnController(
                     context = app,
