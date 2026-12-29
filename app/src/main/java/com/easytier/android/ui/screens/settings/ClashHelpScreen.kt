@@ -95,8 +95,6 @@ private data class ClashInputs(
     val socks5Port: Int,
     val cidrs: List<String>,
     val zones: List<String>,
-    val hasRunningInstance: Boolean,
-    val savedConfigsSummary: String = "",
     val directRules: String = "",
 )
 
@@ -175,8 +173,6 @@ fun ClashHelpScreen(
                     socks5Port = settings.socks5Port,
                     cidrs = cidrs,
                     zones = zones,
-                    hasRunningInstance = running.isNotEmpty(),
-                    savedConfigsSummary = direct,
                     directRules = direct,
                 )
             }.distinctUntilChanged()
