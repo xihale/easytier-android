@@ -180,6 +180,9 @@ run_staged_script_test "Gradle cache pruning" ".github/scripts/test_prune_gradle
 run_staged_script_test "patch verification" ".github/scripts/test_verify_patches.sh" \
     .github/scripts/verify-patches.sh .github/scripts/test_verify_patches.sh
 
+run_staged_script_test "JNI tag immutability" ".github/scripts/test_check_jni_tag_immutable.sh" \
+    .github/scripts/check_jni_tag_immutable.sh .github/scripts/test_check_jni_tag_immutable.sh .github/workflows/jni-build.yml
+
 run_linter_on_files() {
     linter_cmd="$1"
     file_list="$2"
