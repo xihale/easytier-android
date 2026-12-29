@@ -149,6 +149,7 @@ FIXTURE_PATCHES_SHA256="$(bash "$COMPUTE_PATCHES_SCRIPT" "$FIXTURE_PATCHES")"
 DRIFTED_PATCHES="$TMP_ROOT/patches_drifted"
 cp -R "$FIXTURE_PATCHES" "$DRIFTED_PATCHES"
 printf 'diff --git a/c b/c\n' > "$DRIFTED_PATCHES/0003-drifted.patch"
+DRIFTED_PATCHES_SHA256="$(bash "$COMPUTE_PATCHES_SCRIPT" "$DRIFTED_PATCHES")"
 
 run_case() {
   local name="$1"
@@ -540,6 +541,28 @@ if [ ! -f "$OUT_SO" ] || ! cmp -s "$OUT_SO" "$VALID_SO_FILE"; then
   cat "$TMP_ROOT/c11.log"
   exit 1
 fi
-echo "PASS [allow_patch_drift]: explicit ALLOW_PATCH_DRIFT=true bypassed patch drift while keeping sha256 and symbol checks"
+if ! grep -q '^::warning::' "$TMP_ROOT/c11.log" \
+  || ! grep -q "$FIXTURE_PATCHES_SHA256" "$TMP_ROOT/c11.log" \
+  || ! grep -q "$DRIFTED_PATCHES_SHA256" "$TMP_ROOT/c11.log"; then
+  echo "FAIL [allow_patch_drift]: expected ::warning:: annotation naming both lockfile and current patches_sha256 digests"
+  cat "$TMP_ROOT/c11.log"
+  exit 1
+fi
+echo "PASS [allow_patch_drift]: explicit ALLOW_PATCH_DRIFT=true emitted drift warning with both digests while keeping sha256 and symbol checks"
+
+# Case 12: ALLOW_PATCH_DRIFT=true with matching patches_sha256 stages .so without emitting a drift warning
+run_case "allow_patch_drift_matching" REPO="xihale/easytier-android" UPSTREAM_REPO="xihale/easytier-android" JNI_LOCKFILE="$LOCK1" JNI_PATCHES_DIR="$FIXTURE_PATCHES" ALLOW_PATCH_DRIFT="true" >"$TMP_ROOT/c12.log" 2>&1
+OUT_SO="$TMP_ROOT/case_allow_patch_drift_matching/app/src/main/jniLibs/arm64-v8a/libeasytier_android_jni.so"
+if [ ! -f "$OUT_SO" ] || ! cmp -s "$OUT_SO" "$VALID_SO_FILE"; then
+  echo "FAIL [allow_patch_drift_matching]: expected verified .so to be staged"
+  cat "$TMP_ROOT/c12.log"
+  exit 1
+fi
+if grep -q '^::warning::' "$TMP_ROOT/c12.log"; then
+  echo "FAIL [allow_patch_drift_matching]: unexpected drift warning when patches_sha256 matches"
+  cat "$TMP_ROOT/c12.log"
+  exit 1
+fi
+echo "PASS [allow_patch_drift_matching]: ALLOW_PATCH_DRIFT=true emitted no warning when patches_sha256 matched"
 
 echo "ALL fetch-jni VERIFICATION CHECKS PASSED"

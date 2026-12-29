@@ -1,8 +1,12 @@
 name: JNI Build
 
-# 手动触发：从 EasyTier/EasyTier 上游源码构建 libeasytier_android_jni.so，
-# 并作为资产上传到本仓库的 jni-* Release，供 CI / Release 工作流下载使用。
+# 自动/手动触发：从 EasyTier/EasyTier 上游源码构建 libeasytier_android_jni.so，
+# 并作为资产上传到本仓库的 jni-* Release，随后自动发起 PR 更新 jni-lock.json。
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'patches/**'
   workflow_dispatch:
     inputs:
       version:
@@ -153,7 +157,9 @@ jobs:
           set -euo pipefail
           VERSION="$INPUT_VERSION"
           if [ -z "$VERSION" ]; then
-            VERSION="$(date +%Y%m%d)-$(cd easytier-upstream && git rev-parse --short HEAD)"
+            PATCHES_SHA256="$(bash .github/scripts/compute-patches-sha256.sh patches)"
+            PATCHES_SHORT="${PATCHES_SHA256:0:8}"
+            VERSION="$(date +%Y%m%d)-$(cd easytier-upstream && git rev-parse --short HEAD)-${PATCHES_SHORT}"
           elif [[ ! "$VERSION" =~ ^[A-Za-z0-9._-]+$ ]]; then
             echo "::error::Invalid version input: must match ^[A-Za-z0-9._-]+$ (no whitespace, newlines, slashes, or shell metacharacters)" >&2
             exit 1
@@ -231,6 +237,7 @@ jobs:
           path: |
             ${{ runner.temp }}/jni/libeasytier_android_jni-arm64-v8a.so
             ${{ runner.temp }}/jni/libeasytier_android_jni-arm64-v8a.so.sha256
+            ${{ runner.temp }}/jni/jni-lock.json
             ${{ runner.temp }}/jni/release-notes.md
           if-no-files-found: error
 
@@ -262,3 +269,28 @@ jobs:
           files: |
             ${{ runner.temp }}/jni/libeasytier_android_jni-arm64-v8a.so
             ${{ runner.temp }}/jni/libeasytier_android_jni-arm64-v8a.so.sha256
+
+  update-lockfile:
+    needs: [build, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+
+      - name: Download JNI release artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: jni-release-artifacts
+          path: ${{ runner.temp }}/jni
+
+      - name: Open or update jni-lock.json pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GENERATED_LOCKFILE: ${{ runner.temp }}/jni/jni-lock.json
+          JNI_TAG: ${{ needs.build.outputs.tag }}
+          BASE_BRANCH: main
+        run: bash .github/scripts/update_jni_lockfile_pr.sh
