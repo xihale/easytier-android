@@ -137,6 +137,8 @@ class DiagnosticLogsComposeTest {
             }
         }
 
+        composeRule.onNodeWithText("Show technical details").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithText("Failed to bind TUN interface").assertIsDisplayed()
         composeRule.onNodeWithText("View diagnostic logs").assertIsDisplayed().performClick()
         assertTrue(openedLogs)
