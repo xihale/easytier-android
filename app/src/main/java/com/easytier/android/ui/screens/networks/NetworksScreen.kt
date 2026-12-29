@@ -153,9 +153,11 @@ import com.easytier.android.ui.screens.status.ExitNodeInlineToggleButton
 import com.easytier.android.ui.screens.status.ExitNodeMutationResult
 import com.easytier.android.ui.screens.status.ExitNodeStatusBadge
 import com.easytier.android.ui.screens.status.ExitNodeStopHostingButton
+import com.easytier.android.ui.screens.status.PendingKeyTracker
 import com.easytier.android.ui.screens.status.applyExitNodeSelection
 import com.easytier.android.ui.screens.status.applyRunAsExitNode
 import com.easytier.android.ui.screens.status.exitNodePendingKey
+import com.easytier.android.ui.screens.status.toErrorMessage
 import com.easytier.android.ui.screens.toml.IMPORT_DOCUMENT_MIME_TYPES
 import com.easytier.android.ui.screens.toml.LocalConfigImportPipeline
 import com.easytier.android.ui.screens.toml.LocalConfigImportResult
@@ -344,20 +346,8 @@ class NetworksViewModel(
     /** 异步启动/连接异常事件流。 */
     val serviceErrors = container.vpnController.serviceErrors
 
-    private val _pendingExitNodeNetworks = MutableStateFlow<Set<String>>(emptySet())
-    val pendingExitNodeNetworks: StateFlow<Set<String>> = _pendingExitNodeNetworks.asStateFlow()
-
-    private fun tryAcquireExitNodePending(key: String): Boolean {
-        while (true) {
-            val current = _pendingExitNodeNetworks.value
-            if (key in current) return false
-            if (_pendingExitNodeNetworks.compareAndSet(current, current + key)) return true
-        }
-    }
-
-    private fun releaseExitNodePending(key: String) {
-        _pendingExitNodeNetworks.update { it - key }
-    }
+    private val exitNodePendingTracker = PendingKeyTracker()
+    val pendingExitNodeNetworks: StateFlow<Set<String>> = exitNodePendingTracker.pendingKeys
 
     /** 勾选/取消勾选网络：持久化 + 服务运行中同步引擎。 */
     fun setEnabled(
@@ -392,43 +382,25 @@ class NetworksViewModel(
         onError: ((String) -> Unit)? = null,
     ) {
         val pendingKey = exitNodePendingKey(savedNetworkId, networkName)
-        if (!tryAcquireExitNodePending(pendingKey)) return
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                when (
-                    val result =
-                        applyExitNodeSelection(
-                            networkName = networkName,
-                            peerIp = null,
-                            savedNetworkId = savedNetworkId,
-                            loadSavedNetworks = { container.networksRepository.networks.first() },
-                            saveNetwork = { updated -> container.networksRepository.save(updated) },
-                            reloadNetwork = reloadNetwork,
-                        )
-                ) {
-                    is ExitNodeMutationResult.Applied -> {
-                        onDisabled?.invoke(result.previousExitNode)
-                    }
-
-                    is ExitNodeMutationResult.ReloadFailed -> {
-                        onError?.invoke(
-                            result.message?.takeIf { it.isNotBlank() }
-                                ?: container.appContext.getString(R.string.status_exit_node_toast_reload_failed),
-                        )
-                    }
-
-                    ExitNodeMutationResult.ManualRoutesActive -> {
-                        onError?.invoke(container.appContext.getString(R.string.status_exit_node_toast_manual_routes))
-                    }
-
-                    ExitNodeMutationResult.InvalidAddress,
-                    ExitNodeMutationResult.BlockedByRemoteExitNode,
-                    ExitNodeMutationResult.BlockedByHostingExitNode,
-                    ExitNodeMutationResult.NoOp,
-                    -> {}
+        exitNodePendingTracker.launchIfIdle(viewModelScope, pendingKey) {
+            when (
+                val result =
+                    applyExitNodeSelection(
+                        networkName = networkName,
+                        peerIp = null,
+                        savedNetworkId = savedNetworkId,
+                        loadSavedNetworks = { container.networksRepository.networks.first() },
+                        saveNetwork = { updated -> container.networksRepository.save(updated) },
+                        reloadNetwork = reloadNetwork,
+                    )
+            ) {
+                is ExitNodeMutationResult.Applied -> {
+                    onDisabled?.invoke(result.previousExitNode)
                 }
-            } finally {
-                releaseExitNodePending(pendingKey)
+
+                else -> {
+                    result.toErrorMessage(container.appContext)?.let { onError?.invoke(it) }
+                }
             }
         }
     }
@@ -442,51 +414,25 @@ class NetworksViewModel(
         onError: ((String) -> Unit)? = null,
     ) {
         val pendingKey = exitNodePendingKey(savedNetworkId, networkName)
-        if (!tryAcquireExitNodePending(pendingKey)) return
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                when (
-                    val result =
-                        applyExitNodeSelection(
-                            networkName = networkName,
-                            peerIp = peerIp,
-                            savedNetworkId = savedNetworkId,
-                            loadSavedNetworks = { container.networksRepository.networks.first() },
-                            saveNetwork = { updated -> container.networksRepository.save(updated) },
-                            reloadNetwork = reloadNetwork,
-                        )
-                ) {
-                    is ExitNodeMutationResult.Applied -> {
-                        onRestored?.invoke()
-                    }
-
-                    is ExitNodeMutationResult.ReloadFailed -> {
-                        onError?.invoke(
-                            result.message?.takeIf { it.isNotBlank() }
-                                ?: container.appContext.getString(R.string.status_exit_node_toast_reload_failed),
-                        )
-                    }
-
-                    ExitNodeMutationResult.ManualRoutesActive -> {
-                        onError?.invoke(container.appContext.getString(R.string.status_exit_node_toast_manual_routes))
-                    }
-
-                    ExitNodeMutationResult.InvalidAddress -> {
-                        onError?.invoke(container.appContext.getString(R.string.status_exit_node_toast_invalid))
-                    }
-
-                    ExitNodeMutationResult.BlockedByHostingExitNode -> {
-                        onError?.invoke(
-                            container.appContext.getString(R.string.status_exit_node_toast_remote_blocked_by_hosting),
-                        )
-                    }
-
-                    ExitNodeMutationResult.BlockedByRemoteExitNode,
-                    ExitNodeMutationResult.NoOp,
-                    -> {}
+        exitNodePendingTracker.launchIfIdle(viewModelScope, pendingKey) {
+            when (
+                val result =
+                    applyExitNodeSelection(
+                        networkName = networkName,
+                        peerIp = peerIp,
+                        savedNetworkId = savedNetworkId,
+                        loadSavedNetworks = { container.networksRepository.networks.first() },
+                        saveNetwork = { updated -> container.networksRepository.save(updated) },
+                        reloadNetwork = reloadNetwork,
+                    )
+            ) {
+                is ExitNodeMutationResult.Applied -> {
+                    onRestored?.invoke()
                 }
-            } finally {
-                releaseExitNodePending(pendingKey)
+
+                else -> {
+                    result.toErrorMessage(container.appContext)?.let { onError?.invoke(it) }
+                }
             }
         }
     }

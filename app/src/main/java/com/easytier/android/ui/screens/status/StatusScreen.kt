@@ -1,6 +1,7 @@
 package com.easytier.android.ui.screens.status
 
 import android.content.ClipData
+import android.content.Context
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -85,10 +86,12 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -161,6 +164,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToLong
 
 /** 不可变对等节点行展示模型：仅包含 PeerRow 渲染所需的稳定基础类型，便于 Compose 跳过未变化行的重组。 */
@@ -1005,10 +1009,88 @@ internal sealed interface ExitNodeMutationResult {
     ) : ExitNodeMutationResult
 }
 
+internal fun ExitNodeMutationResult.toErrorMessage(context: Context): String? =
+    when (this) {
+        is ExitNodeMutationResult.ReloadFailed -> {
+            message?.takeIf { it.isNotBlank() }
+                ?: context.getString(R.string.status_exit_node_toast_reload_failed)
+        }
+
+        ExitNodeMutationResult.ManualRoutesActive -> {
+            context.getString(R.string.status_exit_node_toast_manual_routes)
+        }
+
+        ExitNodeMutationResult.InvalidAddress -> {
+            context.getString(R.string.status_exit_node_toast_invalid)
+        }
+
+        ExitNodeMutationResult.BlockedByHostingExitNode -> {
+            context.getString(R.string.status_exit_node_toast_remote_blocked_by_hosting)
+        }
+
+        ExitNodeMutationResult.BlockedByRemoteExitNode -> {
+            context.getString(R.string.status_exit_node_toast_hosting_blocked_by_remote)
+        }
+
+        is ExitNodeMutationResult.Applied,
+        ExitNodeMutationResult.NoOp,
+        -> {
+            null
+        }
+    }
+
 internal fun exitNodePendingKey(
     savedNetworkId: String?,
     networkName: String,
 ): String = savedNetworkId ?: networkName
+
+/** 原子跟踪正在执行变更的网络键集合，防止同一网络并发重复提交。 */
+internal class PendingKeyTracker {
+    private val _pendingKeys = MutableStateFlow<Set<String>>(emptySet())
+    val pendingKeys: StateFlow<Set<String>> = _pendingKeys.asStateFlow()
+
+    fun tryAcquire(key: String): Boolean {
+        while (true) {
+            val current = _pendingKeys.value
+            if (key in current) return false
+            if (_pendingKeys.compareAndSet(current, current + key)) return true
+        }
+    }
+
+    fun release(key: String) {
+        _pendingKeys.update { it - key }
+    }
+
+    fun launchIfIdle(
+        scope: CoroutineScope,
+        key: String,
+        dispatcher: CoroutineDispatcher = Dispatchers.IO,
+        block: suspend () -> Unit,
+    ): Boolean {
+        if (!tryAcquire(key)) return false
+        val released = AtomicBoolean(false)
+        val releaseOnce = {
+            if (released.compareAndSet(false, true)) {
+                release(key)
+            }
+        }
+        try {
+            val job =
+                scope.launch(dispatcher) {
+                    try {
+                        block()
+                    } finally {
+                        releaseOnce()
+                    }
+                }
+            job.invokeOnCompletion { releaseOnce() }
+        } catch (t: Throwable) {
+            releaseOnce()
+            throw t
+        }
+        return true
+    }
+}
 
 private sealed interface SavedNetworkTransformResult<out R> {
     data class Abort<R>(
@@ -1540,20 +1622,8 @@ class StatusViewModel(
     private val _selectedPeerKey = MutableStateFlow<Pair<String, Long>?>(null)
     val selectedPeerKey: StateFlow<Pair<String, Long>?> = _selectedPeerKey.asStateFlow()
 
-    private val _pendingExitNodeNetworks = MutableStateFlow<Set<String>>(emptySet())
-    val pendingExitNodeNetworks: StateFlow<Set<String>> = _pendingExitNodeNetworks.asStateFlow()
-
-    private fun tryAcquireExitNodePending(key: String): Boolean {
-        while (true) {
-            val current = _pendingExitNodeNetworks.value
-            if (key in current) return false
-            if (_pendingExitNodeNetworks.compareAndSet(current, current + key)) return true
-        }
-    }
-
-    private fun releaseExitNodePending(key: String) {
-        _pendingExitNodeNetworks.update { it - key }
-    }
+    private val exitNodePendingTracker = PendingKeyTracker()
+    val pendingExitNodeNetworks: StateFlow<Set<String>> = exitNodePendingTracker.pendingKeys
 
     private val baseUiState: StateFlow<StatusUiState> =
         projectStatusUiStateFlow(
@@ -1616,71 +1686,47 @@ class StatusViewModel(
                     .firstOrNull { it.network == networkName }
                     ?.savedNetworkId
         val pendingKey = exitNodePendingKey(resolvedId, networkName)
-        if (!tryAcquireExitNodePending(pendingKey)) return
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val result =
-                    applyExitNodeSelection(
-                        networkName = networkName,
-                        peerIp = peerIp,
-                        savedNetworkId = resolvedId,
-                        loadSavedNetworks = { container.networksRepository.getAll() },
-                        saveNetwork = { updated -> container.networksRepository.save(updated) },
-                        reloadNetwork = reloadNetwork,
-                    )
-                if (onFeedback == null) return@launch
-                when (result) {
-                    is ExitNodeMutationResult.Applied -> {
-                        val msg =
-                            if (peerIp.isNullOrBlank()) {
-                                container.appContext.getString(R.string.status_exit_node_toast_cleared)
-                            } else {
-                                val group =
-                                    uiState.value.exitNodes.firstOrNull {
-                                        if (resolvedId != null) it.savedNetworkId == resolvedId else it.network == networkName
-                                    }
-                                val candidate =
-                                    group?.candidates?.firstOrNull { it.ip.equals(peerIp.trim(), ignoreCase = true) }
-                                if (candidate?.isExitCapable == true) {
-                                    container.appContext.getString(
-                                        R.string.status_exit_node_toast_applied,
-                                        candidate.hostname,
-                                    )
-                                } else {
-                                    container.appContext.getString(
-                                        R.string.status_exit_node_toast_waiting,
-                                        candidate?.hostname ?: peerIp.trim(),
-                                    )
+        exitNodePendingTracker.launchIfIdle(viewModelScope, pendingKey) {
+            val result =
+                applyExitNodeSelection(
+                    networkName = networkName,
+                    peerIp = peerIp,
+                    savedNetworkId = resolvedId,
+                    loadSavedNetworks = { container.networksRepository.getAll() },
+                    saveNetwork = { updated -> container.networksRepository.save(updated) },
+                    reloadNetwork = reloadNetwork,
+                )
+            if (onFeedback == null) return@launchIfIdle
+            when (result) {
+                is ExitNodeMutationResult.Applied -> {
+                    val msg =
+                        if (peerIp.isNullOrBlank()) {
+                            container.appContext.getString(R.string.status_exit_node_toast_cleared)
+                        } else {
+                            val group =
+                                uiState.value.exitNodes.firstOrNull {
+                                    if (resolvedId != null) it.savedNetworkId == resolvedId else it.network == networkName
                                 }
+                            val candidate =
+                                group?.candidates?.firstOrNull { it.ip.equals(peerIp.trim(), ignoreCase = true) }
+                            if (candidate?.isExitCapable == true) {
+                                container.appContext.getString(
+                                    R.string.status_exit_node_toast_applied,
+                                    candidate.hostname,
+                                )
+                            } else {
+                                container.appContext.getString(
+                                    R.string.status_exit_node_toast_waiting,
+                                    candidate?.hostname ?: peerIp.trim(),
+                                )
                             }
-                        onFeedback(msg)
-                    }
-
-                    ExitNodeMutationResult.ManualRoutesActive -> {
-                        onFeedback(container.appContext.getString(R.string.status_exit_node_toast_manual_routes))
-                    }
-
-                    ExitNodeMutationResult.BlockedByHostingExitNode -> {
-                        onFeedback(container.appContext.getString(R.string.status_exit_node_toast_remote_blocked_by_hosting))
-                    }
-
-                    ExitNodeMutationResult.InvalidAddress -> {
-                        onFeedback(container.appContext.getString(R.string.status_exit_node_toast_invalid))
-                    }
-
-                    is ExitNodeMutationResult.ReloadFailed -> {
-                        onFeedback(
-                            result.message?.takeIf { it.isNotBlank() }
-                                ?: container.appContext.getString(R.string.status_exit_node_toast_reload_failed),
-                        )
-                    }
-
-                    ExitNodeMutationResult.BlockedByRemoteExitNode,
-                    ExitNodeMutationResult.NoOp,
-                    -> {}
+                        }
+                    onFeedback(msg)
                 }
-            } finally {
-                releaseExitNodePending(pendingKey)
+
+                else -> {
+                    result.toErrorMessage(container.appContext)?.let(onFeedback)
+                }
             }
         }
     }
@@ -1727,51 +1773,31 @@ class StatusViewModel(
                     .firstOrNull { it.network == networkName }
                     ?.savedNetworkId
         val pendingKey = exitNodePendingKey(resolvedId, networkName)
-        if (!tryAcquireExitNodePending(pendingKey)) return
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val result =
-                    applyRunAsExitNode(
-                        networkName = networkName,
-                        enable = enable,
-                        savedNetworkId = resolvedId,
-                        loadSavedNetworks = { container.networksRepository.getAll() },
-                        saveNetwork = { updated -> container.networksRepository.save(updated) },
-                        reloadNetwork = reloadNetwork,
-                    )
-                if (onFeedback == null) return@launch
-                when (result) {
-                    is ExitNodeMutationResult.Applied -> {
-                        val msg =
-                            if (enable) {
-                                container.appContext.getString(R.string.status_exit_node_toast_hosting_enabled)
-                            } else {
-                                container.appContext.getString(R.string.status_exit_node_toast_hosting_stopped)
-                            }
-                        onFeedback(msg)
-                    }
-
-                    ExitNodeMutationResult.BlockedByRemoteExitNode -> {
-                        onFeedback(
-                            container.appContext.getString(R.string.status_exit_node_toast_hosting_blocked_by_remote),
-                        )
-                    }
-
-                    is ExitNodeMutationResult.ReloadFailed -> {
-                        onFeedback(
-                            result.message?.takeIf { it.isNotBlank() }
-                                ?: container.appContext.getString(R.string.status_exit_node_toast_reload_failed),
-                        )
-                    }
-
-                    ExitNodeMutationResult.InvalidAddress,
-                    ExitNodeMutationResult.ManualRoutesActive,
-                    ExitNodeMutationResult.BlockedByHostingExitNode,
-                    ExitNodeMutationResult.NoOp,
-                    -> {}
+        exitNodePendingTracker.launchIfIdle(viewModelScope, pendingKey) {
+            val result =
+                applyRunAsExitNode(
+                    networkName = networkName,
+                    enable = enable,
+                    savedNetworkId = resolvedId,
+                    loadSavedNetworks = { container.networksRepository.getAll() },
+                    saveNetwork = { updated -> container.networksRepository.save(updated) },
+                    reloadNetwork = reloadNetwork,
+                )
+            if (onFeedback == null) return@launchIfIdle
+            when (result) {
+                is ExitNodeMutationResult.Applied -> {
+                    val msg =
+                        if (enable) {
+                            container.appContext.getString(R.string.status_exit_node_toast_hosting_enabled)
+                        } else {
+                            container.appContext.getString(R.string.status_exit_node_toast_hosting_stopped)
+                        }
+                    onFeedback(msg)
                 }
-            } finally {
-                releaseExitNodePending(pendingKey)
+
+                else -> {
+                    result.toErrorMessage(container.appContext)?.let(onFeedback)
+                }
             }
         }
     }
@@ -3977,13 +4003,17 @@ private fun ExitNodeWarningHint(
 }
 
 @Composable
-internal fun ExitNodeInlineToggleButton(
-    isActive: Boolean,
+private fun ExitNodePillButton(
+    text: String,
     onClick: () -> Unit,
+    containerColor: Color,
+    contentColor: Color,
+    textStyle: TextStyle,
+    horizontalPadding: Dp,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    border: BorderStroke? = null,
 ) {
-    val contentAlpha = if (enabled) 1f else 0.38f
     Box(
         modifier =
             modifier
@@ -4007,29 +4037,50 @@ internal fun ExitNodeInlineToggleButton(
     ) {
         Surface(
             shape = CircleShape,
-            color = Color.Transparent,
-            contentColor = MaterialTheme.colorScheme.onSurface.copy(alpha = contentAlpha),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = contentAlpha)),
+            color = containerColor,
+            contentColor = contentColor,
+            border = border,
             tonalElevation = 0.dp,
             shadowElevation = 0.dp,
         ) {
             Text(
-                text =
-                    stringResource(
-                        if (isActive) {
-                            R.string.status_exit_node_action_disable
-                        } else {
-                            R.string.status_exit_node_action_enable
-                        },
-                    ),
-                style = MaterialTheme.typography.labelMedium,
+                text = text,
+                style = textStyle,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 softWrap = false,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                modifier = Modifier.padding(horizontal = horizontalPadding, vertical = 6.dp),
             )
         }
     }
+}
+
+@Composable
+internal fun ExitNodeInlineToggleButton(
+    isActive: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    val contentAlpha = if (enabled) 1f else 0.38f
+    ExitNodePillButton(
+        text =
+            stringResource(
+                if (isActive) {
+                    R.string.status_exit_node_action_disable
+                } else {
+                    R.string.status_exit_node_action_enable
+                },
+            ),
+        onClick = onClick,
+        containerColor = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onSurface.copy(alpha = contentAlpha),
+        textStyle = MaterialTheme.typography.labelMedium,
+        horizontalPadding = 14.dp,
+        modifier = modifier,
+        enabled = enabled,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = contentAlpha)),
+    )
 }
 
 @Composable
@@ -4041,44 +4092,16 @@ internal fun ExitNodeStopHostingButton(
     val statusColors = LocalStatusColors.current
     val containerAlpha = if (enabled) 1f else 0.5f
     val contentAlpha = if (enabled) 1f else 0.38f
-    Box(
-        modifier =
-            modifier
-                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                .clip(CircleShape)
-                .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-                .then(
-                    if (!enabled) {
-                        Modifier.pointerInput(Unit) {
-                            awaitPointerEventScope {
-                                while (true) {
-                                    awaitPointerEvent().changes.forEach { it.consume() }
-                                }
-                            }
-                        }
-                    } else {
-                        Modifier
-                    },
-                ),
-        contentAlignment = Alignment.Center,
-    ) {
-        Surface(
-            shape = CircleShape,
-            color = statusColors.warningContainer.copy(alpha = containerAlpha),
-            contentColor = statusColors.onWarningContainer.copy(alpha = contentAlpha),
-            tonalElevation = 0.dp,
-            shadowElevation = 0.dp,
-        ) {
-            Text(
-                text = stringResource(R.string.status_exit_node_action_stop),
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                softWrap = false,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-            )
-        }
-    }
+    ExitNodePillButton(
+        text = stringResource(R.string.status_exit_node_action_stop),
+        onClick = onClick,
+        containerColor = statusColors.warningContainer.copy(alpha = containerAlpha),
+        contentColor = statusColors.onWarningContainer.copy(alpha = contentAlpha),
+        textStyle = MaterialTheme.typography.labelLarge,
+        horizontalPadding = 16.dp,
+        modifier = modifier,
+        enabled = enabled,
+    )
 }
 
 @Composable
