@@ -103,7 +103,7 @@ class EditorViewModelValidationTest {
 
             assertFalse("save() must not call onSaved when MTU has a live error", savedCallbackCalled)
             assertTrue("save() must not persist to repository", gateway.savedCalls.isEmpty())
-            assertEquals(1, vm.focusTab.value)
+            assertEquals(1, vm.focusRequest.value?.tabIndex)
             assertTrue(
                 vm.saveError.value
                     .orEmpty()
@@ -131,7 +131,7 @@ class EditorViewModelValidationTest {
 
             assertFalse(savedCallbackCalled)
             assertTrue(gateway.savedCalls.isEmpty())
-            assertEquals(0, vm.focusTab.value)
+            assertEquals(0, vm.focusRequest.value?.tabIndex)
             assertNotNull(vm.fieldErrors.value[ConfigValidator.VIRTUAL_IPV4])
             assertNotNull(vm.fieldErrors.value[ConfigValidator.NETWORK_LENGTH])
 
@@ -174,7 +174,7 @@ class EditorViewModelValidationTest {
 
             assertNull(savedId)
             assertTrue(gateway.savedCalls.isEmpty())
-            assertEquals(2, vm.focusTab.value)
+            assertEquals(2, vm.focusRequest.value?.tabIndex)
             assertNotNull(vm.fieldErrors.value[ConfigValidator.pfBindPort(0)])
             assertNotNull(vm.fieldErrors.value[ConfigValidator.pfDstIp(0)])
             assertNotNull(vm.fieldErrors.value[ConfigValidator.pfDstPort(0)])
@@ -224,7 +224,7 @@ class EditorViewModelValidationTest {
                     .config.networkName,
             )
             assertNull(vm.saveError.value)
-            assertNull(vm.focusTab.value)
+            assertNull(vm.focusRequest.value)
         }
 
     @Test
@@ -355,7 +355,7 @@ class EditorViewModelValidationTest {
             )
 
             assertFalse(vm.validateForSave())
-            assertEquals(0, vm.focusTab.value)
+            assertEquals(0, vm.focusRequest.value?.tabIndex)
             assertTrue(
                 vm.saveError.value
                     .orEmpty()
@@ -384,7 +384,7 @@ class EditorViewModelValidationTest {
             vm.onRawFieldTextChange(ConfigValidator.MTU, "not-a-number")
             assertTrue(vm.hasUnsavedChanges)
             assertFalse(vm.validateForSave())
-            assertEquals(1, vm.focusTab.value)
+            assertEquals(1, vm.focusRequest.value?.tabIndex)
             assertTrue(
                 vm.saveError.value
                     .orEmpty()
@@ -495,7 +495,7 @@ class EditorViewModelValidationTest {
 
             assertNull(savedId)
             assertTrue(gateway.savedCalls.isEmpty())
-            assertEquals(1, vm.focusTab.value)
+            assertEquals(1, vm.focusRequest.value?.tabIndex)
             assertTrue(ConfigValidator.EXCLUDED_PEER_SUBNETS in vm.fieldErrors.value)
 
             // Valid entries with host bits, duplicates, and unsorted order normalize on save
@@ -531,16 +531,22 @@ class EditorViewModelValidationTest {
 
             assertNull(savedId)
             assertTrue(gateway.savedCalls.isEmpty())
-            assertEquals(1, vm.focusTab.value)
+            val firstReq = vm.focusRequest.value
+            assertNotNull(firstReq)
+            assertEquals(1, firstReq!!.tabIndex)
             assertTrue(ConfigValidator.EXIT_NODES in vm.fieldErrors.value)
 
             vm.update { it.copy(exitNodes = listOf("2001:db8::1")) }
-            vm.consumeFocusTab()
+            vm.consumeFocusTarget()
+            assertNull(vm.focusRequest.value)
             vm.save(startEnabled = false) { savedId = it }
             advanceUntilIdle()
 
             assertNull(savedId)
-            assertEquals(1, vm.focusTab.value)
+            val secondReq = vm.focusRequest.value
+            assertNotNull(secondReq)
+            assertEquals(1, secondReq!!.tabIndex)
+            assertTrue(secondReq.requestId > firstReq.requestId)
             assertTrue(ConfigValidator.EXIT_NODES in vm.fieldErrors.value)
 
             vm.update { it.copy(exitNodes = listOf("10.126.126.1")) }
@@ -574,7 +580,7 @@ class EditorViewModelValidationTest {
 
             assertNull(savedId)
             assertTrue(gateway.savedCalls.isEmpty())
-            assertEquals(0, vm.focusTab.value)
+            assertEquals(0, vm.focusRequest.value?.tabIndex)
             assertTrue(ConfigValidator.ENABLE_EXIT_NODE in vm.fieldErrors.value)
 
             // Clearing remote exit nodes resolves the conflict immediately
@@ -602,7 +608,7 @@ class EditorViewModelValidationTest {
         }
 
     @Test
-    fun `save emits focusField alongside focusTab for lower AdvancedTab and PortForwardTab errors and clears on consume or valid save`() =
+    fun `save emits focusRequest for lower AdvancedTab and PortForwardTab errors and clears on consume or valid save`() =
         runTest(testDispatcher) {
             val gateway = FakeEditorGateway()
             val vm = EditorViewModel(gateway, TestErrorFormatter)
@@ -616,8 +622,6 @@ class EditorViewModelValidationTest {
             advanceUntilIdle()
 
             assertNull(savedId)
-            assertEquals(1, vm.focusTab.value)
-            assertEquals(ConfigValidator.PROXY_CIDRS, vm.focusField.value)
             val firstReq = vm.focusRequest.value
             assertNotNull(firstReq)
             assertEquals(1, firstReq!!.tabIndex)
@@ -631,8 +635,6 @@ class EditorViewModelValidationTest {
             assertTrue(secondReq!!.requestId > firstReq.requestId)
 
             vm.consumeFocusTarget()
-            assertNull(vm.focusTab.value)
-            assertNull(vm.focusField.value)
             assertNull(vm.focusRequest.value)
 
             // Fix AdvancedTab error and introduce a lower PortForwardTab error
@@ -650,8 +652,8 @@ class EditorViewModelValidationTest {
             advanceUntilIdle()
 
             assertNull(savedId)
-            assertEquals(2, vm.focusTab.value)
-            assertEquals(ConfigValidator.pfDstPort(1), vm.focusField.value)
+            assertEquals(2, vm.focusRequest.value?.tabIndex)
+            assertEquals(ConfigValidator.pfDstPort(1), vm.focusRequest.value?.fieldKey)
 
             // Fixing the error and saving clears focus state
             vm.update { c ->
@@ -666,8 +668,6 @@ class EditorViewModelValidationTest {
             advanceUntilIdle()
 
             assertNotNull(savedId)
-            assertNull(vm.focusTab.value)
-            assertNull(vm.focusField.value)
             assertNull(vm.focusRequest.value)
         }
 
