@@ -53,8 +53,6 @@ internal class AutoTunnelCoordinator(
             val snapshot: ScreenSleepSnapshot,
         ) : CoordinatorEvent
 
-        data object ClearManualOverride : CoordinatorEvent
-
         data class CaptivePortalDebounceElapsed(
             val generation: Long,
         ) : CoordinatorEvent
@@ -123,16 +121,6 @@ internal class AutoTunnelCoordinator(
 
     fun updateScreenSleepState(snapshot: ScreenSleepSnapshot) {
         enqueue(CoordinatorEvent.UpdateScreenSleepState(snapshot))
-    }
-
-    fun clearManualOverride() {
-        enqueue(CoordinatorEvent.ClearManualOverride)
-    }
-
-    fun cancelTimers() {
-        synchronized(eventLock) {
-            cancelTimersLocked()
-        }
     }
 
     fun close() {
@@ -216,12 +204,6 @@ internal class AutoTunnelCoordinator(
 
             is CoordinatorEvent.UpdateScreenSleepState -> {
                 screenSleepState = event.snapshot
-                reconcile()
-            }
-
-            CoordinatorEvent.ClearManualOverride -> {
-                manualOverrideFingerprint = null
-                syncManualOverrideState()
                 reconcile()
             }
 
