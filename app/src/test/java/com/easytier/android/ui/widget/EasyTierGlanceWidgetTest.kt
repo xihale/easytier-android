@@ -9,15 +9,18 @@ import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.glance.AndroidResourceImageProvider
 import androidx.glance.BackgroundModifier
+import androidx.glance.action.actionParametersOf
 import androidx.glance.appwidget.testing.unit.runGlanceAppWidgetUnitTest
 import androidx.glance.layout.HeightModifier
 import androidx.glance.layout.WidthModifier
 import androidx.glance.testing.GlanceNodeMatcher
 import androidx.glance.testing.unit.MappedNode
 import androidx.glance.testing.unit.hasContentDescription
+import androidx.glance.testing.unit.hasStartActivityClickAction
 import androidx.glance.testing.unit.hasText
 import androidx.glance.testing.unit.hasTextEqualTo
 import androidx.glance.unit.Dimension
+import com.easytier.android.MainActivity
 import com.easytier.android.R
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -260,6 +263,39 @@ class EasyTierGlanceWidgetTest {
             onNode(hasContentDescription(context.getString(R.string.widget_cd_open_network, "Home Mesh"))).assertExists()
             onNode(hasContentDescription(context.getString(R.string.widget_cd_open_network, "Office Lab"))).assertExists()
             onNode(hasContentDescription(context.getString(R.string.widget_cd_open_network, "Backup NAS"))).assertExists()
+        }
+
+    @Test
+    fun expandedCardNetworkRowsLaunchMainActivityWithNetworkIdExtra() =
+        runGlanceAppWidgetUnitTest {
+            val context = RuntimeEnvironment.getApplication()
+            setContext(context)
+            setAppWidgetSize(EasyTierGlanceWidget.EXPANDED_SIZE)
+
+            provideComposable {
+                EasyTierGlanceTheme {
+                    EasyTierWidgetContent(snapshot = sampleRunningSnapshot)
+                }
+            }
+
+            onNode(
+                hasContentDescription(context.getString(R.string.widget_cd_open_network, "Home Mesh")) and
+                    hasStartActivityClickAction<MainActivity>(
+                        parameters = actionParametersOf(EasyTierGlanceWidget.WIDGET_NETWORK_ID_PARAM_KEY to "n1"),
+                    ),
+            ).assertExists()
+            onNode(
+                hasContentDescription(context.getString(R.string.widget_cd_open_network, "Office Lab")) and
+                    hasStartActivityClickAction<MainActivity>(
+                        parameters = actionParametersOf(EasyTierGlanceWidget.WIDGET_NETWORK_ID_PARAM_KEY to "n2"),
+                    ),
+            ).assertExists()
+            onNode(
+                hasContentDescription(context.getString(R.string.widget_cd_open_network, "Backup NAS")) and
+                    hasStartActivityClickAction<MainActivity>(
+                        parameters = actionParametersOf(EasyTierGlanceWidget.WIDGET_NETWORK_ID_PARAM_KEY to "n3"),
+                    ),
+            ).assertExists()
         }
 
     @Test

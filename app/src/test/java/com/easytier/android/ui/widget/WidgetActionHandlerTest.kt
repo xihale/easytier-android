@@ -4,6 +4,7 @@ import android.content.Intent
 import com.easytier.android.R
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.SavedNetwork
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -314,5 +315,110 @@ class WidgetActionHandlerTest {
             assertFalse(mutated)
             assertEquals(0, deps.saveNetworkCalls)
             assertTrue(deps.toasts.isEmpty())
+        }
+
+    @Test
+    fun toggleNetworkActionRedrawsWidgetWithoutMutatingStateWhenPreconditionsFail() =
+        runBlocking {
+            val deps =
+                FakeDeps(
+                    networks = listOf(network("n1", "Home Mesh", enabled = false)),
+                    isServiceActive = true,
+                    preconditionError = "no_physical_network",
+                )
+            var redrawCalls = 0
+            val skipInitialArgs = mutableListOf<Boolean>()
+
+            val mutated =
+                ToggleNetworkAction.execute(
+                    deps = deps,
+                    networkId = "n1",
+                    isUpdaterReady = { false },
+                    ensureUpdaterStarted = { skipInitialArgs += it },
+                    redrawWidget = { redrawCalls++ },
+                )
+
+            assertFalse(mutated)
+            assertEquals(0, deps.saveNetworkCalls)
+            assertFalse(deps.getSavedNetwork("n1")!!.enabled)
+            assertEquals(1, redrawCalls)
+            assertEquals(listOf(true), skipInitialArgs)
+        }
+
+    @Test
+    fun toggleNetworkActionSkipsDirectRedrawWhenToggleMutatesState() =
+        runBlocking {
+            val deps =
+                FakeDeps(
+                    networks = listOf(network("n1", "Home Mesh", enabled = false)),
+                    isServiceActive = false,
+                )
+            var redrawCalls = 0
+            val skipInitialArgs = mutableListOf<Boolean>()
+
+            val mutated =
+                ToggleNetworkAction.execute(
+                    deps = deps,
+                    networkId = "n1",
+                    isUpdaterReady = { false },
+                    ensureUpdaterStarted = { skipInitialArgs += it },
+                    redrawWidget = { redrawCalls++ },
+                )
+
+            assertTrue(mutated)
+            assertEquals(1, deps.saveNetworkCalls)
+            assertTrue(deps.getSavedNetwork("n1")!!.enabled)
+            assertEquals(0, redrawCalls)
+            assertEquals(listOf(false), skipInitialArgs)
+        }
+
+    @Test
+    fun toggleNetworkActionSwallowsTransientRedrawFailureAndStillStartsUpdater() =
+        runBlocking {
+            val deps =
+                FakeDeps(
+                    networks = listOf(network("n1", "Home Mesh", enabled = false)),
+                    isServiceActive = true,
+                    preconditionError = "no_physical_network",
+                )
+            val skipInitialArgs = mutableListOf<Boolean>()
+
+            val mutated =
+                ToggleNetworkAction.execute(
+                    deps = deps,
+                    networkId = "n1",
+                    isUpdaterReady = { true },
+                    ensureUpdaterStarted = { skipInitialArgs += it },
+                    redrawWidget = { throw IllegalStateException("transient widget error") },
+                )
+
+            assertFalse(mutated)
+            assertEquals(listOf(true), skipInitialArgs)
+        }
+
+    @Test
+    fun toggleNetworkActionRethrowsCancellationExceptionFromRedraw() =
+        runBlocking {
+            val deps =
+                FakeDeps(
+                    networks = listOf(network("n1", "Home Mesh", enabled = false)),
+                    isServiceActive = true,
+                    preconditionError = "no_physical_network",
+                )
+            var thrown: Throwable? = null
+
+            try {
+                ToggleNetworkAction.execute(
+                    deps = deps,
+                    networkId = "n1",
+                    isUpdaterReady = { true },
+                    ensureUpdaterStarted = {},
+                    redrawWidget = { throw CancellationException("cancelled") },
+                )
+            } catch (err: CancellationException) {
+                thrown = err
+            }
+
+            assertTrue(thrown is CancellationException)
         }
 }

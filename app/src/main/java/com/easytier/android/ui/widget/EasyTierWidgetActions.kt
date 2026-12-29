@@ -15,6 +15,7 @@ import com.easytier.android.R
 import com.easytier.android.core.vpn.ServiceLifecycleState
 import com.easytier.android.core.vpn.VpnGrantTrampolineActivity
 import com.easytier.android.data.model.SavedNetwork
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 
 internal interface WidgetActionDependencies {
@@ -235,12 +236,43 @@ internal class ToggleNetworkAction : ActionCallback {
     ) {
         val networkId = parameters[KEY_NETWORK_ID] ?: return
         val app = context.applicationContext as? EasyTierApp ?: return
-        val updaterWasReady = EasyTierWidgetUpdater.isRunning && EasyTierWidgetUpdater.cachedSnapshot() != null
-        val mutated = WidgetActionHandler.handleNetworkToggle(AppWidgetActionDependencies(context, app), networkId)
-        EasyTierWidgetUpdater.ensureStarted(context, skipInitialEmission = !mutated || updaterWasReady)
+        execute(
+            deps = AppWidgetActionDependencies(context, app),
+            networkId = networkId,
+            isUpdaterReady = {
+                EasyTierWidgetUpdater.isRunning && EasyTierWidgetUpdater.cachedSnapshot() != null
+            },
+            ensureUpdaterStarted = { skipInitialEmission ->
+                EasyTierWidgetUpdater.ensureStarted(context, skipInitialEmission = skipInitialEmission)
+            },
+            redrawWidget = {
+                EasyTierGlanceWidget().update(context, glanceId)
+            },
+        )
     }
 
     companion object {
+        private const val TAG = "EasyTierWidgetActions"
         val KEY_NETWORK_ID = ActionParameters.Key<String>("network_id")
+
+        internal suspend fun execute(
+            deps: WidgetActionDependencies,
+            networkId: String,
+            isUpdaterReady: () -> Boolean,
+            ensureUpdaterStarted: (skipInitialEmission: Boolean) -> Unit,
+            redrawWidget: suspend () -> Unit,
+        ): Boolean {
+            val updaterWasReady = isUpdaterReady()
+            val mutated = WidgetActionHandler.handleNetworkToggle(deps, networkId)
+            if (!mutated) {
+                runCatching { redrawWidget() }
+                    .onFailure { err ->
+                        if (err is CancellationException) throw err
+                        Log.w(TAG, "Failed to resync Glance widget after rejected network toggle", err)
+                    }
+            }
+            ensureUpdaterStarted(!mutated || updaterWasReady)
+            return mutated
+        }
     }
 }
