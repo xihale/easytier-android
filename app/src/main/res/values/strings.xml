@@ -70,7 +70,6 @@
     <string name="networks_search_empty_title">没有匹配的网络</string>
     <string name="networks_search_empty_hint">尝试更换名称、主机名、虚拟 IP 或服务器关键词</string>
     <string name="networks_search_reset">重置搜索</string>
-    <string name="networks_sort">排序方式</string>
     <string name="networks_sort_cd">排序方式：%1$s</string>
     <string name="networks_selection_filter_indicator">筛选：%1$s</string>
     <string name="networks_sort_created">创建时间</string>
