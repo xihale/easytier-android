@@ -2,7 +2,9 @@ package com.easytier.android.core.vpn
 
 import com.easytier.android.data.store.AppSettings
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AutoTunnelPolicyTest {
@@ -484,5 +486,133 @@ class AutoTunnelPolicyTest {
                 minuteOfDay = 12 * 60,
             ),
         )
+    }
+
+    @Test
+    fun `fromAppSettings maps autoTunnelUseWildcards defaulting to false`() {
+        assertFalse(AutoTunnelConfig.fromAppSettings(AppSettings()).useWildcards)
+        assertTrue(AutoTunnelConfig.fromAppSettings(AppSettings(autoTunnelUseWildcards = true)).useWildcards)
+    }
+
+    @Test
+    fun `wildcard matcher defaults to exact matching when useWildcards is false`() {
+        val rules = setOf("Home-*", "Campus-?", "!Home-Guest", "Cafe.5G+1")
+        assertTrue(isTrustedWifiSsid("Home-*", rules, useWildcards = false))
+        assertFalse(isTrustedWifiSsid("Home-5G", rules, useWildcards = false))
+        assertFalse(isTrustedWifiSsid("Campus-A", rules, useWildcards = false))
+        assertTrue(isTrustedWifiSsid("!Home-Guest", rules, useWildcards = false))
+        assertTrue(matchesTrustedWifiRule("Home-*", "Home-*", useWildcards = false))
+        assertFalse(matchesTrustedWifiRule("Home-5G", "Home-*", useWildcards = false))
+    }
+
+    @Test
+    fun `wildcard matcher supports star and question mark patterns`() {
+        assertTrue(matchesTrustedWifiRule("Home-", "Home-*", useWildcards = true))
+        assertTrue(matchesTrustedWifiRule("Home-5G", "Home-*", useWildcards = true))
+        assertTrue(matchesTrustedWifiRule("Home-2.4G-Ext", "Home-*", useWildcards = true))
+        assertFalse(matchesTrustedWifiRule("Office-5G", "Home-*", useWildcards = true))
+
+        assertTrue(matchesTrustedWifiRule("Campus-A", "Campus-?", useWildcards = true))
+        assertTrue(matchesTrustedWifiRule("Campus-5", "Campus-?", useWildcards = true))
+        assertFalse(matchesTrustedWifiRule("Campus-", "Campus-?", useWildcards = true))
+        assertFalse(matchesTrustedWifiRule("Campus-5G", "Campus-?", useWildcards = true))
+    }
+
+    @Test
+    fun `wildcard matcher gives exclusion rules precedence and never trusts exclusion-only lists`() {
+        val rules = setOf("Office-*", "!Office-Guest", "!Office-IoT-?")
+        assertTrue(isTrustedWifiSsid("Office-5G", rules, useWildcards = true))
+        assertFalse(isTrustedWifiSsid("Office-Guest", rules, useWildcards = true))
+        assertFalse(isTrustedWifiSsid("Office-IoT-1", rules, useWildcards = true))
+        assertTrue(isTrustedWifiSsid("Office-IoT-12", rules, useWildcards = true))
+        assertFalse(matchesTrustedWifiRule("Office-Guest", "!Office-Guest", useWildcards = true))
+
+        // Exclusion-only list must never trust any SSID.
+        val exclusionOnly = setOf("!Office-Guest", "!Cafe-*")
+        assertFalse(isTrustedWifiSsid("Home-5G", exclusionOnly, useWildcards = true))
+        assertFalse(isTrustedWifiSsid("Office-Guest", exclusionOnly, useWildcards = true))
+
+        // Bare "!" rule must be ignored safely.
+        assertFalse(isTrustedWifiSsid("Home-5G", setOf("!"), useWildcards = true))
+        assertTrue(isTrustedWifiSsid("Home-5G", setOf("Home-*", "!"), useWildcards = true))
+    }
+
+    @Test
+    fun `wildcard matcher handles escaped characters and regex metacharacters safely`() {
+        assertTrue(matchesTrustedWifiRule("Lab*1", """Lab\*1""", useWildcards = true))
+        assertFalse(matchesTrustedWifiRule("Lab-1", """Lab\*1""", useWildcards = true))
+
+        assertTrue(matchesTrustedWifiRule("Net?A", """Net\?A""", useWildcards = true))
+        assertFalse(matchesTrustedWifiRule("NetXA", """Net\?A""", useWildcards = true))
+
+        assertTrue(matchesTrustedWifiRule("!BangWifi", """\!BangWifi""", useWildcards = true))
+        assertTrue(isTrustedWifiSsid("!BangWifi", setOf("""\!BangWifi"""), useWildcards = true))
+
+        assertTrue(matchesTrustedWifiRule("""A\B""", """A\\B""", useWildcards = true))
+
+        val literalMeta = "Cafe.WiFi+5G(Free)[1]{a}^$|end"
+        assertTrue(matchesTrustedWifiRule(literalMeta, literalMeta, useWildcards = true))
+        assertFalse(matchesTrustedWifiRule("CafeXWiFi+5G(Free)[1]{a}^$|end", literalMeta, useWildcards = true))
+    }
+
+    @Test
+    fun `evaluateAutoTunnelDecision applies wildcard and exclusion rules when enabled`() {
+        val wildcardConfig =
+            enabledConfig.copy(
+                trustedWifiSsids = setOf("Home-*", "!Home-Guest", "Campus-?"),
+                useWildcards = true,
+            )
+
+        val trustedMatch =
+            evaluateAutoTunnelDecision(
+                config = wildcardConfig,
+                network =
+                    AutoTunnelNetworkState(
+                        transport = NetworkTransport.WIFI,
+                        wifiSsid = "\"Home-5G\"",
+                        hasInternet = true,
+                        hasValidatedInternet = true,
+                        locationPermissionGranted = true,
+                    ),
+                vpnRunning = true,
+                isSleeping = false,
+                manualOverrideActive = false,
+            )
+        assertEquals(AutoTunnelDecision.StopVpn(delaySeconds = 5), trustedMatch)
+
+        val excludedMatch =
+            evaluateAutoTunnelDecision(
+                config = wildcardConfig,
+                network =
+                    AutoTunnelNetworkState(
+                        transport = NetworkTransport.WIFI,
+                        wifiSsid = "\"Home-Guest\"",
+                        hasInternet = true,
+                        hasValidatedInternet = true,
+                        locationPermissionGranted = true,
+                    ),
+                vpnRunning = false,
+                isSleeping = false,
+                manualOverrideActive = false,
+            )
+        assertEquals(AutoTunnelDecision.StartVpn, excludedMatch)
+
+        // When useWildcards is false, "Home-5G" does not match "Home-*" and starts VPN.
+        val exactDefault =
+            evaluateAutoTunnelDecision(
+                config = wildcardConfig.copy(useWildcards = false),
+                network =
+                    AutoTunnelNetworkState(
+                        transport = NetworkTransport.WIFI,
+                        wifiSsid = "\"Home-5G\"",
+                        hasInternet = true,
+                        hasValidatedInternet = true,
+                        locationPermissionGranted = true,
+                    ),
+                vpnRunning = false,
+                isSleeping = false,
+                manualOverrideActive = false,
+            )
+        assertEquals(AutoTunnelDecision.StartVpn, exactDefault)
     }
 }

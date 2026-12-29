@@ -1170,7 +1170,12 @@
     <string name="auto_tunnel_perm_action_location_settings">开启系统定位</string>
     <string name="auto_tunnel_perm_action_settings">前往应用设置</string>
     <string name="auto_tunnel_section_trusted_wifi">受信任的 Wi-Fi 网络</string>
+    <string name="auto_tunnel_wildcards_title">使用通配符</string>
+    <string name="auto_tunnel_wildcards_subtitle">支持 *（任意字符）、?（单个字符）和 !（排除）</string>
+    <string name="auto_tunnel_wildcards_hint">示例：Home-* 匹配所有频段，!Home-Guest 排除访客 Wi-Fi。</string>
     <string name="auto_tunnel_wifi_connected_now">当前已连接 · 保持 VPN 断开</string>
+    <string name="auto_tunnel_wifi_connected_now_matched">当前已连接 · 匹配 %1$s · 保持 VPN 断开</string>
+    <string name="auto_tunnel_wifi_excluded">已排除 · 在此连接 VPN</string>
     <string name="auto_tunnel_wifi_stays_off">保持 VPN 断开</string>
     <string name="auto_tunnel_wifi_empty">尚未添加受信任 Wi-Fi。添加家庭或办公 Wi-Fi 后，连接该网络时将自动断开 VPN。</string>
     <string name="auto_tunnel_wifi_remove_cd">移除 %1$s</string>
@@ -1179,7 +1184,10 @@
     <string name="auto_tunnel_add_manual_title">添加受信任 Wi-Fi</string>
     <string name="auto_tunnel_add_manual_label">Wi-Fi 名称（SSID）</string>
     <string name="auto_tunnel_add_manual_placeholder">例如 Home-Fiber-5G</string>
+    <string name="auto_tunnel_add_manual_placeholder_wildcard">例如 Home-*、Campus-?、!Home-Guest</string>
+    <string name="auto_tunnel_add_manual_wildcard_hint">支持 *（任意字符）、?（单个字符）、!（排除），可用 \\ 转义</string>
     <string name="auto_tunnel_add_manual_invalid">请输入有效的 Wi-Fi 名称</string>
+    <string name="auto_tunnel_add_manual_invalid_exclusion">排除规则「!」后需要填写 Wi-Fi 名称或模式</string>
     <string name="auto_tunnel_add_manual_duplicate">该 Wi-Fi 已在受信任列表中</string>
     <string name="auto_tunnel_snackbar_added">已将「%1$s」添加到受信任 Wi-Fi</string>
     <string name="auto_tunnel_snackbar_already_trusted">当前 Wi-Fi「%1$s」已在受信任列表中</string>
