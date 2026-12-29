@@ -130,4 +130,89 @@ internal object WifiSsidHelper {
             normalizeWifiSsid(wifiManager.connectionInfo?.ssid)
         }.getOrNull()
     }
+
+    /**
+     * 前台按需读取当前活跃网络快照（用于自动隧道未开启时的设置页回退展示）。
+     * 仅检查 `ConnectivityManager` 能力并在具备前台定位就绪条件时读取 Wi-Fi SSID，
+     * 绝不请求 GPS 更新，也绝不记录或输出原始 SSID。
+     */
+    fun readCurrentNetworkState(
+        context: Context,
+        sdkInt: Int = Build.VERSION.SDK_INT,
+        isLocationEnabled: (Context) -> Boolean = ::isLocationServicesEnabled,
+    ): AutoTunnelNetworkState {
+        val permState = permissionState(context, sdkInt = sdkInt, isLocationEnabled = isLocationEnabled)
+        val appContext = context.applicationContext ?: context
+        val cm =
+            appContext.getSystemService(ConnectivityManager::class.java)
+                ?: return AutoTunnelNetworkState(
+                    transport = NetworkTransport.NONE,
+                    locationPermissionGranted = permState.isReady,
+                )
+
+        return runCatching {
+            val activeCaps = cm.activeNetwork?.let { cm.getNetworkCapabilities(it) }
+            if (activeCaps == null) {
+                return@runCatching AutoTunnelNetworkState(
+                    transport = NetworkTransport.NONE,
+                    locationPermissionGranted = permState.isReady,
+                )
+            }
+
+            val otherVpnActive = activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+            val resolvedCaps =
+                if (otherVpnActive && resolveTransport(activeCaps) == NetworkTransport.OTHER) {
+                    findPrimaryPhysicalCapabilities(cm) ?: activeCaps
+                } else {
+                    activeCaps
+                }
+
+            val transport = resolveTransport(resolvedCaps)
+            val wifiSsid =
+                if (transport == NetworkTransport.WIFI && permState.canReadInForeground) {
+                    extractSsidFromCapabilities(resolvedCaps, sdkInt)
+                        ?: readCurrentWifiSsid(context, sdkInt = sdkInt, isLocationEnabled = isLocationEnabled)
+                } else {
+                    null
+                }
+
+            AutoTunnelNetworkState(
+                transport = transport,
+                wifiSsid = wifiSsid,
+                hasInternet = resolvedCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET),
+                hasValidatedInternet = resolvedCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
+                isCaptivePortal = resolvedCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL),
+                otherVpnActive = otherVpnActive,
+                locationPermissionGranted = permState.isReady,
+            )
+        }.getOrElse {
+            AutoTunnelNetworkState(
+                transport = NetworkTransport.NONE,
+                locationPermissionGranted = permState.isReady,
+            )
+        }
+    }
+
+    private fun resolveTransport(caps: NetworkCapabilities): NetworkTransport =
+        when {
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> NetworkTransport.ETHERNET
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> NetworkTransport.WIFI
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> NetworkTransport.CELLULAR
+            else -> NetworkTransport.OTHER
+        }
+
+    private fun findPrimaryPhysicalCapabilities(cm: ConnectivityManager): NetworkCapabilities? {
+        @Suppress("DEPRECATION")
+        val physicalCaps =
+            cm.allNetworks.mapNotNull { network ->
+                val caps = cm.getNetworkCapabilities(network) ?: return@mapNotNull null
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return@mapNotNull null
+                if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return@mapNotNull null
+                caps
+            }
+        return physicalCaps.firstOrNull { it.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) }
+            ?: physicalCaps.firstOrNull { it.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) }
+            ?: physicalCaps.firstOrNull { it.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) }
+            ?: physicalCaps.firstOrNull()
+    }
 }

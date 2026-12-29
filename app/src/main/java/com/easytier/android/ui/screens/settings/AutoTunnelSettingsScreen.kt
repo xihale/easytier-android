@@ -2,6 +2,7 @@ package com.easytier.android.ui.screens.settings
 
 import android.Manifest
 import android.app.Activity
+import android.content.ClipData
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
@@ -15,6 +16,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -24,6 +26,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
@@ -49,6 +52,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -57,8 +61,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -73,8 +80,11 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.easytier.android.R
+import com.easytier.android.core.vpn.AutoTunnelNetworkState
 import com.easytier.android.core.vpn.AutoTunnelReadiness
+import com.easytier.android.core.vpn.AutoTunnelService
 import com.easytier.android.core.vpn.AutoTunnelTileService
+import com.easytier.android.core.vpn.NetworkTransport
 import com.easytier.android.core.vpn.WifiLocationPermissionState
 import com.easytier.android.core.vpn.WifiSsidHelper
 import com.easytier.android.core.vpn.normalizeWifiSsid
@@ -89,11 +99,13 @@ import com.easytier.android.ui.components.SwitchRow
 import com.easytier.android.ui.components.appSwitchColors
 import com.easytier.android.ui.components.rememberHaptics
 import com.easytier.android.ui.icons.AppIcons
+import com.easytier.android.ui.theme.LocalStatusColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicReference
@@ -123,22 +135,28 @@ internal fun AutoTunnelSettingsScreen(
     vm: SettingsViewModel,
     onBack: () -> Unit,
     ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    liveNetworkStateFlow: StateFlow<AutoTunnelNetworkState?> = AutoTunnelService.liveNetworkState,
     readPermissionState: (Context) -> WifiLocationPermissionState = WifiSsidHelper::permissionState,
     readCurrentWifiSsid: (Context) -> String? = WifiSsidHelper::readCurrentWifiSsid,
+    readCurrentNetworkState: (Context) -> AutoTunnelNetworkState = WifiSsidHelper::readCurrentNetworkState,
     openAppSettings: (Context) -> Boolean = ::openAppDetailsSettings,
     openLocationSettings: (Context) -> Unit = ::openLocationSourceSettings,
     shouldShowPermissionRationale: (Activity, String) -> Boolean = ActivityCompat::shouldShowRequestPermissionRationale,
 ) {
     val settings by vm.settings.collectAsStateWithLifecycle()
     val enabledNetworkCount by vm.enabledNetworkCount.collectAsStateWithLifecycle()
+    val liveNetworkState by liveNetworkStateFlow.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val resources = LocalResources.current
+    val clipboard = LocalClipboard.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
     var permissionState by remember { mutableStateOf(readPermissionState(context)) }
-    var currentWifiSsid by remember { mutableStateOf<String?>(null) }
+    var fallbackNetworkState by remember { mutableStateOf<AutoTunnelNetworkState?>(null) }
+    var fallbackWifiSsid by remember { mutableStateOf<String?>(null) }
+    var hadLiveNetworkState by remember { mutableStateOf(false) }
     val refreshJobHolder = remember { AtomicReference<Job?>(null) }
     val addCurrentWifiJobHolder = remember { AtomicReference<Job?>(null) }
 
@@ -146,19 +164,32 @@ internal fun AutoTunnelSettingsScreen(
         val latestPermission = readPermissionState(context)
         permissionState = latestPermission
         if (!latestPermission.canReadInForeground) {
-            refreshJobHolder.getAndSet(null)?.cancel()
-            currentWifiSsid = null
-            return
+            fallbackWifiSsid = null
         }
         val job =
             scope.launch(start = CoroutineStart.LAZY) {
-                val ssid = withContext(ioDispatcher) { readCurrentWifiSsid(context) }
+                val snapshot = withContext(ioDispatcher) { readCurrentNetworkState(context) }
+                val ssid =
+                    if (latestPermission.canReadInForeground) {
+                        withContext(ioDispatcher) { readCurrentWifiSsid(context) }
+                    } else {
+                        null
+                    }
                 if (refreshJobHolder.get() === coroutineContext[Job]) {
-                    currentWifiSsid = ssid
+                    fallbackNetworkState = snapshot
+                    fallbackWifiSsid = ssid
                 }
             }
         refreshJobHolder.getAndSet(job)?.cancel()
         job.start()
+    }
+
+    LaunchedEffect(liveNetworkState) {
+        if (liveNetworkState != null) {
+            hadLiveNetworkState = true
+        } else if (hadLiveNetworkState) {
+            refreshWifiAndPermissionState()
+        }
     }
 
     fun showMessage(message: String) {
@@ -292,16 +323,78 @@ internal fun AutoTunnelSettingsScreen(
         }
     }
 
+    val baseNetworkState = liveNetworkState ?: fallbackNetworkState
+    val effectiveNetworkState =
+        when {
+            baseNetworkState == null -> {
+                if (permissionState.canReadInForeground && fallbackWifiSsid != null) {
+                    AutoTunnelNetworkState(
+                        transport = NetworkTransport.WIFI,
+                        wifiSsid = fallbackWifiSsid,
+                        hasInternet = true,
+                        hasValidatedInternet = true,
+                        locationPermissionGranted = permissionState.isReady,
+                    )
+                } else {
+                    AutoTunnelNetworkState(
+                        transport = NetworkTransport.NONE,
+                        locationPermissionGranted = permissionState.isReady,
+                    )
+                }
+            }
+
+            baseNetworkState.transport == NetworkTransport.WIFI &&
+                baseNetworkState.normalizedSsid == null &&
+                permissionState.canReadInForeground &&
+                fallbackWifiSsid != null -> {
+                baseNetworkState.copy(wifiSsid = fallbackWifiSsid)
+            }
+
+            else -> {
+                baseNetworkState
+            }
+        }
+    val effectiveCurrentWifiSsid =
+        if (!permissionState.canReadInForeground) {
+            null
+        } else if (liveNetworkState != null) {
+            if (effectiveNetworkState.transport == NetworkTransport.WIFI) {
+                effectiveNetworkState.normalizedSsid
+            } else {
+                null
+            }
+        } else {
+            effectiveNetworkState.normalizedSsid ?: fallbackWifiSsid
+        }
+
     AutoTunnelSettingsContent(
         settings = settings,
         enabledNetworkCount = enabledNetworkCount ?: 1,
         permissionState = permissionState,
-        currentWifiSsid = currentWifiSsid,
+        currentWifiSsid = effectiveCurrentWifiSsid,
+        networkState = effectiveNetworkState,
         snackbarHostState = snackbar,
         onToggleEnabled = { enabled -> vm.setAutoTunnelEnabled(context, enabled) },
         onRequestLocationPermission = ::requestLocationPermission,
         onOpenAppSettings = ::openAppSettingsOrShowError,
         onOpenLocationSettings = { openLocationSettings(context) },
+        onCopySsid = { ssid ->
+            scope.launch {
+                clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("wifi_ssid", ssid)))
+                showMessage(resources.getString(R.string.auto_tunnel_snackbar_ssid_copied))
+            }
+        },
+        onTrustSsid = { rawSsid ->
+            val normalized = normalizeWifiSsid(rawSsid)
+            if (normalized != null) {
+                if (normalized in settings.trustedWifiSsids) {
+                    showMessage(resources.getString(R.string.auto_tunnel_snackbar_already_trusted, normalized))
+                } else {
+                    vm.addTrustedWifiSsid(normalized)
+                    showMessage(resources.getString(R.string.auto_tunnel_snackbar_added, normalized))
+                }
+            }
+        },
         onAddCurrentWifi = {
             val latestPermission = readPermissionState(context)
             permissionState = latestPermission
@@ -309,7 +402,7 @@ internal fun AutoTunnelSettingsScreen(
                 WifiLocationPermissionState.DENIED -> {
                     refreshJobHolder.getAndSet(null)?.cancel()
                     addCurrentWifiJobHolder.getAndSet(null)?.cancel()
-                    currentWifiSsid = null
+                    fallbackWifiSsid = null
                     showMessage(resources.getString(R.string.auto_tunnel_snackbar_need_location))
                     requestLocationPermission()
                 }
@@ -317,7 +410,7 @@ internal fun AutoTunnelSettingsScreen(
                 WifiLocationPermissionState.LOCATION_SERVICES_OFF -> {
                     refreshJobHolder.getAndSet(null)?.cancel()
                     addCurrentWifiJobHolder.getAndSet(null)?.cancel()
-                    currentWifiSsid = null
+                    fallbackWifiSsid = null
                     showActionSnackbar(
                         message = resources.getString(R.string.auto_tunnel_snackbar_location_off),
                         actionLabel = resources.getString(R.string.auto_tunnel_perm_action_location_settings),
@@ -334,7 +427,7 @@ internal fun AutoTunnelSettingsScreen(
                             scope.launch(start = CoroutineStart.LAZY) {
                                 try {
                                     val ssid = withContext(ioDispatcher) { readCurrentWifiSsid(context) }
-                                    currentWifiSsid = ssid
+                                    fallbackWifiSsid = ssid
                                     when {
                                         ssid == null -> {
                                             showMessage(resources.getString(R.string.auto_tunnel_snackbar_no_wifi))
@@ -392,12 +485,22 @@ internal fun AutoTunnelSettingsContent(
     settings: AppSettings,
     permissionState: WifiLocationPermissionState,
     currentWifiSsid: String?,
+    networkState: AutoTunnelNetworkState =
+        AutoTunnelNetworkState(
+            transport = if (currentWifiSsid != null) NetworkTransport.WIFI else NetworkTransport.NONE,
+            wifiSsid = currentWifiSsid,
+            hasInternet = currentWifiSsid != null,
+            hasValidatedInternet = currentWifiSsid != null,
+            locationPermissionGranted = permissionState.isReady,
+        ),
     enabledNetworkCount: Int = 1,
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
     onToggleEnabled: (Boolean) -> Unit,
     onRequestLocationPermission: () -> Unit,
     onOpenAppSettings: () -> Unit,
     onOpenLocationSettings: () -> Unit = {},
+    onCopySsid: (String) -> Unit = {},
+    onTrustSsid: (String) -> Unit = {},
     onAddCurrentWifi: () -> Unit,
     onAddManualSsid: (String) -> Unit,
     onRemoveSsid: (String) -> Unit,
@@ -477,6 +580,19 @@ internal fun AutoTunnelSettingsContent(
                     .padding(horizontal = 16.dp),
         ) {
             Spacer(Modifier.height(4.dp))
+
+            // 0. Live Network Status Card
+            AutoTunnelNetworkStatusCard(
+                networkState = networkState,
+                permissionState = permissionState,
+                trustedWifiSsids = settings.trustedWifiSsids,
+                onTrustSsid = onTrustSsid,
+                onCopySsid = onCopySsid,
+                onRequestLocationPermission = onRequestLocationPermission,
+                onOpenLocationSettings = onOpenLocationSettings,
+            )
+
+            Spacer(Modifier.height(12.dp))
 
             // 1. Master Switch Card
             GroupedSection(
@@ -794,6 +910,251 @@ internal fun AutoTunnelSettingsContent(
             onDismiss = { showStopDelayDialog = false },
             showCancelButton = true,
         )
+    }
+}
+
+@Composable
+private fun AutoTunnelNetworkStatusCard(
+    networkState: AutoTunnelNetworkState,
+    permissionState: WifiLocationPermissionState,
+    trustedWifiSsids: Set<String>,
+    onTrustSsid: (String) -> Unit,
+    onCopySsid: (String) -> Unit,
+    onRequestLocationPermission: () -> Unit,
+    onOpenLocationSettings: () -> Unit,
+) {
+    val statusColors = LocalStatusColors.current
+    val isWifi = networkState.transport == NetworkTransport.WIFI
+    val displaySsid = networkState.normalizedSsid
+    val isTrusted = isWifi && displaySsid != null && displaySsid in trustedWifiSsids
+    val needsSetup = isWifi && !permissionState.isReady
+
+    val transportIcon =
+        when (networkState.transport) {
+            NetworkTransport.WIFI -> AppIcons.Wifi
+            NetworkTransport.CELLULAR -> AppIcons.SignalCellularAlt
+            NetworkTransport.ETHERNET -> AppIcons.SettingsEthernet
+            NetworkTransport.OTHER -> AppIcons.Language
+            NetworkTransport.NONE -> AppIcons.CloudOff
+        }
+    val transportLabel =
+        when (networkState.transport) {
+            NetworkTransport.WIFI -> stringResource(R.string.auto_tunnel_status_transport_wifi)
+            NetworkTransport.CELLULAR -> stringResource(R.string.auto_tunnel_status_transport_mobile)
+            NetworkTransport.ETHERNET -> stringResource(R.string.auto_tunnel_status_transport_ethernet)
+            NetworkTransport.OTHER -> stringResource(R.string.auto_tunnel_status_transport_other)
+            NetworkTransport.NONE -> stringResource(R.string.auto_tunnel_status_transport_offline)
+        }
+    val headerEyebrow =
+        if (isWifi) {
+            transportLabel
+        } else {
+            stringResource(R.string.auto_tunnel_status_current_network)
+        }
+    val primaryTitle =
+        if (isWifi) {
+            displaySsid ?: stringResource(R.string.auto_tunnel_status_ssid_unavailable)
+        } else {
+            transportLabel
+        }
+
+    val warningSubtitle: Pair<String, Boolean>? =
+        when {
+            networkState.isCaptivePortal -> {
+                stringResource(R.string.auto_tunnel_status_captive_portal) to true
+            }
+
+            networkState.transport != NetworkTransport.NONE && !networkState.hasInternet -> {
+                stringResource(R.string.auto_tunnel_status_no_internet) to true
+            }
+
+            networkState.transport != NetworkTransport.NONE && !networkState.hasValidatedInternet -> {
+                stringResource(R.string.auto_tunnel_status_unvalidated) to true
+            }
+
+            isWifi && permissionState == WifiLocationPermissionState.DENIED -> {
+                stringResource(R.string.auto_tunnel_status_ssid_need_permission) to false
+            }
+
+            isWifi && permissionState == WifiLocationPermissionState.LOCATION_SERVICES_OFF -> {
+                stringResource(R.string.auto_tunnel_status_ssid_location_off) to false
+            }
+
+            isWifi && permissionState == WifiLocationPermissionState.FOREGROUND_ONLY -> {
+                stringResource(R.string.auto_tunnel_status_ssid_fg_only) to false
+            }
+
+            else -> {
+                null
+            }
+        }
+
+    val onSetupClick =
+        if (permissionState == WifiLocationPermissionState.LOCATION_SERVICES_OFF) {
+            onOpenLocationSettings
+        } else {
+            onRequestLocationPermission
+        }
+    val showActions = isWifi && (displaySsid != null || needsSetup)
+
+    GroupedSection(
+        modifier = Modifier.testTag("auto_tunnel_network_status_card"),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+        contentPadding = PaddingValues(16.dp),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Icon(
+                    imageVector = transportIcon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(24.dp),
+                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = headerEyebrow,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = primaryTitle,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (warningSubtitle != null) {
+                        val (subtitleText, isWarning) = warningSubtitle
+                        Text(
+                            text = subtitleText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color =
+                                if (isWarning) {
+                                    statusColors.warning
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                        )
+                    }
+                }
+                if (isWifi && displaySsid != null) {
+                    Surface(
+                        shape = CircleShape,
+                        color =
+                            if (isTrusted) {
+                                statusColors.successContainer
+                            } else {
+                                statusColors.warningContainer
+                            },
+                        tonalElevation = 0.dp,
+                    ) {
+                        Text(
+                            text =
+                                stringResource(
+                                    if (isTrusted) {
+                                        R.string.auto_tunnel_status_badge_trusted
+                                    } else {
+                                        R.string.auto_tunnel_status_badge_untrusted
+                                    },
+                                ),
+                            style = MaterialTheme.typography.labelMedium,
+                            color =
+                                if (isTrusted) {
+                                    statusColors.onSuccessContainer
+                                } else {
+                                    statusColors.onWarningContainer
+                                },
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+            }
+
+            if (showActions) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (displaySsid != null && !isTrusted) {
+                        FilledTonalButton(
+                            onClick = { onTrustSsid(displaySsid) },
+                            shape = CircleShape,
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                            colors =
+                                ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                ),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.auto_tunnel_status_action_add_trusted),
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                        }
+                    }
+                    if (displaySsid != null) {
+                        TextButton(
+                            onClick = { onCopySsid(displaySsid) },
+                            shape = CircleShape,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            colors =
+                                ButtonDefaults.textButtonColors(
+                                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                ),
+                        ) {
+                            Icon(
+                                imageVector = AppIcons.ContentCopy,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = stringResource(R.string.auto_tunnel_status_action_copy_ssid),
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                        }
+                    }
+                    if (needsSetup) {
+                        if (displaySsid == null) {
+                            FilledTonalButton(
+                                onClick = onSetupClick,
+                                shape = CircleShape,
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                                colors =
+                                    ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    ),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.auto_tunnel_status_action_setup),
+                                    style = MaterialTheme.typography.labelLarge,
+                                )
+                            }
+                        } else {
+                            TextButton(
+                                onClick = onSetupClick,
+                                shape = CircleShape,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.auto_tunnel_status_action_setup),
+                                    style = MaterialTheme.typography.labelLarge,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

@@ -112,6 +112,26 @@ class AutoTunnelServiceBroadcastTest {
     }
 
     @Test
+    fun `onDestroy resets liveNetworkState to null`() {
+        val controller = Robolectric.buildService(AutoTunnelService::class.java).create().startCommand(0, 1)
+        try {
+            val snapshot =
+                AutoTunnelNetworkState(
+                    transport = NetworkTransport.WIFI,
+                    wifiSsid = "Cafe_Guest_5G",
+                    hasInternet = true,
+                    hasValidatedInternet = true,
+                    locationPermissionGranted = true,
+                )
+            AutoTunnelService.publishLiveNetworkState(snapshot)
+            assertEquals(snapshot, AutoTunnelService.liveNetworkState.value)
+        } finally {
+            controller.destroy()
+        }
+        assertNull(AutoTunnelService.liveNetworkState.value)
+    }
+
+    @Test
     fun `stale worker permission update does not overwrite newer locationReceiver update`() {
         shadowOf(app).grantPermissions(
             Manifest.permission.ACCESS_FINE_LOCATION,

@@ -2,6 +2,7 @@ package com.easytier.android.ui.screens.settings
 
 import android.Manifest
 import android.content.ActivityNotFoundException
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
@@ -17,10 +18,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -32,6 +37,8 @@ import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.core.app.ApplicationProvider
 import com.easytier.android.R
+import com.easytier.android.core.vpn.AutoTunnelNetworkState
+import com.easytier.android.core.vpn.NetworkTransport
 import com.easytier.android.core.vpn.WifiLocationPermissionState
 import com.easytier.android.data.store.AppSettings
 import com.easytier.android.data.store.SettingsRepository
@@ -792,6 +799,272 @@ class AutoTunnelSettingsComposeTest {
                 composeRule.onAllNodesWithText(expectedError).fetchSemanticsNodes().isNotEmpty()
             }
             composeRule.onNodeWithText(expectedError).assertIsDisplayed()
+        } finally {
+            repoScope.cancel()
+            bgDispatcher.close()
+            bgExecutor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `status card renders trusted wifi, untrusted wifi actions, and captive portal warning`() {
+        var settings by mutableStateOf(
+            AppSettings(
+                autoTunnelEnabled = true,
+                trustedWifiSsids = setOf("Home_Fiber_5G"),
+            ),
+        )
+        var networkState by mutableStateOf(
+            AutoTunnelNetworkState(
+                transport = NetworkTransport.WIFI,
+                wifiSsid = "Cafe_Guest_5G",
+                hasInternet = true,
+                hasValidatedInternet = true,
+                locationPermissionGranted = true,
+            ),
+        )
+        val copiedSsids = mutableListOf<String>()
+
+        composeRule.setContent {
+            EasyTierTheme {
+                AutoTunnelSettingsContent(
+                    settings = settings,
+                    permissionState = WifiLocationPermissionState.GRANTED,
+                    currentWifiSsid = networkState.normalizedSsid,
+                    networkState = networkState,
+                    onToggleEnabled = {},
+                    onRequestLocationPermission = {},
+                    onOpenAppSettings = {},
+                    onCopySsid = { copiedSsids.add(it) },
+                    onTrustSsid = { ssid ->
+                        settings = settings.copy(trustedWifiSsids = settings.trustedWifiSsids + ssid)
+                    },
+                    onAddCurrentWifi = {},
+                    onAddManualSsid = {},
+                    onRemoveSsid = {},
+                    onToggleUntrustedWifi = {},
+                    onToggleMobileData = {},
+                    onToggleEthernet = {},
+                    onSelectWifiStopDelay = {},
+                    onToggleStopOnNoInternet = {},
+                    onTogglePauseOnCaptivePortal = {},
+                    onAddQuickSettingsTile = {},
+                    onBack = {},
+                )
+            }
+        }
+
+        // Untrusted Wi-Fi shows SSID, Untrusted badge, Copy SSID, and Add to trusted.
+        composeRule.onNodeWithTag("auto_tunnel_network_status_card").assertIsDisplayed()
+        composeRule.onNodeWithText("Cafe_Guest_5G").assertIsDisplayed()
+        composeRule.onNodeWithText("Untrusted").assertIsDisplayed()
+        composeRule.onNodeWithText("Copy SSID").performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf("Cafe_Guest_5G"), copiedSsids)
+
+        // One-tap Add to trusted promotes Cafe_Guest_5G to Trusted and hides Add to trusted.
+        composeRule.onNodeWithText("Add to trusted").performClick()
+        composeRule.waitForIdle()
+        assertTrue("Cafe_Guest_5G" in settings.trustedWifiSsids)
+        composeRule.onNodeWithText("Trusted").assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithText("Add to trusted").fetchSemanticsNodes().isEmpty())
+
+        // Captive portal shows concise warning subtitle while keeping transport label visible.
+        composeRule.runOnIdle {
+            networkState = networkState.copy(isCaptivePortal = true, hasValidatedInternet = false)
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Wi-Fi").assertIsDisplayed()
+        composeRule.onNodeWithText("Captive portal sign-in required").assertIsDisplayed()
+    }
+
+    @Test
+    fun `status card renders permission setup prompts and non-wifi transports`() {
+        var permissionState by mutableStateOf(WifiLocationPermissionState.DENIED)
+        var networkState by mutableStateOf(
+            AutoTunnelNetworkState(
+                transport = NetworkTransport.WIFI,
+                wifiSsid = null,
+                hasInternet = true,
+                hasValidatedInternet = true,
+                locationPermissionGranted = false,
+            ),
+        )
+        var permissionRequests = 0
+        var locationSettingsClicks = 0
+
+        composeRule.setContent {
+            EasyTierTheme {
+                AutoTunnelSettingsContent(
+                    settings = AppSettings(autoTunnelEnabled = true),
+                    permissionState = permissionState,
+                    currentWifiSsid = networkState.normalizedSsid,
+                    networkState = networkState,
+                    onToggleEnabled = {},
+                    onRequestLocationPermission = { permissionRequests++ },
+                    onOpenAppSettings = {},
+                    onOpenLocationSettings = { locationSettingsClicks++ },
+                    onAddCurrentWifi = {},
+                    onAddManualSsid = {},
+                    onRemoveSsid = {},
+                    onToggleUntrustedWifi = {},
+                    onToggleMobileData = {},
+                    onToggleEthernet = {},
+                    onSelectWifiStopDelay = {},
+                    onToggleStopOnNoInternet = {},
+                    onTogglePauseOnCaptivePortal = {},
+                    onAddQuickSettingsTile = {},
+                    onBack = {},
+                )
+            }
+        }
+
+        // Denied permission on Wi-Fi shows unavailable notice and inline Set up action.
+        composeRule.onNodeWithText("Wi-Fi name unavailable").assertIsDisplayed()
+        composeRule.onNodeWithText("Set up").performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, permissionRequests)
+
+        // Location services off wires Set up to location settings.
+        composeRule.runOnIdle {
+            permissionState = WifiLocationPermissionState.LOCATION_SERVICES_OFF
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Set up").performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, locationSettingsClicks)
+
+        // Mobile data state
+        composeRule.runOnIdle {
+            permissionState = WifiLocationPermissionState.GRANTED
+            networkState =
+                AutoTunnelNetworkState(
+                    transport = NetworkTransport.CELLULAR,
+                    hasInternet = true,
+                    hasValidatedInternet = true,
+                    locationPermissionGranted = true,
+                )
+        }
+        composeRule.waitForIdle()
+        composeRule
+            .onNode(hasText("Mobile data") and hasAnyAncestor(hasTestTag("auto_tunnel_network_status_card")))
+            .assertIsDisplayed()
+
+        // Ethernet state
+        composeRule.runOnIdle {
+            networkState =
+                AutoTunnelNetworkState(
+                    transport = NetworkTransport.ETHERNET,
+                    hasInternet = true,
+                    hasValidatedInternet = true,
+                    locationPermissionGranted = true,
+                )
+        }
+        composeRule.waitForIdle()
+        composeRule
+            .onNode(hasText("Ethernet") and hasAnyAncestor(hasTestTag("auto_tunnel_network_status_card")))
+            .assertIsDisplayed()
+
+        // Offline state
+        composeRule.runOnIdle {
+            networkState =
+                AutoTunnelNetworkState(
+                    transport = NetworkTransport.NONE,
+                    hasInternet = false,
+                    hasValidatedInternet = false,
+                    locationPermissionGranted = true,
+                )
+        }
+        composeRule.waitForIdle()
+        composeRule
+            .onNode(hasText("Offline") and hasAnyAncestor(hasTestTag("auto_tunnel_network_status_card")))
+            .assertIsDisplayed()
+    }
+
+    @Test
+    fun `screen merges foreground SSID when FOREGROUND_ONLY, supports copy snackbar, and falls back when live flow is null`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val lifecycleOwner = TestLifecycleOwner(Lifecycle.State.CREATED)
+        val liveFlow =
+            MutableStateFlow<AutoTunnelNetworkState?>(
+                AutoTunnelNetworkState(
+                    transport = NetworkTransport.WIFI,
+                    wifiSsid = null,
+                    hasInternet = true,
+                    hasValidatedInternet = true,
+                    locationPermissionGranted = false,
+                ),
+            )
+        val bgExecutor = Executors.newSingleThreadExecutor()
+        val bgDispatcher = bgExecutor.asCoroutineDispatcher()
+        val repoScope = CoroutineScope(SupervisorJob() + bgDispatcher)
+        val repo = SettingsRepository(context, scope = repoScope, ioDispatcher = bgDispatcher)
+
+        try {
+            val vm = createTestViewModel(repo, bgDispatcher)
+            composeRule.setContent {
+                EasyTierTheme {
+                    CompositionLocalProvider(LocalLifecycleOwner provides lifecycleOwner) {
+                        AutoTunnelSettingsScreen(
+                            vm = vm,
+                            onBack = {},
+                            ioDispatcher = bgDispatcher,
+                            liveNetworkStateFlow = liveFlow,
+                            readPermissionState = { WifiLocationPermissionState.FOREGROUND_ONLY },
+                            readCurrentWifiSsid = { "Lobby_Guest_WiFi" },
+                            readCurrentNetworkState = {
+                                AutoTunnelNetworkState(
+                                    transport = NetworkTransport.ETHERNET,
+                                    hasInternet = true,
+                                    hasValidatedInternet = true,
+                                    locationPermissionGranted = false,
+                                )
+                            },
+                        )
+                    }
+                }
+            }
+
+            // ON_RESUME reads foreground SSID and merges it into the live FOREGROUND_ONLY Wi-Fi snapshot.
+            composeRule.runOnIdle {
+                lifecycleOwner.handleEvent(Lifecycle.Event.ON_START)
+                lifecycleOwner.handleEvent(Lifecycle.Event.ON_RESUME)
+            }
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithText("Lobby_Guest_WiFi").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithText("Lobby_Guest_WiFi").assertIsDisplayed()
+            composeRule.onNodeWithText("Untrusted").assertIsDisplayed()
+            composeRule.onNodeWithText("Set up").assertIsDisplayed()
+
+            // Copy SSID writes clipboard and displays short confirmation snackbar.
+            composeRule.onNodeWithText("Copy SSID").performClick()
+            val copiedMsg = context.getString(R.string.auto_tunnel_snackbar_ssid_copied)
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithText(copiedMsg).fetchSemanticsNodes().isNotEmpty()
+            }
+            val clipboardManager = context.getSystemService(ClipboardManager::class.java)
+            assertEquals(
+                "Lobby_Guest_WiFi",
+                clipboardManager.primaryClip
+                    ?.getItemAt(0)
+                    ?.text
+                    ?.toString(),
+            )
+
+            // When Auto-Tunnel stops (liveFlow becomes null), UI falls back to readCurrentNetworkState.
+            composeRule.runOnIdle {
+                liveFlow.value = null
+            }
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule
+                    .onAllNodesWithText("Ethernet")
+                    .fetchSemanticsNodes()
+                    .size >= 2
+            }
+            composeRule
+                .onNode(hasText("Ethernet") and hasAnyAncestor(hasTestTag("auto_tunnel_network_status_card")))
+                .assertIsDisplayed()
         } finally {
             repoScope.cancel()
             bgDispatcher.close()

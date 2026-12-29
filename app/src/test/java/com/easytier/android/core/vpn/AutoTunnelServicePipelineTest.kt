@@ -10,6 +10,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -303,4 +304,55 @@ class AutoTunnelServicePipelineTest {
             watchingNotificationTextRes(AutoTunnelReadiness.OFF),
         )
     }
+
+    @Test
+    fun `pipeline publishes live AutoTunnelNetworkState snapshots and resets to null on stop`() =
+        runTest {
+            val ioDispatcher = StandardTestDispatcher(testScheduler)
+            AutoTunnelService.publishLiveNetworkState(null)
+            assertNull(AutoTunnelService.liveNetworkState.value)
+
+            val pipeline =
+                AutoTunnelNetworkPipeline(
+                    scope = this,
+                    ioDispatcher = ioDispatcher,
+                    ssidFallbackCoalesceMs = 0L,
+                    readLocationPermissionState = { WifiLocationPermissionState.GRANTED },
+                    isOwnTunEstablished = { false },
+                    readFallbackWifiSsid = { "Cafe_Guest_5G" },
+                    onSnapshot = { snapshot ->
+                        AutoTunnelService.publishLiveNetworkState(snapshot)
+                    },
+                )
+            try {
+                pipeline.start()
+                pipeline.onPhysicalCapabilitiesChanged(
+                    "wifi-1",
+                    PhysicalNetworkSummary(
+                        transport = NetworkTransport.WIFI,
+                        hasInternet = true,
+                        hasValidatedInternet = true,
+                        isCaptivePortal = false,
+                        capabilitiesSsid = "Cafe_Guest_5G",
+                    ),
+                )
+                runCurrent()
+
+                val published = AutoTunnelService.liveNetworkState.value
+                assertEquals(NetworkTransport.WIFI, published?.transport)
+                assertEquals("Cafe_Guest_5G", published?.normalizedSsid)
+                assertTrue(published?.hasValidatedInternet == true)
+
+                pipeline.onPhysicalNetworkLost("wifi-1")
+                runCurrent()
+                assertEquals(NetworkTransport.NONE, AutoTunnelService.liveNetworkState.value?.transport)
+
+                pipeline.close()
+                AutoTunnelService.publishLiveNetworkState(null)
+                assertNull(AutoTunnelService.liveNetworkState.value)
+            } finally {
+                pipeline.close()
+                AutoTunnelService.publishLiveNetworkState(null)
+            }
+        }
 }

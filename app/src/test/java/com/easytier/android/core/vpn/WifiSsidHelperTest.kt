@@ -5,6 +5,8 @@ import android.app.Application
 import android.content.Context
 import android.content.ContextWrapper
 import android.location.LocationManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
 import android.os.Build
 import androidx.test.core.app.ApplicationProvider
@@ -17,6 +19,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowNetworkCapabilities
 import org.robolectric.shadows.ShadowWifiInfo
 
 @RunWith(RobolectricTestRunner::class)
@@ -129,5 +132,79 @@ class WifiSsidHelperTest {
             }
 
         assertFalse(WifiSsidHelper.isLocationServicesEnabled(noLocationManagerContext))
+    }
+
+    @Test
+    fun `readCurrentNetworkState reports Wi-Fi SSID when foreground location is ready and omits SSID when denied`() {
+        val cm = app.getSystemService(ConnectivityManager::class.java)
+        val activeNetwork = cm.activeNetwork!!
+        val wifiCaps = ShadowNetworkCapabilities.newInstance()
+        shadowOf(wifiCaps).addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+        shadowOf(wifiCaps).addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        shadowOf(wifiCaps).addCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        shadowOf(cm).setNetworkCapabilities(activeNetwork, wifiCaps)
+
+        val wifiManager = app.getSystemService(WifiManager::class.java)
+        val wifiInfo = ShadowWifiInfo.newInstance()
+        shadowOf(wifiInfo).setSSID("Cafe_Guest_5G")
+        shadowOf(wifiManager).setConnectionInfo(wifiInfo)
+
+        shadowOf(app).grantPermissions(Manifest.permission.ACCESS_FINE_LOCATION)
+        shadowOf(app).denyPermissions(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+        setLocationEnabled(true)
+
+        val fgState = WifiSsidHelper.readCurrentNetworkState(app, sdkInt = Build.VERSION_CODES.R)
+        assertEquals(NetworkTransport.WIFI, fgState.transport)
+        assertEquals("Cafe_Guest_5G", fgState.normalizedSsid)
+        assertTrue(fgState.hasInternet)
+        assertTrue(fgState.hasValidatedInternet)
+        assertFalse(fgState.isCaptivePortal)
+        assertFalse(fgState.locationPermissionGranted)
+
+        shadowOf(app).denyPermissions(Manifest.permission.ACCESS_FINE_LOCATION)
+        val deniedState = WifiSsidHelper.readCurrentNetworkState(app, sdkInt = Build.VERSION_CODES.R)
+        assertEquals(NetworkTransport.WIFI, deniedState.transport)
+        assertNull(deniedState.wifiSsid)
+        assertFalse(deniedState.locationPermissionGranted)
+    }
+
+    @Test
+    fun `readCurrentNetworkState reports cellular, ethernet, captive portal, other VPN, and offline states`() {
+        val cm = app.getSystemService(ConnectivityManager::class.java)
+        val activeNetwork = cm.activeNetwork!!
+
+        // Cellular with captive portal + other VPN
+        val cellularCaps = ShadowNetworkCapabilities.newInstance()
+        shadowOf(cellularCaps).addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
+        shadowOf(cellularCaps).addTransportType(NetworkCapabilities.TRANSPORT_VPN)
+        shadowOf(cellularCaps).addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        shadowOf(cellularCaps).addCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)
+        shadowOf(cm).setNetworkCapabilities(activeNetwork, cellularCaps)
+
+        val cellularState = WifiSsidHelper.readCurrentNetworkState(app, sdkInt = Build.VERSION_CODES.R)
+        assertEquals(NetworkTransport.CELLULAR, cellularState.transport)
+        assertTrue(cellularState.hasInternet)
+        assertFalse(cellularState.hasValidatedInternet)
+        assertTrue(cellularState.isCaptivePortal)
+        assertTrue(cellularState.otherVpnActive)
+        assertNull(cellularState.wifiSsid)
+
+        // Ethernet
+        val ethCaps = ShadowNetworkCapabilities.newInstance()
+        shadowOf(ethCaps).addTransportType(NetworkCapabilities.TRANSPORT_ETHERNET)
+        shadowOf(ethCaps).addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        shadowOf(ethCaps).addCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        shadowOf(cm).setNetworkCapabilities(activeNetwork, ethCaps)
+
+        val ethState = WifiSsidHelper.readCurrentNetworkState(app, sdkInt = Build.VERSION_CODES.R)
+        assertEquals(NetworkTransport.ETHERNET, ethState.transport)
+        assertTrue(ethState.hasValidatedInternet)
+        assertFalse(ethState.otherVpnActive)
+
+        // Offline (no active network capabilities)
+        shadowOf(cm).setNetworkCapabilities(activeNetwork, null)
+        val offlineState = WifiSsidHelper.readCurrentNetworkState(app, sdkInt = Build.VERSION_CODES.R)
+        assertEquals(NetworkTransport.NONE, offlineState.transport)
+        assertFalse(offlineState.hasInternet)
     }
 }
