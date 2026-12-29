@@ -73,6 +73,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -253,14 +254,14 @@ internal fun formatSplitTunnelSummary(
         }
 
         SplitTunnelMode.Exclude -> {
-            stringResource(R.string.settings_split_tunnel_summary_exclude, appCount)
+            pluralStringResource(R.plurals.settings_split_tunnel_summary_exclude, appCount, appCount)
         }
 
         SplitTunnelMode.Include -> {
             if (appCount == 0) {
                 stringResource(R.string.settings_split_tunnel_summary_include_empty)
             } else {
-                stringResource(R.string.settings_split_tunnel_summary_include, appCount)
+                pluralStringResource(R.plurals.settings_split_tunnel_summary_include, appCount, appCount)
             }
         }
     }

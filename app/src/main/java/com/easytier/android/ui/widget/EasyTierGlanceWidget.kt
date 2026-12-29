@@ -160,8 +160,9 @@ private fun RowWidget(snapshot: WidgetSnapshot) {
     val statusText = statusLabel(context, snapshot.status)
     val summaryText =
         if (snapshot.totalNetworkCount > 0) {
-            context.getString(
-                R.string.widget_summary_networks,
+            context.resources.getQuantityString(
+                R.plurals.widget_summary_networks,
+                snapshot.totalNetworkCount,
                 statusText,
                 snapshot.activeNetworkCount,
                 snapshot.totalNetworkCount,

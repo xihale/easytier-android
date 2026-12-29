@@ -43,6 +43,33 @@ class LocalizationParityTest {
         return map to duplicates
     }
 
+    private fun parsePluralsResources(xmlFile: File): Pair<LinkedHashMap<String, LinkedHashMap<String, String>>, List<String>> {
+        val factory = DocumentBuilderFactory.newInstance()
+        val document = factory.newDocumentBuilder().parse(xmlFile)
+        val nodes = document.getElementsByTagName("plurals")
+        val map = LinkedHashMap<String, LinkedHashMap<String, String>>()
+        val duplicates = mutableListOf<String>()
+        for (i in 0 until nodes.length) {
+            val element = nodes.item(i) as? Element ?: continue
+            val name = element.getAttribute("name")
+            if (name in map) {
+                duplicates.add(name)
+            }
+            val items = LinkedHashMap<String, String>()
+            val itemNodes = element.getElementsByTagName("item")
+            for (j in 0 until itemNodes.length) {
+                val item = itemNodes.item(j) as? Element ?: continue
+                val quantity = item.getAttribute("quantity")
+                if (quantity in items) {
+                    duplicates.add("$name:$quantity")
+                }
+                items[quantity] = item.textContent
+            }
+            map[name] = items
+        }
+        return map to duplicates
+    }
+
     @Test
     fun `default and English string resources have exact key parity`() {
         val moduleDir = resolveAppModuleDir()
@@ -106,6 +133,47 @@ class LocalizationParityTest {
                 mismatches.joinToString("\n"),
             mismatches.isEmpty(),
         )
+    }
+
+    @Test
+    fun `default and English plurals resources have key, quantity, CJK, and format specifier parity`() {
+        val moduleDir = resolveAppModuleDir()
+        val defaultXml = File(moduleDir, "src/main/res/values/strings.xml")
+        val englishXml = File(moduleDir, "src/main/res/values-en/strings.xml")
+
+        val (defaultPlurals, defaultDups) = parsePluralsResources(defaultXml)
+        val (englishPlurals, englishDups) = parsePluralsResources(englishXml)
+
+        assertTrue("Duplicate plurals in values/strings.xml: $defaultDups", defaultDups.isEmpty())
+        assertTrue("Duplicate plurals in values-en/strings.xml: $englishDups", englishDups.isEmpty())
+        assertTrue("Expected non-empty plurals resources", defaultPlurals.isNotEmpty())
+
+        val missingInEnglish = defaultPlurals.keys - englishPlurals.keys
+        val extraInEnglish = englishPlurals.keys - defaultPlurals.keys
+        assertTrue("Plurals missing in values-en/strings.xml: $missingInEnglish", missingInEnglish.isEmpty())
+        assertTrue("Extra plurals in values-en/strings.xml: $extraInEnglish", extraInEnglish.isEmpty())
+
+        val violations = mutableListOf<String>()
+        for ((name, defaultItems) in defaultPlurals) {
+            if ("other" !in defaultItems) {
+                violations.add("values/strings.xml plurals '$name' missing 'other' quantity")
+            }
+            val englishItems = englishPlurals[name] ?: continue
+            if ("one" !in englishItems || "other" !in englishItems) {
+                violations.add("values-en/strings.xml plurals '$name' must define 'one' and 'other' (found: ${englishItems.keys})")
+            }
+            val refSpecs = extractFormatSpecifiers(defaultItems["other"].orEmpty())
+            for ((quantity, value) in englishItems) {
+                if (cjkRegex.containsMatchIn(value)) {
+                    violations.add("CJK character in values-en plurals '$name'[$quantity]: $value")
+                }
+                val itemSpecs = extractFormatSpecifiers(value)
+                if (itemSpecs != refSpecs) {
+                    violations.add("Format specifier mismatch in plurals '$name'[$quantity]: default=$refSpecs vs en=$itemSpecs")
+                }
+            }
+        }
+        assertTrue("Plurals parity violations:\n${violations.joinToString("\n")}", violations.isEmpty())
     }
 
     @Test

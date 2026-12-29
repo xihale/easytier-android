@@ -95,6 +95,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
@@ -1080,7 +1081,7 @@ fun NetworksScreen(
                 pendingBulkDelete = null
                 exitSelectionMode()
                 vm.deleteAll(targets)
-                showSnack(resources.getString(R.string.networks_deleted_bulk, targets.size))
+                showSnack(resources.getQuantityString(R.plurals.networks_deleted_bulk, targets.size, targets.size))
             },
         )
     }
@@ -1187,16 +1188,24 @@ internal fun BulkDeleteNetworksConfirmDialog(
             )
         },
         text = {
+            val deletePrompt =
+                pluralStringResource(R.plurals.networks_delete_bulk_message, targets.size, targets.size)
             Text(
                 text =
                     if (hasActive) {
+                        val activeWarning =
+                            pluralStringResource(
+                                R.plurals.networks_delete_bulk_active_warning,
+                                activeCount,
+                                activeCount,
+                            )
                         stringResource(
                             R.string.networks_delete_bulk_active_message,
-                            targets.size,
-                            activeCount,
+                            deletePrompt,
+                            activeWarning,
                         )
                     } else {
-                        stringResource(R.string.networks_delete_bulk_message, targets.size)
+                        deletePrompt
                     },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1992,18 +2001,33 @@ private fun NetworksHeroItem(
                 }
 
                 ServiceLifecycleState.Running -> {
-                    stringResource(R.string.networks_hero_running, summary.activeCount, summary.totalCount)
+                    pluralStringResource(
+                        R.plurals.networks_hero_running,
+                        summary.totalCount,
+                        summary.activeCount,
+                        summary.totalCount,
+                    )
                 }
             },
         headline =
             when {
                 effectiveState == ServiceLifecycleState.Stopped ||
                     effectiveState == ServiceLifecycleState.Starting ||
-                    summary.runningCount == 0 -> null
+                    summary.runningCount == 0 -> {
+                    null
+                }
 
-                summary.runningCount == 1 -> summary.singleRunningIp
+                summary.runningCount == 1 -> {
+                    summary.singleRunningIp
+                }
 
-                else -> stringResource(R.string.networks_hero_multi_running, summary.runningCount)
+                else -> {
+                    pluralStringResource(
+                        R.plurals.networks_hero_multi_running,
+                        summary.runningCount,
+                        summary.runningCount,
+                    )
+                }
             },
         // 箭头方向由 Hero 卡内图标表达，字符串不再带 ↑/↓ 前缀避免双重箭头
         stats =
@@ -2015,7 +2039,7 @@ private fun NetworksHeroItem(
                 emptyList()
             } else {
                 buildList {
-                    add(stringResource(R.string.networks_hero_nodes, summary.nodeCount))
+                    add(pluralStringResource(R.plurals.networks_hero_nodes, summary.nodeCount, summary.nodeCount))
                     add(Format.bytes(summary.txTotal))
                     add(Format.bytes(summary.rxTotal))
                 }

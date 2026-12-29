@@ -888,7 +888,7 @@ class NetworksScreenComposeTest {
                     heroContent = {
                         ServiceHeroCard(
                             lifecycleState = ServiceLifecycleState.Running,
-                            statusText = context.getString(R.string.networks_hero_running, 1, 1),
+                            statusText = context.resources.getQuantityString(R.plurals.networks_hero_running, 1, 1, 1),
                             headline = "10.144.144.12",
                             stats = listOf("4 nodes", "18.4 MB", "142.6 MB"),
                             onToggle = {},
@@ -970,7 +970,7 @@ class NetworksScreenComposeTest {
                     heroContent = {
                         ServiceHeroCard(
                             lifecycleState = ServiceLifecycleState.Running,
-                            statusText = context.getString(R.string.networks_hero_running, 1, 1),
+                            statusText = context.resources.getQuantityString(R.plurals.networks_hero_running, 1, 1, 1),
                             headline = "10.144.144.12",
                             stats = listOf("4 nodes", "18.4 MB", "142.6 MB"),
                             onToggle = {},
@@ -1199,7 +1199,9 @@ class NetworksScreenComposeTest {
         composeRule.waitForIdle()
 
         composeRule.onNodeWithText(context.getString(R.string.networks_delete_bulk_title)).assertIsDisplayed()
-        composeRule.onNodeWithText(context.getString(R.string.networks_delete_bulk_message, 2)).assertIsDisplayed()
+        composeRule
+            .onNodeWithText(context.resources.getQuantityString(R.plurals.networks_delete_bulk_message, 2, 2))
+            .assertIsDisplayed()
         composeRule
             .onNodeWithText(context.getString(R.string.common_delete))
             .performSemanticsAction(SemanticsActions.OnClick)
@@ -1444,8 +1446,13 @@ class NetworksScreenComposeTest {
 
         // 1 active (Connecting) + 1 stopped -> active warning + Stop & delete
         composeRule
-            .onNodeWithText(context.getString(R.string.networks_delete_bulk_active_message, 2, 1))
-            .assertIsDisplayed()
+            .onNodeWithText(
+                context.getString(
+                    R.string.networks_delete_bulk_active_message,
+                    context.resources.getQuantityString(R.plurals.networks_delete_bulk_message, 2, 2),
+                    context.resources.getQuantityString(R.plurals.networks_delete_bulk_active_warning, 1, 1),
+                ),
+            ).assertIsDisplayed()
         composeRule
             .onNodeWithText(context.getString(R.string.networks_delete_confirm_stop_and_delete))
             .assertIsDisplayed()
@@ -1458,8 +1465,13 @@ class NetworksScreenComposeTest {
             )
         composeRule.waitForIdle()
         composeRule
-            .onNodeWithText(context.getString(R.string.networks_delete_bulk_active_message, 2, 2))
-            .assertIsDisplayed()
+            .onNodeWithText(
+                context.getString(
+                    R.string.networks_delete_bulk_active_message,
+                    context.resources.getQuantityString(R.plurals.networks_delete_bulk_message, 2, 2),
+                    context.resources.getQuantityString(R.plurals.networks_delete_bulk_active_warning, 2, 2),
+                ),
+            ).assertIsDisplayed()
         composeRule
             .onNodeWithText(context.getString(R.string.networks_delete_confirm_stop_and_delete))
             .performSemanticsAction(SemanticsActions.OnClick)
@@ -1474,7 +1486,7 @@ class NetworksScreenComposeTest {
             )
         composeRule.waitForIdle()
         composeRule
-            .onNodeWithText(context.getString(R.string.networks_delete_bulk_message, 2))
+            .onNodeWithText(context.resources.getQuantityString(R.plurals.networks_delete_bulk_message, 2, 2))
             .assertIsDisplayed()
         composeRule
             .onNodeWithText(context.getString(R.string.common_delete))
@@ -1793,7 +1805,7 @@ class NetworksScreenComposeTest {
                     heroContent = {
                         ServiceHeroCard(
                             lifecycleState = ServiceLifecycleState.Running,
-                            statusText = context.getString(R.string.networks_hero_running, 1, 2),
+                            statusText = context.resources.getQuantityString(R.plurals.networks_hero_running, 2, 1, 2),
                             headline = "10.144.0.8",
                             stats = emptyList(),
                             onToggle = {},

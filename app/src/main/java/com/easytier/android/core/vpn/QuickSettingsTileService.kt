@@ -239,7 +239,11 @@ class QuickSettingsTileService : TileService() {
                 }
 
                 viewState.networkCount > 1 -> {
-                    getString(R.string.tile_label_multi_networks, viewState.networkCount)
+                    resources.getQuantityString(
+                        R.plurals.tile_label_multi_networks,
+                        viewState.networkCount,
+                        viewState.networkCount,
+                    )
                 }
 
                 else -> {

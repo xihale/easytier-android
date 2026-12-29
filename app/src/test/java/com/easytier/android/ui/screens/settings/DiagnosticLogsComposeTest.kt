@@ -989,7 +989,7 @@ class DiagnosticLogsComposeTest {
         composeRule.onNodeWithText("Clear logcat view buffer?").assertIsDisplayed()
         composeRule
             .onNodeWithText(
-                "This only clears 1 cached logcat entries from this view and does not erase Android system logcat history.",
+                "This only clears 1 cached logcat entry from this view and does not erase Android system logcat history.",
             ).assertIsDisplayed()
         composeRule.onNodeWithText("Clear diagnostic logs?").assertDoesNotExist()
 

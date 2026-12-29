@@ -805,7 +805,8 @@ class QuickSettingsTileServiceTest {
 
             try {
                 service.onStartListening()
-                val expectedCountLabel = app.getString(R.string.tile_label_multi_networks, 2)
+                val expectedCountLabel =
+                    app.resources.getQuantityString(R.plurals.tile_label_multi_networks, 2, 2)
                 awaitCondition {
                     ShadowLooper.idleMainLooper()
                     service.qsTile.label == expectedCountLabel &&

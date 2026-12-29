@@ -606,12 +606,17 @@ internal fun formatDnsSummary(
         when {
             dnsServers.isEmpty() -> resources.getString(R.string.settings_dns_default_subtitle)
             dnsServers.size == 1 -> dnsServers.first()
-            else -> resources.getString(R.string.settings_dns_count_subtitle, dnsServers.size)
+            else -> resources.getQuantityString(R.plurals.settings_dns_count_subtitle, dnsServers.size, dnsServers.size)
         }
-    return when {
-        customHostsCount <= 0 -> upstreamSummary
-        customHostsCount == 1 -> resources.getString(R.string.settings_dns_with_hosts_subtitle_one, upstreamSummary, 1)
-        else -> resources.getString(R.string.settings_dns_with_hosts_subtitle, upstreamSummary, customHostsCount)
+    return if (customHostsCount <= 0) {
+        upstreamSummary
+    } else {
+        resources.getQuantityString(
+            R.plurals.settings_dns_with_hosts_subtitle,
+            customHostsCount,
+            upstreamSummary,
+            customHostsCount,
+        )
     }
 }
 

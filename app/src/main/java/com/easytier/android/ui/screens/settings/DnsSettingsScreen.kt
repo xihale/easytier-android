@@ -1,5 +1,6 @@
 package com.easytier.android.ui.screens.settings
 
+import android.content.res.Resources
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
@@ -64,6 +65,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
@@ -777,29 +779,11 @@ internal fun DnsSettingsContent(
                         }
                     } else if (result.skippedCommentCount > 0 || result.skippedDuplicateCount > 0) {
                         val skippedMessage =
-                            when {
-                                result.skippedCommentCount > 0 && result.skippedDuplicateCount > 0 -> {
-                                    resources.getString(
-                                        R.string.hosts_batch_skipped_comments_and_duplicates,
-                                        result.skippedCommentCount,
-                                        result.skippedDuplicateCount,
-                                    )
-                                }
-
-                                result.skippedCommentCount > 0 -> {
-                                    resources.getString(
-                                        R.string.hosts_batch_skipped_comments,
-                                        result.skippedCommentCount,
-                                    )
-                                }
-
-                                else -> {
-                                    resources.getString(
-                                        R.string.hosts_batch_skipped_duplicates,
-                                        result.skippedDuplicateCount,
-                                    )
-                                }
-                            }
+                            formatHostsBatchSkippedMessage(
+                                resources = resources,
+                                skippedCommentCount = result.skippedCommentCount,
+                                skippedDuplicateCount = result.skippedDuplicateCount,
+                            )
                         scope.launch {
                             snackbar.currentSnackbarData?.dismiss()
                             snackbar.showSnackbar(
@@ -813,6 +797,49 @@ internal fun DnsSettingsContent(
         }
     }
 }
+
+internal fun formatHostsBatchSkippedMessage(
+    resources: Resources,
+    skippedCommentCount: Int,
+    skippedDuplicateCount: Int,
+): String =
+    when {
+        skippedCommentCount > 0 && skippedDuplicateCount > 0 -> {
+            val commentPart =
+                resources.getQuantityString(
+                    R.plurals.hosts_batch_comment_lines,
+                    skippedCommentCount,
+                    skippedCommentCount,
+                )
+            val duplicatePart =
+                resources.getQuantityString(
+                    R.plurals.hosts_batch_duplicate_entries,
+                    skippedDuplicateCount,
+                    skippedDuplicateCount,
+                )
+            resources.getString(
+                R.string.hosts_batch_skipped_comments_and_duplicates,
+                commentPart,
+                duplicatePart,
+            )
+        }
+
+        skippedCommentCount > 0 -> {
+            resources.getQuantityString(
+                R.plurals.hosts_batch_skipped_comments,
+                skippedCommentCount,
+                skippedCommentCount,
+            )
+        }
+
+        else -> {
+            resources.getQuantityString(
+                R.plurals.hosts_batch_skipped_duplicates,
+                skippedDuplicateCount,
+                skippedDuplicateCount,
+            )
+        }
+    }
 
 /**
  * 上游行（极简无协议标签）：
@@ -1208,19 +1235,12 @@ private fun MagicDnsStatusBanner(
             }
 
             is MagicDnsStatus.Active -> {
-                if (status.enabledNetworkCount == 1) {
-                    stringResource(
-                        R.string.dns_magic_status_active_body_one,
-                        status.activeCount,
-                        status.enabledNetworkCount,
-                    )
-                } else {
-                    stringResource(
-                        R.string.dns_magic_status_active_body,
-                        status.activeCount,
-                        status.enabledNetworkCount,
-                    )
-                }
+                pluralStringResource(
+                    R.plurals.dns_magic_status_active_body,
+                    status.enabledNetworkCount,
+                    status.activeCount,
+                    status.enabledNetworkCount,
+                )
             }
         }
     val actionLabel: String?

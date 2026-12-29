@@ -328,7 +328,9 @@ class DnsSettingsScreenComposeTest {
         status = MagicDnsStatus.Active(activeCount = 1, enabledNetworkCount = 2)
         composeRule.waitForIdle()
         composeRule.onNodeWithText(activeTitle).assertIsDisplayed()
-        composeRule.onNodeWithText(context.getString(R.string.dns_magic_status_active_body, 1, 2)).assertIsDisplayed()
+        composeRule
+            .onNodeWithText(context.resources.getQuantityString(R.plurals.dns_magic_status_active_body, 2, 1, 2))
+            .assertIsDisplayed()
         composeRule.onNodeWithText(inactiveTitle).assertDoesNotExist()
     }
 
@@ -375,7 +377,9 @@ class DnsSettingsScreenComposeTest {
             )
         composeRule.waitForIdle()
         composeRule.onNodeWithText(activeTitle).assertIsDisplayed()
-        composeRule.onNodeWithText(context.getString(R.string.dns_magic_status_active_body_one, 1, 1)).assertIsDisplayed()
+        composeRule
+            .onNodeWithText(context.resources.getQuantityString(R.plurals.dns_magic_status_active_body, 1, 1, 1))
+            .assertIsDisplayed()
         composeRule.onNodeWithText(inactiveTitle).assertDoesNotExist()
     }
 
@@ -535,7 +539,11 @@ class DnsSettingsScreenComposeTest {
 
         assertEquals(listOf("192.168.1.10 nas.local # inline"), hosts)
         val expectedSkipped =
-            context.getString(R.string.hosts_batch_skipped_comments_and_duplicates, 1, 1)
+            formatHostsBatchSkippedMessage(
+                resources = context.resources,
+                skippedCommentCount = 1,
+                skippedDuplicateCount = 1,
+            )
         composeRule.onNodeWithText(expectedSkipped).assertIsDisplayed()
     }
 

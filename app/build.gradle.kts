@@ -292,8 +292,11 @@ abstract class VerifyLocalizationTask : DefaultTask() {
     fun verify() {
         val errors = mutableListOf<String>()
 
-        val zhStrings = parseStringResources(defaultStringsXml.get().asFile, errors)
-        val enStrings = parseStringResources(englishStringsXml.get().asFile, errors)
+        val defaultFile = defaultStringsXml.get().asFile
+        val englishFile = englishStringsXml.get().asFile
+
+        val zhStrings = parseStringResources(defaultFile, errors)
+        val enStrings = parseStringResources(englishFile, errors)
 
         val missingInEn = (zhStrings.keys - enStrings.keys).sorted()
         val missingInZh = (enStrings.keys - zhStrings.keys).sorted()
@@ -320,6 +323,69 @@ abstract class VerifyLocalizationTask : DefaultTask() {
                     .toList()
             if (zhSpecs != enSpecs) {
                 errors += "Format specifier mismatch for '$key': values=$zhSpecs vs values-en=$enSpecs"
+            }
+        }
+
+        val zhPlurals = parsePluralsResources(defaultFile, errors)
+        val enPlurals = parsePluralsResources(englishFile, errors)
+
+        val missingPluralsInEn = (zhPlurals.keys - enPlurals.keys).sorted()
+        val missingPluralsInZh = (enPlurals.keys - zhPlurals.keys).sorted()
+        if (missingPluralsInEn.isNotEmpty()) {
+            errors += "Plurals in values/strings.xml missing from values-en/strings.xml: ${missingPluralsInEn.joinToString(", ")}"
+        }
+        if (missingPluralsInZh.isNotEmpty()) {
+            errors += "Plurals in values-en/strings.xml missing from values/strings.xml: ${missingPluralsInZh.joinToString(", ")}"
+        }
+
+        for ((name, items) in zhPlurals) {
+            if (!items.containsKey("other")) {
+                errors +=
+                    "Default <plurals name='$name'> in values/strings.xml must define 'other' quantity (found: ${items.keys.sorted()})"
+            }
+        }
+        for ((name, items) in enPlurals) {
+            val missingQuantities = listOf("one", "other").filterNot(items::containsKey)
+            if (missingQuantities.isNotEmpty()) {
+                errors +=
+                    "English <plurals name='$name'> in values-en/strings.xml missing required quantity ${missingQuantities.joinToString(
+                        ", ",
+                    )}"
+            }
+        }
+        for (name in (zhPlurals.keys intersect enPlurals.keys).sorted()) {
+            val zhItems = zhPlurals.getValue(name)
+            val enItems = enPlurals.getValue(name)
+            val referenceText = zhItems["other"] ?: zhItems.values.firstOrNull() ?: continue
+            val referenceSpecs =
+                formatSpecRegex
+                    .findAll(referenceText)
+                    .map { it.value }
+                    .sorted()
+                    .toList()
+            for ((quantity, text) in zhItems) {
+                val specs =
+                    formatSpecRegex
+                        .findAll(text)
+                        .map { it.value }
+                        .sorted()
+                        .toList()
+                if (specs != referenceSpecs) {
+                    errors +=
+                        "Format specifier mismatch for plurals '$name' (values quantity='$quantity'): expected=$referenceSpecs vs actual=$specs"
+                }
+            }
+            for ((quantity, text) in enItems) {
+                val specs =
+                    formatSpecRegex
+                        .findAll(text)
+                        .map { it.value }
+                        .sorted()
+                        .toList()
+                if (specs != referenceSpecs) {
+                    errors +=
+                        "Format specifier mismatch for plurals '$name' (values-en quantity='$quantity'): values=$referenceSpecs vs values-en=$specs"
+                }
             }
         }
 
@@ -371,6 +437,54 @@ abstract class VerifyLocalizationTask : DefaultTask() {
                 errors += "Duplicate ${elem.tagName} key '$name' in ${file.parentFile.name}/${file.name}"
             }
             result[mapKey] = elem.textContent.orEmpty()
+        }
+        return result
+    }
+
+    private fun parsePluralsResources(
+        file: File,
+        errors: MutableList<String>,
+    ): Map<String, Map<String, String>> {
+        val doc =
+            javax.xml.parsers.DocumentBuilderFactory
+                .newInstance()
+                .newDocumentBuilder()
+                .parse(file)
+        val result = linkedMapOf<String, Map<String, String>>()
+        val root = doc.documentElement
+        val children = root.childNodes
+        for (i in 0 until children.length) {
+            val node = children.item(i)
+            if (node.nodeType != org.w3c.dom.Node.ELEMENT_NODE) continue
+            val elem = node as org.w3c.dom.Element
+            if (elem.tagName != "plurals") continue
+            if (elem.getAttribute("translatable") == "false") continue
+            val name = elem.getAttribute("name")
+            if (name.isBlank()) continue
+            if (result.containsKey(name)) {
+                errors += "Duplicate plurals key '$name' in ${file.parentFile.name}/${file.name}"
+            }
+            val items = linkedMapOf<String, String>()
+            val itemNodes = elem.childNodes
+            for (j in 0 until itemNodes.length) {
+                val itemNode = itemNodes.item(j)
+                if (itemNode.nodeType != org.w3c.dom.Node.ELEMENT_NODE) continue
+                val itemElem = itemNode as org.w3c.dom.Element
+                if (itemElem.tagName != "item") continue
+                val quantity = itemElem.getAttribute("quantity")
+                if (quantity.isBlank()) {
+                    errors += "Plurals '$name' in ${file.parentFile.name}/${file.name} has an <item> without a quantity attribute"
+                    continue
+                }
+                if (items.containsKey(quantity)) {
+                    errors += "Duplicate quantity '$quantity' in plurals '$name' in ${file.parentFile.name}/${file.name}"
+                }
+                items[quantity] = itemElem.textContent.orEmpty()
+            }
+            if (items.isEmpty()) {
+                errors += "Plurals '$name' in ${file.parentFile.name}/${file.name} defines no <item> entries"
+            }
+            result[name] = items
         }
         return result
     }

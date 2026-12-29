@@ -3,7 +3,9 @@
     <string name="app_name">EasyTier</string>
     <!-- 下拉快捷设置磁贴 -->
     <string name="tile_label">EasyTier</string>
-    <string name="tile_label_multi_networks">%1$d 个网络</string>
+    <plurals name="tile_label_multi_networks">
+        <item quantity="other">%1$d 个网络</item>
+    </plurals>
     <string name="tile_subtitle_active">运行中</string>
     <string name="tile_subtitle_starting">正在启动</string>
     <string name="tile_subtitle_offline">无网络</string>
@@ -115,10 +117,16 @@
     <string name="networks_hero_not_running_no_selection">未运行 · 未勾选网络</string>
     <string name="networks_hero_not_running">未运行 · 已勾选 %1$d 个网络</string>
     <string name="networks_hero_connecting">正在连接…</string>
-    <string name="networks_hero_running">运行中 · %1$d/%2$d 个网络</string>
+    <plurals name="networks_hero_running">
+        <item quantity="other">运行中 · %1$d/%2$d 个网络</item>
+    </plurals>
     <string name="networks_hero_offline">无网络连接 · 等待恢复</string>
-    <string name="networks_hero_multi_running">%1$d 个网络运行中</string>
-    <string name="networks_hero_nodes">%1$d 个节点</string>
+    <plurals name="networks_hero_multi_running">
+        <item quantity="other">%1$d 个网络运行中</item>
+    </plurals>
+    <plurals name="networks_hero_nodes">
+        <item quantity="other">%1$d 个节点</item>
+    </plurals>
     <string name="networks_delete_title">删除网络</string>
     <string name="networks_delete_message">确定删除「%1$s」吗？</string>
     <string name="networks_delete_active_message">「%1$s」正在运行或连接中，删除将立即断开其 VPN 连接。确定停止并删除吗？</string>
@@ -145,9 +153,16 @@
     <string name="networks_selection_deselect_all">取消全选</string>
     <string name="networks_selection_duplicate">复制网络</string>
     <string name="networks_delete_bulk_title">删除所选网络</string>
-    <string name="networks_delete_bulk_message">确定删除选中的 %1$d 个网络吗？</string>
-    <string name="networks_delete_bulk_active_message">确定删除选中的 %1$d 个网络吗？其中 %2$d 个处于活跃状态，删除将立即断开对应的 VPN 连接。</string>
-    <string name="networks_deleted_bulk">已删除 %1$d 个网络</string>
+    <plurals name="networks_delete_bulk_message">
+        <item quantity="other">确定删除选中的 %1$d 个网络吗？</item>
+    </plurals>
+    <plurals name="networks_delete_bulk_active_warning">
+        <item quantity="other">其中 %1$d 个处于活跃状态，删除将立即断开对应的 VPN 连接。</item>
+    </plurals>
+    <string name="networks_delete_bulk_active_message">%1$s%2$s</string>
+    <plurals name="networks_deleted_bulk">
+        <item quantity="other">已删除 %1$d 个网络</item>
+    </plurals>
     <string name="networks_duplicated">已复制为「%1$s」</string>
 
     <!-- 联网方式（数据层展示映射，UI 用 stringResource 解析） -->
@@ -471,8 +486,12 @@
     <string name="settings_vpn_mode_off_no_socks5_subtitle">仅引擎运行，SOCKS5 已关闭（无本地流量入口）</string>
     <string name="settings_split_tunnel">分应用代理</string>
     <string name="settings_split_tunnel_summary_off">关闭</string>
-    <string name="settings_split_tunnel_summary_exclude">排除所选 · %1$d 个应用</string>
-    <string name="settings_split_tunnel_summary_include">仅代理所选 · %1$d 个应用</string>
+    <plurals name="settings_split_tunnel_summary_exclude">
+        <item quantity="other">排除所选 · %1$d 个应用</item>
+    </plurals>
+    <plurals name="settings_split_tunnel_summary_include">
+        <item quantity="other">仅代理所选 · %1$d 个应用</item>
+    </plurals>
     <string name="settings_split_tunnel_summary_include_empty">仅代理所选 · 未选择（未生效）</string>
     <string name="settings_split_tunnel_summary_vpn_off">未生效（VPN 模式已关闭）</string>
     <string name="settings_split_tunnel_summary_vpn_off_with_rule">未生效（VPN 模式已关闭）· %1$s</string>
@@ -501,7 +520,9 @@
     <string name="split_tunnel_mode_exclude_short_desc">所选应用绕过 VPN</string>
     <string name="split_tunnel_mode_include_short_desc">只有所选应用走 VPN</string>
     <string name="split_tunnel_selected_apps">已选应用</string>
-    <string name="split_tunnel_apps_count">%1$d 个应用</string>
+    <plurals name="split_tunnel_apps_count">
+        <item quantity="other">%1$d 个应用</item>
+    </plurals>
     <string name="split_tunnel_choose_apps">选择应用</string>
     <string name="split_tunnel_more_apps">还有 %1$d 个应用</string>
     <string name="split_tunnel_self_excluded_footnote">EasyTier 自身始终排除在 VPN 隧道之外。</string>
@@ -574,9 +595,12 @@
     <string name="settings_keep_awake_wireless_debug_subtitle">开启后，只要系统无线调试处于打开状态，即使使用电池也会阻止空闲休眠</string>
     <string name="settings_dns_upstream">DNS 与 Hosts</string>
     <string name="settings_dns_default_subtitle">核心内置默认（纯 UDP）</string>
-    <string name="settings_dns_count_subtitle">已配置 %1$d 个上游服务器</string>
-    <string name="settings_dns_with_hosts_subtitle_one">%1$s · %2$d 条 Hosts</string>
-    <string name="settings_dns_with_hosts_subtitle">%1$s · %2$d 条 Hosts</string>
+    <plurals name="settings_dns_count_subtitle">
+        <item quantity="other">已配置 %1$d 个上游服务器</item>
+    </plurals>
+    <plurals name="settings_dns_with_hosts_subtitle">
+        <item quantity="other">%1$s · %2$d 条 Hosts</item>
+    </plurals>
     <string name="settings_theme">主题</string>
     <string name="theme_system">跟随系统</string>
     <string name="theme_light">浅色</string>
@@ -688,8 +712,9 @@
     <string name="dns_magic_status_no_enabled_body">当前没有已启用的网络。DNS 上游与自定义 Hosts 仅在开启 Magic DNS 后生效。</string>
     <string name="dns_magic_status_inactive_body">当前已启用的网络均未开启 Magic DNS。DNS 上游与自定义 Hosts 暂不生效。</string>
     <string name="dns_magic_status_active_title">Magic DNS 已启用</string>
-    <string name="dns_magic_status_active_body_one">已对 %1$d / %2$d 个已启用网络生效，DNS 上游与自定义 Hosts 修改后自动热重载。</string>
-    <string name="dns_magic_status_active_body">已对 %1$d / %2$d 个已启用网络生效，DNS 上游与自定义 Hosts 修改后自动热重载。</string>
+    <plurals name="dns_magic_status_active_body">
+        <item quantity="other">已对 %1$d / %2$d 个已启用网络生效，DNS 上游与自定义 Hosts 修改后自动热重载。</item>
+    </plurals>
     <string name="dns_magic_status_action_enable">前往开启</string>
     <string name="dns_magic_status_action_open_networks">前往网络列表</string>
     <string name="dns_empty">尚未添加，使用核心内置默认（纯 UDP）</string>
@@ -720,9 +745,19 @@
     <string name="hosts_invalid_snack">格式无效，请输入：IP 域名 [域名2 ...]（支持 IPv4/IPv6 与 # 注释）</string>
     <string name="hosts_batch_invalid_line">第 %1$d 行格式无效：%2$s</string>
     <string name="hosts_batch_invalid_lines">第 %1$d 行格式无效：%2$s（另有 %3$d 行无效）</string>
-    <string name="hosts_batch_skipped_comments">已保存，跳过 %1$d 行纯注释</string>
-    <string name="hosts_batch_skipped_duplicates">已保存，跳过 %1$d 条重复条目</string>
-    <string name="hosts_batch_skipped_comments_and_duplicates">已保存，跳过 %1$d 行纯注释与 %2$d 条重复条目</string>
+    <plurals name="hosts_batch_skipped_comments">
+        <item quantity="other">已保存，跳过 %1$d 行纯注释</item>
+    </plurals>
+    <plurals name="hosts_batch_skipped_duplicates">
+        <item quantity="other">已保存，跳过 %1$d 条重复条目</item>
+    </plurals>
+    <plurals name="hosts_batch_comment_lines">
+        <item quantity="other">%1$d 行纯注释</item>
+    </plurals>
+    <plurals name="hosts_batch_duplicate_entries">
+        <item quantity="other">%1$d 条重复条目</item>
+    </plurals>
+    <string name="hosts_batch_skipped_comments_and_duplicates">已保存，跳过 %1$s与 %2$s</string>
     <string name="hosts_deleted_snackbar">已删除 %1$s</string>
     <string name="hosts_cleared_snackbar">已清空自定义 Hosts</string>
     <string name="hosts_hint">仅在开启 Magic DNS 时生效；按精确域名匹配（不影响子域名），支持 IPv4/IPv6，修改后自动热重载。</string>
@@ -741,7 +776,9 @@
     <string name="a11y_rate_chart_summary">流量速率图，下载 %1$s，上传 %2$s</string>
     <string name="toml_io_title">导入与导出</string>
     <string name="toml_clipboard_empty">剪贴板为空</string>
-    <string name="toml_export_meta">%1$d 行 · %2$s</string>
+    <plurals name="toml_export_meta">
+        <item quantity="other">%1$d 行 · %2$s</item>
+    </plurals>
     <string name="toml_export_empty">暂无可导出配置</string>
     <string name="toml_export_loading">正在生成导出配置…</string>
     <string name="toml_import_loading">正在读取配置文件…</string>
@@ -756,7 +793,9 @@
     <string name="toml_duplicate_rename_hint">请输入唯一的网络名称</string>
     <string name="toml_duplicate_name_exists">已存在同名网络「%1$s」</string>
     <string name="toml_parse_failed">解析失败</string>
-    <string name="toml_import_warnings">已跳过 %1$d 条无效配置：%2$s</string>
+    <plurals name="toml_import_warnings">
+        <item quantity="other">已跳过 %1$d 条无效配置：%2$s</item>
+    </plurals>
     <string name="toml_review_banner_parse_error">无法自动导入：TOML 配置存在语法错误，请在下方修正后再导入。</string>
     <string name="toml_review_banner_warnings">导入前请复核：部分配置字段已被跳过或需要确认。</string>
     <string name="toml_review_banner_duplicate_name">已存在同名网络，请在下方核对后点击「导入」选择替换或重命名。</string>
@@ -808,7 +847,9 @@
     <string name="toml_qr_save_failed">保存二维码失败：%1$s</string>
     <string name="toml_qr_share_failed">分享二维码失败：%1$s</string>
     <string name="toml_choose_file">选择文件</string>
-    <string name="toml_zip_export_meta">%1$d 个网络 · %2$s</string>
+    <plurals name="toml_zip_export_meta">
+        <item quantity="other">%1$d 个网络 · %2$s</item>
+    </plurals>
     <string name="toml_zip_contents_title">ZIP 归档内容</string>
     <string name="toml_zip_excludes_instance_id">不含本机设备标识</string>
     <string name="toml_zip_entry_enabled">已启用自启动</string>
@@ -822,7 +863,9 @@
     <string name="toml_zip_error_total_too_large">压缩包解压后总大小超过 10 MiB 限制</string>
     <string name="toml_zip_error_unsafe_path">压缩包包含不安全的文件路径，已拒绝导入</string>
     <string name="toml_zip_error_invalid_archive">无效或已损坏的 ZIP 压缩包</string>
-    <string name="toml_zip_batch_summary">已选 %1$d / %2$d 个可导入网络</string>
+    <plurals name="toml_zip_batch_summary">
+        <item quantity="other">已选 %1$d / %2$d 个可导入网络</item>
+    </plurals>
     <string name="toml_zip_select_all">全选</string>
     <string name="toml_zip_deselect_all">取消全选</string>
     <string name="toml_zip_status_ready">可导入</string>
@@ -837,12 +880,26 @@
     <string name="toml_zip_rename_target">将导入为「%1$s」</string>
     <string name="toml_zip_replace_hint">将替换现有网络并保留其组网标识</string>
     <string name="toml_zip_intra_duplicate_hint">归档内存在同名配置，已跳过以避免互相覆盖</string>
-    <string name="toml_zip_import_action">导入 %1$d 个网络</string>
-    <string name="networks_batch_import_total">已导入 %1$d 个网络</string>
-    <string name="networks_batch_import_partial">已导入 %1$d 个网络，跳过 %2$d 个重名网络</string>
+    <plurals name="toml_zip_import_action">
+        <item quantity="other">导入 %1$d 个网络</item>
+    </plurals>
+    <plurals name="networks_batch_import_total">
+        <item quantity="other">已导入 %1$d 个网络</item>
+    </plurals>
+    <plurals name="networks_batch_import_partial">
+        <item quantity="other">已导入 %1$d 个网络，跳过 %2$d 个重名网络</item>
+    </plurals>
     <string name="networks_batch_import_none">未导入新网络，所有选中网络均已存在</string>
-    <string name="networks_batch_import_replaced">已替换 %1$d 个现有网络</string>
-    <string name="networks_batch_import_created_and_replaced">已导入 %1$d 个新网络，替换 %2$d 个现有网络</string>
+    <plurals name="networks_batch_import_replaced">
+        <item quantity="other">已替换 %1$d 个现有网络</item>
+    </plurals>
+    <plurals name="networks_batch_import_created_part">
+        <item quantity="other">已导入 %1$d 个新网络</item>
+    </plurals>
+    <plurals name="networks_batch_import_replaced_part">
+        <item quantity="other">替换 %1$d 个现有网络</item>
+    </plurals>
+    <string name="networks_batch_import_created_and_replaced">%1$s，%2$s</string>
     <string name="toml_secret_locked_title">网络密钥已隐藏</string>
     <string name="toml_secret_locked_subtitle">验证身份以查看或导出明文密钥</string>
     <string name="toml_secret_unlocked_title">网络密钥已显示</string>
@@ -921,15 +978,21 @@
     <string name="logs_copy_all">复制全部</string>
     <string name="logs_clear">清空日志</string>
     <string name="logs_clear_confirm_title">清空诊断日志？</string>
-    <string name="logs_clear_confirm_message">将永久移除缓冲中的全部 %1$d 条诊断日志。</string>
+    <plurals name="logs_clear_confirm_message">
+        <item quantity="other">将永久移除缓冲中的全部 %1$d 条诊断日志。</item>
+    </plurals>
     <string name="logs_clear_logcat_confirm_title">清空 Logcat 视图缓冲？</string>
-    <string name="logs_clear_logcat_confirm_message">仅清空当前页面内存中的 %1$d 条 Logcat 视图缓存，不会清除 Android 系统日志缓冲。</string>
+    <plurals name="logs_clear_logcat_confirm_message">
+        <item quantity="other">仅清空当前页面内存中的 %1$d 条 Logcat 视图缓存，不会清除 Android 系统日志缓冲。</item>
+    </plurals>
     <string name="logs_save_to_device">保存到设备</string>
     <string name="logs_more_options">更多操作</string>
     <string name="logs_export_share">导出并分享</string>
     <string name="logs_share_subject">EasyTier 诊断日志</string>
     <string name="logs_share_chooser">分享诊断日志</string>
-    <string name="logs_copied">已复制 %1$d 条日志</string>
+    <plurals name="logs_copied">
+        <item quantity="other">已复制 %1$d 条日志</item>
+    </plurals>
     <string name="logs_copy_entry">复制该条日志</string>
     <string name="logs_entry_copied">已复制该条日志</string>
     <string name="logs_cleared">已清空日志缓冲</string>
@@ -1088,7 +1151,9 @@
     <string name="widget_status_off">已停止</string>
     <string name="widget_status_no_network">未勾选网络</string>
     <string name="widget_status_error">异常</string>
-    <string name="widget_summary_networks">%1$s · %2$d/%3$d 网络</string>
+    <plurals name="widget_summary_networks">
+        <item quantity="other">%1$s · %2$d/%3$d 网络</item>
+    </plurals>
     <string name="widget_network_running_with_ip">%1$s · %2$s</string>
     <string name="widget_empty_title">暂无已保存网络</string>
     <string name="widget_empty_hint">点按打开 EasyTier 添加网络</string>
