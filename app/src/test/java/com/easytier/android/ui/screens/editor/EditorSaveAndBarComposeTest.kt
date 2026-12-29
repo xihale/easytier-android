@@ -285,4 +285,48 @@ class EditorSaveAndBarComposeTest {
         composeRule.onNodeWithText(expectedNotice).assertIsDisplayed()
         composeRule.onNodeWithText(expectedAction).assertIsDisplayed()
     }
+
+    @Test
+    fun `initialTab Advanced and initialFocus magic_dns scrolls MagicDnsControl into view on compact screen`() {
+        val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
+        val saved =
+            NetworksRepository.newNetwork(
+                NetworkConfig(
+                    networkName = "compact-magic-dns",
+                    publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+                    enableMagicDns = false,
+                ),
+            )
+        runBlocking {
+            app.container.networksRepository.save(saved)
+        }
+
+        try {
+            composeRule.setContent {
+                EasyTierTheme {
+                    NetworkEditorScreen(
+                        container = app.container,
+                        networkId = saved.id,
+                        initialTab = EDITOR_TAB_ADVANCED,
+                        initialFocus = EDITOR_FOCUS_MAGIC_DNS,
+                        onBack = {},
+                    )
+                }
+            }
+
+            val magicDnsTitle = app.getString(R.string.flag_magic_dns)
+            val magicDnsSubtitle = app.getString(R.string.flag_magic_dns_subtitle)
+            composeRule.waitUntil(timeoutMillis = 3_000L) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                composeRule.onAllNodesWithText(magicDnsTitle).fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.waitForIdle()
+            composeRule.onNodeWithText(magicDnsTitle).assertIsDisplayed()
+            composeRule.onNodeWithText(magicDnsSubtitle).assertIsDisplayed()
+        } finally {
+            runBlocking {
+                app.container.networksRepository.delete(saved.id)
+            }
+        }
+    }
 }

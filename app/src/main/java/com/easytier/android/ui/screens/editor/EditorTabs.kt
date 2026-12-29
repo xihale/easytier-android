@@ -25,6 +25,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.TextObfuscationMode
@@ -62,6 +64,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
@@ -227,14 +230,26 @@ internal fun AdvancedTab(
     update: ((NetworkConfig) -> NetworkConfig) -> Unit,
     validation: EditorValidationCallbacks = EditorValidationCallbacks(),
     splitTunnel: EditorSplitTunnelState = EditorSplitTunnelState(),
+    focusMagicDns: Boolean = false,
+    onMagicDnsFocused: () -> Unit = {},
 ) {
     var expandP2p by rememberSaveable { mutableStateOf(false) }
     var expandTransport by rememberSaveable { mutableStateOf(false) }
     var expandSecurity by rememberSaveable { mutableStateOf(false) }
+    val magicDnsBringIntoViewRequester = remember { BringIntoViewRequester() }
+    var magicDnsPlaced by remember { mutableStateOf(false) }
+    val currentOnMagicDnsFocused by rememberUpdatedState(onMagicDnsFocused)
     val effectiveDnsZone =
         remember(config.tldDnsZone, config.networkName) {
             TomlGenerator.effectiveDnsZone(config)
         }
+
+    LaunchedEffect(focusMagicDns, magicDnsPlaced) {
+        if (focusMagicDns && magicDnsPlaced) {
+            magicDnsBringIntoViewRequester.bringIntoView()
+            currentOnMagicDnsFocused()
+        }
+    }
 
     SectionHeader(
         stringResource(R.string.settings_split_tunnel),
@@ -262,7 +277,12 @@ internal fun AdvancedTab(
     }
 
     Spacer(Modifier.height(12.dp))
-    GroupedSection {
+    GroupedSection(
+        modifier =
+            Modifier
+                .bringIntoViewRequester(magicDnsBringIntoViewRequester)
+                .onPlaced { magicDnsPlaced = true },
+    ) {
         Column(Modifier.padding(vertical = 4.dp)) {
             MagicDnsControl(
                 enableMagicDns = config.enableMagicDns,
