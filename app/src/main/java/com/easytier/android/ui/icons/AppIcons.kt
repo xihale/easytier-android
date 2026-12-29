@@ -88,6 +88,13 @@ object AppIcons {
         )
     }
 
+    val CheckCircleOutline: ImageVector by lazy {
+        icon(
+            "CheckCircleOutline",
+            "M16.59 7.58L10 14.17l-3.59-3.58L5 12l5 5 8-8zM12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8z",
+        )
+    }
+
     val Close: ImageVector by lazy {
         icon(
             "Close",
@@ -308,6 +315,13 @@ object AppIcons {
                 "M3 15h2v2H3v-2z M19 15h2v2h-2v-2z M3 19h2v2H3v-2z M7 19h2v2H7v-2z " +
                 "M11 19h2v2h-2v-2z M15 19h2v2h-2v-2z M19 19h2v2h-2v-2z " +
                 "M7 7h10v10H7V7z M9 9v6h6V9H9z",
+        )
+    }
+
+    val SettingsBackupRestore: ImageVector by lazy {
+        icon(
+            "SettingsBackupRestore",
+            "M14 12c0-1.1-.9-2-2-2s-2 .9-2 2 .9 2 2 2 2-.9 2-2zm-2-9c-4.97 0-9 4.03-9 9H0l4 4 4-4H5c0-3.87 3.13-7 7-7s7 3.13 7 7-3.13 7-7 7c-1.51 0-2.91-.49-4.06-1.3l-1.42 1.44C8.04 20.3 9.94 21 12 21c4.97 0 9-4.03 9-9s-4.03-9-9-9z",
         )
     }
 
