@@ -279,6 +279,8 @@ class SettingsViewModel internal constructor(
 
     fun removeTrustedWifiSsid(ssid: String) = launchIO { repo.removeTrustedWifiSsid(ssid) }
 
+    fun setAutoTunnelUseWildcards(enabled: Boolean) = launchIO { repo.setAutoTunnelUseWildcards(enabled) }
+
     fun setAutoTunnelOnUntrustedWifi(enabled: Boolean) = launchIO { repo.setAutoTunnelOnUntrustedWifi(enabled) }
 
     fun setAutoTunnelOnMobileData(enabled: Boolean) = launchIO { repo.setAutoTunnelOnMobileData(enabled) }

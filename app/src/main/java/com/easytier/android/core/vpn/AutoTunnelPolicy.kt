@@ -23,7 +23,109 @@ internal fun normalizeWifiSsid(raw: String?): String? {
 }
 
 private const val UNKNOWN_SSID_SENTINEL = "<unknown ssid>"
+private const val REGEX_METACHARS = "\\.[]{}()+^$|"
 internal const val AUTO_TUNNEL_SKIP_SCREEN_OFF_DEFERRED = "screen_off_deferred"
+
+/** 判断规则在当前模式下是否为 `!` 开头的排除规则。 */
+internal fun isExclusionWifiRule(
+    rule: String,
+    useWildcards: Boolean,
+): Boolean = useWildcards && rule.startsWith('!')
+
+/**
+ * 将通配符模式转换为整串匹配的正则表达式：
+ * - 支持 `*`（匹配任意字符）、`?`（匹配单个字符）与 `\` 转义字面字符（如 `\*`、`\?`、`\!`、`\\`）；
+ * - 转义所有其他正则元字符，确保包含 `.`、`+`、`(`、`[` 等字符的 SSID 安全匹配。
+ */
+private fun wildcardPatternToRegex(pattern: String): Regex {
+    val sb = StringBuilder(pattern.length + 8)
+    sb.append('^')
+    var i = 0
+    while (i < pattern.length) {
+        val ch = pattern[i]
+        when {
+            ch == '\\' -> {
+                if (i + 1 < pattern.length) {
+                    val escaped = pattern[i + 1]
+                    if (escaped in REGEX_METACHARS || escaped == '*' || escaped == '?') {
+                        sb.append('\\')
+                    }
+                    sb.append(escaped)
+                    i += 2
+                } else {
+                    sb.append("\\\\")
+                    i++
+                }
+            }
+
+            ch == '*' -> {
+                sb.append(".*")
+                i++
+            }
+
+            ch == '?' -> {
+                sb.append('.')
+                i++
+            }
+
+            ch in REGEX_METACHARS -> {
+                sb.append('\\')
+                sb.append(ch)
+                i++
+            }
+
+            else -> {
+                sb.append(ch)
+                i++
+            }
+        }
+    }
+    sb.append('$')
+    return Regex(sb.toString(), RegexOption.DOT_MATCHES_ALL)
+}
+
+private fun matchesWildcardPattern(
+    ssid: String,
+    pattern: String,
+): Boolean = wildcardPatternToRegex(pattern).matches(ssid)
+
+/**
+ * 检查单个正向规则是否匹配给定 SSID。
+ * - `useWildcards == false` 时仅执行精确字符串比较；
+ * - `useWildcards == true` 时排除规则（`!` 开头）返回 `false`，其余按通配符规则匹配。
+ */
+internal fun matchesTrustedWifiRule(
+    ssid: String,
+    rule: String,
+    useWildcards: Boolean,
+): Boolean {
+    if (!useWildcards) return ssid == rule
+    if (rule.startsWith('!')) return false
+    return matchesWildcardPattern(ssid, rule)
+}
+
+/**
+ * 检查给定 SSID 是否受规则集信任。
+ * - `useWildcards == false` 时仅执行精确集合成员判断；
+ * - `useWildcards == true` 时先评估 `!` 排除规则（命中即不受信任，忽略空模式 `!`），再评估正向通配符规则。
+ */
+internal fun isTrustedWifiSsid(
+    ssid: String,
+    rules: Set<String>,
+    useWildcards: Boolean,
+): Boolean {
+    if (!useWildcards) return ssid in rules
+    if (rules.isEmpty()) return false
+    for (rule in rules) {
+        if (rule.startsWith('!')) {
+            val exclusionPattern = rule.substring(1)
+            if (exclusionPattern.isNotEmpty() && matchesWildcardPattern(ssid, exclusionPattern)) {
+                return false
+            }
+        }
+    }
+    return rules.any { rule -> !rule.startsWith('!') && matchesWildcardPattern(ssid, rule) }
+}
 
 internal val DEFAULT_SCREEN_SLEEP_SNAPSHOT =
     ScreenSleepSnapshot(
@@ -37,6 +139,7 @@ internal val DEFAULT_SCREEN_SLEEP_SNAPSHOT =
 internal data class AutoTunnelConfig(
     val enabled: Boolean = false,
     val trustedWifiSsids: Set<String> = emptySet(),
+    val useWildcards: Boolean = false,
     val connectOnUntrustedWifi: Boolean = true,
     val connectOnMobileData: Boolean = true,
     val connectOnEthernet: Boolean = false,
@@ -62,6 +165,7 @@ internal data class AutoTunnelConfig(
             AutoTunnelConfig(
                 enabled = settings.autoTunnelEnabled,
                 trustedWifiSsids = settings.trustedWifiSsids,
+                useWildcards = settings.autoTunnelUseWildcards,
                 connectOnUntrustedWifi = settings.autoTunnelOnUntrustedWifi,
                 connectOnMobileData = settings.autoTunnelOnMobileData,
                 connectOnEthernet = settings.autoTunnelOnEthernet,
@@ -266,7 +370,7 @@ internal fun evaluateAutoTunnelDecision(
             if (!network.locationPermissionGranted || ssid == null) {
                 // 位置权限被拒绝/回收或无法读取 SSID 时，安全降级为仅传输层模式：不对 Wi-Fi 盲目启停
                 AutoTunnelDecision.Skip("wifi_ssid_unavailable")
-            } else if (ssid in config.trustedWifiSsids) {
+            } else if (isTrustedWifiSsid(ssid, config.trustedWifiSsids, config.useWildcards)) {
                 if (vpnRunning) {
                     AutoTunnelDecision.StopVpn(delaySeconds = config.wifiStopDelaySec)
                 } else {

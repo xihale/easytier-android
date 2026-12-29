@@ -423,6 +423,7 @@ class SettingsRepositoryTest {
                 repo.setAutoTunnelEnabled(true)
                 repo.addTrustedWifiSsid("  \"Home_Fiber_5G\"  ")
                 repo.addTrustedWifiSsid("<unknown ssid>")
+                repo.setAutoTunnelUseWildcards(true)
                 repo.setAutoTunnelOnUntrustedWifi(false)
                 repo.setAutoTunnelOnMobileData(false)
                 repo.setAutoTunnelOnEthernet(true)
@@ -436,6 +437,7 @@ class SettingsRepositoryTest {
                         repo.settings.first {
                             it.autoTunnelEnabled &&
                                 it.trustedWifiSsids == setOf("Home_Fiber_5G") &&
+                                it.autoTunnelUseWildcards &&
                                 !it.autoTunnelOnUntrustedWifi &&
                                 !it.autoTunnelOnMobileData &&
                                 it.autoTunnelOnEthernet &&
@@ -446,6 +448,7 @@ class SettingsRepositoryTest {
                         }
                     }
                 assertEquals(setOf("Home_Fiber_5G"), updated.trustedWifiSsids)
+                assertTrue(updated.autoTunnelUseWildcards)
 
                 repo.removeTrustedWifiSsid("Home_Fiber_5G")
                 val afterRemove = withTimeout(15_000) { repo.settings.first { it.trustedWifiSsids.isEmpty() } }
@@ -453,6 +456,7 @@ class SettingsRepositoryTest {
             } finally {
                 repo.setAutoTunnelEnabled(false)
                 repo.removeTrustedWifiSsid("Home_Fiber_5G")
+                repo.setAutoTunnelUseWildcards(false)
                 repo.setAutoTunnelOnUntrustedWifi(true)
                 repo.setAutoTunnelOnMobileData(true)
                 repo.setAutoTunnelOnEthernet(false)
@@ -464,6 +468,7 @@ class SettingsRepositoryTest {
                     repo.settings.first {
                         !it.autoTunnelEnabled &&
                             it.trustedWifiSsids.isEmpty() &&
+                            !it.autoTunnelUseWildcards &&
                             it.autoTunnelOnUntrustedWifi &&
                             it.autoTunnelOnMobileData &&
                             !it.autoTunnelOnEthernet &&

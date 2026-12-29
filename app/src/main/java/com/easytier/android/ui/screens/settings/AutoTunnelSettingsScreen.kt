@@ -87,6 +87,9 @@ import com.easytier.android.core.vpn.AutoTunnelTileService
 import com.easytier.android.core.vpn.NetworkTransport
 import com.easytier.android.core.vpn.WifiLocationPermissionState
 import com.easytier.android.core.vpn.WifiSsidHelper
+import com.easytier.android.core.vpn.isExclusionWifiRule
+import com.easytier.android.core.vpn.isTrustedWifiSsid
+import com.easytier.android.core.vpn.matchesTrustedWifiRule
 import com.easytier.android.core.vpn.normalizeWifiSsid
 import com.easytier.android.core.vpn.resolveAutoTunnelReadiness
 import com.easytier.android.data.store.AppSettings
@@ -387,7 +390,10 @@ internal fun AutoTunnelSettingsScreen(
         onTrustSsid = { rawSsid ->
             val normalized = normalizeWifiSsid(rawSsid)
             if (normalized != null) {
-                if (normalized in settings.trustedWifiSsids) {
+                if (
+                    isTrustedWifiSsid(normalized, settings.trustedWifiSsids, settings.autoTunnelUseWildcards) ||
+                    normalized in settings.trustedWifiSsids
+                ) {
                     showMessage(resources.getString(R.string.auto_tunnel_snackbar_already_trusted, normalized))
                 } else {
                     vm.addTrustedWifiSsid(normalized)
@@ -433,7 +439,8 @@ internal fun AutoTunnelSettingsScreen(
                                             showMessage(resources.getString(R.string.auto_tunnel_snackbar_no_wifi))
                                         }
 
-                                        ssid in settings.trustedWifiSsids -> {
+                                        isTrustedWifiSsid(ssid, settings.trustedWifiSsids, settings.autoTunnelUseWildcards) ||
+                                            ssid in settings.trustedWifiSsids -> {
                                             showMessage(resources.getString(R.string.auto_tunnel_snackbar_already_trusted, ssid))
                                         }
 
@@ -460,6 +467,7 @@ internal fun AutoTunnelSettingsScreen(
             }
         },
         onRemoveSsid = { ssid -> vm.removeTrustedWifiSsid(ssid) },
+        onToggleUseWildcards = { vm.setAutoTunnelUseWildcards(it) },
         onToggleUntrustedWifi = { vm.setAutoTunnelOnUntrustedWifi(it) },
         onToggleMobileData = { vm.setAutoTunnelOnMobileData(it) },
         onToggleEthernet = { vm.setAutoTunnelOnEthernet(it) },
@@ -504,6 +512,7 @@ internal fun AutoTunnelSettingsContent(
     onAddCurrentWifi: () -> Unit,
     onAddManualSsid: (String) -> Unit,
     onRemoveSsid: (String) -> Unit,
+    onToggleUseWildcards: (Boolean) -> Unit = {},
     onToggleUntrustedWifi: (Boolean) -> Unit,
     onToggleMobileData: (Boolean) -> Unit,
     onToggleEthernet: (Boolean) -> Unit,
@@ -517,10 +526,22 @@ internal fun AutoTunnelSettingsContent(
     var showAddManualDialog by remember { mutableStateOf(false) }
     var showStopDelayDialog by remember { mutableStateOf(false) }
 
+    val activeTrustedWifiSsid =
+        currentWifiSsid?.takeIf { ssid ->
+            isTrustedWifiSsid(
+                ssid = ssid,
+                rules = settings.trustedWifiSsids,
+                useWildcards = settings.autoTunnelUseWildcards,
+            )
+        }
+
     val sortedSsids =
-        remember(settings.trustedWifiSsids, currentWifiSsid) {
+        remember(settings.trustedWifiSsids, activeTrustedWifiSsid, settings.autoTunnelUseWildcards) {
             settings.trustedWifiSsids.sortedWith(
-                compareByDescending<String> { it == currentWifiSsid }.thenBy { it.lowercase() },
+                compareByDescending<String> { rule ->
+                    activeTrustedWifiSsid != null &&
+                        matchesTrustedWifiRule(activeTrustedWifiSsid, rule, settings.autoTunnelUseWildcards)
+                }.thenBy { it.lowercase() },
             )
         }
 
@@ -586,6 +607,7 @@ internal fun AutoTunnelSettingsContent(
                 networkState = networkState,
                 permissionState = permissionState,
                 trustedWifiSsids = settings.trustedWifiSsids,
+                useWildcards = settings.autoTunnelUseWildcards,
                 onTrustSsid = onTrustSsid,
                 onCopySsid = onCopySsid,
                 onRequestLocationPermission = onRequestLocationPermission,
@@ -681,6 +703,28 @@ internal fun AutoTunnelSettingsContent(
                 containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
                 contentPadding = PaddingValues(0.dp),
             ) {
+                SwitchRow(
+                    title = stringResource(R.string.auto_tunnel_wildcards_title),
+                    subtitle = stringResource(R.string.auto_tunnel_wildcards_subtitle),
+                    checked = settings.autoTunnelUseWildcards,
+                    modifier = Modifier.testTag("auto_tunnel_wildcards_switch"),
+                    onCheckedChange = onToggleUseWildcards,
+                )
+                if (settings.autoTunnelUseWildcards) {
+                    Text(
+                        text = stringResource(R.string.auto_tunnel_wildcards_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier =
+                            Modifier
+                                .padding(start = 16.dp, end = 16.dp, bottom = 12.dp)
+                                .testTag("auto_tunnel_wildcards_hint"),
+                    )
+                }
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                )
                 if (sortedSsids.isEmpty()) {
                     Text(
                         text = stringResource(R.string.auto_tunnel_wifi_empty),
@@ -690,10 +734,21 @@ internal fun AutoTunnelSettingsContent(
                     )
                 } else {
                     sortedSsids.forEachIndexed { index, ssid ->
-                        val isConnectedNow = currentWifiSsid != null && ssid == currentWifiSsid
+                        val isExclusion = isExclusionWifiRule(ssid, settings.autoTunnelUseWildcards)
+                        val isConnectedNow =
+                            activeTrustedWifiSsid != null &&
+                                matchesTrustedWifiRule(activeTrustedWifiSsid, ssid, settings.autoTunnelUseWildcards)
+                        val matchedCurrentSsid =
+                            if (isConnectedNow && ssid != activeTrustedWifiSsid) {
+                                activeTrustedWifiSsid
+                            } else {
+                                null
+                            }
                         TrustedWifiRow(
                             ssid = ssid,
                             isConnectedNow = isConnectedNow,
+                            matchedCurrentSsid = matchedCurrentSsid,
+                            isExclusion = isExclusion,
                             onRemove = { onRemoveSsid(ssid) },
                         )
                         if (index < sortedSsids.lastIndex) {
@@ -883,12 +938,15 @@ internal fun AutoTunnelSettingsContent(
 
     if (showAddManualDialog) {
         val invalidError = stringResource(R.string.auto_tunnel_add_manual_invalid)
+        val invalidExclusionError = stringResource(R.string.auto_tunnel_add_manual_invalid_exclusion)
         val duplicateError = stringResource(R.string.auto_tunnel_add_manual_duplicate)
         AddTrustedWifiDialog(
+            useWildcards = settings.autoTunnelUseWildcards,
             validator = { raw ->
                 val normalized = normalizeWifiSsid(raw)
                 when {
                     normalized == null -> invalidError
+                    settings.autoTunnelUseWildcards && normalized == "!" -> invalidExclusionError
                     normalized in settings.trustedWifiSsids -> duplicateError
                     else -> null
                 }
@@ -918,6 +976,7 @@ private fun AutoTunnelNetworkStatusCard(
     networkState: AutoTunnelNetworkState,
     permissionState: WifiLocationPermissionState,
     trustedWifiSsids: Set<String>,
+    useWildcards: Boolean = false,
     onTrustSsid: (String) -> Unit,
     onCopySsid: (String) -> Unit,
     onRequestLocationPermission: () -> Unit,
@@ -926,7 +985,7 @@ private fun AutoTunnelNetworkStatusCard(
     val statusColors = LocalStatusColors.current
     val isWifi = networkState.transport == NetworkTransport.WIFI
     val displaySsid = networkState.normalizedSsid
-    val isTrusted = isWifi && displaySsid != null && displaySsid in trustedWifiSsids
+    val isTrusted = isWifi && displaySsid != null && isTrustedWifiSsid(displaySsid, trustedWifiSsids, useWildcards)
     val needsSetup = isWifi && !permissionState.isReady
 
     val transportIcon =
@@ -1320,8 +1379,28 @@ private fun PermissionStatusPill(permissionState: WifiLocationPermissionState) {
 private fun TrustedWifiRow(
     ssid: String,
     isConnectedNow: Boolean,
+    matchedCurrentSsid: String? = null,
+    isExclusion: Boolean = false,
     onRemove: () -> Unit,
 ) {
+    val subtitleText =
+        when {
+            isExclusion -> {
+                stringResource(R.string.auto_tunnel_wifi_excluded)
+            }
+
+            isConnectedNow && matchedCurrentSsid != null -> {
+                stringResource(R.string.auto_tunnel_wifi_connected_now_matched, matchedCurrentSsid)
+            }
+
+            isConnectedNow -> {
+                stringResource(R.string.auto_tunnel_wifi_connected_now)
+            }
+
+            else -> {
+                stringResource(R.string.auto_tunnel_wifi_stays_off)
+            }
+        }
     Row(
         modifier =
             Modifier
@@ -1354,14 +1433,7 @@ private fun TrustedWifiRow(
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text =
-                    stringResource(
-                        if (isConnectedNow) {
-                            R.string.auto_tunnel_wifi_connected_now
-                        } else {
-                            R.string.auto_tunnel_wifi_stays_off
-                        },
-                    ),
+                text = subtitleText,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -1381,12 +1453,14 @@ private fun TrustedWifiRow(
 
 @Composable
 private fun AddTrustedWifiDialog(
+    useWildcards: Boolean = false,
     validator: (String) -> String?,
     onConfirm: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var value by remember { mutableStateOf("") }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    val wildcardHint = if (useWildcards) stringResource(R.string.auto_tunnel_add_manual_wildcard_hint) else null
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -1420,10 +1494,33 @@ private fun AddTrustedWifiDialog(
                         }
                     },
                     label = { Text(stringResource(R.string.auto_tunnel_add_manual_label)) },
-                    placeholder = { Text(stringResource(R.string.auto_tunnel_add_manual_placeholder)) },
+                    placeholder = {
+                        Text(
+                            stringResource(
+                                if (useWildcards) {
+                                    R.string.auto_tunnel_add_manual_placeholder_wildcard
+                                } else {
+                                    R.string.auto_tunnel_add_manual_placeholder
+                                },
+                            ),
+                        )
+                    },
                     singleLine = true,
                     isError = errorMessage != null,
-                    supportingText = errorMessage?.let { err -> { Text(err) } },
+                    supportingText =
+                        when {
+                            errorMessage != null -> {
+                                { Text(errorMessage.orEmpty()) }
+                            }
+
+                            wildcardHint != null -> {
+                                { Text(wildcardHint) }
+                            }
+
+                            else -> {
+                                null
+                            }
+                        },
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Row(
