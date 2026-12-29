@@ -20,7 +20,6 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -4118,7 +4117,6 @@ private fun ExitNodeHostingNotice(
 }
 
 /** 出口节点摘要卡：展示当前激活的出口节点主机名与 IPv4（或「无」），并在本机托管出口节点时展示警示与一键停止按钮。 */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ExitNodeSummaryCard(
     exitNodes: ExitNodeSummaryListUiModel,
@@ -5282,7 +5280,6 @@ internal fun SubnetRoutesSheet(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ZeroPeerRecoveryCard(
     activeNetworks: List<ActiveNetworkMeta>,
